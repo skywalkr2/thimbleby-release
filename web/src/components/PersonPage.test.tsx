@@ -1,10 +1,11 @@
 import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { longDay } from "../lib/dates";
 import type { S } from "../lib/api";
 import { day } from "../lib/dates";
 import { person, project } from "../lib/records-fixtures";
-import { fakeApi, renderApp, type Routes } from "../test-utils";
+import { fakeApi, renderApp, type Routes, wholeText } from "../test-utils";
 import { RecordPage } from "./RecordPage";
 
 // A person's page (design 7.14), built from the record-page parts: a header with a crumb, who they are and Edit; tabs for the
@@ -42,7 +43,7 @@ const pageOf = (over: Partial<S["RecordPageView"]> = {}): S["RecordPageView"] =>
   completed_actions: [{ id: "ACT-9", text: "Choose the font", project: "PRJ-1", project_name: "Harbor", done_by: [], done_on: "2026-10-12" }],
   facts: [],
   fact_source: null,
-  activity: [{ at: "2026-10-12T09:00:00Z", kind: "action", id: "ACT-9", name: "Choose the font", op: "action.add#0", field: null, actor: "pm", by_assistant: false }],
+  activity: [{ at: "2026-10-12T09:00:00Z", kind: "action", id: "ACT-9", name: "Choose the font", op: "action.add#0", fields: [], actor: "pm", by_assistant: false }],
   ...over,
 });
 
@@ -81,12 +82,13 @@ async function loaded() {
 test("the page has a crumb back to People, says who they are under the name, and has Edit beside its menu", async () => {
   serve(friend);
   await loaded();
-  const crumb = screen.getByRole("link", { name: "People" });
+  const crumb = screen.getByRole("link", { name: "Back to People" });
   expect(crumb.getAttribute("href")).toMatch(/#records\/people$/);
   expect(await screen.findByRole("heading", { level: 1, name: ANA })).toBeInTheDocument();
   expect(screen.getAllByText("my sister").length).toBeGreaterThan(0);
-  // The one filled button adds a to-do for them; Edit is on their contact card.
-  expect(screen.getByRole("button", { name: "Add a to-do" })).toBeInTheDocument();
+  // The one filled button drafts a message (they have an address); a to-do is added beside it; Edit is on their contact card.
+  expect(screen.getByRole("button", { name: "Draft a message" }).getAttribute("data-variant")).toBe("primary");
+  expect(screen.getByRole("button", { name: "Add a to-do" }).getAttribute("data-variant")).not.toBe("primary");
   const card = document.querySelector<HTMLElement>("[data-contact-card]")!;
   expect(within(card).getByRole("button", { name: "Edit" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Edit details" })).toBeNull();
@@ -105,10 +107,10 @@ test("the details panel says each fact once: how to reach them, who they are, th
   expect(terms).toEqual(["Email", "Contact", "Sides", "Dates", "What matters to them"]);
   const value = (term: string) => within(details).getByText(term).closest("[data-definition]")!.querySelector("dd")!.textContent;
   expect(value("Email")).toContain("ana@example.com");
-  // A kind with nothing yet is not a row with its own Add: one row offers the details.
-  expect(value("Contact")).toBe("Add contact details");
+  // A kind with nothing yet is not a row with its own Add: one Add… menu offers the kinds still missing.
+  expect(value("Contact")).toBe("Add…");
   expect(within(details).queryByRole("button", { name: "Add phone" })).toBeNull();
-  expect(value("Sides")).toBe("PersonalShop");
+  expect(value("Sides")).toBe("PersonalShopChange");
   // How you were last in touch is the head of the card, with their initials, not a row of it.
   const head = document.querySelector<HTMLElement>("[data-contact-card] .contact-head")!;
   expect(head).toHaveTextContent("Last contact");
@@ -121,13 +123,27 @@ test("the details panel says each fact once: how to reach them, who they are, th
   expect(screen.getAllByText("ana@example.com")).toHaveLength(1);
 });
 
-test("Add contact details opens the person's details to fill in, and there is no Add email or Add phone of its own", async () => {
+test("Add… lists the kinds of contact detail still missing, and choosing one opens its box in the card, not the form", async () => {
   const user = userEvent.setup();
   serve(friend);
   const details = await loaded();
   expect(within(details).queryByRole("button", { name: /^Add (email|phone)$/ })).toBeNull();
-  await user.click(await within(details).findByRole("button", { name: "Add contact details" }));
-  expect(await screen.findByRole("textbox", { name: /Name|Full name/ })).toBeInTheDocument();
+  await user.click(await within(details).findByRole("button", { name: "Add…" }));
+  expect((await screen.findAllByRole("menuitem")).map((i) => i.textContent)).toEqual(["Phone"]);
+  await user.click(screen.getByRole("menuitem", { name: "Phone" }));
+  expect(await within(details).findByRole("textbox", { name: "New phone for Ana Example" })).toHaveFocus();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("with no address on file the one primary action is Add an email to write to them, and it opens the email box in the card", async () => {
+  const user = userEvent.setup();
+  serve(friend, { "GET record?kind=person&id=PER-2": () => ({ kind: "person", id: "PER-2", version: 3, fields: { id: "PER-2", full_name: ANA, how_to_reach: {}, aliases: [], name_verified: true, stance: null }, long_text: [] }) });
+  const details = await loaded();
+  expect(screen.queryByRole("button", { name: "Draft a message" })).toBeNull();
+  const primary = await screen.findByRole("button", { name: "Add an email to write to Ana" });
+  expect(primary.getAttribute("data-variant")).toBe("primary");
+  await user.click(primary);
+  expect(await within(details).findByRole("textbox", { name: "New email for Ana Example" })).toHaveFocus();
 });
 
 test("every address or number they have is listed, a second one is added beside the first, and Remove takes one away with Undo", async () => {
@@ -142,15 +158,15 @@ test("every address or number they have is listed, a second one is added beside 
   await user.type(within(details).getByLabelText("New email for Ana Example"), "ana.work@example.org");
   await user.click(within(details).getByRole("button", { name: "Add" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST people/PER-2")).toBe(true));
-  expect(calls.find((c) => c.route === "POST people/PER-2")!.body).toEqual({ how_to_reach: { email: ["ana@example.com", "ana.home@example.net", "ana.work@example.org"] } });
-  // Remove takes only that one, and Undo sends the set as it was.
+  expect(calls.find((c) => c.route === "POST people/PER-2")!.body).toEqual({ reach_add: { email: ["ana.work@example.org"] } });
+  // Remove takes only that one, and Undo puts it back; neither sends the rest, so a change the page has not caught up with stays.
   await user.click(within(details).getByRole("button", { name: "Remove ana.home@example.net" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST people/PER-2")).toHaveLength(2));
-  expect(calls.filter((c) => c.route === "POST people/PER-2")[1].body).toEqual({ how_to_reach: { email: ["ana@example.com"] } });
-  expect(await screen.findByText("Removed ana.home@example.net from Ana Example.")).toBeInTheDocument();
+  expect(calls.filter((c) => c.route === "POST people/PER-2")[1].body).toEqual({ reach_remove: { email: ["ana.home@example.net"] } });
+  expect(await screen.findByText(wholeText("Removed ana.home@example.net from Ana Example."))).toBeInTheDocument();
   await user.click(screen.getAllByRole("button", { name: "Undo" }).at(-1)!);
   await waitFor(() => expect(calls.filter((c) => c.route === "POST people/PER-2")).toHaveLength(3));
-  expect(calls.filter((c) => c.route === "POST people/PER-2")[2].body).toEqual({ how_to_reach: { email: ["ana@example.com", "ana.home@example.net"] } });
+  expect(calls.filter((c) => c.route === "POST people/PER-2")[2].body).toEqual({ reach_add: { email: ["ana.home@example.net"] } });
 });
 
 test("how you work with them is asked only of someone from a side of work, never of a sister", async () => {
@@ -171,8 +187,10 @@ test("someone from a side of work is asked how you work with them, and can be ma
 });
 
 test("a to-do they were handed says it is theirs to do, and a promise says who promised it; each is listed once", async () => {
+  const user = userEvent.setup();
   serve(friend);
   await loaded();
+  await user.click(await screen.findByRole("button", { name: /^Open items/ }));
   const open = await screen.findByRole("region", { name: `Open with ${ANA}` });
   expect(within(open).getAllByRole("link", { name: "Send the cover" })).toHaveLength(1);
   expect(within(open).getByRole("link", { name: "Send the cover" }).closest("li")).toHaveTextContent("you promised Ana");
@@ -182,14 +200,14 @@ test("a to-do they were handed says it is theirs to do, and a promise says who p
   expect(screen.queryByText("Ana promised you", { selector: "h4" })).toBeNull();
 });
 
-test("the overview shows the first three open items and See all, which opens the tab with all of them and what finished", async () => {
+test("the overview says how many are open and links to the tab, which has all of them and what finished; the list is not shown twice (S-1391)", async () => {
   const user = userEvent.setup();
   serve(friend);
   await loaded();
-  const open = await screen.findByRole("region", { name: `Open with ${ANA}` });
-  expect(within(open).getAllByRole("link")).toHaveLength(3);
+  const count = await screen.findByRole("button", { name: `4 things open with Ana: see them` });
+  expect(screen.queryByRole("region", { name: `Open with ${ANA}` })).toBeNull();
   expect(screen.queryByRole("region", { name: "Completed" })).toBeNull();
-  await user.click(within(open).getByRole("button", { name: "See all" }));
+  await user.click(count);
   await waitFor(() => expect(screen.getByRole("button", { name: /^Open items/ })).toHaveAttribute("aria-pressed", "true"));
   const all = screen.getByRole("region", { name: `Open with ${ANA}` });
   expect(within(all).getAllByRole("link")).toHaveLength(4);
@@ -267,8 +285,8 @@ test("the box to ask is a card of the rail, titled with their first name, with a
 
 test("each line of the timeline has an icon for who did it", async () => {
   serve(friend, {}, pageOf({ activity: [
-    { at: "2026-10-12T09:00:00Z", kind: "action", id: "ACT-9", name: "Choose the font", op: "action.add#0", field: null, actor: "pm", by_assistant: false, made: "added" },
-    { at: "2026-10-12T10:00:00Z", kind: "action", id: "ACT-8", name: "Pick the paper", op: "action.add#0", field: null, actor: "assistant", by_assistant: true, made: "added" },
+    { at: "2026-10-12T09:00:00Z", kind: "action", id: "ACT-9", name: "Choose the font", op: "action.add#0", fields: [], actor: "pm", by_assistant: false, made: "added" },
+    { at: "2026-10-12T10:00:00Z", kind: "action", id: "ACT-8", name: "Pick the paper", op: "action.add#0", fields: [], actor: "assistant", by_assistant: true, made: "added" },
   ] }));
   await loaded();
   const entries = await screen.findAllByRole("listitem").then((all) => all.filter((li) => li.hasAttribute("data-activity-entry")));
@@ -279,10 +297,16 @@ test("each line of the timeline has an icon for who did it", async () => {
 test("with nothing open with them the page says so in one plain line with the first useful step, and has no second add button beside the one filled one", async () => {
   serve(friend, {}, pageOf({ open_actions: [], open_questions: [], completed_actions: [] }));
   await loaded();
-  const line = await screen.findByText("Nothing open with Ana yet. Add their email, or a first to-do.");
+  const line = await screen.findByText("Nothing open with Ana yet. Add a first to-do.");
   expect(line.closest("[data-person-nothing]")).not.toBeNull();
   expect(line.closest("[data-empty]")).toBeNull();
   expect(screen.getAllByRole("button", { name: "Add a to-do" })).toHaveLength(1);
+});
+
+test("with no address on file the empty line also asks for one", async () => {
+  serve(friend, { "GET record?kind=person&id=PER-2": () => ({ kind: "person", id: "PER-2", version: 3, fields: { id: "PER-2", full_name: ANA, how_to_reach: {}, aliases: [], name_verified: true, stance: null }, long_text: [] }) }, pageOf({ open_actions: [], open_questions: [], completed_actions: [] }));
+  await loaded();
+  expect(await screen.findByText("Nothing open with Ana yet. Add their email, or a first to-do.")).toBeInTheDocument();
 });
 
 test("the person's name is said once in the page's own places: no button or tab repeats it", async () => {
@@ -313,7 +337,7 @@ const fileFrom = (id: string, name: string, person: string | null): S["FileView"
 });
 const waitingOn = { person: "PER-2", name: ANA, is_pm: false, questions: [{ id: "Q-1" }], actions: [], later: [] };
 
-test("Draft a message is offered when something waits on them, and opens the Follow-ups drafting for them", async () => {
+test("Draft a message opens the Follow-ups drafting for them", async () => {
   const user = userEvent.setup();
   window.location.hash = "";
   serve(friend, { "GET followups": () => [waitingOn] });
@@ -322,11 +346,11 @@ test("Draft a message is offered when something waits on them, and opens the Fol
   expect(window.location.hash).toBe("#work/followups");
 });
 
-test("with nothing waiting to go out or on them there is no Draft a message", async () => {
+test("Draft a message is the page's one primary action whenever they have an address, even with nothing waiting", async () => {
   serve(friend, { "GET followups": () => [] });
   await loaded();
-  await screen.findByRole("button", { name: "Add a to-do" });
-  expect(screen.queryByRole("button", { name: "Draft a message" })).toBeNull();
+  expect(await screen.findByRole("button", { name: "Draft a message" })).toBeInTheDocument();
+  expect(screen.getAllByRole("button").filter((b) => b.getAttribute("data-variant") === "primary").map((b) => b.textContent)).toEqual(["Draft a message"]);
 });
 
 test("the files from them are a card with See all, and a Files tab with every one; files of anyone else are not there", async () => {
@@ -343,14 +367,14 @@ test("the files from them are a card with See all, and a Files tab with every on
   expect(screen.queryByRole("region", { name: `Open with ${ANA}` })).toBeNull();
 });
 
-test("with no file from them there is no card and no Files tab, and Everything with them holds what is open, what finished and the history", async () => {
+test("with no file from them there is no card and no Files tab, and History holds what is open, what finished and the history", async () => {
   const user = userEvent.setup();
   serve(friend, { "GET files": () => [fileFrom("FILE-3", "Someone else's.pdf", "PER-9")] });
   await loaded();
   await screen.findByRole("button", { name: /^Open items/ });
   expect(screen.queryByRole("button", { name: /^Files/ })).toBeNull();
   expect(screen.queryByRole("region", { name: "Files from Ana" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: /^Everything with Ana/ }));
+  await user.click(screen.getByRole("button", { name: /^History/ }));
   expect(await screen.findByRole("region", { name: `Open with ${ANA}` })).toBeInTheDocument();
   expect(screen.getByRole("region", { name: "Completed" })).toBeInTheDocument();
   expect(screen.getByRole("region", { name: "Activity" })).toBeInTheDocument();
@@ -365,6 +389,9 @@ test("Forget this person asks first with the cursor on Cancel, names what goes a
   const dialog = await screen.findByRole("dialog", { name: `Forget ${ANA}?` });
   expect(within(dialog).getByText(/Every earlier value of theirs is wiped from the history/)).toBeInTheDocument();
   expect(within(dialog).getByText(/Mail they sent and the files kept from it are deleted/)).toBeInTheDocument();
+  // It says what still holds them, and never that it reaches everything (S-1678 item 4).
+  expect(within(dialog).getByText(/Some things still hold them afterwards: mail from other people that quotes them, your own mail to them, files you stored, and their surname written on its own\./)).toBeInTheDocument();
+  expect(dialog).not.toHaveTextContent(/reaches everything/);
   expect(within(dialog).getByText("This can't be undone.")).toBeInTheDocument();
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus());
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -376,7 +403,57 @@ test("Forget this person asks first with the cursor on Cancel, names what goes a
   await user.click(await screen.findByRole("button", { name: "Forget them" }));
   expect(await screen.findByText(`Forgot ${ANA}.`)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
-  expect(calls.filter((c) => c.route === "POST records/person/PER-2/forget").map((c) => c.body)).toEqual([{ read_version: 3 }]);
+  expect(calls.filter((c) => c.route === "POST records/person/PER-2/forget").map((c) => c.body)).toEqual([{ read_version: 3, with_named_mail: false, renew_copies: false }]);
+});
+
+test("the forget dialog counts what goes, names the other people it changes, and sends mail showing only the name when ticked", async () => {
+  const user = userEvent.setup();
+  const preview = { mail: 4, named_only: 2, named_records: 0, files: 1, records: 7, people: [{ id: "PER-7", name: "Rook Albany" }] };
+  const calls = serve(friend, {
+    "GET records/person/PER-2/forget": () => preview,
+    "POST records/person/PER-2/forget": () => ({ changeset: "CS-9", refused: null, reason: null }),
+  });
+  await loaded();
+  await user.click(screen.getByRole("button", { name: `More actions for ${ANA}` }));
+  await user.click(await screen.findByRole("menuitem", { name: "Forget this person" }));
+  const dialog = await screen.findByRole("dialog", { name: `Forget ${ANA}?` });
+  expect(await within(dialog).findByText("Mail from their addresses to delete: 4")).toBeInTheDocument();
+  expect(within(dialog).getByText("Other records that lose their name or details: 7")).toBeInTheDocument();
+  expect(within(dialog).getByText(/Rook Albany\. Their own names stay\./)).toBeInTheDocument();
+  await user.click(within(dialog).getByRole("checkbox", { name: /Also delete 2 mail that shows their name/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Forget them" }));
+  await screen.findByText(`Forgot ${ANA}.`);
+  expect(calls.filter((c) => c.route === "POST records/person/PER-2/forget").map((c) => c.body)).toEqual([{ read_version: 3, with_named_mail: true, renew_copies: false }]);
+});
+
+test("the forget dialog counts the other records that show only their first name, and replaces it there only when ticked", async () => {
+  const user = userEvent.setup();
+  const calls = serve(friend, {
+    "GET records/person/PER-2/forget": () => ({ mail: 0, named_only: 0, named_records: 5, files: 0, records: 1, people: [] }),
+    "POST records/person/PER-2/forget": () => ({ changeset: "CS-9", refused: null, reason: null }),
+  });
+  await loaded();
+  await user.click(screen.getByRole("button", { name: `More actions for ${ANA}` }));
+  await user.click(await screen.findByRole("menuitem", { name: "Forget this person" }));
+  const dialog = await screen.findByRole("dialog", { name: `Forget ${ANA}?` });
+  expect(await within(dialog).findByText("Other records that lose their name or details: 1")).toBeInTheDocument();
+  const tick = within(dialog).getByRole("checkbox", { name: /Also replace their first name or other names in 5 other records that are not about them\./ });
+  expect(tick).not.toBeChecked();
+  await user.click(tick);
+  await user.click(within(dialog).getByRole("button", { name: "Forget them" }));
+  await screen.findByText(`Forgot ${ANA}.`);
+  expect(calls.filter((c) => c.route === "POST records/person/PER-2/forget").map((c) => c.body)).toEqual([{ read_version: 3, with_named_mail: true, renew_copies: false }]);
+});
+
+test("with mail and other records that show only their name, one tick counts both", async () => {
+  const user = userEvent.setup();
+  serve(friend, { "GET records/person/PER-2/forget": () => ({ mail: 0, named_only: 2, named_records: 1, files: 0, records: 0, people: [] }) });
+  await loaded();
+  await user.click(screen.getByRole("button", { name: `More actions for ${ANA}` }));
+  await user.click(await screen.findByRole("menuitem", { name: "Forget this person" }));
+  const dialog = await screen.findByRole("dialog", { name: `Forget ${ANA}?` });
+  expect(await within(dialog).findByRole("checkbox", { name: /Also delete 2 mail that shows their name but none of their addresses, and replace their first name or other names in 1 other record that is not about them\./ })).toBeInTheDocument();
+  expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
 });
 
 test("a refused forget says why in words, and a forgotten person's page says when and offers no edit or forget", async () => {
@@ -390,6 +467,88 @@ test("a refused forget says why in words, and a forgotten person's page says whe
   expect(screen.queryByText("internal text")).toBeNull();
 });
 
+test("the forget dialog says backups made before today keep the person, until the day the last of them goes", async () => {
+  const user = userEvent.setup();
+  const backups = (extra: Record<string, unknown>) => ({
+    fingerprint: "fp",
+    items: Object.entries({ "storage.backups.automatic": true, "storage.backups.every_hours": 24, "storage.backups.keep": 14, "storage.backups.local_keep": 7, "storage.backups.before_keep": 4, ...extra }).map(([key, value]) => ({ key, value })),
+  });
+  serve(friend, { "GET settings": () => backups({}) });
+  await loaded();
+  await user.click(screen.getByRole("button", { name: `More actions for ${ANA}` }));
+  await user.click(await screen.findByRole("menuitem", { name: "Forget this person" }));
+  const dialog = await screen.findByRole("dialog", { name: `Forget ${ANA}?` });
+  const day = longDay(new Date(Date.now() + 14 * 24 * 3600 * 1000));
+  const said = await within(dialog).findByText(/Backups made before today still hold them/);
+  expect(said).toHaveTextContent(`the last of them goes on ${day}.`);
+  // Copies made just before a change have no age limit, so the date is not said of them (S-1678 item 5); the number is the setting's.
+  expect(said).toHaveTextContent("Copies made just before a change stay until 4 newer ones made before a change replace them.");
+});
+
+const kept: S["KeptCopies"][] = [
+  { kind: "daily", place: "The drive", made: ["2026-12-01T09:00:00Z", "2026-12-02T09:00:00Z", "2026-12-03T09:00:00Z"], until: "2026-12-17T09:00:00Z" },
+  { kind: "before", place: "", made: ["2026-12-02T09:00:00Z"], until: null },
+  { kind: "restore", place: "", made: ["2026-11-03T09:00:00Z"], until: null },
+  { kind: "handover", place: "", made: ["2026-11-04T09:00:00Z"], until: null },
+  { kind: "away", place: "Old drive", made: [], until: null },
+];
+
+/** Opens the forget dialog with those copies kept, and answers the forget with what stayed. */
+async function forgetWith(copies: S["KeptCopies"][], stayed: S["KeptCopies"][] | null) {
+  const user = userEvent.setup();
+  const calls = serve(friend, {
+    "GET records/person/PER-2/forget": () => ({ mail: 0, named_only: 0, named_records: 0, files: 0, records: 0, people: [], copies }),
+    "POST records/person/PER-2/forget": () => ({ changeset: "CS-9", refused: null, reason: null, copies: stayed }),
+    "GET settings": () => ({ fingerprint: "fp", items: Object.entries({ "storage.backups.automatic": true, "storage.backups.every_hours": 24, "storage.backups.keep": 14, "storage.backups.local_keep": 7, "storage.backups.before_keep": 4 }).map(([key, value]) => ({ key, value })) }),
+  });
+  await loaded();
+  await user.click(screen.getByRole("button", { name: `More actions for ${ANA}` }));
+  await user.click(await screen.findByRole("menuitem", { name: "Forget this person" }));
+  return { user, calls, dialog: await screen.findByRole("dialog", { name: `Forget ${ANA}?` }) };
+}
+
+test("the forget dialog names every kept copy, its days and when it goes, and offers to replace them, off unless ticked", async () => {
+  const { user, calls, dialog } = await forgetWith(kept, null);
+  const list = await within(dialog).findByRole("list", { name: "The copies there are now:" });
+  expect(within(list).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+    `Daily copies on The drive, made ${day("2026-12-01T09:00:00Z")} to ${day("2026-12-03T09:00:00Z")}. The last of them goes on ${longDay(new Date("2026-12-17T09:00:00Z"))}.`,
+    `Copies made before a change on this computer, made ${day("2026-12-02T09:00:00Z")}. They stay until newer ones replace them.`,
+    `What a restore set aside on this computer, ${day("2026-11-03T09:00:00Z")}. It stays until newer ones replace it.`,
+    `What was set aside on this computer when the synced folder was used, ${day("2026-11-04T09:00:00Z")}. It stays until newer ones replace it.`,
+    "Copies on Old drive, which isn't connected now. What it holds can't be checked.",
+  ]);
+  // The list says it, so the line drawn from the settings alone isn't said beside it.
+  expect(within(dialog).queryByText(/Backups made before today still hold them/)).toBeNull();
+  const tick = within(dialog).getByRole("checkbox", { name: "Also make a fresh backup and delete the older copies. You can't go back to any of those afterwards." });
+  expect(tick).not.toBeChecked();
+  await user.click(within(dialog).getByRole("button", { name: "Forget them" }));
+  expect(await screen.findByText(`Forgot ${ANA}.`)).toBeInTheDocument();
+  expect(calls.filter((c) => c.route === "POST records/person/PER-2/forget").map((c) => c.body)).toEqual([{ read_version: 3, with_named_mail: false, renew_copies: false }]);
+});
+
+test.each([
+  ["every older copy gone", [], `Forgot ${ANA}, and deleted the older copies.`],
+  ["one place left as it was", [kept[4]!], `Forgot ${ANA}. Some older copies still hold them: Old drive.`],
+])("a forget that replaces the copies says how it ended: %s", async (_name, stayed, said) => {
+  const { user, calls, dialog } = await forgetWith(kept, stayed);
+  await user.click(await within(dialog).findByRole("checkbox"));
+  await user.click(within(dialog).getByRole("button", { name: "Forget them" }));
+  expect(await screen.findByText(said)).toBeInTheDocument();
+  expect(calls.filter((c) => c.route === "POST records/person/PER-2/forget").map((c) => c.body)).toEqual([{ read_version: 3, with_named_mail: false, renew_copies: true }]);
+});
+
+test("with no backups on a schedule the forget dialog says until the last of the backups made before today is replaced", async () => {
+  const user = userEvent.setup();
+  serve(friend, {
+    "GET settings": () => ({ fingerprint: "fp", items: [{ key: "storage.backups.automatic", value: false }, { key: "storage.backups.every_hours", value: 24 }, { key: "storage.backups.keep", value: 14 }, { key: "storage.backups.local_keep", value: 14 }] }),
+  });
+  await loaded();
+  await user.click(screen.getByRole("button", { name: `More actions for ${ANA}` }));
+  await user.click(await screen.findByRole("menuitem", { name: "Forget this person" }));
+  const dialog = await screen.findByRole("dialog", { name: `Forget ${ANA}?` });
+  expect(await within(dialog).findByText(/Backups made before today still hold them, until the last of your 14 backups made before today is replaced\./)).toBeInTheDocument();
+});
+
 test("a forgotten person's page shows the marker, says when they were forgotten, and offers neither Edit nor Forget", async () => {
   const user = userEvent.setup();
   serve({ ...friend, forgotten_on: "2026-11-13" }, {}, pageOf({ name: "Forgotten person" }));
@@ -400,4 +559,25 @@ test("a forgotten person's page shows the marker, says when they were forgotten,
   expect(await screen.findByRole("menuitem", { name: "Remove" })).toBeInTheDocument();
   expect(screen.queryByRole("menuitem", { name: "Forget this person" })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Edit" })).toBeNull();
+});
+
+test("the sides are changed on the card where they are said: a tick saves at once with Undo, and the last side can't be taken off (S-1391)", async () => {
+  const user = userEvent.setup();
+  const calls = serve({ ...friend, sides: ["PRJ-personal", "PRJ-shop"], side: "both" }, { "POST people/PER-2": () => ({ ok: "PER-2", changeset: "CS-1" }) });
+  const details = await loaded();
+  await user.click(await within(details).findByRole("button", { name: `Change the sides ${ANA} is known from` }));
+  await user.click(within(details).getByRole("checkbox", { name: "Shop" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST people/PER-2")).toBe(true));
+  expect(calls.find((c) => c.route === "POST people/PER-2")!.body).toEqual({ sides: ["PRJ-personal"], read_version: 1 });
+  expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+});
+
+test("a person on one side is never taken off it: the tick says why and sends nothing", async () => {
+  const user = userEvent.setup();
+  const calls = serve(friend, { "POST people/PER-2": () => ({ ok: "PER-2" }) });
+  const details = await loaded();
+  await user.click(await within(details).findByRole("button", { name: `Change the sides ${ANA} is known from` }));
+  await user.click(within(details).getByRole("checkbox", { name: "Personal" }));
+  expect(await within(details).findByText("Choose where they belong first.")).toBeInTheDocument();
+  expect(calls.some((c) => c.route === "POST people/PER-2")).toBe(false);
 });

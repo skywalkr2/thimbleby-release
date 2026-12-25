@@ -78,47 +78,14 @@ export function RoleField(props: { id: string; label: string; hint?: string; val
 /** The distinct words of a full name, in order, as the first names it offers. */
 export const nameWords = (full: string): string[] => [...new Set(full.split(/\s+/).map((w) => w.replace(/^[,.;]+|[,.;]+$/g, "")).filter(Boolean))];
 
-/** The first name, picked from the words of the full name. Empty uses the first word in greetings; Another… is typed text, and a saved
- *  first name that is not one of the words shows as Another… with its words. */
-export function FirstNameField(props: { id: string; label: string; hint?: string; fullName: string; value: string; onChange: (v: string) => void }) {
-  const { t } = useWords();
-  const words = nameWords(props.fullName);
-  const [chosenOther, setChosenOther] = useState(false);
-  const typed = props.value.trim();
-  const other = chosenOther || (typed !== "" && !words.includes(typed));
+/** The first name worked out from the full name (its first word), as the text a first-name field starts with. */
+export const firstWordOf = (full: string): string => nameWords(full)[0] ?? "";
+
+/** The first name as a box of its own, started with the first word of the full name, which the person can change. */
+export function FirstNameField(props: { id: string; label: string; hint?: string; value: string; onChange: (v: string) => void }) {
   return (
     <FormField id={props.id} label={props.label} hint={props.hint}>
-      <Select
-        id={props.id}
-        value={other ? OTHER : typed}
-        onChange={(e) => {
-          if (e.target.value === OTHER) {
-            setChosenOther(true);
-            if (words.includes(typed)) props.onChange("");
-          } else {
-            setChosenOther(false);
-            props.onChange(e.target.value);
-          }
-        }}
-      >
-        <option value="">{t("person.first_name.default")}</option>
-        {words.map((w) => (
-          <option key={w} value={w}>
-            {w}
-          </option>
-        ))}
-        <option value={OTHER}>{t("person.first_name.other")}</option>
-      </Select>
-      {other && (
-        <input
-          id={`${props.id}-words`}
-          type="text"
-          value={props.value}
-          aria-label={t("person.first_name.other_label")}
-          autoComplete="off"
-          onChange={(e) => props.onChange(e.target.value)}
-        />
-      )}
+      <input id={props.id} type="text" value={props.value} autoComplete="off" aria-describedby={props.hint ? `${props.id}-hint` : undefined} onChange={(e) => props.onChange(e.target.value)} />
     </FormField>
   );
 }

@@ -57,6 +57,13 @@ def write_whole(path: Path, text: str | Iterable[str], *, mode: int | None = Non
         raise
 
 
+def write_beside(path: Path, stream: str, text: str) -> None:
+    """Write a named stream of a file, the part of it that some systems keep beside its content. A stream can't be put
+    in place by a rename, and nothing else writes one, so it is written directly; the content isn't touched."""
+    with open(f"{path}:{stream}", "w", encoding="ascii") as handle:
+        handle.write(text)
+
+
 @contextmanager
 def changing(path: Path) -> Iterator[None]:
     """Hold the lock of one state file while it is read, changed and written. Re-entrant, so a function that holds it

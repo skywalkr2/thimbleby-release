@@ -3,25 +3,37 @@
 import type { ReactNode } from "react";
 import type { S } from "../lib/api";
 import type { AccountState } from "../lib/connections";
+import { wallWhen } from "../lib/dates";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { StateMark } from "../ui/StateMark";
 import { useAccountWords, useSignInAgain } from "./AccountRow";
 import { privacyFact } from "./Sources";
+import { SignInWaiting } from "./SignInWaiting";
 import styles from "./SetupAccountRow.module.css";
 
 type Source = S["WatchSourceView"];
 
 function SignInAgain(props: { account: AccountState }) {
   const { t } = useWords();
-  const { item, start, busy } = useSignInAgain(props.account);
+  const again = useSignInAgain(props.account);
+  const { item, start, busy } = again;
   if (!item) return null;
   return (
-    <Button size="sm" variant="secondary" disabled={busy || !item.ready} aria-label={t("sign_in.sign_in_again_account", { account: props.account.name })} onClick={() => void start()}>
-      {t("account.sign_in_again")}
-    </Button>
+    <>
+      <Button size="sm" variant="secondary" disabled={busy || !item.ready} aria-label={t("sign_in.sign_in_again_account", { account: props.account.name })} onClick={() => void start()}>
+        {t("account.sign_in_again")}
+      </Button>
+      <SignInWaiting flow={again} account={props.account.name} problem />
+    </>
   );
+}
+
+/** The latest time any of these sources was read successfully; none when none has been. */
+export function lastReadOf(sources: Source[]): string | null {
+  const times = sources.map((s) => s.reading?.last_read_at).filter((at): at is string => !!at);
+  return times.reduce<string | null>((latest, at) => (latest === null || Date.parse(at) > Date.parse(latest) ? at : latest), null);
 }
 
 export function SetupAccountRow(props: {
@@ -48,6 +60,8 @@ export function SetupAccountRow(props: {
   const first = props.sources[0];
   const level = first && props.sources.every((s) => (s.data_level ?? "internal") === (first.data_level ?? "internal")) ? (first.data_level ?? "internal") : null;
   const name = props.address || props.service;
+  // The latest time any of the account's sources was read well, said as the header and Connections say it.
+  const lastRead = lastReadOf(props.sources);
   return (
     <li
       className={`account-row ${styles.row}`}
@@ -85,6 +99,11 @@ export function SetupAccountRow(props: {
         </span>
         {props.question}
         {props.below}
+        {lastRead && (
+          <p className="hint" data-last-read="">
+            {t("read.standing.last", { time: wallWhen(lastRead) })}
+          </p>
+        )}
       </div>
       {(props.need || props.action) && (
         <div className={styles.acts}>

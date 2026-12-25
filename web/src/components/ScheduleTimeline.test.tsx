@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { addDays, dayOfMonth, monthDay, monthDayLong, shortRange, weekday } from "../lib/dates";
 import { entry, item, lane, timelineRoutes, TODAY } from "../lib/schedule-fixtures";
-import { fakeApi, renderApp } from "../test-utils";
+import { fakeApi, Refuse, renderApp } from "../test-utils";
 import { Schedule } from "./Schedule";
 
 // The Timeline view of the calendar page (design 7.7): a lane for each project, each item a button with its kind, day and state
@@ -129,7 +129,12 @@ describe("the Timeline", () => {
     const user = userEvent.setup();
     const { calls } = await open();
     expect(screen.queryByText(`${weekday(TODAY)} ${dayOfMonth(TODAY)}`)).toBeNull();
-    await user.click(screen.getByRole("radio", { name: "A quarter" }));
+    // The span is chosen from the date heading's own menu (one control, not a second row of buttons).
+    const span = within(screen.getByRole("heading", { level: 2 })).getByRole("button");
+    expect(span).toHaveAccessibleDescription("Choose how many weeks it shows");
+    await user.click(span);
+    expect(screen.getByRole("menuitemradio", { name: "10 weeks" })).toHaveAttribute("aria-checked", "true");
+    await user.click(screen.getByRole("menuitemradio", { name: "A quarter" }));
     await waitFor(() => expect(calls.some((c) => c.route === "GET schedule/timeline?range=quarter")).toBe(true));
     expect(window.localStorage.getItem("cockpit:schedule-timeline-range")).toBe("quarter");
     await user.click(screen.getByRole("button", { name: "Later" }));
@@ -153,9 +158,9 @@ describe("the Timeline", () => {
     const standup = screen.getByRole("button", { name: /^Calendar entry: Standup\./ });
     standup.focus();
     await user.keyboard("{Enter}");
-    expect(await screen.findByRole("link", { name: "Open the event" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Open the entry" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("link", { name: "Open the event" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Open the entry" })).toBeNull());
   });
 
   test("an item arriving under a still pointer does not replace the one keyboard focus chose; moving over it does", async () => {
@@ -303,12 +308,12 @@ describe("the Timeline", () => {
     expect(names().length).toBeGreaterThan(0);
   });
 
-  test("the 5 key picks the Timeline", async () => {
+  test("the 4 key picks the Timeline", async () => {
     window.localStorage.clear();
     fakeApi({ ...timelineRoutes(LANES), "GET schedule": () => ({ today: TODAY, first: TODAY, days: [], on_its_way: [], work_days: [0, 1, 2, 3, 4], week_starts_on: 0, grid_starts: "07:00", grid_ends: "19:00", month_entries: 3 }) });
     renderApp(<Schedule />);
-    await screen.findByRole("tab", { name: "Work week" });
-    fireEvent.keyDown(document.body, { key: "5" });
+    await screen.findByRole("tab", { name: "Week" });
+    fireEvent.keyDown(document.body, { key: "4" });
     await screen.findByRole("group", { name: "Lanes by project" });
   });
 });
@@ -344,18 +349,49 @@ describe("the Timeline's finishing", () => {
   test("lanes with nothing in the range are named in one line under the chart, not a full row each, and the chart says how many items it shows", async () => {
     await open([lane("PRJ-1", "Harbor", [todo("Send the quote", addDays(TODAY, 2))]), lane("PRJ-3", "Quiet one", []), lane("PRJ-4", "Quiet two", [])]);
     expect(screen.queryByRole("list", { name: "Items on the Quiet one lane" })).toBeNull();
-    expect(screen.getByText("No dates in these weeks: Quiet one, Quiet two")).toBeInTheDocument();
+    expect(document.querySelector("[data-quiet]")).toHaveTextContent("2 projects have nothing dated in these weeks: Quiet one, Quiet two");
     // The count is the page's own line under its title, so the title block is as tall here as on the other views.
-    expect(document.querySelector("[data-timeline-count]")).toHaveTextContent("1 item");
+    expect(document.querySelector("[data-timeline-count]")).toHaveTextContent("1 dated thing in these 10 weeks: entries, to-dos and promises");
   });
 
-  test("with nothing on it the Timeline draws no notice and no button, and no legend for patterns that are not shown (S-0525)", async () => {
+  test("with nothing on it the Timeline says so in one line with Add, and draws no card, no later-weeks button and no legend for patterns that are not shown (S-0525, S-1690)", async () => {
     await open([lane("PRJ-1", "Harbor", [])], { off_days: [{ day: addDays(TODAY, 3), kind: "weekend", reason: null }] });
     expect(document.querySelector("[data-timeline]")).not.toBeNull();
     expect(document.querySelector("[data-schedule-empty]")).toBeNull();
+    expect(document.querySelector("[data-empty]")).toBeNull();
     expect(screen.queryByText("Nothing with a date in these weeks")).toBeNull();
     expect(screen.queryByRole("button", { name: "Look at later weeks" })).toBeNull();
     expect(screen.queryByRole("list", { name: "Key" })).toBeNull();
+    // The one line names the range on screen, and its Add is the only button in it.
+    const line = document.querySelector("[data-empty-timeline]") as HTMLElement;
+    expect(line).toHaveTextContent("Nothing dated in these 10 weeks.");
+    expect(within(line).getAllByRole("button").map((b) => b.textContent)).toEqual(["Add"]);
+  });
+
+  test("an empty Timeline names the range it shows, and its Add opens the form that adds an entry (S-1690)", async () => {
+    const user = userEvent.setup();
+    await open([], { range: "two_weeks" });
+    const line = await waitFor(() => {
+      const found = document.querySelector("[data-empty-timeline]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(line).toHaveTextContent("Nothing dated in these 2 weeks.");
+    await user.click(within(line).getByRole("button", { name: "Add" }));
+    expect(await screen.findByRole("dialog", { name: "Add entry" })).toBeInTheDocument();
+  });
+
+  test("once the Timeline has loaded, empty or not, no placeholder bar stands beside the title, nor when it couldn't load (S-1690)", async () => {
+    await open([]);
+    expect(document.querySelector("[data-sub-bar]")).toBeNull();
+    document.body.innerHTML = "";
+    await open();
+    expect(document.querySelector("[data-sub-bar]")).toBeNull();
+    document.body.innerHTML = "";
+    fakeApi(timelineRoutes([], {}, { "GET schedule/timeline": () => new Refuse(500, "") }));
+    renderApp(<Schedule />);
+    await screen.findByRole("alert");
+    expect(document.querySelector("[data-sub-bar]")).toBeNull();
   });
 
   test("in the list by week a calendar entry keeps its calendar's color, so a phone loses no meaning", async () => {
@@ -373,7 +409,7 @@ describe("the Timeline's clashes", () => {
     await open([lane("PRJ-1", "Harbor", [todo("Send the quote", addDays(TODAY, 2))])], { clashes: [pair(addDays(TODAY, 3)), pair(addDays(TODAY, 9))] });
     expect(document.querySelector("[data-timeline-clashes]")).toHaveTextContent(`2 clashes: 4 things overlap · the first on ${weekday(addDays(TODAY, 3))}`);
     expect(document.querySelector("[data-timeline-clashes]")).toHaveAttribute("title", `The first clash is on ${monthDayLong(addDays(TODAY, 3))}`);
-    expect(document.querySelector("[data-timeline-count]")).toHaveTextContent("1 item");
+    expect(document.querySelector("[data-timeline-count]")).toHaveTextContent("1 dated thing in these 10 weeks: entries, to-dos and promises");
   });
 
   test("pairs that share a meeting are one clash, so a run of three overlapping meetings is counted once", async () => {
@@ -388,8 +424,46 @@ describe("the Timeline's clashes", () => {
     expect(document.querySelector("[data-timeline-clashes]")).toHaveTextContent("1 clash: 2 things overlap");
   });
 
+  test("an entry in a clash is marked on a Timeline row and its line opens the clash", async () => {
+    const user = userEvent.setup();
+    const day = addDays(TODAY, 3);
+    const a = entry({ title: "Site visit", snapshot: "snap-a", begins: `${day}T09:00:00+00:00`, ends: `${day}T10:00:00+00:00` });
+    const b = entry({ title: "Supplier call", snapshot: "snap-b", begins: `${day}T09:30:00+00:00`, ends: `${day}T10:30:00+00:00` });
+    const pairing = { group: "g-1", day, first: { snapshot: a.snapshot, start: a.start }, second: { snapshot: b.snapshot, start: b.start }, kind: "overlap" as const, minutes: 30, travel_minutes: 30 };
+    await open([lane("PRJ-1", "Harbor", [item({ title: "Site visit", kind: "entry", id: "EVT-a", entry: a }, day), item({ title: "Supplier call", kind: "entry", id: "EVT-b", entry: b }, day), todo("Send the quote", addDays(TODAY, 2))])], { clashes: [pairing] });
+    // A lane's mark names the clash, and the line over the chart opens it as the one clash panel.
+    expect(screen.getByRole("button", { name: /Site visit.* Clash\.$/ })).toHaveAttribute("data-clash");
+    expect(screen.getByRole("button", { name: /Supplier call.* Clash\.$/ })).toHaveAttribute("data-clash");
+    expect(screen.getByRole("button", { name: /Send the quote/ })).not.toHaveAttribute("data-clash");
+    await user.click(screen.getByRole("button", { name: "Show it" }));
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-clash-panel]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(panel.querySelector("[data-clash-gap]")).toHaveTextContent("They overlap by 30 minutes");
+    expect(within(panel).getByRole("group", { name: "Site visit" })).toBeInTheDocument();
+    expect(within(panel).getByRole("group", { name: "Supplier call" })).toBeInTheDocument();
+  });
+
   test("a range with no clashes has no clash line", async () => {
     await open([lane("PRJ-1", "Harbor", [todo("Send the quote", addDays(TODAY, 2))])], { clashes: [] });
     expect(document.querySelector("[data-timeline-clashes]")).toBeNull();
+  });
+});
+
+describe("the Timeline's layout choice (S-1375)", () => {
+  test("Lanes or List is a visible choice: List draws the same items by week and the person's pick is kept", async () => {
+    window.localStorage.removeItem("cockpit:schedule:timeline-layout");
+    const user = userEvent.setup();
+    await open([lane("PRJ-1", "Harbor", [todo("Send the quote", addDays(TODAY, 2))])]);
+    expect(document.querySelector("[data-timeline]")).toHaveAttribute("data-mode", "wide");
+    await user.click(screen.getByRole("radio", { name: "List" }));
+    await waitFor(() => expect(document.querySelector("[data-timeline]")).toHaveAttribute("data-mode", "list"));
+    expect(document.querySelector("[data-week-list]")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /Send the quote/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "Lanes" }));
+    await waitFor(() => expect(document.querySelector("[data-timeline]")).toHaveAttribute("data-mode", "wide"));
+    window.localStorage.removeItem("cockpit:schedule:timeline-layout");
   });
 });

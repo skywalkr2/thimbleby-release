@@ -1,6 +1,7 @@
 // Every key the code uses is in the wording sheet, and every family of keys built at run time is complete.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 import sheet from "./en.json";
 import schema from "../api/openapi.json";
 import { holdsRawData, leaksInternals } from "../lib/raw-data";
@@ -56,10 +57,11 @@ test("key families built at run time are complete", () => {
   const states = s.ChangeItem.properties.state.enum ?? [];
   const opStatuses = s.OpView.properties.status.enum ?? [];
   const expected = [
-    ...states.map((x) => `changes.state.${x}`),
+    // Work the assistant finished reads as Done, whatever state its request is in.
+    ...states.filter((x) => x !== "review").map((x) => `changes.state.${x}`),
     ...opStatuses.map((x) => `op.status.${x}`),
     "op.status.owner",
-    ...["all", "decision", "unchecked", "checked"].map((x) => `changes.filter.${x}`),
+    ...["all", "decision"].map((x) => `changes.filter.${x}`),
     ...["connecting", "live", "offline"].filter((x) => x !== "live").map((x) => `live.${x}`),
     ...["next", "previous", "primary", "send_back", "copy", "edit", "move", "undo", "hand_in", "ask", "show_new", "help"].map((x) => `help.${x}`),
     ...["notes", "other"].map((x) => `task.${x}`),
@@ -70,7 +72,8 @@ test("key families built at run time are complete", () => {
     ...["ok", "failed"].map((x) => `setup.job_${x}`),
     "setup.job_other",
     ...["workspace", "work", "ai", "mail", "backup", "people", "template", "first_note", "addons"].flatMap((x) => [`setup_step.${x}`, `setup_step.${x}.explanation`]),
-    ...(s.WalkthroughView.properties.step.enum ?? []).flatMap((x) => [`walkthrough.screen.${x}`, `walkthrough.why.${x}`]),
+    // The welcome is the top of the first screen: the server may still name it, and the screen shows the You words.
+    ...(s.WalkthroughView.properties.step.enum ?? []).filter((x) => x !== "welcome").flatMap((x) => [`walkthrough.screen.${x}`, `walkthrough.why.${x}`]),
     ...["done", "skipped", "skipped_none_added"].map((x) => `walkthrough.state.${x}`),
     ...["done", "skipped", "skipped_none_added", "todo"].map((x) => `walkthrough.done.${x}`),
     ...["not_installed", "off", "restart", "problem", "ready"].map((x) => `walkthrough.mail.state.${x}`),
@@ -85,6 +88,8 @@ test("key families built at run time are complete", () => {
     ...(s.AutoClosedView.properties.change.enum ?? []).map((x) => `sources.closed.change.${x}`),
     ...(s.SilentCloseView.properties.how.enum ?? []).map((x) => `sources.silent.how.${x}`),
     ...(s.SinceEntryView.properties.act.enum ?? []).flatMap((x) => [`since.act.${x}`, `since.subject.${x}`, `queue.since.count.${x}`]),
+    "since.changed.you",
+    "since.changed.other",
     ...(s.SinceEntryView.properties.because.enum ?? []).map((x) => `since.why.${x}`),
     ...(s.HandledRow.properties.kind.enum ?? []).map((x) => `handled.kind.${x}`),
     ...(s.HandledView.properties.tab.enum ?? []).flatMap((x) => [`handled.tab.${x}`, `handled.explain.${x}`, `handled.empty.${x}`]),
@@ -113,12 +118,15 @@ test("key families built at run time are complete", () => {
     "outgoing.what.calendar.answer",
     ...(s.DataFile.properties.layer.enum ?? []).map((x) => `dataform.layer.${x}`),
     ...["done", "failed", "refused", "expired", "different"].map((x) => `sign_in.return.${x}`),
+    ...(s.SamePersonAsk.properties.why.enum ?? []).flatMap((x) => [`person.same.why.${x}`, `queue.same_person.meta.${x}`]),
+    ...["name", "name_about", "address", "address_about"].map((x) => `person.on_file.${x}`),
+    ...["first_name", "relation", "role", "role_note", "org", "team", "stance", "why_they_matter", "since", "dates"].map((x) => `person.same.field.${x}`),
+    ...["action", "fact", "question", "event", "act", "source", "file", "team", "project", "series", "note", "rule", "reach", "other"].flatMap((x) => [`person.same.moves.${x}.one`, `person.same.moves.${x}.other`]),
     "op.note.under",
     "op.note.none",
     ...["email", "calendar", "change", "note", "pasted"].flatMap((x) => [`fact.src.kind.${x}`, `fact.src.kind_a.${x}`]),
     ...["due", "target", "org", "to", "text", "how_to_reach", "why_they_matter"].map((x) => `field.${x}`),
     "record.by_assistant.unnamed",
-    ...(s.ProposalView.properties.came_from.enum ?? []).map((x) => `learned.from.${x}`),
     ...(s.KnowsTerm.properties.confidence.enum ?? []).map((x) => `knows.confidence.${x}`),
     ...["status", "phase", "target", "owner", "summary"].map((x) => `knows.unknown.${x}`),
     ...["pasted", "email", "calendar", "change", "note", "task", "other"].map((x) => `knows.kind.${x}`),
@@ -150,6 +158,7 @@ const SETTINGS_FILES = ["workspace", "server", "storage", "ai", "dispatch", "che
 const COMMANDS = [
   "ai",
   "backup",
+  "check-secure-connection",
   "config",
   "erase",
   "evaluate",
@@ -473,7 +482,6 @@ describe("the variants for a person with only their own life", () => {
       "stages.empty",
       "schedule.timeline.lane_other",
       "schedule.timeline.legend.off",
-      "schedule.view.work_week",
       "meeting.title",
       "handover.intro",
       "welcome.ai.tier.routine",
@@ -491,4 +499,97 @@ test("no entry of the sheet offers 'another command-line agent signed in as you'
   const entries = Object.entries(words);
   const bad = entries.filter(([, text]) => /command-line agent signed in as you|isn't built|isn't available yet|not built yet|stand-in/i.test(String(text)));
   expect(bad.map(([key]) => key)).toEqual([]);
+});
+
+test("the Settings labels the review called internal read as what the person gets (S-1379)", () => {
+  const words = sheet as Record<string, string>;
+  const labels = [
+    "settings.key.dispatch.knowledge.person_look_every_days",
+    "settings.key.dispatch.knowledge.apply_guesses",
+    "settings.key.steward.clashes.same_words_percent",
+    "settings.key.steward.brief.enabled",
+    "settings.key.ui.time_step",
+    "settings.key.workspace.project.side_words.business",
+    "settings.key.workspace.project.side_words.personal",
+    "settings.business.words_named",
+  ].map((k) => words[k]);
+  expect(labels.every(Boolean)).toBe(true);
+  for (const label of labels) expect(label).not.toMatch(/\b(days between looks|check new to-dos against|words that mean|title words in common|open today with the brief|a time box)\b/i);
+  expect(words["settings.key.steward.clashes.same_words_percent"]).toMatch(/^Ask if two entries are one meeting/);
+  expect(words["settings.key.steward.brief.enabled"]).toBe("Start Today with a summary");
+});
+
+test("the Settings and Add-ons labels say what the person gets, not the app's own words: workspace, input, catalog, reaches, Keep (S-1661)", () => {
+  const words = sheet as Record<string, string>;
+  const keys = [
+    "settings.key.workspace.name",
+    "settings.row.your_name.hint",
+    "settings.key.workspace.plugins.catalog.enabled",
+    "settings.key.workspace.plugins.catalog.shipped_feed",
+    "settings.key.workspace.plugins.catalog.feeds",
+    "settings.key.steward.conversation.record_chars",
+    "backups.other.title",
+    "addons.perm.reaches",
+    "addons.catalog",
+    "addons.catalog_add_title",
+    "addons.catalog_address",
+    "addons.feed.here",
+  ];
+  for (const key of keys) {
+    expect(words[key], key).toBeTruthy();
+    expect(words[key], key).not.toMatch(/\b(workspace|input|catalog|reaches|Keep|record)\b/);
+  }
+});
+
+/** The words a call of `t` or `tn` can say and the values it gives them: the keys written in the call (each side of a condition), the
+ * names it puts in, and none when the values are built somewhere else or spread in, where only the run can tell. */
+function wordCalls(path: string, text: string): { at: string; keys: string[]; given: Set<string> }[] {
+  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const literals = (node: ts.Expression): string[] =>
+    ts.isStringLiteralLike(node) ? [node.text] : ts.isConditionalExpression(node) ? [...literals(node.whenTrue), ...literals(node.whenFalse)] : ts.isParenthesizedExpression(node) ? literals(node.expression) : [];
+  const calls: { at: string; keys: string[]; given: Set<string> }[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && (node.expression.text === "t" || node.expression.text === "tn") && node.arguments.length > 0) {
+      const plural = node.expression.text === "tn";
+      const keys = literals(node.arguments[0]).flatMap((key) => (plural ? [`${key}.one`, `${key}.other`, `${key}.zero`] : [key]));
+      const vars = node.arguments[plural ? 2 : 1];
+      const written = vars && ts.isObjectLiteralExpression(vars) ? vars : undefined;
+      if (keys.length > 0 && (!vars || (written && !written.properties.some(ts.isSpreadAssignment)))) {
+        const given = new Set((written?.properties ?? []).map((p) => (p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : "")));
+        if (plural) given.add("n");
+        calls.push({ at: `${path.slice(root.length + 1)}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}`, keys, given });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return calls;
+}
+
+/** What the page gives every entry by itself (`WordingProvider`'s base in main.tsx). */
+const GIVEN_EVERYWHERE = ["assistant", "workspace"];
+
+/** The calls that leave a placeholder of what they say without a value, which would then stand in the line as "{app}". */
+const leftOut = (calls: { at: string; keys: string[]; given: Set<string> }[], entries: Record<string, string>) =>
+  calls.flatMap(({ at, keys, given }) =>
+    keys.flatMap((key) =>
+      [key, `${key}.unnamed`, `${key}.just_me`].flatMap((entry) =>
+        [...(entries[entry] ?? "").matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((name) => !given.has(name) && !GIVEN_EVERYWHERE.includes(name)).map((name) => `${at} ${entry} {${name}}`),
+      ),
+    ),
+  );
+
+test("the check for a placeholder without a value finds one, in either side of a condition and in a plural, and lets a given one through (S-2123)", () => {
+  const entries = { "a.b": "Open {app}", "a.c": "Open it", "a.d.one": "{n} of {total}", "a.d.other": "{n} of {total}", "a.e": "{assistant} did it" };
+  const found = (text: string) => leftOut(wordCalls(join(root, "x.tsx"), text), entries);
+  expect(found('t("a.b")')).toEqual(["x.tsx:1 a.b {app}"]);
+  expect(found('t(on ? "a.b" : "a.c", { n: 1 })')).toEqual(["x.tsx:1 a.b {app}"]);
+  expect(found('tn("a.d", 2)')).toEqual(["x.tsx:1 a.d.one {total}", "x.tsx:1 a.d.other {total}"]);
+  expect(found('t("a.b", { app: name }); tn("a.d", 2, { total }); t("a.e"); t("a.b", vars); t("a.b", { ...vars })')).toEqual([]);
+});
+
+test("every call that says an entry gives it a value for each of its placeholders (S-2123)", () => {
+  const calls = sources(root).flatMap((path) => wordCalls(path, readFileSync(path, "utf-8")));
+  expect(calls.length).toBeGreaterThan(1000);
+  expect(leftOut(calls, words)).toEqual([]);
 });

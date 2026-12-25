@@ -47,6 +47,7 @@ function api(extra: Routes = {}, rows = finished) {
     "GET people": () => [person("P-1", "Quinn Sample")],
     "GET projects": () => [project("PRJ-1", "Harbor")],
     "POST actions/A-2/status": () => ({ ok: "A-2", request: null }),
+    "POST actions/A-2/reopen/undo": () => ({ ok: "A-2" }),
     ...extra,
   });
 }
@@ -127,6 +128,10 @@ test("Not done after all reopens it at once, from the row, and says so with Undo
   await user.click(within(row).getByRole("button", { name: "Not done after all: Send the signed sheet" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST actions/A-2/status").pop()?.body).toEqual({ status: "open" }));
   expect(await screen.findByText("Back on your list: Send the signed sheet")).toBeInTheDocument();
+  // Undo puts it back as it was closed, by whoever closed it; it is not marked done again by the person.
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST actions/A-2/reopen/undo")).toBe(true));
+  expect(calls.filter((c) => c.route === "POST actions/A-2/status")).toHaveLength(1);
 });
 
 test("with nothing finished in the window the tab says so, and the window is the setting's", async () => {

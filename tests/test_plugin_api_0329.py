@@ -60,7 +60,7 @@ def test_lints_get_the_runs_origin_and_skip_the_persons_own_changes(tmp_path):
         assistant = Context(store, cfg, people, tuple(store.plugins.ops), Inputs("", None, "", "", "untrusted"))
         found = [p for p in check(cs, assistant) if p.check == "p18/shouty"]
         assert found and found[0].severity == "warn"
-        seen = next(m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "SEEN")).SEEN
+        seen = [m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "SEEN")][-1].SEEN
         assert seen[-1]["actor"] == "assistant"
         person = Context(store, cfg, people, tuple(store.plugins.ops), Inputs("", None, "", "", "trusted"), actor="pm")
         assert not [p for p in check(cs, person) if p.check == "p18/shouty"]
@@ -85,7 +85,7 @@ def test_a_lint_switched_off_is_not_called_and_a_project_can_switch_one_off(tmp_
         (ws.config_dir / "checks.yaml").write_text(yaml.safe_dump(checks))
         store.close()
         cfg, store = reopen(ws, cfg)
-        seen = next(m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "SEEN")).SEEN
+        seen = [m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "SEEN")][-1].SEEN
         before = len(seen)
         cs = CHANGESET.validate_python({"summary": "x", "ops": [{"op": "note", "text": "hi", "project": project.id}]})
         ctx = Context(store, cfg, People(store, cfg), ("note",), Inputs("", None, "", "", "untrusted"))
@@ -125,7 +125,7 @@ def test_requests_can_be_about_records_the_proposal_creates(tmp_path):
     cfg, store = reopen(ws, cfg)
     try:
         pending = actions.preview(store, cfg, "p18/make")
-        stamps = next(m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "STAMPS")).STAMPS
+        stamps = [m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "STAMPS")][-1].STAMPS
         assert stamps[-1] is not None
         actions.apply(store, cfg, pending.token, {})
         goals_by_title = {g.data["title"]: g.id for g in store.read().list("p18/goal")}
@@ -179,7 +179,7 @@ def test_staged_ops_say_they_came_from_a_job(tmp_path):
     cfg, store = reopen(ws, cfg)
     try:
         store.plugins.run_job("p18/tidy")
-        origins = next(m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "ORIGINS")).ORIGINS
+        origins = [m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "ORIGINS")][-1].ORIGINS
         assert origins[-1]["via"] == "job" and origins[-1]["actor"] == "plugin"
     finally:
         store.close()

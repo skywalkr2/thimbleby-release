@@ -1,9 +1,10 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { person, project } from "../lib/records-fixtures";
-import { fakeApi, Refuse, renderApp, type Routes, snapshotOf, typeMoment } from "../test-utils";
+import { fakeApi, findSideControl, pickSide, Refuse, renderApp, type Routes, snapshotOf, typeMoment } from "../test-utils";
+import { SideControl } from "../shell/SideControl";
 import { todayOn } from "../lib/dates";
 import { chooseFilters } from "../lib/open-items";
 import { dateAndTime } from "./ReminderLine";
@@ -71,7 +72,7 @@ const actions = [
 ];
 const questions = [
   question("Q-1", "Is the acknowledgments page final?"),
-  question("Q-2", "Which cover finish?", { state: "yours", to: "P-1", to_name: "Quinn Sample", waiting_days: null, since: "2026-10-10" }),
+  question("Q-2", "Which cover finish?", { state: "yours", to: "P-1", to_name: "Quinn Sample", yours: true, waiting_days: null, since: "2026-10-10" }),
 ];
 
 function api(extra: Routes = {}, shown: { actions?: S["OpenActionView"][]; questions?: S["OpenQuestionView"][]; rowsShown?: number } = {}) {
@@ -164,7 +165,7 @@ test("a to-do's owner, date and source share one meta line on a phone", async ()
   }
 });
 
-test("the add row is the first line of the to-dos on every width, and its More options opens the form for details", async () => {
+test("the add row is the first line of the to-dos on every width, and its More options opens the day and the side under it, not a second form", async () => {
   const user = userEvent.setup();
   api();
   renderApp(<OpenItems />);
@@ -178,7 +179,10 @@ test("the add row is the first line of the to-dos on every width, and its More o
   expect(within(list).queryByRole("button", { name: "More options" })).toBeNull();
   await user.type(add, "Call the printer");
   await user.click(within(list).getByRole("button", { name: "More options" }));
-  expect(await screen.findByRole("textbox", { name: "What to do" })).toHaveValue("Call the printer");
+  // The day opens under the box, in the list; no drawer or second form opens.
+  expect(await within(list).findByRole("textbox", { name: "Due (optional)" })).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "What to do" })).toBeNull();
+  expect(add).toHaveValue("Call the printer");
 });
 
 test("the established wide to-do layout has no phone-only inline add row", async () => {
@@ -205,8 +209,8 @@ test("the to-do filters remain compact choice controls", async () => {
   renderApp(<OpenItems />);
   await rows();
   expect(screen.getByRole("combobox", { name: "Who" })).toBeVisible();
-  expect(screen.getByRole("combobox", { name: "State" })).toBeVisible();
-  expect(screen.getByRole("combobox", { name: "Project" })).toBeVisible();
+  expect(screen.getByRole("combobox", { name: "Showing" })).toBeVisible();
+  expect(screen.getByRole("combobox", { name: "Side or project" })).toBeVisible();
 });
 
 test("the to-do menu is sectioned and marks Drop as a dangerous action", async () => {
@@ -250,8 +254,8 @@ test("a to-do whose owner hasn't been told says to send, and the others don't", 
   api({}, { actions: [action("A-1", "Send the proof", { to_send: true }), action("A-2", "Review it", { to_send: false })] });
   renderApp(<OpenItems />);
   const [first, second] = await rows();
-  expect(within(first).getByText("To send")).toBeInTheDocument();
-  expect(within(second).queryByText("To send")).toBeNull();
+  expect(within(first).getByText("Reminder ready to send")).toBeInTheDocument();
+  expect(within(second).queryByText("Reminder ready to send")).toBeNull();
 });
 
 test("a row's notes are on hover and read by a screen reader too", async () => {
@@ -265,19 +269,61 @@ test("a row's notes are on hover and read by a screen reader too", async () => {
   expect(second.querySelector("[title]:not([data-key='primary'])")).toBeNull();
 });
 
-test("the questions are another list: who each waits on and since when", async () => {
+test("Questions for you holds only what waits for the person's answer, and Asked by you the questions they sent, each with who it waits on and since when (S-1663)", async () => {
   const user = userEvent.setup();
   api();
   renderApp(<OpenItems />);
-  await user.click(await screen.findByRole("button", { name: /Questions/ }));
-  const list = await screen.findByRole("list", { name: "Open questions" });
-  const [waiting, yours] = within(list).getAllByRole("listitem");
+  // The tab named for the person counts its own rows; what they asked waits on others, so its tab has no number.
+  await rows();
+  const forYouTab = screen.getByRole("button", { name: /^Questions for you\b/ });
+  expect(forYouTab).toHaveTextContent("1");
+  expect(screen.getByRole("button", { name: /^Asked by you/ })).not.toHaveTextContent(/\d/);
+  await user.click(forYouTab);
+  const [yours, ...more] = within(await screen.findByRole("list", { name: "Open questions" })).getAllByRole("listitem");
+  expect(more).toHaveLength(0);
+  expect(yours).toHaveTextContent("Which cover finish?");
+  expect(yours).toHaveTextContent("Waiting on you");
+  expect(yours).toHaveTextContent("since Oct 10");
+  expect(screen.queryByText("Is the acknowledgments page final?")).toBeNull();
+  await user.click(screen.getByRole("button", { name: /^Asked by you/ }));
+  const [waiting, ...others] = within(await screen.findByRole("list", { name: "Questions you asked" })).getAllByRole("listitem");
+  expect(others).toHaveLength(0);
   expect(waiting).toHaveTextContent("Is the acknowledgments page final?");
   expect(waiting).toHaveTextContent("Waiting on Robin Sample");
   expect(waiting).toHaveTextContent("since Oct 8");
   expect(waiting).toHaveTextContent("6 days");
-  expect(yours).toHaveTextContent("Waiting on you");
-  expect(yours).toHaveTextContent("since Oct 10");
+  expect(screen.queryByText("Which cover finish?")).toBeNull();
+});
+
+test("a question the person sent is on Asked by you whatever its state, and one held for later is on the tab of whoever it waits on (S-1663)", async () => {
+  const user = userEvent.setup();
+  const notSent = question("Q-3", "Which printer?", { state: "not_sent", waiting_days: null });
+  const theirsLater = question("Q-4", "Which venue?", { state: "later", held_until: "2026-10-22", waiting_days: null });
+  const mineLater = question("Q-5", "Which handover day?", { state: "later", to: "P-1", to_name: "Quinn Sample", yours: true, held_until: "2026-10-22", waiting_days: null });
+  api({}, { questions: [...questions, notSent, theirsLater, mineLater] });
+  renderApp(<OpenItems />);
+  await user.click(await screen.findByRole("button", { name: /^Questions for you\b/ }));
+  const forYou = within(await screen.findByRole("list", { name: "Open questions" })).getAllByRole("listitem").map((r) => r.textContent ?? "");
+  expect(forYou.join(" ")).toMatch(/Which cover finish\?/);
+  expect(forYou.join(" ")).toMatch(/Which handover day\?/);
+  expect(forYou).toHaveLength(2);
+  await user.click(screen.getByRole("button", { name: /^Asked by you/ }));
+  const sent = within(await screen.findByRole("list", { name: "Questions you asked" })).getAllByRole("listitem").map((r) => r.textContent ?? "");
+  expect(sent).toHaveLength(3);
+  for (const title of ["Is the acknowledgments page final?", "Which printer?", "Which venue?"]) expect(sent.join(" ")).toContain(title);
+});
+
+test("with nothing sent, Asked by you says so in its own words, and with nothing put to the person, Questions for you does (S-1663)", async () => {
+  const user = userEvent.setup();
+  api({}, { questions: [questions[1]] });
+  renderApp(<OpenItems />);
+  await user.click(await screen.findByRole("button", { name: /^Asked by you/ }));
+  expect(await screen.findByText("No questions you asked are open. They appear here when you ask someone.")).toBeInTheDocument();
+  cleanup();
+  api({}, { questions: [questions[0]] });
+  renderApp(<OpenItems />);
+  await user.click(await screen.findByRole("button", { name: /^Questions for you\b/ }));
+  expect(await screen.findByText("No questions wait for your answer. They appear here when someone asks you.")).toBeInTheDocument();
 });
 
 test("a question the person put off to a later day says so and when it comes back, not that it is to be asked of someone", async () => {
@@ -337,27 +383,74 @@ test("a question that came back open because the answer points at something not 
   stop();
 });
 
-test("a question waiting on you says Answer on Today, and takes you there; it has no answer form on this screen", async () => {
+test("a question waiting on you is answered in its row: a box and Send answer, no trip to Today (S-1329)", async () => {
   const user = userEvent.setup();
-  api();
+  const calls = api({ "POST questions/Q-2/answer": () => ({ ok: "Q-2", request: null }) });
   renderApp(<OpenItems />);
   await user.click(await screen.findByRole("button", { name: /Questions/ }));
   const list = await screen.findByRole("list", { name: "Open questions" });
-  const yours = within(list).getAllByRole("listitem")[1];
-  expect(within(yours).queryByRole("button", { name: "Answer" })).toBeNull();
-  expect(within(yours).queryByRole("textbox")).toBeNull();
+  const yours = within(list).getAllByRole("listitem")[0];
+  expect(within(yours).queryByRole("button", { name: "Answer on Today" })).toBeNull();
   window.location.hash = "";
-  await user.click(within(yours).getByRole("button", { name: "Answer on Today" }));
-  expect(window.location.hash).toBe("#today");
-  window.location.hash = "";
+  await user.click(within(yours).getByRole("button", { name: "Answer" }));
+  expect(window.location.hash).toBe("");
+  const box = within(yours).getByRole("textbox", { name: "Your answer" });
+  expect(within(yours).getByRole("button", { name: "Send answer" })).toBeDisabled();
+  await user.type(box, "Yes, go ahead");
+  await user.click(within(yours).getByRole("button", { name: "Send answer" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-2/answer")?.body).toEqual({ text: "Yes, go ahead" }));
 });
+
+test("a question waiting on someone else says Write down their answer, and the reply is typed in the row (S-1329)", async () => {
+  const user = userEvent.setup();
+  const calls = api({ "POST questions/Q-1/reply": () => ({ request: "REQ-1" }) });
+  renderApp(<OpenItems />);
+  // A question the person asked of someone else is on Asked by you (S-1663).
+  await user.click(await screen.findByRole("button", { name: /^Asked by you/ }));
+  const list = await screen.findByRole("list", { name: "Questions you asked" });
+  const waiting = within(list).getAllByRole("listitem").find((li) => within(li).queryByRole("button", { name: "Write down their answer" }));
+  expect(waiting, "a waiting question has the button named for whose answer it is").toBeDefined();
+  expect(within(waiting!).queryByRole("button", { name: "Record reply" })).toBeNull();
+  await user.click(within(waiting!).getByRole("button", { name: "Write down their answer" }));
+  await user.type(within(waiting!).getByRole("textbox"), "They said Tuesday");
+  await user.click(within(waiting!).getByRole("button", { name: "Save their answer" }));
+  await waitFor(() => expect(calls.some((c) => c.route.startsWith("POST questions/") && c.route.endsWith("/reply"))).toBe(true));
+});
+
+async function pressedTwice({ list, tab, open, save, route }: { list: string; tab: RegExp; open: string; save: string; route: string }) {
+  const user = userEvent.setup();
+  // The answer takes its time, so the form is still open for the second press.
+  let finish = () => {};
+  const slow = new Promise<void>((done) => (finish = done));
+  const calls = api({
+    "POST questions/Q-1/reply": () => slow.then(() => ({ request: "REQ-1" })),
+    "POST questions/Q-2/answer": () => slow.then(() => ({ ok: "Q-2", request: null })),
+  });
+  renderApp(<OpenItems />);
+  await user.click(await screen.findByRole("button", { name: tab }));
+  const found = await screen.findByRole("list", { name: list });
+  const row = within(found).getAllByRole("listitem").find((li) => within(li).queryByRole("button", { name: open }))!;
+  await user.click(within(row).getByRole("button", { name: open }));
+  await user.type(within(row).getByRole("textbox"), "Yes, it is final");
+  await user.dblClick(within(row).getByRole("button", { name: save }));
+  await waitFor(() => expect(calls.filter((c) => c.route === route).length).toBeGreaterThan(0));
+  expect(calls.filter((c) => c.route === route)).toHaveLength(1);
+  finish();
+  await waitFor(() => expect(within(row).queryByRole("textbox")).toBeNull());
+}
+
+test("Save their answer pressed twice hands the reply in once (S-2021)", () =>
+  pressedTwice({ list: "Questions you asked", tab: /^Asked by you/, open: "Write down their answer", save: "Save their answer", route: "POST questions/Q-1/reply" }));
+
+test("Send answer pressed twice hands the answer in once (S-2021)", () =>
+  pressedTwice({ list: "Open questions", tab: /Questions/, open: "Answer", save: "Send answer", route: "POST questions/Q-2/answer" }));
 
 test("project, person and state each narrow the list, from lists to pick from", async () => {
   const user = userEvent.setup();
   api();
   renderApp(<OpenItems />);
   await rows();
-  const project = screen.getByRole("combobox", { name: "Project" });
+  const project = screen.getByRole("combobox", { name: "Side or project" });
   expect(within(await snapshotOf(project)).getAllByRole("option").map((o) => o.textContent)).toEqual(["All projects", "Harbor", "Lighthouse"]);
   await user.selectOptions(project, "PRJ-2");
   expect(await rows()).toHaveLength(1);
@@ -369,7 +462,7 @@ test("project, person and state each narrow the list, from lists to pick from", 
   expect((await rows()).map((r) => r.textContent).join(" ")).not.toContain("Order the sample copies");
   expect(await rows()).toHaveLength(3);
   await user.selectOptions(who, "");
-  await user.selectOptions(screen.getByRole("combobox", { name: "State" }), "stale");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Showing" }), "stale");
   expect(await rows()).toHaveLength(1);
   expect((await rows())[0]).toHaveTextContent("Tidy the style sheet");
 });
@@ -381,10 +474,10 @@ test("on a phone the person, state and project filters are one Filter sheet, wit
     api();
     renderApp(<OpenItems />);
     await rows();
-    expect(screen.queryByRole("combobox", { name: "Project" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Side or project" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Filter" }));
     const sheet = await screen.findByRole("dialog", { name: "Filter" });
-    await user.selectOptions(within(sheet).getByRole("combobox", { name: "Project" }), "PRJ-2");
+    await user.selectOptions(within(sheet).getByRole("combobox", { name: "Side or project" }), "PRJ-2");
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
     expect(await screen.findByRole("button", { name: "Filter (1)" })).toBeVisible();
     expect(await rows()).toHaveLength(1);
@@ -395,14 +488,20 @@ test("on a phone the person, state and project filters are one Filter sheet, wit
 
 test("the state list for questions is its own", async () => {
   const user = userEvent.setup();
-  api();
+  // Each question tab offers the states its own rows are in (S-1663).
+  const mineLater = question("Q-5", "Which handover day?", { state: "later", to: "P-1", to_name: "Quinn Sample", yours: true, held_until: "2026-10-22", waiting_days: null });
+  const notSent = question("Q-3", "Which printer?", { state: "not_sent", waiting_days: null });
+  api({}, { questions: [...questions, mineLater, notSent] });
   renderApp(<OpenItems />);
   await user.click(await screen.findByRole("button", { name: /Questions/ }));
-  const state = await screen.findByRole("combobox", { name: "State" });
-  expect(within(await snapshotOf(state)).getAllByRole("option").map((o) => o.textContent)).toEqual(["Any state", "Waiting on you", "Waiting on them"]);
+  const state = await screen.findByRole("combobox", { name: "Showing" });
+  expect(within(await snapshotOf(state)).getAllByRole("option").map((o) => o.textContent)).toEqual(["All", "Waiting on you", "For later"]);
   await user.selectOptions(state, "yours");
   const list = await screen.findByRole("list", { name: "Open questions" });
   expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+  await user.click(screen.getByRole("button", { name: /^Asked by you/ }));
+  const theirs = await screen.findByRole("combobox", { name: "Showing" });
+  expect(within(await snapshotOf(theirs)).getAllByRole("option").map((o) => o.textContent)).toEqual(["All", "Waiting on them", "Not sent yet"]);
 });
 
 test("Mark done acts at once, and its one Undo is beside the row, not in the toast", async () => {
@@ -444,6 +543,75 @@ test("a ticked to-do keeps its place struck through, says it was done just now a
   await waitFor(() => expect(document.querySelector("[data-done-row]")).toBeNull());
 });
 
+const undated = [
+  action("U-1", "Print the agenda", { needs_date: true }),
+  action("U-2", "Call the florist", { needs_date: true }),
+];
+/** The list, whose statuses are kept: a to-do marked done leaves it, and one opened again is back in its place. */
+function keptApi(all: S["OpenActionView"][]) {
+  const done = new Set<string>();
+  return api({
+    "GET open-items": () => ({ actions: all.filter((a) => !done.has(a.id)), questions: [], stale_days: 21 }),
+    ...Object.fromEntries(
+      all.map((a) => [
+        `POST actions/${a.id}/status`,
+        (body: unknown) => {
+          if ((body as { status: string }).status === "done") done.add(a.id);
+          else done.delete(a.id);
+          return { ok: a.id, request: null };
+        },
+      ]),
+    ),
+  });
+}
+const cursorRow = () => document.activeElement?.closest("[data-cursor-row]")?.getAttribute("data-cursor-row");
+
+test("the message after a tick says how many questions about the to-do closed with it", async () => {
+  const user = userEvent.setup();
+  api({
+    "GET open-items": () => ({ actions: [undated[0]], questions: [], stale_days: 21 }),
+    "POST actions/U-1/status": () => ({ ok: "U-1", request: null, questions_closed: 2 }),
+  });
+  renderApp(<OpenItems />);
+  await user.click(await screen.findByRole("button", { name: /^Mark done: Print the agenda/ }));
+  expect(await screen.findByText("Marked done: Print the agenda (2 questions about it closed)")).toBeInTheDocument();
+});
+
+test("a to-do with no date ticked with the mouse keeps its row, struck through with its one Undo, though it was the last of them", async () => {
+  const user = userEvent.setup();
+  const calls = keptApi([undated[0]]);
+  renderApp(<OpenItems />);
+  await user.click(await screen.findByRole("button", { name: /^Mark done: Print the agenda/ }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST actions/U-1/status")).toBe(true));
+  const done = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>("[data-needs-date-line] [data-done-row]");
+    if (!found) throw new Error("not yet");
+    return found;
+  });
+  expect(done).toHaveTextContent("Print the agenda");
+  expect(done).toHaveTextContent("Done just now");
+  // No to-do needs a date any more, and nothing else is open, but the row stays for its Undo.
+  await waitFor(() => expect(screen.queryByText("1 to-do needs a date")).toBeNull());
+  expect(screen.getAllByRole("button", { name: /^Undo/ })).toHaveLength(1);
+  await user.click(within(done).getByRole("button", { name: "Undo: Print the agenda" }));
+  await waitFor(() => expect(document.querySelector("[data-done-row]")).toBeNull());
+  expect(await screen.findByRole("button", { name: /^Mark done: Print the agenda/ })).toBeInTheDocument();
+  expect(screen.getByText("1 to-do needs a date")).toBeInTheDocument();
+});
+
+test("the cursor goes to the row's Undo after a tick, and back to the to-do after Undo, for one with a date and one without", async () => {
+  const user = userEvent.setup();
+  keptApi([action("D-1", "Pay the deposit", { due: "2099-10-01" }), action("D-2", "Get a quote", { due: "2099-10-02" }), ...undated]);
+  renderApp(<OpenItems />);
+  for (const [id, text] of [["D-1", "Pay the deposit"], ["U-1", "Print the agenda"]]) {
+    await user.click(await screen.findByRole("button", { name: new RegExp(`^Mark done: ${text}`) }));
+    await waitFor(() => expect(screen.getByRole("button", { name: `Undo: ${text}` })).toHaveFocus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("button", { name: `Undo: ${text}` })).toBeNull());
+    await waitFor(() => expect(cursorRow()).toBe(id));
+  }
+});
+
 test("the row reads done the moment the mark is pressed, before the save answers", async () => {
   const user = userEvent.setup();
   let answer: (v: unknown) => void = () => undefined;
@@ -481,7 +649,7 @@ test("a tab with nothing in it says so, and only rows the filters hid say that n
   renderApp(<OpenItems />);
   await rows();
   await user.click(screen.getByRole("button", { name: /^Questions/ }));
-  expect(await screen.findByText(/No questions are open/)).toBeInTheDocument();
+  expect(await screen.findByText(/No questions wait for your answer/)).toBeInTheDocument();
   expect(screen.queryByText("Nothing matches these filters.")).toBeNull();
 });
 
@@ -667,8 +835,8 @@ test("a question can be answered, reworded, asked of someone else or dropped fro
   const user = userEvent.setup();
   api();
   renderApp(<OpenItems />);
-  await user.click(await screen.findByRole("button", { name: /Questions/ }));
-  const [waiting] = within(await screen.findByRole("list", { name: "Open questions" })).getAllByRole("listitem");
+  await user.click(await screen.findByRole("button", { name: /^Asked by you/ }));
+  const [waiting] = within(await screen.findByRole("list", { name: "Questions you asked" })).getAllByRole("listitem");
   await user.click(within(waiting).getByRole("button", { name: /More actions for Is the acknowledgments page final/ }));
   const names = (await screen.findAllByRole("menuitem")).map((m) => m.querySelector('[slot="label"]')?.textContent ?? m.textContent);
   expect(names).toEqual(expect.arrayContaining(["Reword", "Ask someone else", "Drop"]));
@@ -694,9 +862,9 @@ test("with no side besides Personal the filters say Area, never Project, and the
   renderApp(<OpenItems />);
   await rows();
   expect(await screen.findByRole("combobox", { name: "Area" })).toBeInTheDocument();
-  expect(screen.queryByRole("combobox", { name: "Project" })).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Side or project" })).toBeNull();
   expect(within(await snapshotOf(screen.getByRole("combobox", { name: "Area" }))).getByRole("option", { name: "All areas" })).toBeTruthy();
-  const states = within(await snapshotOf(screen.getByRole("combobox", { name: "State" }))).getAllByRole("option").map((o) => o.textContent);
+  const states = within(await snapshotOf(screen.getByRole("combobox", { name: "Showing" }))).getAllByRole("option").map((o) => o.textContent);
   expect(states).toEqual(expect.arrayContaining(["Overdue", "Not touched in a while", "Paused"]));
   expect(states).not.toContain("No owner");
 });
@@ -705,8 +873,8 @@ test("with a side the filters keep Project and No owner", async () => {
   api({ "GET setup/business": () => ({ business: true, name: "Orchard Press", personal: "PRJ-personal", sides: [{ project: "PRJ-side", kind: "business", name: "Orchard Press" }], chosen: "work" }) });
   renderApp(<OpenItems />);
   await rows();
-  expect(screen.getByRole("combobox", { name: "Project" })).toBeInTheDocument();
-  expect(within(await snapshotOf(screen.getByRole("combobox", { name: "State" }))).getByRole("option", { name: "No owner" })).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Side or project" })).toBeInTheDocument();
+  expect(within(await snapshotOf(screen.getByRole("combobox", { name: "Showing" }))).getByRole("option", { name: "No owner" })).toBeTruthy();
 });
 
 const BUSINESS = () => ({ business: true, name: "Orchard Press", personal: "PRJ-personal", sides: [{ project: "PRJ-side", kind: "business", name: "Orchard Press" }], chosen: "work" });
@@ -722,7 +890,7 @@ test("a to-do filed on a side and in none of its projects shows no project chip,
   expect(first).toHaveTextContent("Harbor");
   expect(second).not.toHaveTextContent("not in a project");
   expect(second).not.toHaveTextContent("Orchard Press");
-  const choice = screen.getByRole("combobox", { name: "Project" });
+  const choice = screen.getByRole("combobox", { name: "Side or project" });
   expect(within(await snapshotOf(choice)).getAllByRole("option").map((o) => o.textContent)).toEqual(["All projects", "Harbor", "Lantern"]);
   await user.selectOptions(choice, "PRJ-1");
   expect(await rows()).toHaveLength(1);
@@ -742,8 +910,8 @@ test("Who is drawn when the to-dos belong to more than one person, State when th
   renderApp(<OpenItems />);
   await rows();
   expect(screen.getByRole("combobox", { name: "Who" })).toBeInTheDocument();
-  expect(screen.queryByRole("combobox", { name: "State" })).toBeNull();
-  expect(screen.queryByRole("combobox", { name: "Project" })).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Showing" })).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Side or project" })).toBeNull();
 });
 
 test("a state is offered only when the rows are in more than one state, and only the states they are in", async () => {
@@ -751,12 +919,12 @@ test("a state is offered only when the rows are in more than one state, and only
   api({}, { actions: [action("A-1", "Send the proof", { state: "overdue", due: "2026-10-12" }), action("A-2", "Tidy the shelf")], questions: [] });
   renderApp(<OpenItems />);
   await rows();
-  const state = screen.getByRole("combobox", { name: "State" });
-  expect(within(await snapshotOf(state)).getAllByRole("option").map((o) => o.textContent)).toEqual(["Any state", "Overdue"]);
+  const state = screen.getByRole("combobox", { name: "Showing" });
+  expect(within(await snapshotOf(state)).getAllByRole("option").map((o) => o.textContent)).toEqual(["All", "Overdue"]);
   await user.selectOptions(state, "overdue");
   expect(await rows()).toHaveLength(1);
   // A filter that is on stays, with Clear, however short the result.
-  expect(screen.getByRole("combobox", { name: "State" })).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "Showing" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Clear" }));
   expect(await rows()).toHaveLength(2);
   expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
@@ -932,19 +1100,32 @@ test("the overdue line's link shows the person's own overdue to-dos and no one e
   expect(screen.queryByText("Order the sample copies")).toBeNull();
 });
 
-test("the tabs and the line under the title say what is yours and how many questions are for you, the same on both tabs (S-0539)", async () => {
+test("the line under the title counts the open tab's own rows: yours on the to-dos tab, questions for you on the questions tab (S-0539, S-1304)", async () => {
   const user = userEvent.setup();
   api();
   renderApp(<OpenItems />);
-  // Five to-dos and two questions are listed, under no filter: each tab says the rows it holds. Three of the to-dos wait on the person
-  // (two of theirs and one with no owner yet), two don't; one question is for them, and those two numbers are what the line and the menu say.
+  // Five to-dos and two questions are listed, under no filter: each counted tab says the rows it holds. Three of the to-dos wait on the
+  // person (two of theirs and one with no owner yet), two don't; one question is for them, and its tab holds that one alone (S-1663).
   expect(await screen.findByRole("button", { name: /^To-dos\b.*5/ })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /^Questions\b/ })).toHaveTextContent("2");
-  expect(await screen.findByText("· 3 yours")).toBeInTheDocument();
-  expect(screen.getByText("· 1 question for you")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Questions\b/ })).toHaveTextContent("1");
+  // The header is the open count, what is overdue and what is due today: no "yours" part.
+  expect(await screen.findByText("5 open")).toBeInTheDocument();
+  expect(screen.queryByText(/yours/)).toBeNull();
+  expect(screen.queryByText(/question for you/)).toBeNull();
   await user.click(screen.getByRole("button", { name: /^Questions\b/ }));
-  expect(await screen.findByText("· 3 yours")).toBeInTheDocument();
-  expect(screen.getByText("· 1 question for you")).toBeInTheDocument();
+  // Every row there is for the person, so the line is its count alone, never "1 open · 1 question for you".
+  expect(await screen.findByText("1 open")).toBeInTheDocument();
+  expect(screen.queryByText(/question for you/)).toBeNull();
+  expect(screen.queryByText(/yours/)).toBeNull();
+});
+
+test("when every open to-do is the person's own, the line does not add a 'yours' count, and 143 is written 143 (S-1304)", async () => {
+  const many = Array.from({ length: 143 }, (_, i) => action(`M-${i}`, `Own to-do ${i}`, { due: "2099-10-30" }));
+  api({}, { actions: many, questions: [] });
+  renderApp(<OpenItems />);
+  expect(await screen.findByText("143 open")).toBeInTheDocument();
+  expect(document.querySelector("[data-need-count]")).toBeNull();
+  expect(screen.getByRole("button", { name: /^To-dos\b/ })).toHaveTextContent("143");
 });
 
 test("under the title it says how many the open tab holds and how many of them are overdue, from the rows listed, and follows the tab (VS10)", async () => {
@@ -952,10 +1133,10 @@ test("under the title it says how many the open tab holds and how many of them a
   api();
   renderApp(<OpenItems />);
   expect(await screen.findByText("5 open")).toBeInTheDocument();
-  expect(document.querySelector("[data-open-parts]")).toHaveTextContent(/: 1 overdue/);
+  expect(document.querySelector("[data-open-parts]")).toHaveTextContent(/· 1 overdue/);
   // The questions tab counts questions, with no to-do figures beside it.
   await user.click(screen.getByRole("button", { name: /^Questions\b/ }));
-  expect(await screen.findByText("2 open")).toBeInTheDocument();
+  expect(await screen.findByText("1 open")).toBeInTheDocument();
   expect(screen.queryByText(/overdue/)).toBeNull();
 });
 
@@ -998,17 +1179,20 @@ test("the counts agree: the tab, the line under the title, the groups with the l
   api({}, { actions: mixed, questions });
   renderApp(<OpenItems />);
   await screen.findByRole("list", { name: "Open to-dos" });
-  // 7 to-dos and 2 questions are open: each tab says the rows it holds, and the line says the facts the list can be narrowed by, which add up to its number.
+  // 7 to-dos and 2 questions are open, one of them for the person: each counted tab says the rows it holds, and the line says the facts
+  // the list can be narrowed by, which add up to its number.
   expect(screen.getByRole("button", { name: /^To-dos/ })).toHaveTextContent("7");
-  expect(screen.getByRole("button", { name: /^Questions/ })).toHaveTextContent("2");
+  expect(screen.getByRole("button", { name: /^Questions/ })).toHaveTextContent("1");
   expect(screen.getByText("7 open")).toBeInTheDocument();
-  expect(document.querySelector("[data-open-parts]")).toHaveTextContent(": 1 overdue · 2 due today · 2 coming up · 1 waiting on others · 1 needs a date");
+  expect(document.querySelector("[data-open-parts]")).toHaveTextContent("· 1 overdue · 2 due today");
+  // The parts no longer add up to the open count: later, waiting and no-date to-dos are not parts.
+  expect(document.querySelector("[data-open-parts]")).not.toHaveTextContent(/coming up|waiting|need a date/);
   const grouped = groupLabels().reduce((n, g) => n + Number(g.querySelector("[data-group-count]")?.textContent), 0);
   expect(grouped).toBe(6);
   expect(screen.getByText("1 to-do needs a date")).toBeInTheDocument();
   expect(grouped + 1).toBe(7);
   // How many of the seven wait on the person is said once, in the line under the title, not in a footer.
-  expect(document.querySelector("[data-need-count]")).toHaveTextContent(/\d+ yours|None yours/);
+  expect(document.querySelector("[data-need-count]")).toBeNull();
 });
 
 test("those that need a date are listed at the foot of the list under one line, with a date picker beside each and no button to press", async () => {
@@ -1026,43 +1210,65 @@ test("a question has no check box or round tick: only a to-do can be marked done
   api({}, { actions: mixed, questions });
   renderApp(<OpenItems />);
   expect((await rows())[0].querySelector("[aria-label^='Mark done']")).not.toBeNull();
-  await user.click(screen.getByRole("button", { name: /^Questions/ }));
-  const list = await screen.findByRole("list", { name: "Open questions" });
-  expect(within(list).getAllByRole("listitem").length).toBe(2);
-  expect(within(list).queryByRole("button", { name: /^Mark done/ })).toBeNull();
-  expect(within(list).queryByRole("checkbox")).toBeNull();
-  for (const q of Array.from(list.querySelectorAll("[data-row-lead]"))) expect(q.children).toHaveLength(0);
+  for (const [tab, name] of [[/^Questions/, "Open questions"], [/^Asked by you/, "Questions you asked"]] as const) {
+    await user.click(screen.getByRole("button", { name: tab }));
+    const list = await screen.findByRole("list", { name });
+    expect(within(list).getAllByRole("listitem").length).toBe(1);
+    expect(within(list).queryByRole("button", { name: /^Mark done/ })).toBeNull();
+    expect(within(list).queryByRole("checkbox")).toBeNull();
+    for (const q of Array.from(list.querySelectorAll("[data-row-lead]"))) expect(q.children).toHaveLength(0);
+  }
 });
 
-test("Side is drawn when the tab's rows are on more than one side, and its counts are the tab's own", async () => {
+test("the header's Filter by side counts the open tab's own rows (not the screen's total), and the page draws no side control of its own", async () => {
   const user = userEvent.setup();
   const many = Array.from({ length: 12 }, (_, i) => action(`A-${i + 10}`, `To-do number ${i + 1}`, { side: "PRJ-side" }));
   const own = action("A-30", "Tidy the shelf", { side: "PRJ-personal", state: "overdue", due: "2026-10-12" });
-  api({ "GET setup/business": BUSINESS, "GET waiting": () => ({ changed: { total: 0 }, followups: { total: 0 }, handled: { total: 0 }, open: { total: 14, sides: [{ side: "PRJ-side", count: 14 }] } }) }, { actions: [...many, own], questions: [question("Q-1", "Which cover finish?", { side: "PRJ-side" })] });
-  renderApp(<OpenItems />);
-  // The to-dos are on two sides: the choice is drawn, and its count is the to-dos' own (not the screen's 14).
+  api({ "GET setup/business": BUSINESS, "GET views": () => [], "GET waiting": () => ({ changed: { total: 0 }, followups: { total: 0 }, handled: { total: 0 }, open: { total: 14, sides: [{ side: "PRJ-side", count: 14 }] } }) }, { actions: [...many, own], questions: [question("Q-1", "Which cover finish?", { side: "PRJ-side", state: "yours", to: "P-1", to_name: "Quinn Sample", yours: true }), question("Q-8", "Which venue?", { side: "PRJ-side" })] });
+  renderApp(
+    <>
+      <SideControl />
+      <OpenItems />
+    </>,
+  );
+  await rows();
+  expect(screen.getByRole("combobox", { name: "Showing" })).toBeInTheDocument();
+  // The to-dos' own count (12), not the screen's 14.
+  await user.click(await findSideControl());
   expect(await screen.findByRole("radio", { name: "Orchard Press, 12 waiting" })).toBeInTheDocument();
-  expect(screen.getByRole("combobox", { name: "State" })).toBeInTheDocument();
-  // The questions are all on one side and in one state: nothing to narrow, so nothing is drawn over them.
+  await user.keyboard("{Escape}");
+  expect(document.querySelectorAll("[data-side-choices]")).toHaveLength(0);
+  // The questions are all on one side and in one state: nothing to narrow, so nothing is drawn over them; the header counts them.
   await user.click(screen.getByRole("button", { name: /^Questions/ }));
-  await waitFor(() => expect(screen.queryByRole("radio", { name: /Orchard Press/ })).toBeNull());
-  expect(screen.queryByRole("combobox", { name: "State" })).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("combobox", { name: "Showing" })).toBeNull());
   expect(document.querySelector("[data-header-filters]")).toBeNull();
+  await user.click(await findSideControl());
+  expect(await screen.findByRole("radio", { name: "Orchard Press, 1 waiting" })).toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  // What the person asked waits on others: on Asked by you the header counts nothing (S-1663).
+  await user.click(screen.getByRole("button", { name: /^Asked by you/ }));
+  await screen.findByRole("list", { name: "Questions you asked" });
+  await user.click(await findSideControl());
+  expect(await screen.findByRole("radio", { name: "Orchard Press" })).toBeInTheDocument();
+  expect(screen.queryByRole("radio", { name: /waiting/ })).toBeNull();
 });
 
-test("three to-dos on two sides draw Side and not Who; a side that is picked stays drawn when it holds one (answer 1)", async () => {
+test("three to-dos on two sides: a side picked in the header narrows the list, Who is not drawn, and All shows them again (answer 1)", async () => {
   const user = userEvent.setup();
   const three = [action("A-1", "Send the proof", { side: "PRJ-side" }), action("A-2", "Order the samples", { side: "PRJ-side" }), action("A-3", "Tidy the shelf", { side: "PRJ-personal" })];
-  api({ "GET setup/business": BUSINESS }, { actions: three, questions: [] });
-  renderApp(<OpenItems />);
+  api({ "GET setup/business": BUSINESS, "GET views": () => [] }, { actions: three, questions: [] });
+  renderApp(
+    <>
+      <SideControl />
+      <OpenItems />
+    </>,
+  );
   await rows();
-  expect(await screen.findByRole("radio", { name: /Orchard Press/ })).toBeInTheDocument();
   expect(screen.queryByRole("combobox", { name: "Who" })).toBeNull();
-  await user.click(screen.getByRole("radio", { name: /Personal/ }));
-  expect(await rows()).toHaveLength(1);
-  expect(screen.getByRole("radio", { name: /Personal/ })).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Clear" }));
-  expect(await rows()).toHaveLength(3);
+  await pickSide(user, "Personal");
+  await waitFor(async () => expect(await rows()).toHaveLength(1));
+  await pickSide(user, "All");
+  await waitFor(async () => expect(await rows()).toHaveLength(3));
 });
 
 test("only Personal and only the person's own to-dos draw no filter row at all (answer 1)", async () => {
@@ -1090,10 +1296,14 @@ test("one cap for every section: a list longer than the setting shows the same f
   expect(more).toHaveAttribute("data-variant", "quiet");
   // The group's count still says all nine.
   expect(groupLabels().find((g) => g.textContent?.startsWith("Coming up"))).toHaveTextContent("9");
+  // "Show N more" opens that group as a list of its own: every row of it, no other group, and a way back to all of them.
   await user.click(more!);
   expect(within(screen.getByRole("list", { name: "Open to-dos" })).getAllByText(/^Later to-do/)).toHaveLength(9);
   expect(document.querySelector('[data-show-more="coming"]')).toBeNull();
+  expect(within(screen.getByRole("list", { name: "Open to-dos" })).queryAllByText(/^Today to-do/)).toHaveLength(0);
+  await user.click(screen.getByRole("button", { name: "All to-dos" }));
   expect(within(screen.getByRole("list", { name: "Open to-dos" })).getAllByText(/^Today to-do/)).toHaveLength(3);
+  expect(within(screen.getByRole("list", { name: "Open to-dos" })).getAllByText(/^Later to-do/)).toHaveLength(3);
 });
 
 test("a list that fits the setting is not cut", async () => {
@@ -1108,7 +1318,7 @@ test("a list that fits the setting is not cut", async () => {
 test("while the list could not be loaded the tabs show no count, never a false 0 beside the error", async () => {
   api({ "GET open-items": () => new Refuse(500, "no") });
   renderApp(<OpenItems />);
-  await screen.findByText(/To-dos and questions didn't load/);
+  await screen.findByText(/To-dos and questions couldn't be loaded/);
   expect(screen.getByRole("button", { name: /^To-dos/ })).not.toHaveTextContent(/\d/);
   expect(screen.getByRole("button", { name: /^Questions/ })).not.toHaveTextContent(/\d/);
 });
@@ -1261,16 +1471,18 @@ test("a row's second line starts with its due date, and no part of it starts wit
 });
 
 // S-0539: the two numbers the page says for what is the person's own add up.
-test("the two numbers the page says for what is the person's own add up, whichever tab is open", async () => {
+test("what waits on the person adds up (the menu's badge), and the questions tab says how many questions are for them", async () => {
   const user = userEvent.setup();
   const { workCounts } = await import("../lib/open-items");
   api();
   renderApp(<OpenItems />);
-  expect(await screen.findByText("· 3 yours")).toBeInTheDocument();
+  expect(await screen.findByText("5 open")).toBeInTheDocument();
   const sum = workCounts(actions, questions);
   expect(sum).toEqual({ yours: 3, asked: 1, sum: 4 });
+  // The questions for the person are their tab's own number (S-1663).
+  expect(screen.getByRole("button", { name: /^Questions\b/ })).toHaveTextContent(String(sum.asked));
   await user.click(screen.getByRole("button", { name: /^Questions\b/ }));
-  expect(await screen.findByText("· 1 question for you")).toBeInTheDocument();
+  expect(await screen.findByText(`${sum.asked} open`)).toBeInTheDocument();
 });
 
 test("To-dos opens on everything, a filter from a Today line lasts that visit only, the counts follow the filters and an empty filter names itself", async () => {
@@ -1281,7 +1493,7 @@ test("To-dos opens on everything, a filter from a Today line lasts that visit on
   const first = renderApp(<OpenItems />);
   expect(await screen.findByText("No overdue to-dos.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^To-dos\b/ })).toHaveTextContent("0");
-  await user.click(screen.getByRole("button", { name: "Clear" }));
+  await user.click(screen.getByRole("button", { name: "Clear filter" }));
   expect((await rows()).length).toBe(2);
   first.unmount();
   // Opening the screen again later shows everything, soonest due first: nothing was kept.
@@ -1316,4 +1528,40 @@ test("every row has its check, a row waiting for an owner too, and one rule says
   expect(by("Robin's undated")).toHaveTextContent("Robin Sample");
   // The row waiting for an owner keeps Pick an owner as its one primary.
   expect(within(by("Book the room")).getByRole("button", { name: "Pick an owner" })).toBeInTheDocument();
+});
+
+// ---- S-1358: the day and the owner on the row change in place; Mark done is the row's one button ----------------------------
+
+test("the due day on a row is a chip: choosing a day in its box saves at once and says what moved, with Undo", async () => {
+  const user = userEvent.setup();
+  const calls = api({}, { actions: [action("A-1", "Pay the deposit", { due: "2099-10-30", version: 4 })], questions: [] });
+  renderApp(<OpenItems />);
+  await rows();
+  await user.click(await screen.findByRole("button", { name: "Change the day of Pay the deposit" }));
+  const box = await screen.findByRole("textbox", { name: "Change the day of Pay the deposit" });
+  fireEvent.change(box, { target: { value: "2099-11-12" } });
+  await waitFor(() => expect(calls.find((c) => c.route === "POST records/edit")?.body).toEqual({ kind: "action", id: "A-1", fields: { due: "2099-11-12", due_words: null, due_check: false }, read_version: 4 }));
+  expect(await screen.findByText(/Moved Pay the deposit to/)).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+});
+
+test("a to-do that is someone else's shows that person as a chip that opens the change in the row, not a drawer", async () => {
+  const user = userEvent.setup();
+  api({}, { actions: [action("A-6", "Revised offsite budget", { owners: [{ person: "P-2", name: "Robin Sample" }], needs_you: false, due: "2099-11-01" })], questions: [] });
+  renderApp(<OpenItems />);
+  await rows();
+  await user.click(await screen.findByRole("button", { name: "Change who does Revised offsite budget" }));
+  // The edit form opens inside the row: its Owner field is there, in the list, and no drawer opened.
+  const row = (await rows())[0];
+  expect(await within(row).findByText("Owner")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("every row has Mark done as its one button, and pressing it ticks the to-do", async () => {
+  const user = userEvent.setup();
+  const calls = api({}, { actions: [action("A-1", "Pay the deposit", { due: "2099-10-30" })], questions: [] });
+  renderApp(<OpenItems />);
+  const row = (await rows())[0];
+  await user.click(within(row).getByRole("button", { name: "Mark done" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST actions/A-1/status")).toBe(true));
 });

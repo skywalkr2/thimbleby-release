@@ -256,9 +256,9 @@ def test_filing_by_people_picks_the_side_a_person_is_on_among_three_sides(env):
     # A person on the older word alone still files under the side that word means.
     assert stamp(file_ops(env, [new_op(owners=[name_of(BUSINESS_PEOPLE[0])])])[0]) == (BUSINESS_ID, "people", None)
     # Two people on different sides decide nothing; a person on two sides abstains.
-    assert stamp(file_ops(env, [new_op(owners=[name_of(a), name_of(b)])])[0])[0] == PERSONAL_ID
+    assert stamp(file_ops(env, [new_op(owners=[name_of(a), name_of(b)])])[0])[0] is None
     put(env, a["id"], sides=[second, third])
-    assert stamp(file_ops(env, [new_op(owners=[name_of(a)])])[0])[0] == PERSONAL_ID
+    assert stamp(file_ops(env, [new_op(owners=[name_of(a)])])[0])[0] is None
     assert stamp(file_ops(env, [new_op(owners=[name_of(a), name_of(b)])])[0]) == (third, "people", None)
 
 
@@ -266,7 +266,7 @@ def test_the_business_side_words_apply_only_while_there_is_exactly_one_other_sid
     word = SIDE_WORDS["business"][0]
     assert stamp(file_ops(env, [new_op(text=f"About {word}")])[0]) == (BUSINESS_ID, "word", word)
     add_side(env, OTHER_BUSINESS_NAME)
-    assert stamp(file_ops(env, [new_op(text=f"About {word}")])[0])[0] == PERSONAL_ID
+    assert stamp(file_ops(env, [new_op(text=f"About {word}")])[0])[0] is None
     personal_word = SIDE_WORDS["personal"][0]
     assert stamp(file_ops(env, [new_op(text=f"About {personal_word}")])[0]) == (PERSONAL_ID, "word", personal_word)
 
@@ -305,12 +305,12 @@ def test_a_source_serving_one_side_files_its_unplaced_mail_there_and_says_so(env
     got = file_ops(env, [new_op(text="Call about it")], source=source)
     assert stamp(got[0]) == (second, "source", label)
     # Without the source it is unplaced; the people still come first.
-    assert stamp(file_ops(env, [new_op(text="Call about it")])[0])[0] == PERSONAL_ID
+    assert stamp(file_ops(env, [new_op(text="Call about it")])[0])[0] is None
     owner = PERSONAL_PEOPLE[0]
     assert stamp(file_ops(env, [new_op(owners=[name_of(owner)])], source=source)[0]) == (PERSONAL_ID, "people", None)
     # A source that names no side that exists says nothing.
     serve(env, "PRJ-999")
-    assert stamp(file_ops(env, [new_op(text="Call about it")], source=source)[0])[0] == PERSONAL_ID
+    assert stamp(file_ops(env, [new_op(text="Call about it")], source=source)[0])[0] is None
 
 
 def test_a_source_serving_two_sides_narrows_the_ranks_after_it_to_them(env):
@@ -325,7 +325,7 @@ def test_a_source_serving_two_sides_narrows_the_ranks_after_it_to_them(env):
     source = a_watched_source(env, serve(env, second, third))
     both = "qzx-two and qzx-per"
     # Two aliases of two sides decide nothing without the source; with it, only the sides it serves count.
-    assert stamp(file_ops(env, [new_op(text=both)])[0])[0] == PERSONAL_ID
+    assert stamp(file_ops(env, [new_op(text=both)])[0])[0] is None
     assert stamp(file_ops(env, [new_op(text=both)], source=source)[0]) == (in_second, "alias", "qzx-two")
     # Two of the sides it serves decide nothing, and a source that serves no Personal never files there for want of a
     # signal: the item stays unfiled for the person's question.
@@ -402,13 +402,12 @@ def test_an_action_filed_under_personal_by_the_rules_is_the_persons_own_too(env)
     assert [o["person"] for o in action.data["owners"]] == [cfg.workspace.user.person]
 
 
-def test_an_action_naming_an_unknown_person_on_personal_still_waits_for_the_person_to_say_who(env):
+def test_an_action_naming_an_unknown_person_on_personal_is_made_for_nobody_and_asks_who_they_are(env):
     _, cfg, store = env
-    before = len(store.read().list("action"))
-    apply_action(env, project=PERSONAL_ID, owners=["Qzx Unknown"])
-    assert len(store.read().list("action")) == before  # nothing is added as the person's own
-    reasons = [op.get("reason") for cs in store.read().list("changeset") for op in cs.data["ops"]]
-    assert "Waiting for you to say who this is" in reasons
+    action, _ = apply_action(env, project=PERSONAL_ID, owners=["Qzx Unknown"])
+    assert action.data["owners"] == []  # never the person's own
+    asked = [q for q in store.read().list("question") if action.id in ((q.data["resolves"] or {}).get("actions") or [])]
+    assert len(asked) == 1 and "Qzx Unknown" in str(asked[0].data)
 
 
 def test_an_action_on_a_business_side_with_no_owner_is_still_held_for_an_owner(env):

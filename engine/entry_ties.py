@@ -47,7 +47,7 @@ def declined(view: Any) -> set[str]:
     return found
 
 
-def pending(view: Any, action: Any, refused: set[str] | None = None, here: Any = None) -> Any | None:
+def pending(view: Any, action: Any, here: Any, refused: set[str] | None = None) -> Any | None:
     """The calendar entry a to-do is proposed to be tied to, or None: the proposal stands while the to-do is open and
     untied, the entry is kept, not called off and on the to-do's day, and the person hasn't said it isn't this one."""
     d = action.data
@@ -55,33 +55,29 @@ def pending(view: Any, action: Any, refused: set[str] | None = None, here: Any =
     if not entry_id or d.get("status") != "open" or d.get("due_event"):
         return None
     entry = view.get("event", entry_id)
-    if (
-        entry is None
-        or entry.data.get("cancelled")
-        or day_text(entry.data["start"], here or UTC) != str(d.get("due") or "")
-    ):
+    if entry is None or entry.data.get("cancelled") or day_text(entry.data["start"], here) != str(d.get("due") or ""):
         return None
     refused = declined(view) if refused is None else refused
     return None if subject(action.id, entry_id) in refused else entry
 
 
-def proposals(view: Any, here: Any = None) -> list[tuple[Any, Any]]:
+def proposals(view: Any, here: Any) -> list[tuple[Any, Any]]:
     """Every open proposal, as (to-do, entry), the earliest day first."""
     refused = declined(view)
     found = [
         (a, e)
         for a in view.shared_having("action", ("proposed_event",))
-        if (e := pending(view, a, refused, here)) is not None
+        if (e := pending(view, a, here, refused)) is not None
     ]
     return sorted(found, key=lambda pair: (str(pair[1].data["start"]), pair[0].id))
 
 
-def view_of(view: Any, action: Any, here: Any = None) -> dict[str, Any] | None:
+def view_of(view: Any, action: Any, here: Any) -> dict[str, Any] | None:
     """The proposal as the to-do's page shows it: the entry, its title and its day; None when there is none."""
-    entry = pending(view, action, None, here)
+    entry = pending(view, action, here)
     if entry is None:
         return None
-    return {"entry": entry.id, "title": entry.data["title"], "day": day_text(entry.data["start"], here or UTC)}
+    return {"entry": entry.id, "title": entry.data["title"], "day": day_text(entry.data["start"], here)}
 
 
 def _step_words(cfg: Any, words: str | None) -> str | None:
@@ -113,12 +109,12 @@ def follows(cfg: Any, words: str | None, entry: Any) -> bool:
     return bool(named) and names_title(named, str(entry.data["title"]))
 
 
-def tied_fields(entry: Any, here: Any = None) -> dict[str, Any]:
+def tied_fields(entry: Any, here: Any) -> dict[str, Any]:
     """What tying a to-do to an entry sets, for the person's tie and the assistant's `action.tie` alike: the entry it is
     due at, its day as the to-do's date (no longer a date to check) and no proposal left."""
     return {
         "due_event": entry.id,
-        "due": day_text(entry.data["start"], here or UTC),
+        "due": day_text(entry.data["start"], here),
         "due_check": False,
         "proposed_event": None,
     }
@@ -129,7 +125,7 @@ def tie(store: Any, cfg: Any, action_id: str) -> str:
     entry's. Returns the changeset's id, which Undo takes. Raises `StoreError` saying why when nothing is proposed."""
     view = store.read()
     action = view.get("action", action_id)
-    entry = pending(view, action, None, zone_of(cfg)) if action is not None else None
+    entry = pending(view, action, zone_of(cfg)) if action is not None else None
     if action is None or entry is None:
         raise StoreError("There is no calendar entry proposed for that to-do now.")
     op = {
@@ -148,7 +144,7 @@ def decline(store: Any, cfg: Any, action_id: str, now: datetime | None = None) -
 
     view = store.read()
     action = view.get("action", action_id)
-    entry = pending(view, action) if action is not None else None
+    entry = pending(view, action, zone_of(cfg)) if action is not None else None
     if action is None or entry is None:
         raise StoreError("There is no calendar entry proposed for that to-do now.")
     note = json.dumps({"kind": KIND, "subject": subject(action_id, entry.id), "change": ""})

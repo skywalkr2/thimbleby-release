@@ -1,11 +1,19 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, screen, within } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { S } from "../lib/api";
 import { fakeApi, renderApp } from "../test-utils";
 import { TodayRail } from "./TodayRail";
 
-afterEach(() => cleanup());
+// The card names its week by the day it is: the fixtures' Tuesday, with the clock moved to it, unless a test says otherwise.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-24T12:00:00"));
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const WEEK: S["WeekAheadView"] = {
   first: "2026-11-23",
@@ -39,10 +47,10 @@ test("This week (days off, working days left, goals to confirm) is in the rail o
   fakeApi(routes(TUESDAY) as never);
   renderApp(<TodayRail onView={() => undefined} workspace="ws" />);
   const card = await screen.findByRole("region", { name: /This week/ });
-  expect(within(card).getByText(/Days off: .*Thanksgiving.*Plan for 2 working days/)).toBeInTheDocument();
+  expect(within(card).getByText(/Days off: .*Thanksgiving.*2 working days left/)).toBeInTheDocument();
   expect(within(card).getByText("Goals for the week")).toBeInTheDocument();
   expect(within(card).getByText("Ship the proof")).toBeInTheDocument();
-  expect(within(card).getByRole("button", { name: "Confirm these goals" })).toBeInTheDocument();
+  expect(within(card).getByRole("button", { name: "Confirm this goal" })).toBeInTheDocument();
 });
 
 test("a week with no day off and no goals draws no This week card", async () => {
@@ -70,4 +78,13 @@ test("a week with days off has one line under Today's date where the rail is bel
   const { Today } = await import("./Today");
   renderApp(<Today workspace="ws" onView={() => undefined} onAddSource={() => undefined} onOpenGuide={() => undefined} onOpenRecord={() => undefined} />);
   expect(await screen.findByText("This week: 2 working days (Thu, Fri off)")).toBeInTheDocument();
+});
+
+test("on a Sunday the card is Next week, named so in the rail and in its line, never the week that is ending (S-1301)", async () => {
+  vi.setSystemTime(new Date("2026-11-22T12:00:00"));
+  fakeApi(routes(TUESDAY) as never);
+  renderApp(<TodayRail onView={() => undefined} workspace="ws" />);
+  const card = await screen.findByRole("region", { name: /Next week/ });
+  expect(within(card).getByText(/Days off: .*Thanksgiving/)).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: /^This week/ })).toBeNull();
 });

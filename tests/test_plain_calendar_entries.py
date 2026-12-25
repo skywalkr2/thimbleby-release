@@ -168,15 +168,16 @@ def test_a_changed_plain_entry_is_still_filed_by_rule_and_keeps_its_place(cal):
     assert moved.id == first.id and moved.data["start"].startswith("2030-03-11")
 
 
-def test_an_entry_that_moved_a_date_a_promise_is_due_at_is_read_by_the_assistant_and_the_promise_follows(cal):
+@pytest.mark.parametrize("uid", ["a", "a#1"], ids=["plain-id", "id-with-hash"])
+def test_an_entry_that_moved_a_date_a_promise_is_due_at_is_read_by_the_assistant_and_the_promise_follows(cal, uid):
     ws, cfg, store, put = cal
-    put(calendar(vevent("a", "Planning reminder")))
+    put(calendar(vevent(uid, "Planning reminder")))
     entry = entry_of(store, "Planning reminder")
     promise = open_actions()[0]["id"]
     with store.transaction() as tx:
         current = tx.get("action", promise)
         tx.update("action", promise, {"due_event": entry.id, "due": "2030-03-09"}, _TEST, read_version=current.version)
-    result = put(calendar(vevent("a", "Planning reminder", day="20300312")), NOW + timedelta(hours=1))
+    result = put(calendar(vevent(uid, "Planning reminder", day="20300312")), NOW + timedelta(hours=1))
     assert len(result.changed) == 1
     assert store.read().get("action", promise).data["due"] == "2030-03-12"
 
@@ -459,6 +460,47 @@ def test_not_this_is_never_proposed_again_and_taking_it_back_shows_the_line_agai
     assert suggestions.take_back(store, signal)
     put(calendar(vevent("a", "Return the signed contract", day="20300307", hour="17")), NOW + timedelta(hours=3))
     assert [x.kind for x in queue(ws, store, cfg, NOW) if x.kind == "tie"] == ["tie"]
+
+
+def test_not_this_is_taken_for_an_evening_entry_that_is_the_next_day_in_utc(cal):
+    """A 19:30 meeting west of UTC falls on the next day there; No is read in the person's own day, as the line is."""
+    from engine import entry_ties
+
+    ws, cfg, store, _ = cal
+    cfg.workspace.user.timezone = "America/Los_Angeles"
+    with store.transaction() as tx:
+        evening = tx.create(
+            "event",
+            {"title": "Return the signed contract", "start": "2030-03-08T03:30:00+00:00", "trust": "trusted"},
+            _TEST,
+        ).id
+    action = promise(store, "Return the signed contract to the printer", due="2030-03-07")
+    with store.transaction() as tx:
+        held = tx.get("action", action)
+        tx.update("action", action, {"proposed_event": evening}, _TEST, read_version=held.version)
+    assert [x.entry for x in queue(ws, store, cfg, NOW) if x.kind == "tie"] == [evening]
+    assert entry_ties.decline(store, cfg, action, NOW)
+    assert [x for x in queue(ws, store, cfg, NOW) if x.kind == "tie"] == []
+
+
+def test_every_reading_of_an_entrys_day_is_given_the_persons_zone():
+    import inspect
+
+    from engine import absence, agenda, called_off, due_phrases, entry_rules, entry_ties
+
+    for read in (
+        entry_ties.pending,
+        entry_ties.proposals,
+        entry_ties.view_of,
+        entry_ties.tied_fields,
+        entry_rules.link,
+        due_phrases.named_entry,
+        agenda.named_meeting,
+        called_off.held_entries,
+        absence.entries_of,
+        absence.window_of,
+    ):
+        assert inspect.signature(read).parameters["here"].default is inspect.Parameter.empty, read.__name__
 
 
 def test_a_link_the_assistant_made_in_its_own_op_follows_the_entry(cal):

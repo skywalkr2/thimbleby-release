@@ -67,7 +67,7 @@ const spare = (page: Page) => page.evaluate(() => document.documentElement.scrol
 test("H5-06, H5-11. a message sits clear of the title, the header and the step's buttons, and the page scrolls only when its content is taller than the window", async ({ page }) => {
   test.setTimeout(240_000);
   await page.goto(`?token=${info.token}`);
-  await expect(page.getByRole("heading", { level: 2, name: "Welcome", exact: true })).toBeVisible(FIRST_SCREEN);
+  await expect(page.getByRole("heading", { level: 2, name: "You", exact: true })).toBeVisible(FIRST_SCREEN);
   await pressStart(page);
   const main = page.locator("main#main");
   await expect(main.getByRole("heading", { level: 2, name: "You" })).toBeVisible(LOADED);

@@ -27,8 +27,8 @@ from engine.texts import text_presence
 PREVIEW_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "text/plain"}
 #: Core ops an action may propose. Ops that must cite evidence need an input to quote, which an action doesn't have
 #: (except those the person is exempt from, like a drop);
-#: file.add is the host's own, made from the proposal's files; file.forget and person.forget are the person's own,
-#: from the Files screen and a person's page.
+#: file.add is the host's own, made from the proposal's files; file.forget, person.forget and person.same are the
+#: person's own, from the Files screen and a person's page.
 #: The ops that keep what the assistant learned belong to the person's own screens and the learning work, never to a
 #: plugin's action, and `question.keep_open` belongs to the run judging a person's answer. Of the outward act's ops an
 #: action may propose only `act.draft`: the person's yes, their answers and the publisher's states are never an
@@ -41,6 +41,8 @@ ACTION_CORE_OPS = (
         "file.add",
         "file.forget",
         "person.forget",
+        "person.same",
+        "area.reader",
         "text.accept",
         "text.discard",
         "text.draft",
@@ -58,6 +60,8 @@ ACTION_CORE_OPS = (
         "person.offer",
         "person.keep_offer",
         "person.facts_side",
+        "secret.keep",
+        "secret.not_one",
     }
     - (ACT_OPS - {"act.draft"})
 )

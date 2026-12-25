@@ -19,7 +19,9 @@ const found = (pattern: RegExp) => screens.filter((path) => pattern.test(readFil
 
 test("no screen draws a native select, date or time input, or fieldset", () => {
   expect(found(/<select[\s>]/)).toEqual([]);
-  expect(found(/<fieldset[\s>]/)).toEqual([]);
+  // The one shared part that holds a whole group of controls while the app can't be reached: only a fieldset can, and this one has no look.
+  expect(found(/<fieldset[\s>]/)).toEqual([join("ui", "HeldOffline.tsx")]);
+  expect(readFileSync(join(root, "ui", "HeldOffline.module.css"), "utf-8").replace(/\/\*[\s\S]*?\*\//g, "").trim()).toBe(".held { display: contents; }");
   expect(found(/<input[^>]*\stype="(date|time|datetime-local)"/)).toEqual([]);
 });
 

@@ -11,19 +11,21 @@ nothing. Everything else here reads."""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from email.utils import getaddresses, parseaddr, parsedate_to_datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from engine import action_reads
-from engine.automatic_mail import classify_automatic
+from engine.automatic_mail import AUTOMATIC_KINDS, classify_automatic
 from engine.blocked import standing_hold
 from engine.contacts import all_values
+from engine.mail_addresses import NO_SENDER, listed, one, unread
 from engine.mail_threads import ThreadCandidate, normalize_subject, thread_key
 from engine.names import PacketPeople, People
 from engine.origin import source_origin
-from engine.own_accounts import own_names
+from engine.own_accounts import mailbox_addresses, own_names
 from engine.replies_owed import Address, Message, reply_owed, waiver_phrase
 from engine.reply_split import split_message
 from engine.untrusted import neutralize
@@ -44,15 +46,23 @@ UNDATED = datetime(1970, 1, 1, tzinfo=UTC)
 @dataclass(frozen=True)
 class Read:
     """A message as its saved text and details give it: who sent it, to whom (`to`, `cc`), when, what it is about, and
-    its new text with the quoted history and signature taken off."""
+    its new text with the quoted history and signature taken off. Each person is an address already read, never text to
+    be read again. `sender` has no address when the message gives only a name, and nothing at all when it names nobody;
+    `senders` is everyone on a From line that names several. `reply_to` is where it asks for replies, and `automatic`
+    the kind of automatic mail its headers say it is, or None."""
 
-    sender: str
-    to: tuple[str, ...]
-    cc: tuple[str, ...]
+    sender: Address
+    to: tuple[Address, ...]
+    cc: tuple[Address, ...]
     subject: str
     received: datetime | None
     body: str
     new_text: str
+    reply_to: tuple[Address, ...] = ()
+    automatic: str | None = None
+    senders: tuple[Address, ...] = ()
+    #: The entries on its To and Cc lines, and where it asks for replies, that give no readable address, as written.
+    unread: tuple[str, ...] = ()
 
 
 def _body_of(text: str) -> str:
@@ -90,14 +100,16 @@ def leading_headers(text: str) -> tuple[dict[str, str], str] | None:
     return headers, "\n".join(lines[used:])
 
 
-def read_message(text: str, received: datetime | None = None) -> Read | None:
-    """The message a text is, when it starts with mail header lines (From and To at least); None for anything else.
-    `received` is when it came, used when the headers give no readable date."""
+def read_message(text: str, received: datetime | None = None, watched: Mapping[str, Any] | None = None) -> Read | None:
+    """The message a text is, when it starts with mail header lines (From at least: a blind copy has no To line); None
+    for anything else. `received` is when it came, used when the headers give no readable date. `watched` is what its
+    source keeps of it (`Watched`): where it asks for replies and the kind of automatic mail it is, as its connector
+    read them. A message saved without them is read from the lines of its text."""
     head = leading_headers(text)
     if head is None:
         return None
     headers, body = head
-    if not headers.get("from") or not headers.get("to"):
+    if not headers.get("from"):
         return None
     when = received
     if headers.get("date"):
@@ -107,66 +119,85 @@ def read_message(text: str, received: datetime | None = None) -> Read | None:
             when = received
     if when is not None and when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
+    kept = watched or {}
+    sender = one(headers["from"])
+    if not sender.email and (sender.name or "").casefold() == NO_SENDER:
+        sender = Address("")
+    asked = tuple(a for a in map(one, kept.get("reply_to") or ()) if a.email)
     return Read(
-        sender=headers["from"],
-        to=_entries(headers["to"]),
-        cc=_entries(headers.get("cc", "")),
+        sender=sender,
+        to=listed(headers.get("to", "")),
+        cc=listed(headers.get("cc", "")),
         subject=" ".join(headers.get("subject", "").split()),
         received=when,
         body=body,
         new_text=split_message(body).new,
+        reply_to=asked or listed(headers.get("reply-to", "")),
+        automatic=kept.get("automatic") or _automatic_in(headers),
+        senders=listed(headers["from"]) or ((sender,) if sender.email else ()),
+        unread=(
+            *unread(", ".join(kept.get("reply_to") or ()) or headers.get("reply-to", "")),
+            *unread(headers.get("to", "")),
+            *unread(headers.get("cc", "")),
+        ),
     )
 
 
-def sent_by_me(view: Any, cfg: Any, sender: str) -> bool:
+def read_source(ws: Any, source: Any, received: datetime | None = None) -> Read | None:
+    """The message a saved source holds, with what its source kept of it; None when it isn't one that can be read."""
+    return read_message(_read_source(ws, source), received, source.data.get("watched"))
+
+
+def sent_by_me(view: Any, cfg: Any, sender: Address | str) -> bool:
     """Whether a From entry is one of the person's own addresses."""
-    parsed = _address(sender)
-    return parsed is not None and parsed.email.casefold() in {a.email.casefold() for a in my_addresses(view, cfg)}
-
-
-def _entries(value: str) -> tuple[str, ...]:
-    return tuple(
-        f"{name} <{address}>" if name else address
-        for name, address in getaddresses([value])
-        if address and address.count("@") == 1
-    )
-
-
-def _address(entry: str) -> Address | None:
-    name, address = parseaddr(entry)
-    return Address(address, name or None) if address.count("@") == 1 else None
-
-
-def addresses_of(entries: tuple[str, ...]) -> tuple[Address, ...]:
-    return tuple(a for a in map(_address, entries) if a is not None)
+    address = one(sender).email.casefold()
+    return bool(address) and address in {a.email.casefold() for a in my_addresses(view, cfg)}
 
 
 def my_addresses(view: Any, cfg: Any) -> list[Address]:
-    """The addresses the person writes from: those their own record holds, and any of the names they sign in under that
-    are addresses."""
+    """The addresses the person writes from: those their own record holds, those of the mailboxes they connected, and
+    any of the names they sign in under that are addresses."""
     found: dict[str, Address] = {}
     person = view.get("person", cfg.workspace.user.person) if cfg.workspace.user.person else None
     values = all_values(person.data.get("how_to_reach")) if person is not None else []
-    for value in [*values, *own_names(cfg)]:
-        parsed = _address(str(value))
-        if parsed is not None:
+    for value in [*values, *own_names(cfg), *mailbox_addresses(cfg)]:
+        parsed = one(str(value))
+        if parsed.email:
             found.setdefault(parsed.email.casefold(), parsed)
     return list(found.values())
 
 
+def _automatic_in(headers: Mapping[str, str]) -> str | None:
+    """The kind of automatic mail a message's own header lines say it is, or None. Decided by its marks alone: a subject
+    that begins like an out-of-office notice is a hint for the assistant's reading (a colleague can write it), never a
+    reason to refuse a reply. A list or bulk mark is a hint too."""
+    kind = classify_automatic(headers, "", headers.get("content-type") or "text/plain").kind
+    return kind if kind in AUTOMATIC_KINDS else None
+
+
+def _answers_itself(read: Read) -> bool:
+    """Whether no person waits for a reply to this message. A message a program wrote for somebody, and which asks for
+    replies at another address than its own (what a form on a website sends on), may be a person's question: that is
+    the assistant's to read."""
+    if read.automatic != "generated":
+        return read.automatic is not None
+    sender = read.sender.email.casefold()
+    return not any(a.email.casefold() != sender for a in read.reply_to)
+
+
 def _message(read: Read, subject: str) -> Message | None:
-    sender = _address(read.sender)
-    if sender is None or read.received is None:
+    if not read.sender.email or read.received is None:
         return None
-    automatic = classify_automatic({}, subject, "text/plain").kind != "none"
-    return Message(read.new_text, sender, addresses_of(read.to), addresses_of(read.cc), read.received, automatic)
+    return Message(read.new_text, read.sender, read.to, read.cc, read.received, _answers_itself(read))
 
 
-def refusal(view: Any, cfg: Any, text: str, received: datetime | None) -> str | None:
+def refusal(
+    view: Any, cfg: Any, text: str, received: datetime | None, watched: Mapping[str, Any] | None = None
+) -> str | None:
     """Why no reply is owed for the message in `text`, in plain words, when the rules say so for certain: automatic
     mail or mail the person sent. None when a reply may be owed, and when the headers can't be read (the model's
-    reading stands)."""
-    read = read_message(text, received)
+    reading stands). `watched` is what its source keeps of it (`read_message`)."""
+    read = read_message(text, received, watched)
     mine = my_addresses(view, cfg)
     if read is None or not mine:
         return None
@@ -203,8 +234,10 @@ def asker_of(people: Any, text: str) -> str | None:
 @dataclass(frozen=True)
 class Owed:
     """An open reply owed: its `action`, the `text` of the action, who it is to (`asker`, a person id, or `sender`, the
-    name as written when that is nobody known), the message's `subject` and when it came (`received`, in UTC), and the
-    drafted `reply` with whether the person has `reviewed` it."""
+    name as written when that is nobody known, with `sender_address`), the message's `subject` and when it came
+    (`received`, in UTC), and the drafted `reply` with whether the person has `reviewed` it. A draft to nobody known, or
+    for a message that can't be read, is not the reply yet: until the person has read it, it is `reply_unread`, since it
+    may hold what the records say and anyone can write in and ask."""
 
     action: str
     text: str
@@ -223,6 +256,21 @@ class Owed:
     origin: dict[str, Any] | None = None
     #: Whether the message came from outside the person's own words.
     outside: bool = False
+    #: The address the message is from, when nobody known has it.
+    sender_address: str | None = None
+    #: The person whose name an unknown sender gives, at an address that isn't theirs.
+    alike: str | None = None
+    #: The assistant's draft to an unknown sender, until the person has read it.
+    reply_unread: str | None = None
+    #: Whether nothing says who asked: the message names nobody, or it can't be read.
+    unsaid: bool = False
+    #: Where a reply goes, when the message asks for replies at another address than the one it is from.
+    reply_address: str | None = None
+    #: The message it answers (a source id) and that message as read, for matching what the person sent.
+    ask: str | None = None
+    read: Read | None = None
+    #: Whether a password, a code or an account number was left out of the drafted reply.
+    secret_left_out: bool = False
 
 
 def _read_source(ws: Any, source: Any) -> str:
@@ -251,37 +299,64 @@ def message_excerpt(read: Read | None) -> str | None:
     return kept if len(kept) <= MESSAGE_CHARS else kept[: MESSAGE_CHARS - 1].rstrip() + "\u2026"
 
 
-def plan(ws: Any, reader: Any, now: datetime | None = None) -> list[Owed]:
+def _asked_elsewhere(read: Read | None, people: Any) -> str | None:
+    """The address a reply goes to when the message asks for replies at another than the one it is from, or None. The
+    person's own addresses are left out, as a reply never goes to them."""
+    if read is None:
+        return None
+    from_ = {a.email.casefold() for a in read.senders}
+    asked = [a for a in read.reply_to if people is None or people.match_entries([a]) != {people.pm}]
+    return ", ".join(a.email for a in asked) if any(a.email.casefold() not in from_ for a in asked) else None
+
+
+def plan(ws: Any, reader: Any, now: datetime | None = None, people: Any = None) -> list[Owed]:
     """The open replies owed, oldest message first: actions marked as a reply owed that are open and not on hold (a hold
-    ends against `now`, the clock of the run that asks)."""
+    ends against `now`, the clock of the run that asks). `people` are the known people as they are now, so a sender
+    added since is found, and one who only uses a known person's name is told apart."""
     found: list[Owed] = []
     for action in action_reads.open_only(reader):
         d = action.data
         if not d.get("reply_owed") or d.get("status") != "open" or standing_hold(reader, d, now=now):
             continue
         source = reader.get("source", d["replies_to"]) if d.get("replies_to") else None
-        read = read_message(_read_source(ws, source), None) if source is not None else None
+        read = read_source(ws, source, _stamp(source.data["received_at"])) if source is not None else None
         subject = (read.subject if read is not None else "") or (source.data["title"] if source is not None else "")
         received = _stamp(source.data["received_at"]) if source is not None else UNDATED
-        sender = None
-        if read is not None and not d.get("asker"):
-            name, address = parseaddr(read.sender)
-            sender = name or address or None
+        asker, sender, unknown, alike = d.get("asker"), None, None, None
+        if read is not None and not asker:
+            known = people.match_entries([read.sender]) if people is not None else set()
+            asker = next(iter(known)) if len(known) == 1 else None
+            if asker is None:
+                unknown = read.sender.email or None
+                sender = read.sender.name or unknown
+                alike = people.same_name(read.sender) if people is not None else None
+        # A stranger can ask for what the records hold: the draft to one, or for a message that can't be read, waits to
+        # be read, never one press from sent.
+        held = (asker is None or read is None) and not d.get("reply_reviewed")
+        unread = d.get("reply") if held else None
         found.append(
             Owed(
                 action.id,
                 str(d["text"]),
                 d.get("project"),
-                d.get("asker"),
+                asker,
                 sender,
                 normalize_subject(subject) or subject,
                 received,
-                d.get("reply"),
+                None if unread else d.get("reply"),
                 bool(d.get("reply_reviewed")),
                 " ".join(str(d["notes"]).split()) if d.get("notes") else None,
                 message_excerpt(read),
                 source_origin(source),
                 source is not None and source.data.get("trust") != "trusted",
+                unknown,
+                alike,
+                unread,
+                asker is None and sender is None,
+                _asked_elsewhere(read, people),
+                source.id if source is not None else None,
+                read,
+                bool(d.get("secret_left_out")) and not d.get("reply_reviewed"),
             )
         )
     return sorted(found, key=lambda x: (x.received, x.action))
@@ -290,14 +365,14 @@ def plan(ws: Any, reader: Any, now: datetime | None = None) -> list[Owed]:
 # ---- the ending the rules take: the person's own sent mail -----------------------------------------------------------
 
 
-def _bare(entries: tuple[str, ...]) -> set[str]:
-    return {a.email.casefold() for a in addresses_of(entries)}
+def _bare(entries: Iterable[Address]) -> set[str]:
+    return {a.email.casefold() for a in entries if a.email}
 
 
 def _thread(ask: Read, ask_key: str, sent: Read, sent_key: str, days: int) -> bool:
     """Whether two messages are one conversation: by their headers when they carry them, else the same subject with a
     person in common within `days`. Both sides are the same call to `thread_key`, so one rule decides."""
-    people_ask = sorted(_bare((ask.sender, *ask.to, *ask.cc)))
+    people_ask = sorted(_bare((ask.sender, *ask.reply_to, *ask.to, *ask.cc)))
     people_sent = sorted(_bare((sent.sender, *sent.to, *sent.cc)))
     if ask.received is None or sent.received is None or not people_ask or not people_sent:
         return False
@@ -326,29 +401,60 @@ def _quote_of(sent: Read) -> str:
     return f"Subject: {sent.subject}"
 
 
-def sent_candidates(ws: Any, store: Any, cfg: Any, owed: Owed, ask: Any, sent_sources: list[Any]) -> list[Any]:
-    """The person's sent messages that may answer this reply owed: each is on the same conversation, to the asker, and
-    after the ask. Being one says nothing about whether it answers; that is the assistant's to read. Returns the source
-    records."""
-    if owed.asker is None:
-        return []
-    person = store.read().get("person", owed.asker)
-    asker_addresses = {a.email.casefold() for a in map(_address, all_values(person.data.get("how_to_reach"))) if a}
-    asked = read_message(_read_source(ws, ask), _stamp(ask.data["received_at"]))
-    if asked is None or not asker_addresses:
-        return []
-    ask_key = ((ask.data.get("watched") or {}).get("key")) or ask.id
+@dataclass(frozen=True)
+class Sent:
+    """A message the person sent that the assistant hasn't read yet: its `request`, its thread `key`, and it as read."""
+
+    request: Any
+    key: str
+    read: Read
+
+
+def _key_of(source: Any) -> str:
+    return str((source.data.get("watched") or {}).get("key") or source.id)
+
+
+def _sent_unread(ws: Any, view: Any) -> list[Sent]:
+    """The person's sent messages whose request is still queued, each opened once: a message the assistant has read is
+    never opened again."""
     found = []
-    for source in sent_sources:
-        sent = read_message(_read_source(ws, source), _stamp(source.data.get("sent_at") or source.data["received_at"]))
-        if sent is None or sent.received is None or sent.received <= asked.received:
+    for request in view.find("request", {"state": "queued", "task": "notes"}):
+        source = view.get("source", request.data["source"]) if request.data.get("source") else None
+        if source is None or not str(source.data.get("kind", "")).startswith("watched:"):
             continue
-        if not asker_addresses & _bare(sent.to):
+        if not (source.data.get("watched") or {}).get("by_you"):
             continue
-        key = ((source.data.get("watched") or {}).get("key")) or source.id
-        if _thread(asked, str(ask_key), sent, str(key), cfg.steward.reply_thread_days):
-            found.append(source)
+        read = read_source(ws, source, _stamp(source.data.get("sent_at") or source.data["received_at"]))
+        if read is not None and read.received is not None:
+            found.append(Sent(request, _key_of(source), read))
     return found
+
+
+def _asker_addresses(view: Any, owed: Owed, mine: set[str]) -> set[str]:
+    """Every address a reply to this ask may have gone to: those the message itself gives (who it is from, and where it
+    asks for replies), whoever that is, and those on the record of the person who asked."""
+    person = view.get("person", owed.asker) if owed.asker else None
+    kept = map(one, all_values(person.data.get("how_to_reach"))) if person is not None else ()
+    written = (*owed.read.senders, *owed.read.reply_to) if owed.read is not None else ()
+    return _bare((*written, *kept)) - mine
+
+
+def sent_candidates(view: Any, cfg: Any, owed: Owed, sent: list[Sent], mine: set[str]) -> list[Sent]:
+    """The messages of `sent` that may answer this reply owed: each is on the same conversation, to the asker, and after
+    the ask. Being one says nothing about whether it answers; that is the assistant's to read. `mine` are the person's
+    own addresses."""
+    asked = owed.read
+    ask = view.get("source", owed.ask) if owed.ask else None
+    if asked is None or asked.received is None or ask is None:
+        return []
+    addresses = _asker_addresses(view, owed, mine)
+    return [
+        s
+        for s in sent
+        if s.read.received > asked.received
+        and addresses & _bare(s.read.to)
+        and _thread(asked, _key_of(ask), s.read, s.key, cfg.steward.reply_thread_days)
+    ]
 
 
 def close_by_sent(
@@ -404,28 +510,16 @@ def mark_candidates(ws: Any, store: Any, cfg: Any) -> int:
     from engine.storage import WriteContext
 
     view = store.read()
-    waiting = plan(ws, view)
+    sent = _sent_unread(ws, view)
+    waiting = plan(ws, view) if sent else []
     if not waiting:
         return 0
-    mine = [
-        s
-        for s in view.list("source")
-        if (s.data.get("watched") or {}).get("by_you") and str(s.data.get("kind", "")).startswith("watched:")
-    ]
-    queued = {
-        r.data["source"]: r
-        for r in view.list("request")
-        if r.data.get("task") == "notes" and r.data.get("state") == "queued" and r.data.get("source")
-    }
+    mine = {a.email.casefold() for a in my_addresses(view, cfg)}
     found: dict[str, list[str]] = {}
     for owed in waiting:
-        ask = view.get("source", view.get("action", owed.action).data.get("replies_to") or "")
-        if ask is None:
-            continue
-        for source in sent_candidates(ws, store, cfg, owed, ask, mine):
-            request = queued.get(source.id)
-            if request is not None and owed.action not in (request.data.get("may_answer") or []):
-                found.setdefault(request.id, []).append(owed.action)
+        for one_sent in sent_candidates(view, cfg, owed, sent, mine):
+            if owed.action not in (one_sent.request.data.get("may_answer") or []):
+                found.setdefault(one_sent.request.id, []).append(owed.action)
     if not found:
         return 0
     with store.transaction() as tx:
@@ -461,8 +555,8 @@ def packet_section(ws: Any, store: Any, cfg: Any, request: dict[str, Any]) -> st
             continue
         action = view.get("action", owed.action)
         ask = view.get("source", action.data.get("replies_to") or "")
-        read = read_message(_read_source(ws, ask), None) if ask is not None else None
-        quoted = (read.new_text if read is not None else "").strip()[:ASK_CHARS] or (ask.data["title"] if ask else "")
+        quoted = (owed.read.new_text if owed.read is not None else "").strip()[:ASK_CHARS]
+        quoted = quoted or (ask.data["title"] if ask else "")
         # An attribute can't hold a mark: a name read from outside is given by the person's id instead.
         asker = owed.asker if owed.asker in people.outside else (people.name(owed.asker) if owed.asker else None)
         who = asker or owed.sender or ""

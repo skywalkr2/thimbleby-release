@@ -52,7 +52,8 @@ _ORDER = ("deadline", "task", "delivery", "meeting", "window", "routine", "entry
 @dataclass(frozen=True)
 class Item:
     """One thing in the week the assistant may give a row: the record `id` it comes from, what `kind` of thing it is,
-    the first and last day it falls on, its title and a short plain detail (never a tracking number)."""
+    the first and last day it falls on, its title and a short plain detail (never a tracking number). `at` is the time
+    of day it starts on the person's own clock; none for what has a day only."""
 
     id: str
     kind: str
@@ -61,6 +62,7 @@ class Item:
     title: str
     detail: str = ""
     untrusted: bool = True
+    at: str | None = None
 
 
 #: A day written as year-month-day numbers.
@@ -155,11 +157,21 @@ def _agenda_items(store: Any, cfg: Any, now: datetime, first: date, last: date) 
         )
         kind = "meeting" if guests else ("window" if last_day is not None else "entry")
         where = f"at {_one_line(a.where)}" if a.where else ""
-        at = ""
-        if not a.all_day and a.start:
-            at = "at " + a.start[11:16] if len(a.start) >= 16 else ""
-        found.append(Item(a.snapshot, kind, days[0], last_day, title, " ".join(x for x in (at, where) if x)))
+        at = None if a.all_day else _clock_of(a.start, zone(cfg))
+        detail = " ".join(x for x in (f"at {at}" if at else "", where) if x)
+        found.append(Item(a.snapshot, kind, days[0], last_day, title, detail, at=at))
     return found
+
+
+def _clock_of(start: Any, here: Any) -> str | None:
+    """The time of day an entry starts, on the person's own clock whatever time zone its calendar wrote it in."""
+    try:
+        value = datetime.fromisoformat(str(start))
+    except ValueError:
+        return None
+    if len(str(start)) < 16:
+        return None
+    return (value.astimezone(here) if value.tzinfo else value).strftime("%H:%M")
 
 
 def _fact_items(store: Any, first: date, last: date) -> list[Item]:
@@ -280,19 +292,6 @@ def candidates(ws: Any, store: Any, cfg: Any, now: datetime) -> list[Item]:
     return [i for i in found if i.id not in held]
 
 
-def touched_families(store: Any, after: int, kinds: list[str]) -> list[str]:
-    """The screen families the writes after ledger position `after` touch beyond what their kinds name: the week ahead's
-    card, when one of its own requests changed state (a request of any other task kind cannot change the card)."""
-    if "request" not in kinds:
-        return []
-    view = store.read()
-    for request_id in view.changed_ids(after, "request"):
-        record = view.get("request", request_id)
-        if record is not None and record.data.get("task") == TASK:
-            return ["week-ahead"]
-    return []
-
-
 # ---- the checks ------------------------------------------------------------------------------------------------------
 
 
@@ -307,9 +306,9 @@ def problems(
     sentence: str = "",
 ) -> list[str]:
     """What is wrong with a reading's rows, in plain words, or nothing. Exact checks: each row cites a record that
-    exists and falls in the week, the row's days are in the week, each record has one row, nothing Today holds is
-    repeated, and there are at most `steward.week_ahead.max_rows`. `held` is what Today held when the packet was built;
-    without it, what Today holds now."""
+    exists and falls in the week, the row's days are in the week and are the ones its record has, each record has one
+    row, nothing Today holds is repeated, and there are at most `steward.week_ahead.max_rows`. `held` is what Today held
+    when the packet was built; without it, what Today holds now."""
     # Rows start from tomorrow, as of when the request was made: a row dated today is Today's, and is refused.
     last = week + timedelta(days=6)
     first = max(week, now.astimezone(zone(cfg)).date() + timedelta(days=1))
@@ -335,9 +334,20 @@ def problems(
         end = row.to_day or row.from_day
         if row.from_day > last or end < first:
             said.append(f"the row for {source} is for days outside the week from {first} to {last}")
+        elif source in found and source not in held and not _on_days(found[source], row.from_day, row.to_day):
+            said.append(f"{source} is on {_span_said(found[source])}, not on the days its row gives")
     if len(rows) > most:
         said.append(f"give at most {most} rows; this has {len(rows)}")
     return said
+
+
+def _on_days(item: Item, first: date, last: date | None) -> bool:
+    """Whether a row's days are the ones its record has."""
+    return (item.first, item.last or item.first) == (first, last or first)
+
+
+def _span_said(item: Item) -> str:
+    return item.first.isoformat() + (f" to {item.last.isoformat()}" if item.last else "")
 
 
 def check(ctx: Any, op: Any) -> list[str]:
@@ -390,7 +400,15 @@ def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
     tx.update(
         "week_plan",
         plan.id,
-        {"read_sentence": _one_line(neutralize(op.sentence)), "read_rows": rows, "read_at": ctx.store.clock()},
+        {
+            "read_sentence": _one_line(neutralize(op.sentence)),
+            "read_rows": rows,
+            "read_at": ctx.store.clock(),
+            "read_from": first.isoformat(),
+            "read_records": request.data.get("week_records"),
+            "read_when": request.data.get("week_when"),
+            "read_held": request.data.get("held_on_today"),
+        },
         w,
         read_version=plan.version,
     )
@@ -515,8 +533,7 @@ def finish(store: Any, request_id: str, changeset_id: str) -> None:
 
 
 def _line(item: Item) -> str:
-    span = item.first.isoformat() + (f" to {item.last.isoformat()}" if item.last else "")
-    bits = [f"[{item.id}] {item.kind}", span, item.title]
+    bits = [f"[{item.id}] {item.kind}", _span_said(item), item.title]
     if item.detail:
         bits.append(item.detail)
     return " | ".join(bits)
@@ -549,18 +566,30 @@ def lines(ws: Any, store: Any, cfg: Any, now: datetime) -> tuple[list[str], list
 
 
 _HELD_ID = re.compile(r"\[([^\[\]\s]+)\]")
+_WEEK_ID = re.compile(r"^\[([^\[\]\s]+)\]", re.M)
+#: A record of the week as `_line` writes it: its id, its first day, and the time that starts its detail.
+_WEEK_WHEN = re.compile(r"^\[([^\[\]\s]+)\] \w+ \| (\d{4}-\d{2}-\d{2})\b(?:.*\| at (\d{2}:\d{2})\b)?", re.M)
+
+
+def _block(text: str, heading: str) -> str:
+    """What a marked block of the packet holds, by its heading: past the opening tag, up to the closing one."""
+    return text.split(heading, 1)[-1].split(">", 1)[-1].split("</untrusted>", 1)[0]
 
 
 def keep_held(store: Any, request_id: str, packet: Any) -> None:
-    """Keep on the request the ids of the Today lines its packet was given (read from the packet's own block), so the
-    reading is checked against what the packet told the assistant to leave out."""
-    block = packet.task.request.split("# Lines Today already holds", 1)[-1]
-    block = block.split(">", 1)[-1].split("</untrusted>", 1)[0]  # past the opening tag, up to the closing one
-    ids = sorted(set(_HELD_ID.findall(block)))
+    """Keep on the request what its packet gave the assistant, read from the packet's own blocks: the ids of the Today
+    lines, so the reading is checked against what it was told to leave out, and the ids of the week's records, so a
+    thing it left out on purpose is known from one it never saw, with the day and time it was given for each."""
+    text = packet.task.request
+    held = sorted(set(_HELD_ID.findall(_block(text, "# Lines Today already holds"))))
+    week = _block(text, "# The week's records")
+    seen = sorted(set(_WEEK_ID.findall(week)))
+    when = {found[1]: found[2] + (f"T{found[3]}" if found[3] else "") for found in _WEEK_WHEN.finditer(week)}
     with store.transaction() as tx:
         current = tx.get("request", request_id)
         if current is not None:
-            tx.update("request", request_id, {"held_on_today": ids}, _ENGINE, read_version=current.version)
+            values = {"held_on_today": held, "week_records": seen, "week_when": when}
+            tx.update("request", request_id, values, _ENGINE, read_version=current.version)
 
 
 def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> Any:
@@ -658,6 +687,8 @@ class Row:
     kind: str
     #: The side of the record the row cites (None: on no side, shown under every choice of the side filter).
     side: str | None = None
+    #: The time of day it starts now, on the person's own clock; none for a day alone, and where the words say it.
+    at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -665,8 +696,11 @@ class Card:
     """The week ahead as the screens show it. `state`: read (the assistant's reading), rules (rows by rules, no
     sentence,
     because there is no reading), working (queued or running), needs_go (held for the person's go, with `estimate_usd`
-    when there is one) or empty (nothing dated this week). `waiting` is why a reading did not come, in plain words, when
-    it stopped. `rows` are what is shown now, never more than the configured most."""
+    when there is one) or empty (nothing dated this week). `asked` is where the reading last asked for stands, apart
+    from the reading there already is: working, needs_go, stopped (`waiting` is why, in plain words) or None when it
+    came or none was asked for. `can_ask` is False while one is in hand, when asking again is refused. `rows` are what
+    is shown now, never more than the configured most, and `more` what is dated in the week beside them: it is counted
+    and opened, never left out in silence."""
 
     first: date
     last: date
@@ -676,11 +710,15 @@ class Card:
     request: str | None = None
     estimate_usd: float | None = None
     waiting: str | None = None
-    hidden: int = 0
+    more: tuple[Row, ...] = ()
     #: The week ahead's days off (holidays and closures on the working week), each with its reason, and how many working
     #: days are left in it.
     days_off: tuple[tuple[date, str], ...] = ()
     working_days: int = 0
+    #: When the assistant read the week; none for a card with no reading.
+    read_at: datetime | None = None
+    asked: str | None = None
+    can_ask: bool = True
 
 
 #: The kinds of record a row's source can be, in the order they are looked for.
@@ -699,8 +737,99 @@ def _side_of(view: Any, cfg: Any, source: str) -> str | None:
     return None
 
 
-def _rules_rows(found: list[Item], most: int, view: Any = None, cfg: Any = None) -> list[Row]:
-    return [Row(i.first, i.last, i.title, i.id, i.kind, _side_of(view, cfg, i.id)) for i in found[:most]]
+#: What may name a time of day in the assistant's words: a digit, a part of the day, a number written out. Wide on
+#: purpose: the words are only given up for the record's own when the time they were written for has changed.
+_TIME_SAID = re.compile(
+    r"\d|\b(?:noon|midday|midnight|(?:mid-?)?(?:morning|afternoon)|evening|night|tonight|breakfast|lunch|lunchtime|dinner"
+    r"|early|earlier|late|later|first thing|half past|quarter|one|two|three|four|five|six|seven|eight|nine|ten|eleven"
+    r"|twelve)\b",
+    re.I,
+)
+
+
+def _read_rows(
+    store: Any, cfg: Any, now: datetime, plan: Any, mine: dict[str, Item], last: date, aside: set[str]
+) -> tuple[list[Row], bool]:
+    """The rows of the week's reading as its records stand now, and whether its sentence still holds. A row's day and
+    time are its record's, whatever they were when the week was read. For a record on another day since, the assistant's
+    words may name the old one, so the record's own words stand in their place and the sentence goes; so it does for a
+    record that left the week or was called off, and for one at another time when the words name a time. One that was
+    finished changed no day. The sentence is about the whole week, so it goes too for something dated that came after it
+    and for a record it was given that has another day, with a row or without."""
+    view = store.read()
+    read_at = _stamp(plan.data["read_at"])
+    week = date.fromisoformat(str(plan.data["week"]))
+    since = plan.data.get("read_from")
+    # The days the reading covered: it began the day after it was asked for.
+    first = (
+        date.fromisoformat(str(since))
+        if since
+        else max(week, (read_at or now).astimezone(zone(cfg)).date() + timedelta(days=1))
+    )
+    whole = {i.id: i for i in items(store, cfg, now, first, last)}
+    rows: list[Row] = []
+    was = {k: str(v).partition("T") for k, v in (plan.data.get("read_when") or {}).items()}
+    retimed = {k for k, (_, _, at) in was.items() if k in whole and (at or None) != whole[k].at}
+    sentence = str(plan.data.get("read_sentence") or "")
+    holds = not (retimed and _TIME_SAID.search(sentence))
+    holds = holds and all(
+        whole[k].first.isoformat() == on if k in whole else _still_on(view, cfg, k, date.fromisoformat(on))
+        for k, (on, _, _) in was.items()
+    )
+    seen, held = plan.data.get("read_records"), plan.data.get("read_held")
+    if seen is not None and held is not None:
+        told = {*seen, *held, *(r["source"] for r in plan.data.get("read_rows") or []), *aside}
+        holds = holds and not whole.keys() - told
+    for r in plan.data.get("read_rows") or []:
+        source = r["source"]
+        first_day = date.fromisoformat(str(r["from_day"]))
+        last_day = date.fromisoformat(str(r["to_day"])) if r.get("to_day") else None
+        item = whole.get(source)
+        same = _on_days(item, first_day, last_day) if item else _still_on(view, cfg, source, first_day)
+        holds = holds and same
+        if source not in mine:
+            continue
+        now_on = mine[source]
+        days = (first_day, last_day) if same else (now_on.first, now_on.last)
+        timed = bool(_TIME_SAID.search(r["words"]))
+        # A reading kept without the times it was given can't show that a time in its words still holds.
+        own = not same or (timed and (source in retimed or (source not in was and now_on.at is not None)))
+        words = now_on.title if own else r["words"]
+        at = now_on.at if own or not timed else None
+        rows.append(Row(*days, words, source, r["kind"], _side_of(view, cfg, source), at))
+    return rows, holds
+
+
+def _still_on(view: Any, cfg: Any, source: str, day: date) -> bool:
+    """For a cited record the week no longer lists: whether it is on that day still, so what was said of it is so (a
+    to-do that was finished). One that was called off, moved out of the week or removed is not."""
+    for kind in _SOURCE_KINDS:
+        record = view.get(kind, source)
+        if record is None:
+            continue
+        if kind == "action":
+            return firm_due(record.data) == day
+        if kind == "fact":
+            return _day(record.data.get("on")) == day and superseded_by(view, source) is None
+        if kind == "glossary_entry":
+            return True
+        data = record.data if kind == "event" else (record.data.get("event") or {})
+        if data.get("cancelled") or data.get("dropped") or record.data.get("gone"):
+            return False
+        try:
+            start = day_of(data["start"], zone(cfg))
+            return start <= day <= max(start, day_of(data.get("end") or data["start"], zone(cfg)))
+        except (KeyError, ValueError):
+            return False
+    return False
+
+
+def _rules_rows(found: list[Item], view: Any, cfg: Any) -> list[Row]:
+    return [Row(i.first, i.last, i.title, i.id, i.kind, _side_of(view, cfg, i.id), i.at) for i in found]
+
+
+def _by_day(row: Row) -> date:
+    return row.from_day
 
 
 def card_of(ws: Any, store: Any, cfg: Any, now: datetime) -> Card:
@@ -724,21 +853,24 @@ def card_of(ws: Any, store: Any, cfg: Any, now: datetime) -> Card:
             break
     state_of = request.data["state"] if request is not None else None
     if plan is not None and plan.data.get("read_at"):
-        kept = [
-            Row(
-                date.fromisoformat(str(r["from_day"])),
-                date.fromisoformat(str(r["to_day"])) if r.get("to_day") else None,
-                r["words"],
-                r["source"],
-                r["kind"],
-                _side_of(view, cfg, r["source"]),
-            )
-            for r in plan.data.get("read_rows") or []
-            if r["source"] in mine and r["source"] not in held and r["source"] not in aside
-        ]
-        rows = tuple(kept[:most])
+        found, holds = _read_rows(store, cfg, now, plan, mine, last, aside)
+        kept = [r for r in found if r.source not in held and r.source not in aside]
+        seen = plan.data.get("read_records")
+        if seen is not None:
+            # What is dated in the week now and was not in what the assistant read has a row by rule. What it read
+            # and gave no row stays out: it left it out.
+            told = {*seen, *(r["source"] for r in plan.data.get("read_rows") or [])}
+            kept += _rules_rows([i for i in shown if i.id not in told], view, cfg)
         card = Card(
-            first, last, "read", plan.data.get("read_sentence"), rows, days_off=tuple(off), working_days=working
+            first,
+            last,
+            "read",
+            plan.data.get("read_sentence") if holds else None,
+            tuple(sorted(kept[:most], key=_by_day)),
+            more=tuple(sorted(kept[most:], key=_by_day)),
+            days_off=tuple(off),
+            working_days=working,
+            read_at=_stamp(plan.data["read_at"]),
         )
     else:
         card = Card(
@@ -746,22 +878,24 @@ def card_of(ws: Any, store: Any, cfg: Any, now: datetime) -> Card:
             last,
             "rules" if shown else "empty",
             None,
-            tuple(_rules_rows(shown, most, view, cfg)),
+            tuple(_rules_rows(shown[:most], view, cfg)),
+            more=tuple(_rules_rows(shown[most:], view, cfg)),
             days_off=tuple(off),
             working_days=working,
         )
-    if request is not None and state_of in ("queued", "running"):
-        return replace(card, state="working" if card.state != "read" else card.state, request=request.id)
-    if request is not None and state_of == "needs_you":
-        if request.data.get("approval") == "required":
-            return replace(
-                card,
-                state="needs_go" if card.state != "read" else card.state,
-                request=request.id,
-                estimate_usd=request.data.get("estimate_usd"),
-            )
-        return replace(card, waiting=request.data.get("waiting"), request=request.id)
-    return card
+    if request is None or state_of not in (*IN_HAND, "failed"):
+        return card
+    needs_go = state_of == "needs_you" and request.data.get("approval") == "required"
+    asked = "working" if state_of in ("queued", "running") else "needs_go" if needs_go else "stopped"
+    return replace(
+        card,
+        state=asked if asked != "stopped" and card.state != "read" else card.state,
+        asked=asked,
+        can_ask=state_of not in IN_HAND,
+        request=request.id,
+        estimate_usd=request.data.get("estimate_usd") if needs_go else None,
+        waiting=request.data.get("waiting") if asked == "stopped" else None,
+    )
 
 
 def set_aside(store: Any, cfg: Any, now: datetime, source: str) -> list[str]:

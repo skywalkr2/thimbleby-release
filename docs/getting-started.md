@@ -1,10 +1,9 @@
 # Getting started
 
 This page takes you from a computer with nothing on it to your first result: the assistant has read your mail and
-turned it into actions and questions you can look over. It takes about 10 to 20 minutes of your time. Connecting a source starts reading
-its first window (7 days of mail by default, never more than 14 days or 500 messages) within the spending limits, even
-when the price of that work isn't known; the assistant's first run of work still waits for **Start** on Today's Start line at the very end, and you see the estimate first. The one thing before that
-which costs anything is the check of your AI account, which you start yourself and which shows its cost beforehand (in the walkthrough's AI account step).
+turned it into to-dos and questions you can look over. It takes about 10 to 20 minutes of your time. The assistant is called
+Reginald until you rename it. Nothing is read by the AI until you press **Turn on** in setup's AI step; the only thing before
+that which costs anything is the check of your AI account, normally a fraction of a cent.
 
 You do three things in order: install the app, open it (which starts your own workspace), and follow the setup
 walkthrough that opens by itself.
@@ -12,13 +11,16 @@ walkthrough that opens by itself.
 ## 1. Install
 
 You need an AI account of your own with your AI service (a key for it, or a program on your computer that is already
-signed in). The app does not come with one, and no AI service is chosen for you.
+signed in). The app does not come with one, and no AI service is chosen for you. With no key yet, two ways cost nothing: a
+service's free tier, or a program that runs the AI on your own computer. Setup offers both, each with its limits
+([`docs/install.md`](install.md), "Before you install").
 
 **The installer** (no terminal, no Python, no Node). Download the one for your computer from the Releases page:
 
 - a Mac with an Apple chip: `Thimbleby-<version>-macos-arm64.dmg` (macOS 15 or later);
-- a Mac with an Intel chip: `Thimbleby-<version>-macos-x86_64.dmg` (macOS 15 or later);
 - Windows: `Thimbleby-<version>-windows-x64-setup.exe` (installed for you alone, no administrator password).
+
+This alpha has no installer for a Mac with an Intel chip; `docs/install.md` says how to tell which chip a Mac has.
 
 The installers are unsigned, so the system asks you to confirm the first open, once. On a Mac, opening it says Apple could
 not verify it: open **System Settings › Privacy & Security**, scroll to the line about Thimbleby, and click **Open Anyway**,
@@ -74,146 +76,153 @@ version** in its menu-bar or tray item looks at once. Choosing the update copies
 version. A command-line install updates with `thimbleby update` (a checkout) or by running the install step again with the
 newer package file (a package install).
 
-Nothing is spent so far, and nothing has left your computer.
+Nothing is spent so far, and nothing of yours has left your computer.
 
 ## 3. The setup walkthrough
 
-The first time you open a new workspace, the walkthrough opens by itself on **Welcome**: *About 10–20 minutes. You can stop
-and come back.* It says what you will need (an AI account, your mail and calendar if you want them read, a place for
-backups) and that you choose what is connected. Press **Start**. The steps are Welcome, You, What it's for,
-Your AI account, Mail and calendar, Backups, People and Done, one screen at a time, in the order you need
-them. Every step says why it matters and can be skipped and done later. **Finish later** closes it; it then stays closed until
-you open it again from the **Setup** line on Today, from **Help**, or from **Settings**. It remembers where you were, also
-after a restart.
+The first time you open a new workspace, the walkthrough opens by itself: *About 10–20 minutes. You can stop and come back.*
+The steps are You, What it's for, Your AI account, Mail and calendar, First reading, People, Backups and Done, one screen at a
+time. **Continue** saves what is on the screen and goes on; **Back** goes back. **Skip for now** leaves a step out, after
+saying what that gives up; you can do it later. Setup remembers where you were, also after a restart.
 
 ### You
 
-Your name, the workspace's name and your time zone, in one form. Press **Save**. Your name makes your own record in
-People, so the assistant knows who "me" is when it files an action.
+Your full name and your time zone. You can rename the assistant here too. Your name makes your own record in People, so the
+assistant knows who "me" is.
 
-*Cost: nothing.* *If it fails:* a message under the form says what was refused (for example a time zone it does not know);
-fix that field and save again. What you typed stays in the form.
+*Cost: nothing.* *If it fails:* a message under the form says what was refused; fix that field and press **Continue** again.
+What you typed stays in the form.
 
 ### What it's for
 
 Tick **A job** or **My own business** if you use the assistant for either as well. Your own life is always included. A
 job asks what your employer is called; a business asks its name and, if you like, its projects, one on each line. Each
 one becomes a side of your work, so bills, to-dos and people land on the right side. Leave both empty to go on without
-either; you can add one later in Settings, under Your business.
+either; you can add one later in Settings, under Your business. Reading work mail may need your employer's permission.
 
 *Cost: nothing.*
 
 ### Your AI account
 
-Pick your AI service by name, make a key on that service's own page, paste it here, and press **Check**. The app asks the
-service for the models it offers; pick one for everyday work and, if you like, a stronger one for harder work. Then choose
-what the assistant may see. **Your notes, mail and meetings are internal material, so tick Internal**; a new account sees
-only open material until you raise it. Press **Add account**, then **Test again**: the app sends one small test request
-for each kind of work to check that the account answers.
+Pick your AI service by name, make a key on that service's own page and paste it here. The app checks it at once with a small
+request. The models are chosen for you, and you can choose them yourself. Then answer whether the AI service may read your
+private mail, notes and calendar. The assistant needs **Yes** to find what you promised; with **No** it reads only open
+material until you change that in Settings.
 
-**What it may spend** sits below the account: the amount above which the assistant asks you first (it starts at $0.10) and
-the most it may spend in a day (it starts at $2.00). You can change both here or later in Settings.
+**What it may spend** is on the same screen: the amount above which the assistant asks you first (it starts at $0.10) and
+where it stops for the day (it starts at $2.00). You can change both here or later in Settings.
+
+**Continue** saves the account, checks it for each kind of work, and stays on this screen for one last choice:
+**Turn Reginald on**, with about what a day of sorting your mail costs. Press **Turn on**. This is your go for the
+assistant's work: from here on it reads what you connect or hand in, and work estimated below your amount starts without
+asking. **Continue** goes on only once it is on.
 
 Your key stays on this computer, in a private folder only you can read. The settings refer to it and never hold it.
 
-*Cost: the test is the one thing in setup that spends money, and you start it.* It sends a few small requests to your AI
-service, normally a fraction of a cent in all. The button shows the estimate when the app can work it out, and when you add an
-account the app asks first if the estimate is above the amount you set under *What it may spend*. None of your own material is sent. Nothing
-else is spent here.
-*If it fails:* the test says in plain words what went wrong. The usual causes are a key copied only in part, a key that has
-been switched off, an account with no credit, or a service that is busy; copy the key again, check the service's account
-page, or try again in a minute. Press **Test again** after you change something.
+*Cost:* each check uses a little of the service, even when it fails, and the screen says so beside the result. None of your
+own material is in it. Turning the assistant on costs nothing until it has something to read.
+*If it fails:* the check says in plain words what went wrong. The usual causes are a key copied only in part, a key that has
+been switched off, an account with no credit, or a service that is busy. Press **Check again** after you change something.
 
 ### Mail and calendar
 
 The assistant reads your mail and calendar so you do not have to hand things in one by one. It only reads: it never sends,
 moves or deletes anything.
 
-The screen lists the services you can connect, each with what it reads, who made it and what it can reach.
+The screen lists the services you can connect; **What it can access** says who made each one and what it can reach.
 
-- **Press Connect <the service>.** If the service is not on this computer yet, the app installs it and turns it on (a
-  service that is installed but off is turned on the same way). **How to get it** shows its instructions when it can't be
-  fetched for you.
-- **If the app says it needs a restart,** press **Restart to finish connecting** (a few seconds). The app restarts only
-  when you press this button, and the walkthrough comes back at this screen. At most one restart is needed in the whole
-  walkthrough, even if you connected more than one service first.
-- **Then sign in.** The service's own sign-in page opens in this tab; you sign in there and allow reading. You come back
-  to this screen.
+- **Press Connect <the service>.** If the service is not on this computer yet, the app installs it and turns it on, and
+  restarts for a few seconds if it has to; the button's line says so first. The walkthrough comes back at this screen.
+  **How to get it** shows its instructions when it can't be fetched for you.
+- **If the screen shows Restart to finish connecting,** press it. The app never restarts without your press.
+- **Then sign in.** The service's own page opens in its own window or tab; you sign in there and allow reading. This screen
+  waits and goes on by itself.
 
-After you sign in, the screen lists the accounts being read (your inbox and your main calendar) and asks who each is for:
-you, or a job or business you named. Newsletters, sales and mailing lists are set aside by default; **Change** turns
-that off. **Connecting an account starts reading its first window**: your last 7 days of mail by default, never more than 14 days or
-500 messages, within the spending limits, even when the price of the work isn't known (the app then says the price isn't
-known; it never counts it as free). **Reading further back is its own choice** with its cost shown, and **From now on**
-reads nothing older than the moment the account is first read. The app's daily and monthly limits are its own limits on
-what it starts, from its estimates; they are not limits on what a service bills.
-**Connect another account** adds a second one. You can choose other folders or calendars later from Settings, under
-Connections.
+After you sign in, the screen lists the accounts (your inbox and your main calendar). If you named a job or a business, it
+asks **What is this account for?** for each; **I'll say later** leaves it open. Newsletters, sales and mailing lists are
+set aside by default; **Change how mail is sorted** turns that off. Connecting an account starts reading its first window:
+your last 7 days of mail by default, never more than 14 days or 500 messages, within the spending limits, even when the
+price of the work isn't known (the app says so; it never counts it as free). Older mail is its own choice, with its cost
+shown, and **From now on** reads nothing older. That read may start only once the app restarts; the screen says so, and that can
+wait until setup is done. The app's daily and monthly limits are its own limits on what it starts, from its estimates;
+they are not limits on what a service bills. **Connect another account** adds a second one. You can choose other folders
+or calendars later in Settings, under Connections.
 
-If your mail service is not in the list, press **Add mail, calendar or folder**. That adds a mail folder from any mail
-server (with an app password) or a calendar's private address.
+If your mail service is not in the list, choose **Use a mailbox with an app password instead**, or press **Add mail,
+calendar or folder**. That adds a mail folder from any mail server or a calendar's private address.
 
-*Cost:* reading the first window is AI work and has a cost, shown as an estimate; the connection itself costs nothing.
+*Cost:* reading the first window is AI work and costs something; the connection itself costs nothing.
 *If it fails:*
 - If the install is refused, the row shows the app's own words (a release that does not match its checksum, or one that
   cannot be reached). Try again, or press **How to get it** for the add-on's instructions.
 - If the app says it cannot restart itself, or does not come back within a minute: in the installed app, choose **Quit** in
-  its menu-bar or tray item, then open the app again. On a command-line install, close the terminal's program with Ctrl+C
-  and run the same `thimbleby serve` command again. The walkthrough opens at this screen.
-- If signing in is refused, a message says so when you come back. Press **Sign in** again. If your service shows a warning
-  page for this app, the screen says what that means for you.
+  its menu-bar or tray item, then open the app again. On a command-line install, stop the app in the terminal with Ctrl+C
+  and run the same command again. The walkthrough opens at this screen.
+- If signing in is refused, the screen says so; sign in again from there.
 
-### Backups
+### First reading
 
-Choose a folder outside the workspace, such as one a cloud drive keeps, and press **Use this folder for backups**. The app
-checks the folder first: it must be there, outside the workspace, and writable. Press **Check** to see it before you save.
-The first backup is made on its own schedule, and the header shows its age once one has succeeded.
+A short wait while the assistant sorts your mail and calendar and sees who you write to. It usually takes a few minutes,
+longer for a big mailbox, and setup moves on by itself when it is done. **Go on while it works** doesn't stop it. With no mail or
+no AI account there is nothing to wait for, and this screen is passed by.
 
-*Cost: nothing.* *If it fails:* the message says why the folder will not do (the drive is not connected, the folder is
-inside the workspace, or the app cannot write in it). Choose another folder.
+*Cost:* the sorting and reading you turned on, within your limits. If a limit is reached, the screen says when it carries on.
 
 ### People
 
-Optional. Add the people you work with, so actions can name an owner. **Skipping is fine**: a name the assistant cannot
-place becomes a question for you to answer, and you can add people at any time.
+Optional. If your mail is read, the assistant adds the people you write to; take out anyone who doesn't belong, and say how the others relate to
+you. You can add someone by hand or paste a list. Skipping is fine: the assistant asks about names it doesn't recognize.
+
+*Cost: nothing* to add people yourself.
+
+### Backups
+
+Choose a cloud drive the app found, or **Choose another folder…** for a USB drive or a network folder. The app checks the
+folder first: it must be there, outside the workspace, and writable. It then shows a backup key, once: save it in a password
+manager, because without it the backups can't be opened. The first backup is made when you press **I've saved it**.
+
+*Cost: nothing.* *If it fails:* the message says why the folder will not do. Choose another folder.
 
 ### Done
 
 The last screen lists what was set up and what you skipped, each skipped item with a **Set up** button that takes you back
-to it. Below that are optional extras for later: a starting template and other add-ons. None of them is needed to start.
+to it. Optional extras are in Settings. It also links to **What this alpha doesn't do yet**.
 
-Press **Go to Today**. The Done screen says what to do next: on Today, look over the estimated cost and approve the first items.
+Press **Go to Today**.
 
 ## Your first result
 
-Today shows one line: **Start the assistant**, with how many items are waiting and about what they would cost together,
-such as *Start the assistant: 14 items, about $0.30* (on a plan with an allowance instead of a price, it says the items use
-your plan's allowance). Keyboard focus is on it when you arrive. Nothing has been sent to your AI service yet.
+The assistant has been reading since you connected your mail, so there is nothing more to start. It files what it finds:
+to-dos with owners and dates, questions, facts and notes, each with the words from your mail that justify it. Today shows what
+needs you. Open **What Reginald did** in the side menu to look over the rest: what it did stands without your say, and you can
+undo it or press **Correct** and say what to do differently. Nothing goes to another person until you approve the exact words.
 
-Press **Start** on that line. The assistant reads each item, one at a time, and files what it finds: actions with owners and
-dates, questions, facts and notes, each with the words from your mail that justify it. Open **What changed** to look over
-what it did. You can keep any change, change it, send it back with a note, or undo it. Nothing goes to another person
-until you approve the exact words, and the app never sends anything by itself.
+**It asks instead of guessing.** When nothing says where something belongs, Today asks which side the sender is on, or who
+they are first. Several questions stand in one row that opens them all. Your answer files what waits from them and what they
+send next.
 
-**What it costs:** the estimate on that line, shown before you press Start. A model whose price the app doesn't know is never
-counted as free: the app says the price isn't known. A source's first window starts when you connect it, within the limits; any other run with no known price waits for your go every time, unless you say its account costs nothing more per run. After the first Start, the amount you set under
-*What it may spend* applies: a run estimated above it asks you first, and a run below it starts on its own. The daily limit
-stops the app starting new runs for the day; it is the app's own limit, from its estimates, not a limit on what a service bills.
+**If you left setup before pressing Turn on,** what came in waits on one line on Today once there is an AI account: **Start the
+assistant**, with how many items there are and about what they would cost together. Nothing is spent until you press **Start**.
+
+**What it costs:** a run estimated above the amount you set under *What it may spend* asks you first, and a run below it
+starts on its own. A model whose price the app doesn't know is never counted as free: apart from a source's first window, a
+run with no known price waits for your go every time, unless you say its account costs nothing more per run. The daily limit
+stops the app starting new runs for the day.
 
 You can also press **Hand something in** (or the `n` key) at any time to paste an email, minutes or a note.
 
 ## If you closed the walkthrough, or want to change something
 
 - On Today, the **Setup** line shows how far you are and has **Continue setup**.
-- **Help** has **Setup guide**, and **Settings** has **Open the setup guide**.
+- **Help** has **Setup guide**, and **Settings**, under You, has **Run setup again (keeps what you have)**.
 - Everything the walkthrough sets is also in **Settings** (You, Your business, AI and spending, Connections, Backups and Add-ons) and in **People** and **Projects** in the side menu.
 
 ## If something does not work
 
-- **The page does not open (command-line install):** copy the link `thimbleby` printed into your browser. It only works on this computer. The installed app opens in its own window; choose **Open** in its menu-bar or tray item.
+- **The page does not open (command-line install):** copy the link `thimbleby` printed into your browser. It only works on this computer. The installed app opens in its own window; choose **Open Thimbleby** in its menu-bar or tray item.
 - **On a command-line install, the terminal says the workspace folder is not empty:** `thimbleby init` makes a new folder; give it a path that does not
   exist yet.
-- **Setup has a step that stays "Not done yet":** open that screen. It says what is missing, and the step is done once the
+- **Setup has a step that stays "Not set up yet":** open that screen. It says what is missing, and the step is done once the
   workspace shows it.
 - **You want to start over:** from the command line, make a new workspace with `thimbleby init` in another folder. The old one is untouched.
 - **The page says you're not signed in (a browser on a command-line install):** with the app running, `thimbleby open` opens it again, signed in.

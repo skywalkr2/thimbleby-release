@@ -1,0 +1,3 @@
+/* The room before a side's mark is one ordinary space, made wider: like any space it is gone where a line ends or starts, so a mark that
+   goes to the next line stands at its edge. */
+.room { word-spacing: var(--space-1); }

@@ -1,6 +1,8 @@
 """The installed app's start with nothing typed (TB2): the workspace is made in the app-data place, the tray loop is
 given the base path, the sign-in link and the health address, and a failure is written where a person can find it."""
 
+import itertools
+import threading
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,10 @@ class Shell:
         self.retry = False
         self.asked = []
         self.answer = False
+        self.quit_event = threading.Event()
+
+    def bring_forward(self, fragment=""):
+        self.calls.append("forward")
 
     def show_starting(self):
         self.calls.append("starting")
@@ -40,8 +46,9 @@ class Shell:
         self.asked.append((path, sides, todos, people))
         return self.answer
 
-    def problem(self, kind, details):
+    def problem(self, kind, details, facts=None):
         self.problems.append((kind, details))
+        self.facts = facts or {}
         return self.retry
 
 
@@ -130,11 +137,39 @@ def test_the_app_asking_for_a_restart_turns_the_menus_restart_on_and_asks_for_it
         seen["asked"] = options["restart_requested"].is_set()
         options["restarted"]()
         seen["after"] = options["restart_waiting"]()
-        callbacks["on_erased"]()
+        callbacks["on_erased"]([str(root)])
         seen["quit"] = options["quit_requested"].is_set()
 
     desktop.start(root, Shell(), launch=launch, environ=env_for(tmp_path))
     assert seen == {"waiting": True, "asked": True, "after": False, "quit": True}
+
+
+def test_once_the_app_has_stopped_for_an_update_the_copy_it_can_go_back_to_is_made_once_more(tmp_path, monkeypatch):
+    from engine import update_flow
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
+    done, handed = [], threading.Event()
+
+    def install(ws, cfg, shell, version, *, environ=None, work=None):
+        done.append(("install", version, work is not None))
+        return True
+
+    monkeypatch.setattr(update_flow, "install", install)
+    monkeypatch.setattr(update_flow, "last_copy", lambda ws: done.append(("last copy", ws.root)))
+    shell, chosen = Shell(), {}
+    shell.on = chosen.__setitem__
+    shell.update_offered, shell.quit_event, shell.quit = "0.2.0", handed, handed.set
+
+    def launch(factory, port, folder, **options):
+        with TestClient(factory()):
+            chosen["install"]()
+            assert handed.wait(30)
+        assert done == [("install", "0.2.0", True)]  # not while the app runs
+        options["stopped"]()
+
+    desktop.start(root, shell, launch=launch, environ=env_for(tmp_path))
+    assert done == [("install", "0.2.0", True), ("last copy", root)]
 
 
 def test_a_folder_holding_other_files_is_not_made_over_and_the_reason_is_logged_and_shown_plainly(
@@ -165,13 +200,16 @@ def test_a_folder_holding_only_the_apps_own_leftovers_is_set_aside_and_a_fresh_w
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     (root / PRIVATE_DIR).mkdir(parents=True)
     (root / PRIVATE_DIR / "launcher.lock").write_text("")
+    (root / PRIVATE_DIR / "usage.json").write_text("{}")
     sqlite3.connect(root / DB_NAME).close()
     (root / ".DS_Store").write_bytes(b"\0")
 
     desktop.start(root, Shell(), launch=lambda *a, **k: None, environ=env_for(tmp_path))
     assert (root / "config").is_dir()
     (aside,) = [p for p in root.parent.iterdir() if p.name.startswith(f"{root.name}-left-")]
-    assert (aside / DB_NAME).is_file() and (aside / PRIVATE_DIR / "launcher.lock").is_file()
+    assert (aside / DB_NAME).is_file() and (aside / PRIVATE_DIR / "usage.json").is_file()
+    # The lock is this copy's own by then, so it stays: a second copy can't start in the folder meanwhile.
+    assert (root / PRIVATE_DIR / "launcher.lock").is_file() and not (aside / PRIVATE_DIR / "launcher.lock").exists()
 
 
 def test_try_again_starts_again_and_a_full_disk_is_named(tmp_path, monkeypatch):
@@ -199,8 +237,9 @@ def test_a_second_open_shows_no_starting_window_and_asks_the_running_app_to_show
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     desktop.start(root, Shell(), launch=lambda *a, **k: None, environ=env_for(tmp_path))  # makes the workspace
     asked = []
-    monkeypatch.setattr(launcher, "is_running", lambda folder: True)
-    monkeypatch.setattr(launcher, "show_running", lambda folder, token: asked.append(token))
+    held = launcher.InstanceLock(resolve(root).private_dir)
+    assert held.acquire()
+    monkeypatch.setattr(launcher, "show_running", lambda folder, token: asked.append(token()) or True)
     shell = Shell()
     desktop.start(root, shell, launch=lambda *a, **k: asked.append("started"), environ=env_for(tmp_path))
     assert asked == [resolve(root).install_token()] and shell.calls == []
@@ -214,8 +253,9 @@ def test_a_second_open_makes_no_window_at_all_so_it_exits_once_the_first_shows_i
     root, _ = desktop.places(env_for(tmp_path), home)
     desktop.start(root, Shell(), launch=lambda *a, **k: None, environ=env_for(tmp_path))  # makes the workspace
     asked = []
-    monkeypatch.setattr(launcher, "is_running", lambda folder: True)
-    monkeypatch.setattr(launcher, "show_running", lambda folder, token: asked.append(token))
+    held = launcher.InstanceLock(resolve(root).private_dir)
+    assert held.acquire()
+    monkeypatch.setattr(launcher, "show_running", lambda folder, token: asked.append(token()) or True)
 
     def no_window(*a, **k):
         raise AssertionError("a second open made a window")
@@ -244,6 +284,56 @@ def test_the_entry_opens_quietly_at_login_and_runs_the_start_in_the_shell(tmp_pa
     made.clear()
     desktop.main(env_for(tmp_path), tmp_path / "home", argv=[], make_shell=Entry)
     assert made["quiet"] is False
+
+
+def test_the_app_keeps_that_its_window_was_closed_before_outside_the_workspace(tmp_path):
+    """The person is told once per computer: another workspace, or this one put back from a copy, tells no one again."""
+    made = []
+
+    class Entry:
+        def __init__(self, words, **options):
+            made.append(options["first_close"])
+
+        def on(self, key, action):
+            pass
+
+        def run(self, work):
+            return 0
+
+    desktop.main(env_for(tmp_path), tmp_path / "home", argv=[], make_shell=Entry)
+    elsewhere = {**env_for(tmp_path), "THIMBLEBY_WORKSPACE": str(tmp_path / "another")}
+    desktop.main(elsewhere, tmp_path / "home", argv=[], make_shell=Entry)
+    assert [ask() for ask in (made[0], made[0], made[1])] == [True, False, False]
+    mark = desktop.closed_before(env_for(tmp_path), tmp_path / "home")
+    assert mark.is_file() and not mark.is_relative_to(desktop.places(env_for(tmp_path), tmp_path / "home")[0])
+
+
+def test_the_menus_check_for_a_new_version_always_answers_in_the_window(tmp_path, monkeypatch):
+    from engine import update_offer
+
+    menu, said = {}, []
+
+    class Entry:
+        def __init__(self, words, **options):
+            pass
+
+        def on(self, key, action):
+            menu[key] = action
+
+        def say_update_look(self, looked):
+            said.append(looked)
+
+        def run(self, work):
+            return 0
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root, _ = desktop.places(env_for(tmp_path), tmp_path / "home")
+    desktop.main(env_for(tmp_path), tmp_path / "home", argv=[], make_shell=Entry)
+    menu["update"]()  # no workspace yet, so nothing to look with
+    desktop.start(root, Shell(), launch=lambda *a, **k: None, environ=env_for(tmp_path))
+    monkeypatch.setattr(update_offer, "check_now", lambda ws, cfg: None)  # however it ended, the page reads it
+    menu["update"]()
+    assert said == [False, True]
 
 
 def test_find_program_prints_the_resolved_path_and_starts_no_workspace(tmp_path, capsys):
@@ -323,7 +413,9 @@ def test_quitting_the_question_makes_nothing(tmp_path, monkeypatch):
     shell = Shell()
     shell.answer = None
     assert run_start(root, shell, tmp_path) == []
-    assert not root.exists()
+    from engine.legacy_names import holds_work
+
+    assert not holds_work(root)  # only the lock this copy held while it asked
 
 
 def test_with_no_earlier_work_nothing_is_asked(tmp_path, monkeypatch):
@@ -356,8 +448,17 @@ def _running_copy(root, tmp_path, monkeypatch, *, identity, finishes):
     control = launcher.ControlServer(resolve(root).install_token, lambda: quit_asked.append("show"), on_quit)
     lock.publish(8123, "/api/health", control.start(), identity)
     shown = []
-    monkeypatch.setattr(launcher, "show_running", lambda folder, token: shown.append(token))
+    monkeypatch.setattr(launcher, "show_running", lambda folder, token: shown.append(token()) or True)
     return lock, control, quit_asked, shown
+
+
+def _look(root, tmp_path):
+    """A second open's look at what is running, letting go of the folder again when it took it."""
+    instance = desktop.instance_for(root)
+    try:
+        return desktop.already_running(root, env_for(tmp_path), instance)
+    finally:
+        instance.close()
 
 
 def _this_build(monkeypatch, version="0.1.0", number=52):
@@ -373,7 +474,7 @@ def test_a_newer_build_asks_an_older_running_copy_to_finish_and_then_serves(tmp_
     lock, control, quit_asked, shown = _running_copy(root, tmp_path, monkeypatch, identity=older, finishes=True)
     try:
         _this_build(monkeypatch, number=52)
-        assert desktop.already_running(root, env_for(tmp_path)) == desktop.NONE
+        assert _look(root, tmp_path) == desktop.NONE
         assert quit_asked == [True] and shown == []
     finally:
         control.stop()
@@ -386,7 +487,7 @@ def test_a_copy_that_published_no_identity_is_older_than_any_stamped_build(tmp_p
     lock, control, quit_asked, shown = _running_copy(root, tmp_path, monkeypatch, identity=None, finishes=True)
     try:
         _this_build(monkeypatch, number=52)
-        assert desktop.already_running(root, env_for(tmp_path)) == desktop.NONE and quit_asked == [True]
+        assert _look(root, tmp_path) == desktop.NONE and quit_asked == [True]
     finally:
         control.stop()
         lock.release()
@@ -402,7 +503,7 @@ def test_the_same_or_an_older_build_shows_the_running_copy_and_asks_it_nothing_e
     lock, control, quit_asked, shown = _running_copy(root, tmp_path, monkeypatch, identity=running, finishes=True)
     try:
         _this_build(monkeypatch, number=52)
-        assert desktop.already_running(root, env_for(tmp_path)) == desktop.SHOWN
+        assert _look(root, tmp_path) == desktop.SHOWN
         assert quit_asked == [] and shown == [resolve(root).install_token()]
     finally:
         control.stop()
@@ -429,10 +530,10 @@ def test_an_older_copy_that_does_not_finish_in_its_time_is_stuck_and_the_window_
             "stop_running",
             lambda folder, token, wait: (
                 waited.append(wait)
-                or real(folder, token, wait=wait, clock=iter([0, 1, 2, 99, 100, 101]).__next__, pause=lambda s: None)
+                or real(folder, token, wait=wait, clock=itertools.count(0, 10).__next__, pause=lambda s: None)
             ),
         )
-        assert desktop.already_running(root, env_for(tmp_path)) == desktop.STUCK
+        assert _look(root, tmp_path) == desktop.STUCK
         assert quit_asked == [True] and waited == [20]  # updates.takeover_wait_seconds
 
         shell = Shell()
@@ -447,7 +548,7 @@ def test_an_older_copy_that_does_not_finish_in_its_time_is_stuck_and_the_window_
                 made["code"] = work()
                 return made["code"]
 
-            def problem(self, kind, details):
+            def problem(self, kind, details, facts=None):
                 shell.problems.append((kind, details))
                 return False
 
@@ -471,7 +572,7 @@ def test_a_running_copy_of_the_same_build_is_never_asked_to_quit_by_a_source_run
         from engine import build_info
 
         monkeypatch.setattr(build_info, "current", lambda catalog=None: build_info.Build("0.1.0"))
-        assert desktop.already_running(root, env_for(tmp_path)) == desktop.SHOWN and quit_asked == []
+        assert _look(root, tmp_path) == desktop.SHOWN and quit_asked == []
     finally:
         control.stop()
         lock.release()
@@ -570,6 +671,41 @@ def test_the_launchers_restart_builds_the_app_again_so_restart_now_reaches_the_s
     assert builds == ["build"] and swapped == ["app"]  # the restart builds the app again, which is where the swap is
 
 
+def test_the_menu_bar_items_help_opens_the_user_guide_in_the_window(tmp_path, monkeypatch):
+    """S-1851: Help in the menu-bar or tray item brings the window forward on the user guide, not on setup."""
+    import threading
+
+    from engine import launcher
+
+    class Window:
+        quit_event = threading.Event()
+        restart_enabled = None
+        brought: list[str] = []
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+        def on(self, key, action):
+            if key == "help":
+                self.help = action
+
+        def bring_forward(self, where=""):
+            self.brought.append(where)
+
+        def show_app(self, url):
+            # The window is up: the person chooses Help in the item, then quits.
+            self.help()
+            self.quit_event.set()
+
+    monkeypatch.setattr(launcher, "wait_ready", lambda *a, **k: True)
+    monkeypatch.setattr(launcher.LocalServer, "start", lambda self: setattr(self, "thread", None))
+    monkeypatch.setattr(launcher.LocalServer, "stop", lambda self: None)
+    monkeypatch.setattr(launcher.LocalServer, "alive", lambda self: True)
+    window = Window()
+    launcher.launch(lambda: "app", 0 + 51235, tmp_path, shell=window, open_path="/")
+    assert window.brought == ["#guide"]
+
+
 # ---- the port (S-0792) ---------------------------------------------------------------------------------
 
 
@@ -610,7 +746,7 @@ def test_with_no_port_free_the_window_names_the_range_and_stays_until_the_person
     env = env_for(tmp_path, THIMBLEBY__SERVER__PORT="9000", THIMBLEBY__SERVER__PORT_TRIES="3")
     assert desktop.run(root, tmp_path / "logs", shell, environ=env, launch=lambda *a, **k: None) == 1
     ((kind, _),) = shell.problems
-    text = shell.words["desktop.problem.ports.text"]
+    text = shell.words["desktop.problem.ports.text"].format(**shell.facts)
     assert kind == "ports" and "9000 to 9003" in text
     assert "computer usually fixes" not in text and "Restarting the computer" not in text
 

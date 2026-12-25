@@ -52,16 +52,15 @@ def test_a_business_on_file_is_left_out_of_who_a_todo_is_promised_to_and_never_a
     assert not [q for q in store.read().list("question") if SHOP in str(q.data)]
 
 
-def test_a_name_nobody_placed_answered_as_a_business_lets_the_todo_go_ahead_and_keeps_the_business(app):
+def test_a_name_nobody_placed_leaves_the_todo_made_and_answered_as_a_business_keeps_the_business(app):
     client, store, cfg = app
     cs_id, statuses = apply(
         store, cfg, [order_todo(store, cfg)], origin="input", trust="untrusted", source_id=source(store), raw=SAID
     )
-    assert statuses == ["held"]
-    question = held(store, cs_id)[0]["question"]
+    assert statuses == ["applied"], "the to-do is made at once; only the name is asked about"
+    (question,) = [q.id for q in store.read().list("question") if SHOP in str(q.data) and q.data["status"] == "open"]
     answered = client.post(f"/api/questions/{question}/answer", json={"business": True})
     assert answered.status_code == 200, answered.text
-    assert held(store, cs_id) == []
     todo = store.read().list("action")[-1]
     assert todo.data["text"] == "Pay for the book order"
     assert todo.data.get("promised_to") in ([], None)

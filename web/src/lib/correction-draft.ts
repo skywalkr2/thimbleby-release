@@ -9,6 +9,8 @@ export interface CorrectionDraft {
   /** The words of the item as the person saw them when they began, to tell when an update changed them. */
   item: string;
   note: string;
+  /** Which of the note's characters were typed and which were pasted (`own-words`); without it nobody can tell. */
+  marks?: string;
   /** The person chose to keep the note after being told its item changed or went. */
   kept?: boolean;
 }

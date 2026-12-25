@@ -15,3 +15,14 @@
 .kind { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }
 /* The way to a row's source is a press target at every width (WCAG 2.5.8): as tall as the floor for any control. */
 .words a { display: inline-flex; align-items: center; min-height: var(--target-min); box-sizing: border-box; }
+
+/* The Schedule's one line: what is off, the working days, what is worth a look; it opens in place to the sentence and the rows. */
+.line { min-width: 0; display: grid; gap: var(--space-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.lineHead { min-width: 0; }
+.lineText { margin: 0; color: var(--text-muted); overflow-wrap: anywhere; }
+.lineButton { display: inline-flex; align-items: center; gap: var(--space-2); max-width: 100%; min-height: var(--target-min); padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.lineButton:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.caret { flex: none; width: var(--space-3); height: var(--space-3); background: currentColor; clip-path: var(--chevron-clip); color: var(--text-subtle); transition: transform 0.12s; }
+.caret[data-open] { transform: rotate(90deg); }
+.lineBody { display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-3) var(--space-4); background: var(--surface); border: 1px solid var(--pane-border); border-radius: var(--radius-lg); }
+.sub { margin: 0; color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-semibold); }

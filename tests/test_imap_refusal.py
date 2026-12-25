@@ -1,6 +1,7 @@
 """Fictional sign-in refusals, classified by response code and the shipped phrases."""
 
 import imaplib
+import time
 from dataclasses import FrozenInstanceError
 
 import pytest
@@ -121,3 +122,11 @@ def test_a_specific_phrase_outranks_credentials_refused():
 
 def test_text_that_only_looks_like_bytes_stays_as_is():
     assert imap_problem("b'unterminated", "mail.example.com").text == "b'unterminated"
+
+
+def test_a_long_refusal_is_read_in_a_moment() -> None:
+    """A server's text is its own to choose, so no shape of it may hold the sign-in up."""
+    for shape in ("Q-", "a.", "a", "www.", "a-/"):
+        started = time.thread_time()
+        imap_problem(shape * (100_000 // len(shape)), "mail.example.com")
+        assert time.thread_time() - started < 3, shape

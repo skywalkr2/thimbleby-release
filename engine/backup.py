@@ -19,6 +19,8 @@ into a folder that already has files, and the backup itself is never changed.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -28,16 +30,17 @@ import subprocess
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from engine import backup_crypto
+from engine import backup_crypto, update_offer
 from engine.config import Config, ConfigError, load_config
-from engine.config.schema import BackupSettings
+from engine.config.schema import FILES, BackupSettings
 from engine.legacy_names import DB_NAME, backup_database
+from engine.route_words import said
 from engine.secrets import SecretError, resolve_secret
 from engine.state_file import changing, write_whole
 from engine.storage import StoreError
@@ -45,6 +48,11 @@ from engine.workspace import WORKSPACE_GITIGNORE, Workspace
 
 #: The folders a backup holds beside its database, copied into a restored workspace.
 BACKUP_FOLDERS = ("config", "sources", "files", "texts", "plugin-data")
+#: The workspace's own overrides, copied too so a restored workspace keeps its private add-ons and prompts. A restore
+#: from the screen replaces them only when the copy holds them: a copy made before they were copied never takes away
+#: what the workspace has.
+OVERRIDE_FOLDERS = ("plugins", "prompts")
+COPIED_FOLDERS = (*BACKUP_FOLDERS, *OVERRIDE_FOLDERS)
 STATUS_FILE = "backups.json"
 #: One backup at a time per process, whether started on schedule or on request.
 _RUNNING = threading.Lock()
@@ -61,7 +69,7 @@ class BackupState:
     encrypted: bool = False
     #: With more than one place, the one the message is about (its label, else its folder); None when all is well.
     place: str | None = None
-    #: What is wrong with that place: failed, overdue, never or smaller; None when all is well.
+    #: What is wrong with that place: failed, overdue, never, smaller or settings; None when all is well.
     problem: str | None = None
     #: The folder off this computer the copies go to (its label, else its path); None while copies are only kept here.
     folder: str | None = None
@@ -74,6 +82,8 @@ class BackupState:
     #: The workspace was opened at a place other than the one it last ran at: nothing is copied until the person says
     #: whether it was moved or copied.
     place_asked: bool = False
+    #: With `problem` settings: why the settings in the newest copy can't be used as they are, in plain words.
+    why: str | None = None
 
 
 def unlocked(cfg: Config) -> bool:
@@ -83,14 +93,81 @@ def unlocked(cfg: Config) -> bool:
 
 
 def run_backup(
-    ws: Workspace, cfg: Config, now: datetime | None = None, *, only_if: Callable[[], bool] | None = None
+    ws: Workspace,
+    cfg: Config,
+    now: datetime | None = None,
+    *,
+    only_if: Callable[[], bool] | None = None,
+    before: bool = False,
 ) -> dict[str, Any]:
     """Make a backup. With `only_if`, it is asked once the lock is held, so two callers that both found a backup wanted
-    (the scheduled one and the first one made when a folder is chosen) make one copy between them, not two."""
+    (the scheduled one and the first one made when a folder is chosen) make one copy between them, not two. With
+    `before`, the copy is one made before a change, kept in its own small pool beside the daily ones."""
     with _RUNNING:
         if only_if is not None and not only_if():
             return _load(ws)
-        return _run(ws, cfg, now or datetime.now(UTC))
+        return _run(ws, cfg, now or datetime.now(UTC), before=before)
+
+
+def _unusable(config_dir: Path) -> tuple[Path, list[str]] | None:
+    """The first settings file in the folder that doesn't load, with the settings in it that are why (none when the
+    file can't be read at all); None when all of them load. A message may put a problem down to a file that isn't the
+    one it is in (a setting that moved, named where it is now): then it is the one that doesn't load by itself."""
+    try:
+        load_config(config_dir, env={})
+    except ConfigError as err:
+        there = [config_dir / f"{name}.yaml" for name in FILES if (config_dir / f"{name}.yaml").is_file()]
+        path = next((p for p in there if p.name == err.file), None) or next((p for p in there if _fails(p)), None)
+        if path is None:
+            raise
+        return path, [key.removeprefix(f"{path.stem}.") for key in err.keys]
+    return None
+
+
+def _fails(path: Path) -> bool:
+    """Whether a settings file fails to load with no other beside it."""
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".settings-") as folder:
+        shutil.copy2(path, Path(folder) / path.name)
+        try:
+            load_config(Path(folder), env={})
+        except ConfigError:
+            return True
+    return False
+
+
+def settings_problem(config_dir: Path) -> str | None:
+    """The settings file of a copy that can't be used as it is, with the settings that are why, or None. A restore of
+    the copy still brings back the records and files, with that file set aside (`set_aside_unusable`)."""
+    try:
+        found = _unusable(config_dir)
+    except ConfigError as err:
+        return err.plain
+    if found is None:
+        return None
+    path, keys = found
+    return f"{path.name} ({', '.join(keys)})" if keys else path.name
+
+
+def set_aside_unusable(config_dir: Path) -> list[str]:
+    """Rename each settings file that doesn't load, so the rest load with its settings at their defaults and the file
+    is still there to read. Returns one sentence per file, naming it, the settings and the name it is kept under."""
+    said_of: list[str] = []
+    while (found := _unusable(config_dir)) is not None:
+        path, keys = found
+        kept, n = path.with_name(f"{path.name}.set-aside"), 2
+        while kept.exists():
+            kept, n = path.with_name(f"{path.name}.set-aside-{n}"), n + 1
+        path.rename(kept)
+        key = "routes.restore_settings_kept_aside" if keys else "routes.restore_settings_file_kept_aside"
+        said_of.append(said(key, file=path.name, keys=", ".join(keys), kept=kept.name))
+    return said_of
+
+
+def run_everywhere(ws: Workspace, cfg: Config, now: datetime) -> dict[str, Any]:
+    """A copy on this computer and one in every folder chosen, under one lock. Returns the status of each place."""
+    with _RUNNING:
+        _make_local(ws, cfg.storage.backups, now)
+        return _run(ws, cfg, now)
 
 
 def live(ws: Workspace, cfg: Config) -> Config:
@@ -119,7 +196,7 @@ def backup_before(ws: Workspace, cfg: Config, now: datetime | None = None) -> bo
     if not settings.before_changes or not settings.targets:
         return False
     now = now or datetime.now(UTC)
-    status = run_backup(ws, cfg, now)
+    status = run_backup(ws, cfg, now, before=True)
     stamp = now.isoformat()
     if any(status.get(t.path, {}).get("last_success") == stamp for t in settings.targets):
         return True
@@ -165,7 +242,9 @@ SINCE_KEY = "\0since"
 
 def note_started(ws: Workspace, now: datetime | None = None) -> None:
     """Remember the first day backups were looked after here, once. A copy that has never been made is counted overdue
-    from that day."""
+    from that day. The first call in a process also removes the temporary copies a stopped backup left
+    (`sweep_temporary`)."""
+    sweep_temporary(ws)
     status = _load(ws)
     if status.get(SINCE_KEY) is None:
         status[SINCE_KEY] = (now or datetime.now(UTC)).isoformat()
@@ -198,10 +277,19 @@ def _plain(text: str | None, places: list[tuple[str, str]]) -> str | None:
 #: it and, for an unlocked copy, the files it holds. A locked copy's manifest carries the same two things sealed or
 #: named, so every file but the manifest of a locked copy stays sealed.
 ORIGIN = "origin.json"
+#: What a copy made before a change says it is, so it is kept in its own small pool.
+BEFORE = "before"
 ID_FILE = "workspace-id"
 #: A dated folder's name whatever the workspace's folder was called when it was made: `<name>-YYYYMMDD-HHMMSS[-n]`.
 _ANY_STAMP = re.compile(r".+-(\d{8}-\d{6})(?:-(\d+))?")
 #: Said when a copy doesn't list its files (made before copies did).
+#: Said when a copy another workspace made is restored: sign-ins are kept outside a backup, at paths that belong to the
+#: computer they were made on.
+SIGN_INS_NOTE = "Sign-ins aren't kept in a backup, so enter them again after the restore."
+ADD_ONS_LEFT_NOTE = (
+    "Add-ons from that copy were left out, because it isn't locked and another workspace made it; add them again in "
+    "Settings, Add-ons."
+)
 UNCHECKED_NOTE = "This copy was made before copies listed their files, so it can't be checked that every file is there."
 
 
@@ -225,6 +313,9 @@ def workspace_id(ws: Workspace) -> str:
 
 PLACE_FILE = "workspace-place"
 PLACE_ANSWER_FILE = "workspace-place-answer.json"
+#: Written when a workspace is restored from a copy carrying the original's id: the copies made at another place may
+#: be the original's, which still runs there, so deleting this workspace leaves them.
+RESTORED_FILE = "workspace-restored"
 #: Said in the status of every place while the question waits, and in the line Today shows.
 PLACE_WAITING = (
     "This workspace was opened somewhere new, so nothing is copied until you say whether it was moved or copied."
@@ -233,6 +324,26 @@ PLACE_WAITING = (
 
 def _here(ws: Workspace) -> str:
     return str(ws.root.resolve())
+
+
+def place_id(ws: Workspace) -> str:
+    """A short hash of where this workspace is, written into every copy it makes so a copy can say it was made at
+    another place without the copy holding the path itself (a path has the person's account name in it)."""
+    return hashlib.sha256(_here(ws).encode("utf-8")).hexdigest()[:16]
+
+
+def made_elsewhere(folder: Path, ws: Workspace) -> bool:
+    """Whether a finished copy says it was made while this workspace was at another place. A copy that names no place
+    (made before copies did) is not said to be."""
+    found = _origin(folder).get("place")
+    return isinstance(found, str) and bool(found) and found != place_id(ws)
+
+
+def leaves_copies_made_elsewhere(ws: Workspace) -> bool:
+    """Whether deleting this workspace leaves the copies that say they were made at another place: it is yet to say
+    whether it was moved or copied, or it was restored from a copy beside the original (answered Moved or not), so
+    those copies may be the original's."""
+    return place_asked(ws) or (ws.private_dir / RESTORED_FILE).is_file()
 
 
 def place_asked(ws: Workspace) -> bool:
@@ -344,6 +455,22 @@ def owned_copies(base: Path, ws: Workspace) -> tuple[list[Path], list[Path]]:
     return mine, unchecked
 
 
+def other_copies(base: Path, ws: Workspace) -> list[Path]:
+    """The finished copies in `base` that another workspace made, oldest first: the ones naming an owner that isn't
+    this workspace, and the ones naming none whose dated name isn't this workspace's folder's (made before copies named
+    their owner, so who made them is only a guess). They are listed so they can be restored from, never counted,
+    pruned or deleted from here."""
+    mine_id = workspace_id(ws)
+    found = []
+    for folder in sorted((p for p in base.iterdir() if p.is_dir()), key=_order):
+        if not _ANY_STAMP.fullmatch(folder.name) or not backup_database(folder).is_file():
+            continue
+        owner = owner_of(folder)
+        if (owner is not None and owner != mine_id) or (owner is None and not is_copy_of(folder.name, ws.root.name)):
+            found.append(folder)
+    return found
+
+
 def unfinished_copies(base: Path, ws: Workspace, *, owned_only: bool = False) -> list[Path]:
     """The copies an earlier run left unfinished that are this workspace's: they say so, or (made before copies said who
     made them) carry its folder's name. With `owned_only`, only the ones that say so: a copy whose owner can't be told
@@ -407,6 +534,18 @@ def local_folder(ws: Workspace, settings: BackupSettings) -> Path:
     return Path(chosen).expanduser() if chosen else ws.root.with_name(f"{ws.root.name}-backups")
 
 
+def used_earlier(ws: Workspace, settings: BackupSettings) -> list[Path]:
+    """The folders a backup of this workspace succeeded in that the settings no longer name: the ones the status file
+    still holds, and the folder beside the workspace once another keeps this computer's copies."""
+    now = {t.path for t in settings.targets} | {LOCAL_KEY, SINCE_KEY}
+    status = _load(ws)
+    found = [Path(k).expanduser() for k, v in status.items() if k not in now and v.get("last_success")]
+    beside = ws.root.with_name(f"{ws.root.name}-backups")
+    if settings.local_folder.strip() and beside.is_dir():
+        found.append(beside)
+    return found
+
+
 #: How the reason starts when the backup settings can't be read; the Today line shows it as the reason the copy stopped.
 SETTINGS_UNREADABLE = "the backup settings can't be read"
 
@@ -431,7 +570,7 @@ def _settings_of(ws: Workspace) -> BackupSettings:
         raise failure from None
 
 
-def _make_local(ws: Workspace, settings: BackupSettings, now: datetime) -> dict[str, Any]:
+def _make_local(ws: Workspace, settings: BackupSettings, now: datetime, *, before: bool = False) -> dict[str, Any]:
     """Make one local copy, same format and checks as any other, and record how it went. Never raises."""
     status = _load(ws)
     prev = status.get(LOCAL_KEY, {})
@@ -450,19 +589,35 @@ def _make_local(ws: Workspace, settings: BackupSettings, now: datetime) -> dict[
         if base.resolve().is_relative_to(ws.root.resolve()):
             raise ValueError("the folder for copies on this computer is inside the workspace, so it isn't a copy")
         base.mkdir(parents=True, exist_ok=True)
-        size = _write_copy(ws, base, now.strftime("%Y%m%d-%H%M%S"), secret, settings.local_keep)
+        size, unusable = _write_copy(
+            ws,
+            base,
+            now.strftime("%Y%m%d-%H%M%S"),
+            secret,
+            settings.local_keep,
+            before=before,
+            before_keep=settings.before_keep,
+            needed=prev.get("size_bytes"),
+        )
         entry = {
             "last_success": now.isoformat(),
             "last_attempt": now.isoformat(),
             "last_error": None,
             "size_bytes": size,
+            "settings_problem": unusable,
+            **_held(base, ws),
         }
+        from engine import kept_copies
+
+        with contextlib.suppress(OSError):  # the copy is made whatever becomes of the ones set aside
+            kept_copies.prune(ws, settings, now)
     except Exception as err:  # any failure of one target is a failed try; the others are still made
         entry = {
             "last_success": prev.get("last_success"),
             "last_attempt": now.isoformat(),
             "last_error": str(err),
             "size_bytes": prev.get("size_bytes"),
+            **{k: prev[k] for k in HELD_KEYS if k in prev},
         }
     status[LOCAL_KEY] = entry
     status.setdefault(SINCE_KEY, now.isoformat())
@@ -489,13 +644,14 @@ def run_local(
     now: datetime | None = None,
     *,
     only_if: Callable[[], bool] | None = None,
+    before: bool = False,
 ) -> dict[str, Any]:
     """Make a local copy under the same lock as every other backup. With `only_if`, it is asked once the lock is
-    held."""
+    held. With `before`, it is a copy made before a change, kept in its own small pool."""
     with _RUNNING:
         if only_if is not None and not only_if():
             return _load(ws).get(LOCAL_KEY, {})
-        return _make_local(ws, settings, now or datetime.now(UTC))
+        return _make_local(ws, settings, now or datetime.now(UTC), before=before)
 
 
 def local_backup_before(ws: Workspace, now: datetime | None = None) -> None:
@@ -514,7 +670,7 @@ def local_backup_before(ws: Workspace, now: datetime | None = None) -> None:
         }
         _save(ws, status)
         raise
-    entry = run_local(ws, settings, now)
+    entry = run_local(ws, settings, now, before=True)
     if entry.get("last_success") == now.isoformat():
         return
     why = f" {str(entry['last_error']).rstrip('.')}." if entry.get("last_error") else ""
@@ -536,6 +692,11 @@ def is_copy_of(name: str, root: str) -> bool:
     return re.fullmatch(_stamped(root), name) is not None
 
 
+def made_before_a_change(copy: Path) -> bool:
+    """Whether a finished copy is one made before a change, which has its own share beside the daily ones."""
+    return _origin(copy).get("kind") == BEFORE
+
+
 def _is_unfinished_copy_of(name: str, root: str) -> bool:
     return re.fullmatch(r"\." + _stamped(root) + r"\.part", name) is not None
 
@@ -554,7 +715,7 @@ def _hours(now: datetime, stamp: str) -> float:
     return (now - datetime.fromisoformat(stamp)).total_seconds() / 3600
 
 
-def _run(ws: Workspace, cfg: Config, now: datetime) -> dict[str, Any]:
+def _run(ws: Workspace, cfg: Config, now: datetime, *, before: bool = False) -> dict[str, Any]:
     stamp = now.strftime("%Y%m%d-%H%M%S")
     status = _load(ws)
     secret: str | None = None
@@ -620,15 +781,26 @@ def _run(ws: Workspace, cfg: Config, now: datetime) -> dict[str, Any]:
                 raise ValueError(
                     f"'{folder_label(target.path, target.label)}' isn't there; connect the drive or check the folder"
                 )
-            size = _write_copy(ws, base, stamp, secret, cfg.storage.backups.keep)
-            before = status.get(key, {}).get("size_bytes")
+            earlier = status.get(key, {}).get("size_bytes")
+            size, unusable = _write_copy(
+                ws,
+                base,
+                stamp,
+                secret,
+                cfg.storage.backups.keep,
+                before=before,
+                before_keep=cfg.storage.backups.before_keep,
+                needed=earlier,
+            )
             status[key] = {
                 "last_success": now.isoformat(),
                 "last_attempt": now.isoformat(),
                 "last_error": None,
                 "label": target.label,
                 "size_bytes": size,
-                "last_warning": _shrunk(before, size, cfg.storage.backups.shrink_percent),
+                "last_warning": _shrunk(earlier, size, cfg.storage.backups.shrink_percent),
+                "settings_problem": unusable,
+                **_held(base, ws),
             }
         except Exception as err:  # any failure of one target is a failed try; the others are still made
             prev = status.get(key, {})
@@ -639,49 +811,92 @@ def _run(ws: Workspace, cfg: Config, now: datetime) -> dict[str, Any]:
                 "label": target.label,
                 "size_bytes": prev.get("size_bytes"),
                 "last_warning": prev.get("last_warning"),
+                **{k: prev[k] for k in HELD_KEYS if k in prev},
             }
     _save(ws, status)
     return status
 
 
-def _write_copy(ws: Workspace, base: Path, stamp: str, secret: str | None, keep: int) -> int:
+#: What a place's entry in the status file says about the copies it holds now: how many, and their bytes together.
+HELD_KEYS = ("held_copies", "held_bytes")
+
+
+def _held(base: Path, ws: Workspace) -> dict[str, int]:
+    """How many of this workspace's own finished copies a folder holds and how much space they take."""
+    mine, _ = owned_copies(base, ws)
+    return {"held_copies": len(mine), "held_bytes": sum(_size(c) for c in mine)}
+
+
+def _free_bytes(path: Path) -> int | None:
+    """The free space of the disk a folder is on; None when it can't be told."""
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
+
+
+def _make_room(base: Path, ws: Workspace, needed: int | None) -> None:
+    """When the disk has less free space than the last copy took, remove this workspace's own oldest copies in the
+    folder one at a time until there is room, always keeping the newest one."""
+    if not needed:
+        return
+    mine, _ = owned_copies(base, ws)
+    while len(mine) > 1 and (free := _free_bytes(base)) is not None and free < needed:
+        shutil.rmtree(mine.pop(0), ignore_errors=True)
+
+
+def _write_copy(
+    ws: Workspace,
+    base: Path,
+    stamp: str,
+    secret: str | None,
+    keep: int,
+    *,
+    before: bool = False,
+    before_keep: int = 3,
+    needed: int | None = None,
+) -> tuple[int, str | None]:
     """Make one dated, verified copy of the workspace in the folder `base`, keep only the newest `keep` of this
-    workspace's own copies there, and return the copy's size in bytes. Never made while the person is yet to say
-    whether the workspace was moved or copied."""
+    workspace's own daily copies there and the newest `before_keep` of the ones made before a change, and return the
+    copy's size in bytes and why its settings can't be used as they are (`_verify`), or None. With less free space than
+    the last copy (`needed`) took, the oldest copies go first. Never made while the person is yet to say whether the
+    workspace was moved or copied."""
     if place_asked(ws):
         raise ValueError(PLACE_WAITING)
     _remove_unfinished(base, ws)
+    _make_room(base, ws, needed)
     dest = _free_folder(base, f"{ws.root.name}-{stamp}")
     # The copy is made under a name no listing, pruning or restore takes for a backup, and given its dated name
     # only when it is whole: a copy that stops midway is never counted, offered or kept.
     building = base / f".{dest.name}.part"
     building.mkdir(exist_ok=False)
-    counted = {name: _file_count(ws.root / name) for name in BACKUP_FOLDERS}
+    counted = {name: _file_count(ws.root / name) for name in COPIED_FOLDERS}
     try:
         owner = workspace_id(ws)
         # Said first, so a copy that stops midway is known to be this workspace's and no other's.
-        write_whole(building / ORIGIN, json.dumps({"workspace": owner}) + "\n")
+        kind = {"kind": BEFORE} if before else {}
+        write_whole(building / ORIGIN, json.dumps({"workspace": owner, "place": place_id(ws), **kind}) + "\n")
         if secret is None:
             _copy(ws, building)
-            _list_files(building, owner)
+            _list_files(building, owner, place_id(ws), kind)
         else:
-            _copy_encrypted(ws, building, secret, owner)
+            _copy_encrypted(ws, building, secret, owner, place_id(ws), kind)
             (building / ORIGIN).unlink()  # a locked copy says it in its manifest; every other file stays sealed
-        _verify(ws, building, secret, counted)
+        unusable = _verify(ws, building, secret, counted)
         size = _size(building)
         building.rename(dest)
         (ws.private_dir / PLACE_ANSWER_FILE).unlink(missing_ok=True)  # a copy now stands on the answer: it is final
     except BaseException:
         shutil.rmtree(building, ignore_errors=True)
         raise
-    _prune(base, ws, keep)
-    return size
+    _prune(base, ws, keep, before_keep)
+    return size, unusable
 
 
-def _list_files(copy: Path, owner: str) -> None:
+def _list_files(copy: Path, owner: str, place: str, kind: dict[str, str]) -> None:
     """Write an unlocked copy's note: the workspace that made it and every file it holds."""
     held = sorted(p.relative_to(copy).as_posix() for p in copy.rglob("*") if p.is_file() and p.name != ORIGIN)
-    write_whole(copy / ORIGIN, json.dumps({"workspace": owner, "files": held}, indent=1) + "\n")
+    write_whole(copy / ORIGIN, json.dumps({"workspace": owner, "place": place, **kind, "files": held}, indent=1) + "\n")
 
 
 def _size(folder: Path) -> int:
@@ -700,26 +915,30 @@ def _megabytes(size: int) -> str:
     return f"{size / 1_000_000:.1f} MB" if size >= 100_000 else f"{size / 1000:.0f} KB"
 
 
-def _verify(ws: Workspace, copy: Path, secret: str | None, counted: dict[str, int]) -> None:
+def _verify(ws: Workspace, copy: Path, secret: str | None, counted: dict[str, int]) -> str | None:
     """Open a finished copy the way a restore would, so a copy that couldn't be restored fails the backup instead of
     standing as one: the database passes SQLite's own check, an encrypted copy opens with its key (every sealed file
     must authenticate), and every folder the workspace has is in the copy with its files. The app keeps working while
-    it is copied, so a folder's count is the fewer of what it held before and after the copy."""
+    it is copied, so a folder's count is the fewer of what it held before and after the copy. Returns why the copy's
+    settings can't be used as they are, or None: the copy is kept, and Today says so."""
     try:
         if secret is None:
             _same_database(ws.db_path, backup_database(copy))
+            unusable = settings_problem(copy / "config")
         else:
             sealer = backup_crypto.open_backup(copy, secret)
             ws.private_dir.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=ws.private_dir, prefix="verify-") as temporary:
                 backup_crypto.open_tree(sealer, copy, Path(temporary))
                 _same_database(ws.db_path, backup_database(Path(temporary)))
+                unusable = settings_problem(Path(temporary) / "config")
     except (RestoreError, backup_crypto.BackupKeyError, backup_crypto.BackupDamaged) as err:
         raise ValueError(f"the copy was written but doesn't check out, so it was not kept: {err}") from None
-    for name in BACKUP_FOLDERS:
+    for name in COPIED_FOLDERS:
         expected = min(counted.get(name, 0), _file_count(ws.root / name))
         if _file_count(copy / name) < expected:
             raise ValueError(f"the copy was written but its {name} folder isn't whole, so it was not kept")
+    return unusable
 
 
 def _same_database(original: Path, copy: Path) -> None:
@@ -745,8 +964,17 @@ def _same_database(original: Path, copy: Path) -> None:
         raise RestoreError("The backup's database is missing tables the workspace has.")
 
 
+def _kept(path: Path, root: Path) -> bool:
+    """Whether a file of a folder is copied: what a program makes again by itself (compiled caches) is not."""
+    return "__pycache__" not in path.relative_to(root).parts and path.suffix != ".pyc"
+
+
+def _skipped(path: Path, root: Path) -> bool:
+    return not _kept(path, root)
+
+
 def _file_count(folder: Path) -> int:
-    return sum(1 for p in folder.rglob("*") if p.is_file()) if folder.is_dir() else 0
+    return sum(1 for p in folder.rglob("*") if p.is_file() and _kept(p, folder)) if folder.is_dir() else 0
 
 
 def _database_copy(ws: Workspace, path: Path) -> None:
@@ -763,12 +991,12 @@ def _database_copy(ws: Workspace, path: Path) -> None:
 
 def _copy(ws: Workspace, dest: Path) -> None:
     _database_copy(ws, dest / DB_NAME)
-    for name in BACKUP_FOLDERS:
+    for name in COPIED_FOLDERS:
         if (ws.root / name).is_dir():
-            shutil.copytree(ws.root / name, dest / name)
+            shutil.copytree(ws.root / name, dest / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
 
-def _copy_encrypted(ws: Workspace, dest: Path, secret: str, owner: str) -> None:
+def _copy_encrypted(ws: Workspace, dest: Path, secret: str, owner: str, place: str, kind: dict[str, str]) -> None:
     """The same copy with every file sealed. The database is copied to a temporary folder first (inside the workspace's
     private folder, which stays on this computer) and removed as soon as it is sealed. The manifest is written last,
     with the sealed list of every file sealed and the workspace that made the copy."""
@@ -779,10 +1007,12 @@ def _copy_encrypted(ws: Workspace, dest: Path, secret: str, owner: str) -> None:
         plain = Path(temporary) / DB_NAME
         _database_copy(ws, plain)
         sealer.seal(plain, dest / DB_NAME, DB_NAME)
-    for name in BACKUP_FOLDERS:
+    for name in COPIED_FOLDERS:
         if (ws.root / name).is_dir():
-            sealed += backup_crypto.seal_tree(sealer, ws.root / name, dest / name, name)
-    backup_crypto.write_manifest(dest, {**backup_crypto.with_inventory(sealer, manifest, sealed), "workspace": owner})
+            sealed += backup_crypto.seal_tree(sealer, ws.root / name, dest / name, name, skip=_skipped)
+    backup_crypto.write_manifest(
+        dest, {**backup_crypto.with_inventory(sealer, manifest, sealed), "workspace": owner, "place": place, **kind}
+    )
 
 
 def _local_state(ws: Workspace, cfg: Config, now: datetime, encrypted: bool) -> BackupState:
@@ -813,6 +1043,19 @@ def _local_state(ws: Workspace, cfg: Config, now: datetime, encrypted: bool) -> 
 
 
 def state(ws: Workspace, cfg: Config, now: datetime | None = None) -> BackupState:
+    found = _stated(ws, cfg, now)
+    if found.needs_attention:
+        return found
+    # The newest copy is good, but holds settings a restore would have to set aside.
+    entries = [e for e in _load(ws).values() if isinstance(e, dict) and e.get("last_success")]
+    newest = max(entries, key=lambda e: str(e["last_success"]), default={})
+    if why := newest.get("settings_problem"):
+        message = f"{found.message} It holds settings that can't be used: {why}."
+        return replace(found, needs_attention=True, message=message, problem="settings", why=str(why))
+    return found
+
+
+def _stated(ws: Workspace, cfg: Config, now: datetime | None = None) -> BackupState:
     found = _state(ws, cfg, now)
     status = _load(ws)
     local = status.get(LOCAL_KEY, {})
@@ -983,6 +1226,9 @@ class TargetState:
     reachable: bool
     last_success: str | None
     last_error: str | None
+    #: How many of the workspace's copies the place held when its last copy was made, and their bytes together.
+    held_copies: int | None = None
+    held_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1016,9 +1262,15 @@ class Overview:
     local_path: str = ""
     local_last_success: str | None = None
     local_last_error: str | None = None
+    #: Dated copies in the chosen folders that another workspace made (a workspace on an earlier computer, say), newest
+    #: first. They can be restored from; they are never this workspace's own.
+    others: list[Copy] = field(default_factory=list)
+    #: How many copies this computer holds of its own and their bytes together, as of the last one made.
+    local_held_copies: int | None = None
+    local_held_bytes: int | None = None
 
 
-def _made_at(name: str) -> str | None:
+def made_at(name: str) -> str | None:
     """When a backup folder named `<workspace>-YYYYMMDD-HHMMSS[-n]` was made, as an ISO time, or None."""
     found = _ANY_STAMP.fullmatch(name)
     try:
@@ -1047,6 +1299,8 @@ def overview(ws: Workspace, cfg: Config, now: datetime | None = None, limit: int
                 base.is_dir(),
                 entry.get("last_success"),
                 _plain(entry.get("last_error"), places),
+                entry.get("held_copies"),
+                entry.get("held_bytes"),
             )
         )
         if not base.is_dir():
@@ -1063,7 +1317,7 @@ def overview(ws: Workspace, cfg: Config, now: datetime | None = None, limit: int
                     target.label or target.path,
                     str(folder),
                     folder.name,
-                    _made_at(folder.name),
+                    made_at(folder.name),
                     backup_crypto.encrypted(folder),
                     owner_unchecked=folder in unchecked,
                 )
@@ -1077,13 +1331,34 @@ def overview(ws: Workspace, cfg: Config, now: datetime | None = None, limit: int
                         "",
                         str(folder),
                         folder.name,
-                        _made_at(folder.name),
+                        made_at(folder.name),
                         backup_crypto.encrypted(folder),
                         True,
                         folder in unchecked,
                     )
                 )
     copies.sort(key=lambda c: c.made_at or "", reverse=True)
+    others: list[Copy] = []
+    for target in settings.targets:
+        base = Path(target.path).expanduser()
+        if not base.is_dir():
+            continue
+        for folder in other_copies(base, ws):
+            real = folder.resolve()
+            if real in seen:
+                continue
+            seen.add(real)
+            others.append(
+                Copy(
+                    target.label or target.path,
+                    str(folder),
+                    folder.name,
+                    made_at(folder.name),
+                    backup_crypto.encrypted(folder),
+                    owner_unchecked=owner_of(folder) is None,
+                )
+            )
+    others.sort(key=lambda c: c.made_at or "", reverse=True)
     own = status.get(LOCAL_KEY, {})
     return Overview(
         state(ws, cfg, now),
@@ -1094,6 +1369,9 @@ def overview(ws: Workspace, cfg: Config, now: datetime | None = None, limit: int
         str(mine),
         own.get("last_success"),
         _plain(own.get("last_error"), places),
+        others[: max(0, limit)],
+        own.get("held_copies"),
+        own.get("held_bytes"),
     )
 
 
@@ -1105,12 +1383,41 @@ def _ago(hours: float) -> str:
     return f"{int(hours // 24)} days ago"
 
 
-def _prune(base: Path, ws: Workspace, keep: int) -> None:
-    """Remove this workspace's own finished copies (the ones that say it made them) beyond the newest `keep`, and
-    nothing else in the folder: a copy whose owner can't be checked is never removed here."""
+def _prune(base: Path, ws: Workspace, keep: int, before_keep: int = 3) -> None:
+    """Remove this workspace's own finished copies (the ones that say it made them) beyond the newest `keep` daily ones
+    and the newest `before_keep` made before a change, each kind counted on its own so one never pushes the other out,
+    and nothing else in the folder: a copy whose owner can't be checked is never removed here."""
     mine, _ = owned_copies(base, ws)
-    for old in mine[:-keep]:
+    before = [c for c in mine if made_before_a_change(c)]
+    daily = [c for c in mine if c not in before]
+    for old in [*daily[:-keep], *before[:-before_keep]]:
         shutil.rmtree(old, ignore_errors=True)
+
+
+#: The folders a copy in the making keeps in the workspace's private folder, in the clear: the database being sealed and
+#: the opened copy being checked.
+TEMPORARY_PREFIXES = ("verify-", "backup-")
+_SWEPT: set[str] = set()
+
+
+def sweep_temporary(ws: Workspace, *, once: bool = True) -> int:
+    """Remove the temporary copies a backup that was stopped midway left in the private folder (a plain copy of the
+    database, an opened copy under check). Done once per process for a workspace, under the backup lock, so one being
+    made now is never taken. Returns how many were removed."""
+    key = str(ws.root.resolve())
+    if once and key in _SWEPT:
+        return 0
+    removed = 0
+    with _RUNNING:
+        _SWEPT.add(key)
+        try:
+            found = [p for p in ws.private_dir.iterdir() if p.is_dir() and p.name.startswith(TEMPORARY_PREFIXES)]
+        except OSError:
+            return 0
+        for folder in found:
+            shutil.rmtree(folder, ignore_errors=True)
+            removed += 0 if folder.exists() else 1
+    return removed
 
 
 def _remove_unfinished(base: Path, ws: Workspace) -> None:
@@ -1167,10 +1474,7 @@ def restore_backup(source: Path, target: Path, key: str | None = None) -> Restor
     if not database.is_file():
         raise RestoreError(f"{source} isn't a backup of a workspace: it has no database.")
     sealer = _sealer(source, key)
-    if target == source or source in target.parents:
-        raise RestoreError("The new folder can't be inside the backup. Choose another folder.")
-    if target.exists() and (not target.is_dir() or any(target.iterdir())):
-        raise RestoreError(f"{target} isn't empty. Choose a new folder to restore into.")
+    _check_target(source, target)
     if sealer is None:
         _check_database(database)
     existed = target.is_dir()
@@ -1178,21 +1482,56 @@ def restore_backup(source: Path, target: Path, key: str | None = None) -> Restor
     try:
         if sealer is None:
             listed = _check_listed_files(source)
-            return _restore(source, target, owner_of(source), listed)
+            return _restore(source, target, owner_of(source), listed, from_copy=source)
         # The opened copy lives in a temporary folder beside the new workspace and is removed whatever happens.
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=".restore-") as temporary:
             opened = Path(temporary)
             try:
-                listed = backup_crypto.open_tree(sealer, source, opened)
+                found = backup_crypto.open_tree(sealer, source, opened)
             except backup_crypto.BackupDamaged as err:
                 raise RestoreError(f"The backup can't be restored: {err}.") from None
             _check_database(backup_database(opened))
-            return _restore(opened, target, owner_of(source), listed)
+            done = _restore(opened, target, owner_of(source), found.listed, from_copy=source)
+            return replace(done, note=" ".join(x for x in (done.note, _ignored_note(found.ignored)) if x))
     except Exception as err:
         _undo(target, existed)
         if isinstance(err, RestoreError):
             raise
         raise RestoreError(f"The backup couldn't be restored: {err}") from err
+
+
+def open_files(source: Path, target: Path, key: str | None = None) -> int:
+    """Open an encrypted copy's files into a new or empty folder and make no workspace of them, for a copy this version
+    can't restore. The source is only read. Returns how many files were opened; raises `RestoreError` (`KeyNeeded`)
+    and leaves the target as it was when anything fails."""
+    source, target = Path(source).expanduser().resolve(), Path(target).expanduser().resolve()
+    sealer = _sealer(source, key)
+    if sealer is None:
+        raise RestoreError(f"{source} isn't an encrypted backup, so its files can be read where they are.")
+    _check_target(source, target)
+    existed = target.is_dir()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        backup_crypto.open_tree(sealer, source, target)
+    except Exception as err:
+        _undo(target, existed)
+        raise RestoreError(f"The backup couldn't be opened: {err}.") from None
+    return sum(1 for p in target.rglob("*") if p.is_file())
+
+
+def _check_target(source: Path, target: Path) -> None:
+    """Refuse a folder inside the copy, or one that holds anything."""
+    if target == source or source in target.parents:
+        raise RestoreError("The new folder can't be inside the backup. Choose another folder.")
+    if target.exists() and (not target.is_dir() or any(target.iterdir())):
+        raise RestoreError(f"{target} isn't empty. Choose a new folder to restore into.")
+
+
+def _ignored_note(count: int) -> str:
+    """What a restore says when it left files alone that the copy's folder held but the copy never made."""
+    if not count:
+        return ""
+    return f"{count} file{' was' if count == 1 else 's were'} in the backup's folder but not part of it, so left out."
 
 
 def _check_listed_files(source: Path) -> bool:
@@ -1244,9 +1583,11 @@ def _check_database(path: Path) -> None:
         raise RestoreError("The backup's database isn't a workspace's, so it can't be restored.")
 
 
-def _restore(source: Path, target: Path, owner: str | None = None, listed: bool = True) -> Restored:
+def _restore(
+    source: Path, target: Path, owner: str | None = None, listed: bool = True, from_copy: Path | None = None
+) -> Restored:
     from engine.storage import Store
-    from engine.storage.export import commit_export, export_data
+    from engine.storage.export import GIT_TIMEOUT_SECONDS, commit_export, export_data
 
     src = _read_only(backup_database(source))
     dst = sqlite3.connect(target / DB_NAME)
@@ -1258,19 +1599,28 @@ def _restore(source: Path, target: Path, owner: str | None = None, listed: bool 
     finally:
         src.close()
         dst.close()
-    for name in BACKUP_FOLDERS:
+    for name in COPIED_FOLDERS:
         if (source / name).is_dir():
             shutil.copytree(source / name, target / name)
     ws = Workspace(target)
     ws.config_dir.mkdir(exist_ok=True)
     ws.sources_dir.mkdir(exist_ok=True)
+    # Whoever can write to a copy never chooses the program this computer updates to.
+    update_offer.leave_out_deciding_keys(ws.config_dir)
     if owner:
         # The restored workspace carries on as the one that made the copy, so its copies stay its own.
         ws.private_dir.mkdir(parents=True, exist_ok=True)
         write_whole(ws.private_dir / ID_FILE, owner + "\n")
+        # It carries the original's id, so until the person says whether this is the same workspace moved or a copy of
+        # it, it counts as opened at a new place: nothing is copied or pruned, so it never takes the original's copies
+        # for its own.
+        write_whole(ws.private_dir / PLACE_FILE, f"restored from {from_copy or source}\n")
+        write_whole(ws.private_dir / RESTORED_FILE, f"restored from {from_copy or source}\n")
     write_whole(target / ".gitignore", WORKSPACE_GITIGNORE)
-    cfg = ws.config()  # the workspace's own settings must load, as they do for `thimbleby serve`
-    store = Store(ws.db_path, cfg=cfg)
+    # The records are never locked behind a settings file: one that doesn't load is kept aside and said.
+    aside = set_aside_unusable(ws.config_dir)
+    with _restoring(target):
+        store = Store(ws.db_path, cfg=ws.config())
     try:
         records = sum(len(store.read().list(kind)) for kind in store.read().kinds())
         ledger = store.read().sql("SELECT COUNT(*) FROM ledger").fetchone()[0]
@@ -1280,11 +1630,32 @@ def _restore(source: Path, target: Path, owner: str | None = None, listed: bool 
         store.close()
     if shutil.which("git"):
         try:
-            subprocess.run(["git", "init", "-q", str(target)], check=True, capture_output=True)
+            subprocess.run(
+                ["git", "init", "-q", str(target)], check=True, capture_output=True, timeout=GIT_TIMEOUT_SECONDS
+            )
             commit_export(target, "Restore from backup")
-        except (OSError, subprocess.CalledProcessError):
-            pass  # the workspace works without a history of its own
-    return Restored(ws, records, ledger, listed, "" if listed else UNCHECKED_NOTE)
+        except (OSError, subprocess.SubprocessError):
+            # The workspace works without a history of its own; the next export's commit adds what this one didn't.
+            (target / ".git" / "index.lock").unlink(missing_ok=True)
+    return Restored(ws, records, ledger, listed, " ".join([*([] if listed else [UNCHECKED_NOTE]), *aside]))
+
+
+#: The folders a restore is making now.
+_BEING_RESTORED: set[Path] = set()
+
+
+@contextlib.contextmanager
+def _restoring(target: Path) -> Iterator[None]:
+    _BEING_RESTORED.add(target)
+    try:
+        yield
+    finally:
+        _BEING_RESTORED.discard(target)
+
+
+def being_restored(root: Path) -> bool:
+    """Whether a restore is making this workspace now: the backup it comes from is its copy, so none is made first."""
+    return Path(root) in _BEING_RESTORED
 
 
 def _undo(target: Path, existed: bool) -> None:

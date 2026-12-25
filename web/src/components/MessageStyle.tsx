@@ -1,4 +1,4 @@
-// Follow-ups, Message style (design 7.9): how the messages the person copies start and end, in a drawer opened from the header. Each line shows a live
+// Follow-ups, Message style (design 7.9): how the messages the person copies start and end, in a drawer opened from a message's menu. Each line shows a live
 // preview with a made-up name, and its pattern is behind "Edit the pattern", so the person reads what the message will say
 // and not the marker where the first name goes. Each is saved as it is changed, with the same read-back and Undo as on Settings.
 import { useId, useRef, useState } from "react";
@@ -11,7 +11,7 @@ const GREETING = "language.messages.greeting";
 const CLOSING = "language.messages.closing";
 const FIRST_NAME = "{first_name}";
 
-/** The style of the messages, in a drawer opened from the screen's header (`open`); nothing is drawn while it is shut. */
+/** The style of the messages, in a drawer opened from the screen's message's menu (`open`); nothing is drawn while it is shut. */
 export function MessageStyle(props: { open: boolean; onClose: () => void }) {
   const { t } = useWords();
   const edit = useSettingEdits();

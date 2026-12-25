@@ -4,12 +4,12 @@ sent from the person's mail program, so this only says which mailbox to use; it 
 
 from __future__ import annotations
 
-from email.utils import parseaddr
 from typing import Any
 
 from engine import watch
 from engine.connectors import declared_reads, moment, reads
 from engine.contacts import all_values
+from engine.mail_addresses import name_and_address
 
 
 def _address(source: Any) -> str | None:
@@ -33,25 +33,36 @@ def sending_accounts(store: Any, cfg: Any) -> list[str]:
     return list(found.values())
 
 
+def _latest_by_sender(view: Any, by_source: dict[str, str | None]) -> dict[str, tuple[Any, int, str]]:
+    """The latest mail read from each sender's address: when it was received, its place among the saved messages (the
+    earlier one wins between two of the same moment) and the mailbox it was read in. One pass over the saved mail."""
+    latest: dict[str, tuple[Any, int, str]] = {}
+    for n, (_, source, message, gone) in enumerate(view.project("snapshot", ("source", "message", "gone"))):
+        mailbox = by_source.get(source)
+        if gone or not mailbox or not (message or {}).get("received"):
+            continue
+        sender = name_and_address(message.get("sender") or "")[1].strip().casefold()
+        if not sender:
+            continue
+        try:
+            found = (moment(message["received"]), -n, mailbox)
+        except (TypeError, ValueError):
+            continue
+        if sender not in latest or found[:2] > latest[sender][:2]:
+            latest[sender] = found
+    return latest
+
+
 def conversation_account(store: Any, cfg: Any, person: dict[str, Any]) -> str | None:
     """The mailbox the latest mail from this person was read in (any of their addresses), or none when no mail from
-    them has been read. It is the mailbox their conversation with the person is in, so a reply goes out from it."""
+    them has been read. It is the mailbox their conversation with the person is in, so a reply goes out from it. The
+    saved mail is gone over once for a read scope, however many people are asked about."""
     wanted = {v.strip().casefold() for v in all_values(person.get("how_to_reach")) if "@" in v}
     if not wanted:
         return None
     by_source = {s.id: _address(s) for s in _mail_sources(store, cfg)}
-    best: tuple[Any, str] | None = None
-    for snap in store.read().list("snapshot"):
-        data = snap.data
-        message = data.get("message") or {}
-        if data.get("gone") or not message.get("received") or data.get("source") not in by_source:
-            continue
-        if parseaddr(message.get("sender") or "")[1].strip().casefold() not in wanted:
-            continue
-        try:
-            when = moment(message["received"])
-        except (TypeError, ValueError):
-            continue
-        if by_source[data["source"]] and (best is None or when > best[0]):
-            best = (when, by_source[data["source"]] or "")
-    return best[1] if best else None
+    view = store.read()
+    key = ("latest mail by sender", tuple(sorted((k, v or "") for k, v in by_source.items())))
+    latest = view.derived(key, lambda: _latest_by_sender(view, by_source))
+    found = [latest[address] for address in wanted if address in latest]
+    return max(found, key=lambda f: f[:2])[2] if found else None

@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,7 @@ from api.schemas import (
     AiMeasureEstimate,
     AiMeasureIn,
     AiMeasureStarted,
+    AiMeasureStopped,
     AiModelsAsk,
     AiModelSkills,
     AiModelsView,
@@ -52,6 +54,7 @@ from api.schemas import (
     AiSkillView,
     AiSwitched,
     AiSwitchEstimate,
+    AiSwitchProgress,
     AiTestResult,
     AiTierView,
     AiWorkKindView,
@@ -122,15 +125,19 @@ from api.schemas import (
     WatchSourceIn,
     WorkIn,
 )
-from api.scoped import read_scoped
+from api.scoped import read_scoped, waits_outside
 from engine import (
     act_accounts,
     audit,
+    data_levels,
     kept_secrets,
     mail_services,
+    mailbox_parts,
     outward,
+    people_suggestions,
     references,
     setup,
+    side_holders,
     sides,
     source_trial,
     templates,
@@ -147,13 +154,15 @@ from engine.config import Config, ConfigError, load_config
 from engine.config.current import load_config_now
 from engine.config.schema import WatchSource, WorkspaceFile
 from engine.connectors import declared_reads, reads
+from engine.contacts import one_email_address
 from engine.drop_notes import dropped_actions, note_the_drops
 from engine.language_words import language_words
 from engine.legacy_names import private_dir
 from engine.money import usd
 from engine.names import People
 from engine.organizations import own_organization
-from engine.route_words import said
+from engine.route_words import refusal_words, said
+from engine.secrets import NotAPlace, checked_reference
 from engine.sign_in_sources import accounts_of
 from engine.state_file import write_whole
 from engine.storage import Store, StoreError
@@ -192,10 +201,33 @@ MEASURE_WHY = {
     "was measured.",
     "unfinished": "Measuring couldn't finish; nothing was added.",
     "limit-day": "It stopped at your daily spending limit. What was measured is kept; test again when the limit "
-    "allows.",
+    "allows, and only the rest is run.",
     "limit-month": "It stopped at your monthly spending limit. What was measured is kept; test again when the limit "
-    "allows.",
+    "allows, and only the rest is run.",
+    "stopped": "You stopped it. What was measured is kept; test again and only the rest is run.",
+    "asks-again": "The app closed while it ran, and going on would cost more than you agreed to. What was measured is "
+    "kept; test again and only the rest is run.",
+    "model-changed": "This setting uses another model now, and you agreed to test the one before it. Nothing more was "
+    "asked; test again to see the price for the new one.",
 }
+
+#: Why the check that came with a switch stopped before the end, in words. A limit is said in its own.
+SWITCH_WHY = {
+    "stopped": "You stopped it. The switch stays.",
+    "asks-again": "The app closed while it ran, and going on would cost more than you agreed to. The switch stays; "
+    "Compare tests the model whenever you ask.",
+    "model-changed": "This setting uses another model now, and you agreed to check the one before it. The switch "
+    "stays; Compare tests the new one whenever you ask.",
+}
+
+
+@dataclass
+class SwitchPrices:
+    """About what the check of each switched tier costs (None when its price isn't known), and the cases of one."""
+
+    usd: dict[str, float | None]
+    cases: int
+
 
 #: Settings an add-on's setup step may never suggest: where keys come from and which accounts get the work.
 #: How many confirmed senders on one domain make the screen offer a rule for the whole domain.
@@ -254,9 +286,26 @@ def keep_new_secret(
 
 
 def asked_reference(typed: str) -> str:
-    """A place a secret is kept, as the person typed it: a bare name is the name of an environment variable."""
-    text = typed.strip()
-    return text if ":" in text else f"env:{text}"
+    """A place a secret is kept, as the person typed it: a bare name is the name of an environment variable. Anything
+    that isn't a place, or names a variable nothing is set under (more likely the key itself, pasted in the wrong box),
+    is refused in words that never repeat what was typed, and never saved."""
+    try:
+        return checked_reference(typed)
+    except NotAPlace as refused:
+        why = (
+            said("routes.no_secret_of_that_name_is_set")
+            if refused.unset
+            else said("routes.that_looks_like_the_key_itself")
+        )
+        raise HTTPException(status_code=400, detail=why) from None
+
+
+def typed_reference(typed: str | None) -> str | None:
+    """A key's place as typed in an AI account's "saved access key" field, checked like every other place
+    (`asked_reference`): None when nothing was typed; a pasted key is refused and never saved or used."""
+    if typed is None or not typed.strip():
+        return None
+    return asked_reference(typed)
 
 
 def _nested(values: dict[str, Any], dotted: str) -> Any:
@@ -325,7 +374,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             kept_secrets_undo_minutes=released.undo_minutes if released and released.going else None,
         )
 
-    def ask_before_deleting_a_sign_in(owner: str, value: Any, said_yes: bool) -> None:
+    def ask_before_deleting_a_sign_in(owner: str | tuple[str, ...], value: Any, said_yes: bool) -> None:
         """Checked at the moment of removal, from the config as it is now: a removal that would delete a saved
         sign-in at once, with no yes in the request, is refused and nothing is saved."""
         if not said_yes and kept_secrets.would_go(ws, current(), owner=owner, value=value) > 0:
@@ -334,7 +383,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 detail=said("routes.removing_this_deletes_its_saved_signin_from"),
             )
 
-    def let_go(owner: str, before: Any) -> kept_secrets.Released:
+    def let_go(owner: str | tuple[str, ...], before: Any) -> kept_secrets.Released:
         """The secrets kept for what was just removed go once no Undo points at them (design 12.3)."""
         return kept_secrets.release(ws, store, current(), owner=owner, before=before)
 
@@ -362,7 +411,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 setup.note_set_by_setup(ws, {c["key"]: c["after"] for c in done.changes if not c["is_default"]})
             return done
         except config_screens.SettingsConflict as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         except config_screens.SettingsRefused as err:
             # One setting changed: the field it was typed in names it, so the reason alone is said beside it.
             alone = len({*changes, *reset}) == 1
@@ -372,7 +421,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 headers={FIELD: next(iter({*changes, *reset}))} if alone else None,
             ) from None
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
 
     # ---- settings ------------------------------------------------------------------------------------------------
 
@@ -420,7 +469,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             return LogoUploaded(name=save_logo(ws.config_dir, data, current().ui.brand.logo_max_kb))
         except LogoRefused as err:
-            raise HTTPException(status_code=400, detail=str(err), headers={FIELD: "ui.brand.logo"}) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err), headers={FIELD: "ui.brand.logo"}) from None
 
     @r.post("/restart")
     def restart() -> RestartAsked:
@@ -543,13 +592,14 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             sides=[
                 SideView(
                     project=s.project,
+                    version=view.get("project", s.project).version,
                     kind=s.kind,
                     name=s.name,
                     hours=sides_hours.get(s.project, "working"),
                     summary=(view.get("project", s.project).data.get("summary") or None),
                     organization=s.organization,
-                    removable=open_to_change and sides.removable_side(view, s.project),
-                    filed=sides.filed_under(view, s.project),
+                    removable=open_to_change and side_holders.side_removable(view, s.project),
+                    filed=side_holders.side_filed(view, s.project),
                 )
                 for s in listed
             ],
@@ -563,9 +613,9 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             made = sides.set_business(ws, store, current(), name, kind=kind, summary=summary, env=dict(os.environ))
         except config_screens.SettingsConflict as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         setup.keep_work_choice(ws, "work")
         worker.apply_live()  # the sides are a live setting: Today and Follow-ups read them at once
         events.changed()
@@ -607,16 +657,16 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
     def side_remove(project: str) -> BusinessState:
         """Take a side back out while setup is still open: its project and the projects inside it go, and so does its
         place in the sides' list. Refused once setup is finished or when anything is filed under it."""
-        from engine import sides
-
         if setup.walkthrough_ended(ws):
             raise HTTPException(status_code=409, detail=said("routes.setup_is_finished_so_a_side_is"))
+        if side_holders.views_inside(store.read(), project):
+            raise HTTPException(status_code=409, detail=refusal_words(StoreError(sides.FILED_UNDER_SIDE)))
         try:
             sides.remove_side(ws, store, current(), project, env=dict(os.environ))
         except config_screens.SettingsConflict as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         worker.apply_live()
         if sides.business_project(store.read(), current()) is None:
             setup.clear_work_choice(ws)
@@ -632,9 +682,9 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             result = sides.set_hours(ws, store, current(), side, body.hours, env=dict(os.environ))
         except config_screens.SettingsConflict as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         except (StoreError, config_screens.SettingsError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         worker.apply_live()
         return saved(result)
 
@@ -651,7 +701,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 store, current(), project, body.where, ws=ws, organization=body.organization
             )
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         changeset = removal.changeset
         drafted = note_the_drops(store, current(), changeset, dropped_actions(store, changeset))
         events.changed()
@@ -682,9 +732,9 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 env=dict(os.environ),
             )
         except config_screens.SettingsConflict as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         setup.keep_work_choice(ws, "work")
         worker.apply_live()
         events.changed()
@@ -698,17 +748,19 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         steps = setup.steps(ws, now, store)
         counted = [s for s in steps if s.counted]
         places = {s.id: n for n, s in enumerate(counted, start=1)}
+        reading = setup.reading(ws, now, store, steps)
         return SetupView(
             steps=[SetupStepView(**vars(s), place=places.get(s.id)) for s in steps],
             finished=setup.finished(steps),
             total=len(counted),
             settled=sum(1 for s in counted if s.done or s.skipped),
             local=local,
-            walkthrough=WalkthroughView(**vars(setup.walkthrough(ws, now, steps))),
+            walkthrough=WalkthroughView(**vars(setup.walkthrough(ws, now, steps, reading.state))),
             first_go_waiting=setup.first_go_waiting(store),
             first_go_given=setup.first_go_given(ws, now),
-            reading=ReadingView(**vars(setup.reading(ws, now, store, steps))),
+            reading=ReadingView(**vars(reading)),
             people_by_hand=setup.people_by_hand(steps),
+            company_words=sorted(people_suggestions.company_words_of(now)),
             sides_later=setup.sides_later(ws),
         )
 
@@ -718,7 +770,8 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         setup.keep_walkthrough(ws, body.step, body.closed, body.finished)
         events.changed()
         now = current()
-        return WalkthroughView(**vars(setup.walkthrough(ws, now, setup.steps(ws, now, store))))
+        steps = setup.steps(ws, now, store)
+        return WalkthroughView(**vars(setup.walkthrough(ws, now, steps, setup.reading(ws, now, store, steps).state)))
 
     @r.post("/setup/{step:path}/apply-settings")
     def setup_apply_settings(step: str, body: FingerprintIn) -> SettingsSaved:
@@ -792,17 +845,22 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
 
     @r.get("/setup/folder-check")
     def folder_check(path: str) -> FolderCheckView:
-        return FolderCheckView(**vars(setup.check_backup_folder(ws, path)))
+        drives = current().storage.backups.cloud_folders if local else []
+        return FolderCheckView(**vars(setup.check_backup_folder(ws, path, drives)))
 
     @r.get("/setup/folders")
-    def folders(path: str | None = None, files: str | None = None) -> FolderListView:
+    def folders(path: str | None = None, files: str | None = None, top: bool = False) -> FolderListView:
         if not local:
             raise HTTPException(status_code=403, detail=said("routes.folders_on_the_server_cant_be_browsed"))
         try:
-            listed = setup.list_folders(path, files)
+            listed = setup.list_folders(path, files, top)
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
-        fields = {**vars(listed), "trail": [FolderStepView(name=n, path=p, home=h) for n, p, h in listed.trail]}
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
+        fields = {
+            **vars(listed),
+            "trail": [FolderStepView(name=n, path=p, home=h) for n, p, h in listed.trail],
+            "places": [FolderStepView(name=n, path=p, home=h) for n, p, h in listed.places],
+        }
         return FolderListView(**fields)
 
     @r.post("/setup/folders/new")
@@ -813,7 +871,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             return FolderMade(path=str(setup.make_folder(body.inside, body.name)))
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
 
     @r.get("/setup/backup-folders")
     def cloud_backup_folders() -> CloudFoldersView:
@@ -846,7 +904,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             try:
                 changes["storage.backups.encrypt"], made, fresh = keep_new_secret(ws, BACKUP_KEY_NAME, None)
             except StoreError as err:
-                raise HTTPException(status_code=400, detail=str(err)) from None
+                raise HTTPException(status_code=400, detail=refusal_words(err)) from None
         try:
             done = save(changes, [], fingerprint, allow=("storage.backups.",))
         except HTTPException:
@@ -890,7 +948,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             return BackupKeyMade(made=resolve_secret(current().storage.backups.encrypt) or "")
         except SecretError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
 
     @r.post("/setup/backup-key/replace")
     def backup_key_replace(body: BackupKeyReplace) -> BackupFolderSaved:
@@ -903,7 +961,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             reference, made, fresh = keep_new_secret(ws, BACKUP_KEY_NAME, None)
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
         try:
             done = save({"storage.backups.encrypt": reference}, [], body.fingerprint, allow=("storage.backups.",))
         except HTTPException:
@@ -1027,7 +1085,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 raise HTTPException(status_code=400, detail=HOSTED_FILE)
             return checked
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
         except ValueError as err:
             first = err.errors()[0] if hasattr(err, "errors") else {"loc": (), "msg": str(err), "type": "value_error"}
             field = ".".join(map(str, first["loc"])) or None
@@ -1045,7 +1103,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             return references.resolve(store.read(), "project", project)
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
 
     def checked_holds(connector: str, holds: str) -> str:
         """What a calendar's entries are. Only a source that reads a calendar can hold who is away."""
@@ -1075,7 +1133,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         wanted = (address or "").strip()
         if (capture or wanted) and "mail" not in reads(connector, declared_reads(source_kinds())):
             raise HTTPException(status_code=400, detail=said("routes.only_a_source_that_reads_mail_can"))
-        if wanted and not re.fullmatch(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+", wanted):
+        if wanted and not one_email_address(wanted):
             raise HTTPException(status_code=400, detail=said("routes.that_doesnt_look_like_an_email_address"))
         return {"capture": bool(capture), "capture_address": wanted or None}
 
@@ -1097,14 +1155,33 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             raise HTTPException(status_code=400, detail=said("routes.choose_which_account_this_source_reads"))
         return accounts[0] if accounts else None
 
+    def checked_places(
+        kind: str, settings: dict[str, Any], supplied: dict[str, Any], before: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The settings with each secret's place, as sent, checked: a password or key typed where only a place belongs
+        is refused in words that never repeat it."""
+        connector = source_kinds().get(kind)
+        out = copy.deepcopy(settings)
+        for field in config_screens.secret_fields(connector.settings) if connector is not None else []:
+            typed = _nested(supplied, field)
+            if isinstance(typed, str) and typed.strip() and typed != _nested(before, field):
+                _put(out, field, asked_reference(typed))
+        return out
+
     def with_secrets(
-        kind: str, source_id: str, settings: dict[str, Any], pasted: dict[str, str], supplied: dict[str, Any]
+        kind: str,
+        source_id: str,
+        settings: dict[str, Any],
+        pasted: dict[str, str],
+        supplied: dict[str, Any],
+        before: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, str]]:
         """The settings with a reference to each pasted secret written in, and what to keep, by file name. `supplied`
-        is what the person sent as settings: a field can't be both typed and given as a reference. Nothing is written
-        here: a source that fails its checks leaves what was kept before untouched."""
+        is what the person sent as settings: a field can't be both typed and given as a reference, and a reference is
+        checked as every typed place is (`asked_reference`), unless it is the one the source has already (`before`).
+        Nothing is written here: a source that fails its checks leaves what was kept before untouched."""
         if not pasted:
-            return settings, {}
+            return checked_places(kind, settings, supplied, before or {}), {}
         if not local:
             raise HTTPException(status_code=400, detail=HOSTED_KEY)
         connector = source_kinds().get(kind)
@@ -1123,7 +1200,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             name = setup.unused_secret_name(ws, setup.secret_name("source", source_id, field))
             _put(merged, field, setup.secret_reference(ws, name))
             to_keep[name] = value
-        return merged, to_keep
+        return checked_places(kind, merged, supplied, before or {}), to_keep
 
     def keep_all(to_keep: dict[str, str], owner: str) -> list[Path]:
         """Keep each pasted secret; returns the files that didn't exist before, to remove if the save is refused."""
@@ -1132,7 +1209,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             for name, value in to_keep.items():
                 setup.keep_secret(ws, name, value, owner=owner)
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
         return fresh
 
     def unused_id(label: str, taken: set[str]) -> str:
@@ -1145,6 +1222,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         None when the mailbox is read already, the person isn't known (their sent mail can't be credited to them yet),
         the mailbox can't be reached now, or it has no such folder; the person can still add it from Connections."""
         from engine.connectors import ConnectorError
+        from engine.connectors.folder_names import spelled
         from engine.connectors.mailbox import MailboxSettings, find_sent, list_folders
 
         settings = MailboxSettings.model_validate(new["settings"])
@@ -1155,10 +1233,17 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         except ConnectorError:
             return None
         folder = find_sent(listed, current().watch.sent_folder_names)
-        if folder is None or folder == settings.folder:
+        if folder is None or folder == spelled(settings.folder):
             return None
-        wanted = sent_source(new, folder, f"{new['label']} ({folder})")
-        return {"id": unused_id(wanted["label"], taken | {new["id"]}), **wanted}
+        label = f"{new['label']} ({folder})"
+        return mailbox_parts.part_of(
+            new,
+            source_id=unused_id(label, taken | {new["id"]}),
+            label=label,
+            settings={**new["settings"], "folder": folder},
+            role="sent",
+            person=current().workspace.user.person,
+        )
 
     @r.get("/watch/mail-services")
     def watch_mail_services() -> list[MailServiceView]:
@@ -1202,12 +1287,10 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             ) from None
 
     @r.post("/watch/sources")
+    @waits_outside
     def watch_add(body: WatchSourceIn) -> SettingsSaved:
         """Start reading a new source, with Undo. Its id comes from its label. A mailbox with no author also reads its
         sent folder, as the person's own mail, when it can be found."""
-        return add_source(body, with_sent=True)
-
-    def add_source(body: WatchSourceIn, *, with_sent: bool) -> SettingsSaved:
         sources = sources_now()
         taken = {s["id"] for s in sources}
         source_id = unused_id(body.label or body.connector, taken)
@@ -1258,7 +1341,8 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         fresh = keep_all(to_keep, f"source:{source_id}")
         if not new["label"]:
             # Named after what it reads; a typed link is read from where it was just kept.
-            new["label"] = source_trial.default_label(body.connector, settings, source_kinds()[body.connector].label)
+            name = source_trial.default_label(body.connector, settings, source_kinds()[body.connector].label)
+            new["label"] = source_trial.told_apart(name, [str(s.get("label") or "") for s in sources])
         listed = None
         if service is None:
             try:
@@ -1276,7 +1360,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                     path.unlink(missing_ok=True)
                 raise
         sent = None
-        if with_sent and body.connector == "mailbox" and not body.author and current().workspace.user.person:
+        if body.connector == "mailbox" and not body.author and current().workspace.user.person:
             sent = default_sent(new, taken, listed)
         added = [new, *([sent] if sent else [])]
         try:
@@ -1315,6 +1399,8 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             raise HTTPException(status_code=409, detail=source_trial.plain_reason(err, settings.host)) from None
 
     def taken_folders(settings: Any) -> list[str]:
+        """The folders sources of this mailbox read already, in their real spelling."""
+        from engine.connectors.folder_names import spelled
         from engine.connectors.mailbox import MailboxSettings
 
         held: set[str] = set()
@@ -1324,7 +1410,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             if s["settings"].get("user") != settings.user:
                 continue
             try:
-                held.add(MailboxSettings.model_validate(s["settings"]).folder)
+                held.add(spelled(MailboxSettings.model_validate(s["settings"]).folder))
             except ValidationError:  # a mailbox that isn't set up fully reads no folder
                 continue
         return sorted(held)
@@ -1370,6 +1456,8 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         """The source that already reads what this one would: the same kind, for the same account, of the same
         folder (a mailbox's own server and user count as its account), or with the same settings where the kind has no
         folder. None when nothing does."""
+        from engine.connectors.folder_names import spelled
+
         kind = source_kinds().get(connector)
         if kind is None:
             return None
@@ -1386,7 +1474,8 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         def held(model: Any) -> set[str]:
             value = getattr(model, where[0], None) if where else None
             # A folder is the same folder with or without a slash at the end, and with stray spaces around it.
-            return {str(v).strip().rstrip("/") or "/" for v in (value if isinstance(value, list) else [value]) if v}
+            held = {str(v).strip().rstrip("/") or "/" for v in (value if isinstance(value, list) else [value]) if v}
+            return {spelled(v) for v in held} if connector == "mailbox" else held
 
         try:
             mine = kind.settings.model_validate(settings)
@@ -1462,10 +1551,12 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             )
 
     @r.get("/watch/{source_id}/folders")
+    @waits_outside
     def watch_folders(source_id: str) -> MailFoldersView:
         """The folders of a mailbox source, and which the server marks as sent mail, for offering the sent folder as a
         source of its own. Reads the mailbox; nothing there changes. An add-on's mail can't be asked for its folders:
         it gets the usual names for sent mail, the likeliest first, and the person may name another."""
+        from engine.connectors.folder_names import spelled
         from engine.connectors.mailbox import MailboxSettings, find_sent
 
         found = source_now(source_id)
@@ -1483,19 +1574,32 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         taken = taken_folders(settings)
         listed = read_folders(settings)
         sent = find_sent(listed, current().watch.sent_folder_names)
-        return MailFoldersView(folders=list(listed.names), sent=sent, taken=taken)
+        kept = {v for v in (settings.folder, settings.sent_folder, settings.archive_folder) if v}
+        return MailFoldersView(
+            folders=list(listed.names),
+            sent=sent,
+            taken=taken,
+            spelled={v: spelled(v) for v in kept if v not in listed.names and spelled(v) != v},
+        )
 
-    def sent_source(found: dict[str, Any], folder: str, label: str) -> dict[str, Any]:
-        """The source that reads a mailbox's sent folder: the same mailbox and sign-in, the folder as given, and the
-        person as its author, since what is in it is their own mail."""
-        person = current().workspace.user.person
-        return {
-            "connector": "mailbox",
-            "label": label,
-            **({"every_minutes": found["every_minutes"]} if found.get("every_minutes") else {}),
-            **({"author": person} if person else {}),
-            "settings": {**found["settings"], "folder": folder},
-        }
+    def add_sent(found: dict[str, Any], settings: dict[str, Any], label: str, fingerprint: str) -> SettingsSaved:
+        """Start reading a mailbox's sent folder, as a part of that mailbox, with Undo; it is read at once."""
+        sources = sources_now()
+        settings = checked_source(found["connector"], settings)
+        refuse_a_twin(found["connector"], found.get("account"), settings)
+        refuse_a_missing_folder(found["connector"], found.get("account"), settings)
+        refuse_an_unreadable_source(found["connector"], settings)
+        sent = mailbox_parts.part_of(
+            found,
+            source_id=unused_id(label, {s["id"] for s in sources}),
+            label=label,
+            settings=settings,
+            role="sent",
+            person=current().workspace.user.person,
+        )
+        done = saved(save({"watch.sources": [*sources, sent]}, [], fingerprint, allow=("watch.sources",)))
+        worker.read_sources_now()
+        return done
 
     def add_sent_of_plugin(found: dict[str, Any], body: SentFolderIn) -> SettingsSaved:
         """A plugin's mail source's sent folder as a source of its own: the same kind and account, the setting that
@@ -1507,21 +1611,15 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         folder = (body.folder or "").strip()
         if not folder or folder in folder_taken(found, name):
             raise HTTPException(status_code=400, detail=said("routes.choose_a_folder_that_isnt_read_yet"))
-        person = current().workspace.user.person
-        return add_source(
-            WatchSourceIn(
-                connector=found["connector"],
-                label=(body.label or f"{found['label']} ({folder})").strip(),
-                every_minutes=found.get("every_minutes"),
-                author=person,
-                account=found.get("account"),
-                settings={**found["settings"], name: [folder] if is_list else folder},
-                fingerprint=body.fingerprint,
-            ),
-            with_sent=False,
+        return add_sent(
+            found,
+            {**found["settings"], name: [folder] if is_list else folder},
+            (body.label or f"{found['label']} ({folder})").strip(),
+            body.fingerprint,
         )
 
     @r.post("/watch/{source_id}/sent-folder")
+    @waits_outside
     def watch_sent_folder(source_id: str, body: SentFolderIn) -> SettingsSaved:
         """Read a mailbox's sent folder as a source of its own, with Undo: the same mailbox, the same sign-in, the
         folder picked from its list (else the one the server marks, else one of the usual names), and the person as its
@@ -1539,17 +1637,11 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             raise HTTPException(status_code=409, detail=said("routes.the_mail_server_doesnt_say_which_folder"))
         if folder not in listed.names or folder in taken_folders(settings):
             raise HTTPException(status_code=400, detail=said("routes.choose_a_folder_from_the_list"))
-        wanted = sent_source(found, folder, body.label or f"{found['label']} ({folder})")
-        return add_source(
-            WatchSourceIn(
-                connector="mailbox",
-                label=wanted["label"],
-                every_minutes=wanted.get("every_minutes"),
-                author=wanted.get("author"),
-                settings=wanted["settings"],
-                fingerprint=body.fingerprint,
-            ),
-            with_sent=False,
+        return add_sent(
+            found,
+            {**found["settings"], "folder": folder},
+            body.label or f"{found['label']} ({folder})",
+            body.fingerprint,
         )
 
     @r.post("/watch/sent-folder/dismiss")
@@ -1640,14 +1732,24 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         return Ok(ok="workspace")
 
     @r.post("/watch/sources/{source_id}")
+    @waits_outside
     def watch_change(source_id: str, body: WatchSourceChange) -> SettingsSaved:
-        """Change a source's name, how often it is read, whether it is read, or its settings, with Undo."""
+        """Change a source's name, how often it is read, whether it is read, or its settings, with Undo. A mailbox and
+        its parts (its sent mail) are one: a new sign-in goes to all of them in the same save, whichever it is given
+        on, and all are read at once; turning the mailbox off or on does the same to its parts."""
         sources = sources_now()
         found = next((s for s in sources if s["id"] == source_id), None)
         if found is None:
             raise HTTPException(status_code=404, detail=said("routes.there_is_no_source_sourceid", source_id=source_id))
+        box = next((s for s in sources if s["id"] == found.get("mailbox")), None)
+        if box is not None:
+            refuse_a_part_of_its_own(body, box)
+        was = {s["id"]: (s["enabled"], copy.deepcopy(s["settings"]), s.get("account")) for s in sources}
+        owner = (box or found)["id"]
         base = found["settings"] if body.settings is None else body.settings
-        given, to_keep = with_secrets(found["connector"], source_id, base, body.secrets, body.settings or {})
+        given, to_keep = with_secrets(
+            found["connector"], owner, base, body.secrets, body.settings or {}, before=found["settings"]
+        )
         if body.settings is not None or body.secrets:
             found["settings"] = checked_source(found["connector"], given)
             if body.settings is not None:
@@ -1688,28 +1790,62 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             found["capture_address"] = asked["capture_address"]
         if "data_level" in body.model_fields_set:
             found["data_level"] = body.data_level
-        fresh = keep_all(to_keep, f"source:{source_id}")
+            refuse_less_private(found)
+        if box is not None:
+            box["settings"] = mailbox_parts.with_sign_in(box["connector"], box["settings"], found["settings"])
+        for part in mailbox_parts.parts(sources, owner):
+            part.update(mailbox_parts.taken_by(part, box or found))
+            if box is None and body.enabled is not None:
+                part["enabled"] = body.enabled
+        fresh = keep_all(to_keep, f"source:{owner}")
         try:
             if body.settings is not None or body.secrets:
                 refuse_an_unreadable_source(found["connector"], found["settings"])
-            return saved(save({"watch.sources": sources}, [], body.fingerprint, allow=("watch.sources",)))
+            done = saved(save({"watch.sources": sources}, [], body.fingerprint, allow=("watch.sources",)))
         except HTTPException:
             for path in fresh:
                 path.unlink(missing_ok=True)
             raise
+        # What is read differently now is read at once, so a corrected sign-in clears its refusal while it is watched.
+        again = [s["id"] for s in sources if s["enabled"] and was[s["id"]] != (True, s["settings"], s.get("account"))]
+        if again:
+            worker.read_sources_now(again)
+        return done
+
+    def refuse_a_part_of_its_own(body: WatchSourceChange, box: dict[str, Any]) -> None:
+        """What a part takes from its mailbox is changed on the mailbox, so a change of it here is refused in words
+        rather than lost at the next load."""
+        for key in ("sides", "data_level", "account"):
+            if key in body.model_fields_set and (getattr(body, key) or None) != (box.get(key) or None):
+                raise HTTPException(
+                    status_code=400, detail=said("routes.this_is_part_of_a_mailbox", label=box["label"])
+                )
+        if body.enabled and not box["enabled"]:
+            raise HTTPException(status_code=400, detail=said("routes.the_mailbox_is_turned_off", label=box["label"]))
+
+    def refuse_less_private(found: dict[str, Any]) -> None:
+        """Mail the person sent is never less private than the mailbox it may be from."""
+        now_cfg = current()
+        source = WatchSource.model_validate(found)
+        floor = mailbox_parts.least_private(source, now_cfg)
+        ranks = data_levels.DATA_LEVELS
+        if floor and ranks.index(data_levels.data_level_of(now_cfg, source)) < ranks.index(floor):
+            raise HTTPException(status_code=400, detail=said("routes.not_less_private_than_the_mailbox"))
 
     @r.post("/watch/sources/{source_id}/remove")
     def watch_remove(source_id: str, body: RemoveIn) -> SettingsSaved:
-        """Stop reading a source and take it off the list, with Undo; what it already handed in stays."""
+        """Stop reading a source and take it off the list, with Undo; what it already handed in stays. A mailbox goes
+        with its parts (its sent mail), in the same save and under the same Undo; a part can go alone."""
         sources = sources_now()
         if not any(s["id"] == source_id for s in sources):
             raise HTTPException(status_code=404, detail=said("routes.there_is_no_source_sourceid", source_id=source_id))
-        rest = [s for s in sources if s["id"] != source_id]
-        gone = next(s for s in sources if s["id"] == source_id)
+        going = mailbox_parts.removed_with(sources, source_id)
+        rest = [s for s in sources if s not in going]
+        owners, gone = mailbox_parts.sign_ins_going(going)
         with kept_secrets.held(ws):
-            ask_before_deleting_a_sign_in(f"source:{source_id}", gone, body.delete_sign_in)
+            ask_before_deleting_a_sign_in(owners, gone, body.delete_sign_in)
             done = save({"watch.sources": rest}, [], body.fingerprint, allow=("watch.sources",))
-            released = let_go(f"source:{source_id}", gone)
+            released = let_go(owners, gone)
         return saved(done, released)
 
     # ---- sorting mail: the person's own rules, and confirming set-aside mail ----------------------------------
@@ -1811,6 +1947,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         return saved(save(changes, [], body.fingerprint, allow=(key, own_key)))
 
     @r.post("/packs/{pack_id}/token")
+    @waits_outside
     def pack_token(pack_id: str, body: PackTokenIn) -> SettingsSaved:
         """Give the read token for the place an add-on's release file is kept, with Undo. A local app keeps a typed
         token in its private folder and the settings hold only where; the token is sent only to that place."""
@@ -1829,7 +1966,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             reference = setup.keep_secret(ws, name, body.token) if body.token else asked_reference(body.reference or "")
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
         tokens = {**current().workspace.plugins.catalog.release_tokens, host: reference}
         try:
             return saved(
@@ -1894,6 +2031,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                     adapter=p.adapter,
                     base_url=p.base_url,
                     **_data_path_fields(p),
+                    unprotected=setup.unaccepted(p),
                     models=dict(p.models),
                     # The core's tiers only: an add-on's own tiers are mapped and listed under the add-on.
                     used_for=[
@@ -1926,6 +2064,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                     credential_expires=p.credential_expires,
                     key_ending=p.credential_expires is not None
                     and (p.credential_expires - today).days <= ai.credential_warn_days,
+                    wait_seconds=p.timeout_seconds,
                     answered_at=now_state.answered_at,
                     spent_today_usd=now_state.spent_today_usd,
                     equivalent_today_usd=now_state.equivalent_today_usd,
@@ -1933,6 +2072,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                     check_failed_for=now_state.check_failed_for,
                     checked_at=now_state.checked_at,
                     paused_until=now_state.paused_until,
+                    hold_cause=now_state.hold_cause,
                     subscription=is_flat(current(), name) or None,
                     readiness=AccountReadinessView(**readiness_fields(name, now_state.readiness, zone(current()))),
                     runs_as=now_state.identity.recorded.account if now_state.identity.recorded else None,
@@ -2158,6 +2298,22 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         now = current()
         today = worker.now().astimezone(UTC).date()
         asked = measure.read(ws)
+
+        def kept(ref: str) -> dict[str, Any]:
+            """How far an asked-for measuring is and what it spent; nothing for a model with none."""
+            entry = asked.get(ref)
+            if entry is None:
+                return {}
+            record = measure.journal(ws, now, ref, entry.get("model"))
+            unknown = measure.cost_unknown(now, ref, record, entry.get("agreed_usd"))
+            spent = None if unknown or is_flat(now, ref.partition("/")[0]) else record.spent_usd
+            return {
+                "measure_done": len(record.results),
+                "measure_total": entry.get("total") or 0,
+                "measure_spent_usd": spent,
+                "measure_cost_unknown": unknown,
+            }
+
         sets: dict[str, dict[str, str]] = {}
         for name in TEST_DATA:
             sets |= matrix.case_sets(evaluation() if name == TEST_DATA[1] else made_up_workspace(name), ws.root)
@@ -2175,6 +2331,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                         model=short,
                         measure=asked_now.get("state"),
                         measure_why=_measure_why(asked_now),
+                        **kept(f"{name}/{short}"),
                         skills=[
                             AiSkillView(
                                 id=s.skill.id,
@@ -2204,12 +2361,16 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         from engine.ai import measure
 
         now = current()
-        key = ((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"), name, model, now.ai.evaluation.runs)
+        text = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
+        provider = now.ai.providers.get(name)
+        # What an earlier test of a model kept isn't run or priced again, so the answer lasts while that stays too.
+        kept = [len(measure.journal(ws, now, f"{name}/{m}").results) for m in (provider.models if provider else {})]
+        key = (text, name, model, now.ai.evaluation.runs, *kept)
         if key not in measure_estimates:
             try:
                 measure_estimates[key] = measure.estimate(now, ws, name, model)
             except measure.MeasureError as err:
-                raise HTTPException(status_code=404, detail=str(err)) from None
+                raise HTTPException(status_code=404, detail=refusal_words(err)) from None
             if len(measure_estimates) > 50:
                 measure_estimates.pop(next(iter(measure_estimates)))
         return now, measure_estimates[key]
@@ -2224,6 +2385,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             cases=plan.cases,
             skipped=plan.skipped,
             runs=plan.runs,
+            done=plan.done,
             usd=plan.usd,
             confirm_above_usd=now.ai.budgets.confirm_above_usd,
             per_day_usd=now.ai.budgets.per_day_usd,
@@ -2234,26 +2396,10 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             state_text=measure.state_line(plan, now),
         )
 
-    @r.post("/ai/skills/{account}/estimate")
-    def ai_measure_estimate(account: str, body: AiMeasureIn | None = None) -> AiMeasureEstimate:
-        """What measuring this account would cost: its models (or the one named) on the golden cases, the add-ons'
-        cases and the learning pairs, only those whose material the account is allowed to see, each as many times as
-        the configured number of runs. Nothing is run or spent."""
-        now, plan = measure_plan(account, body.model if body else None)
-        return measure_view(now, plan)
-
-    @r.post("/ai/skills/{account}/measure")
-    def ai_measure(account: str, body: AiMeasureIn | None = None) -> AiMeasureStarted:
-        """Measure this account in the background, filling what it can do (`GET /api/ai/skills`). A cost above the
-        amount the person asked to be asked about is refused unless `confirmed` is sent; an account that may see none
-        of the cases has nothing to measure."""
+    def refuse_past_limit(now: Config) -> None:
+        """Refuse a test that a used-up spending limit would stop at once."""
         from engine.ai import measure
 
-        body = body or AiMeasureIn()
-        now, plan = measure_plan(account, body.model)
-        if not plan.cases:
-            # No resources, or none the account may see: each says which, from the wording sheet.
-            raise HTTPException(status_code=409, detail=measure.state_line(plan, now))
         budgets = now.ai.budgets
         reached = measure.limit_reached(store, now)
         if reached == measure.LIMIT_MONTH:
@@ -2266,8 +2412,13 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 status_code=409,
                 detail=said("routes.paused_until_tomorrow_todays_ai_budget_usd", usd=usd(budgets.per_day_usd)),
             )
+
+    def refuse_without_go(now: Config, plan: Any, confirmed: bool) -> None:
+        """Refuse a test whose cost needs the person's go when they haven't given it."""
+        from engine.ai import measure
+
         room = measure.left(store, now)
-        if measure.needs_go(now, plan, room) and not body.confirmed:
+        if measure.needs_go(now, plan, room) and not confirmed:
             if room.passed_by(plan):
                 detail = (
                     f"Testing needs your confirmation first: it would cost about {usd(plan.usd or 0.0)}, more than "
@@ -2277,9 +2428,41 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             else:
                 cost = "its cost can't be estimated" if plan.usd is None else f"it would cost about {usd(plan.usd)}"
                 detail = f"Testing needs your confirmation first: {cost}, and you asked to be asked about that."
-            raise HTTPException(status_code=409, detail=detail)
+            raise HTTPException(status_code=409, detail=detail, headers={"X-Cockpit-Needs": "go"})
+
+    @r.post("/ai/skills/{account}/estimate")
+    @waits_outside
+    def ai_measure_estimate(account: str, body: AiMeasureIn | None = None) -> AiMeasureEstimate:
+        """What measuring this account would cost: its models (or the one named) on the golden cases, the add-ons'
+        cases and the learning pairs, only those whose material the account is allowed to see, each as many times as
+        the configured number of runs. Nothing is run or spent."""
+        now, plan = measure_plan(account, body.model if body else None)
+        return measure_view(now, plan)
+
+    @r.post("/ai/skills/{account}/measure")
+    @waits_outside
+    def ai_measure(account: str, body: AiMeasureIn | None = None) -> AiMeasureStarted:
+        """Measure this account in the background, filling what it can do (`GET /api/ai/skills`). A cost above the
+        amount the person asked to be asked about is refused unless `confirmed` is sent; an account that may see none
+        of the cases has nothing to measure."""
+        from engine.ai import measure
+
+        body = body or AiMeasureIn()
+        now, plan = measure_plan(account, body.model)
+        if not plan.cases:
+            # No resources, or none the account may see: each says which, from the wording sheet.
+            raise HTTPException(status_code=409, detail=measure.state_line(plan, now))
+        refuse_past_limit(now)
+        refuse_without_go(now, plan, body.confirmed)
         refs = [f"{account}/{short}" for short in plan.models]
-        already = measure.begin(ws, refs)
+        # What the person agrees to is the price they were shown, on top of what an earlier go already spent.
+        agreed = {
+            f"{account}/{short}": None
+            if (price := plan.by_model.get(short)) is None
+            else measure.journal(ws, now, f"{account}/{short}").spent_usd + price
+            for short in plan.models
+        }
+        already = measure.begin(ws, refs, agreed, plan.cases * plan.runs, cfg=now)
         worker.measure_soon()
         events.changed()
         return AiMeasureStarted(
@@ -2288,7 +2471,22 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             estimate=measure_view(now, plan),
         )
 
+    @r.post("/ai/skills/{account}/stop")
+    def ai_measure_stop(account: str, body: AiMeasureIn | None = None) -> AiMeasureStopped:
+        """Stop the measuring of this account's models, or of the one named: it makes no further call. What it
+        finished is kept, so a later one makes only the rest."""
+        from engine.ai import measure
+
+        provider = current().ai.providers.get(account)
+        if provider is None:
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_account_called_name", name=account))
+        shorts = [body.model] if body is not None and body.model is not None else list(provider.models)
+        stopped = measure.stop(ws, [f"{account}/{short}" for short in shorts])
+        events.changed()
+        return AiMeasureStopped(stopped=[ref.partition("/")[2] for ref in stopped])
+
     @r.post("/ai/accounts/{name}/test")
+    @waits_outside
     def ai_account_test(name: str, tier: str | None = None, model: str | None = None) -> list[AiTestResult]:
         """Test one account, whether or not any kind of work uses it yet: on the model named, else its first. With a
         tier, the test uses that tier's kinds of work and their exact parameters, which is what lets the account be
@@ -2310,7 +2508,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             results = account_test(now, os.environ, name, tier=tier, tiers=again, model=model, store=store)
         except BudgetReached as err:
             # The check's calls are paid for out of the spending limits, which have no room for them: nothing was sent.
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         remember(ws, now, results)
         release_after_check(lift_pauses(ws, results))
         release_identity_waits()
@@ -2371,7 +2569,8 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         line.detail = RETIRED_PLAIN.format(work=work_in_words(work))
 
     def release_after_check(freed: set[str]) -> None:
-        """Work that waited on an agent account held for its lock-down check tries again once the check passed."""
+        """Work that waited on an account that answers again (its limit lifted, its key accepted or its lock-down check
+        passed) tries again at once."""
         from engine.worker import release_account
 
         if freed and release_account(store, freed):
@@ -2434,6 +2633,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         )
 
     @r.post("/ai/accounts/{name}/move")
+    @waits_outside
     def ai_account_move(name: str, body: FingerprintIn) -> AiMoved:
         """Move the account to its service's own connection, on the person's yes: the account check (one call per tier
         and kind of work with its exact parameters) runs on the new connection first, and only a check that passed
@@ -2538,7 +2738,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         if key:
             return key.strip(), None
         try:
-            found = resolve_secret(key_ref.strip() if key_ref else current().ai.providers[name].billing_auth)
+            found = resolve_secret(typed_reference(key_ref) or current().ai.providers[name].billing_auth)
         except SecretError as err:
             return None, str(err)
         return found, None if found else "Add the billing key first."
@@ -2600,7 +2800,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 changes[f"ai.providers.{name}.billing_auth"] = setup.secret_reference(ws, kept_as)
                 pending = (kept_as, body.key)
             else:
-                changes[f"ai.providers.{name}.billing_auth"] = (body.key_ref or "").strip()
+                changes[f"ai.providers.{name}.billing_auth"] = typed_reference(body.key_ref) or ""
         if body.key_id is not None:
             if body.key_id.strip():
                 changes[f"ai.providers.{name}.billing_key_id"] = body.key_id.strip()
@@ -2635,7 +2835,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         worker.poke()
         return saved(done)
 
-    switch_estimates: dict[tuple[Any, ...], tuple[float | None, int]] = {}
+    switch_estimates: dict[tuple[Any, ...], SwitchPrices] = {}
 
     def account_plan(name: str, body: AiAccountChange) -> tuple[dict[str, Any], list[str], tuple[str, str] | None]:
         """The settings an account change writes and resets, refusing what can't be done, and the pasted key still
@@ -2653,11 +2853,11 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             try:
                 kept_as = setup.key_name(ws, name)
             except StoreError as err:
-                raise HTTPException(status_code=400, detail=str(err)) from None
+                raise HTTPException(status_code=400, detail=refusal_words(err)) from None
             changes[f"ai.providers.{name}.auth"] = setup.secret_reference(ws, kept_as)
             pending = (kept_as, body.key)
-        elif body.key_ref:
-            changes[f"ai.providers.{name}.auth"] = body.key_ref.strip()
+        elif key_ref := typed_reference(body.key_ref):
+            changes[f"ai.providers.{name}.auth"] = key_ref
         reset: list[str] = []
         if body.label is not None:
             if body.label.strip():
@@ -2668,6 +2868,10 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             changes[f"ai.providers.{name}.credential_expires"] = body.credential_expires.isoformat()
         elif body.clear_credential_expires:
             reset.append(f"ai.providers.{name}.credential_expires")
+        if body.accept_unchecked:
+            changes[f"ai.providers.{name}.accepted_unchecked"] = True
+        if body.wait_seconds is not None:
+            changes[f"ai.providers.{name}.timeout_seconds"] = body.wait_seconds
         models = body.models if body.models is not None else dict(provider.models)
         if body.models is not None:
             if not body.models:
@@ -2718,14 +2922,46 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             raise HTTPException(status_code=400, detail=said("routes.nothing_to_change_2"))
         return changes, reset, pending
 
-    def change_account(name: str, body: AiAccountChange, *, check: bool) -> tuple[SettingsSaved, bool]:
+    def check_replacement(name: str, body: AiAccountChange, changes: dict[str, Any]) -> list[Any]:
+        """Try an account's new key at its service before anything is saved: one that doesn't work is refused with why,
+        and the account keeps the key it had. Returns the results to keep for the account; none for a change that
+        brings no key, and none for settings changed since the form was opened, which the save itself refuses."""
+        from engine.ai import adapters, key_check
+        from engine.secrets import SecretError, resolve_secret
+
+        key_ref = changes.get(f"ai.providers.{name}.auth")
+        if key_ref is None or body.fingerprint != config_screens.fingerprint(ws.config_dir):
+            return []
+        try:
+            key = body.key.strip() if body.key else resolve_secret(key_ref)
+            trial = load_config(ws.config_dir, env=dict(os.environ), flags=dict(changes))
+            found, results = key_check.check_new_key(
+                trial, os.environ, name, key, adapter_factory=adapters.make_adapter, store=store
+            )
+        except SecretError as err:
+            raise HTTPException(status_code=400, detail=str(err)) from None
+        except ConfigError as err:
+            raise HTTPException(status_code=400, detail=err.plain) from None
+        except BudgetReached as err:
+            # The check's calls are paid for out of the spending limits, which have no room for them: nothing was sent.
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        if not found.ok:
+            had = bool(current().ai.providers[name].auth)
+            why = said("routes.keeps_the_key_it_had", why=found.message) if had else found.message
+            raise HTTPException(status_code=400, detail=why)
+        return results
+
+    def change_account(
+        name: str, body: AiAccountChange, *, check: bool, agreed: dict[str, float | None] | None = None
+    ) -> tuple[SettingsSaved, bool]:
         """Save an account change. When it switches a tier's account or model, the switch is kept, with a check to run
-        when asked for (and the setting for checks is on); any earlier entry of that tier is superseded. Returns what
-        was saved and whether a check was started."""
+        when asked for (and the setting for checks is on) at the price the person `agreed` to for it; any earlier entry
+        of that tier is superseded. Returns what was saved and whether a check was started."""
         from engine.ai import switch_check
 
         changes, reset, pending = account_plan(name, body)
         before = current()
+        checked = check_replacement(name, body, changes)
         if pending is not None:
             setup.keep_secret(ws, *pending, owner=f"ai:{name}")
         try:
@@ -2735,24 +2971,64 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 setup.secret_path(ws, pending[0]).unlink(missing_ok=True)
             raise
         after = current()
+        if checked:
+            from engine.ai.checked import remember
+            from engine.ai.smoke import lift_pauses
+
+            remember(ws, after, checked)
+            release_after_check(lift_pauses(ws, checked))
         found = switch_check.switches(before, after)
         checking = check and after.dispatch.knowledge.check_on_switch
         if found:
-            switch_check.begin(store, found, done.changes, check=checking)
+            switch_check.begin(store, found, done.changes, check=checking, agreed=agreed)
         # Who takes the work may have changed: wake anything waiting on the previous account now.
         worker.poke()
         return saved(done), bool(found) and checking
 
     @r.post("/ai/accounts/{name}")
+    @waits_outside
     def ai_account_change(name: str, body: AiAccountChange) -> SettingsSaved:
-        """Give an account a new key, other models or other work, with Undo. A switch of a tier's account or model
+        """Give an account a new key, other models or other work, with Undo. A new key is checked first, and one that
+        doesn't work is refused with why while the account keeps the key it had. A switch of a tier's account or model
         made this way is made at once, without the check."""
         return change_account(name, body, check=False)[0]
 
     @r.post("/ai/accounts/{name}/switch-estimate")
+    @waits_outside
     def ai_switch_estimate(name: str, body: AiAccountChange) -> AiSwitchEstimate:
         """What the check that comes with this change would cost, and whether one is offered: only a change that
         switches a tier's account or model, while checks on a switch are on. Nothing is saved."""
+        from engine.ai import measure
+
+        after, priced = switch_prices(name, body)
+        if priced is None:
+            return AiSwitchEstimate(offered=False)
+        room = measure.left(store, after)
+        return AiSwitchEstimate(
+            offered=True,
+            usd=whole(priced),
+            needs_go=measure.needs_go(after, switch_plan(name, priced), room),
+            confirm_above_usd=after.ai.budgets.confirm_above_usd,
+            left_today_usd=room.today_usd,
+            cases=priced.cases,
+            runs=1,
+        )
+
+    def switch_plan(name: str, priced: SwitchPrices) -> Any:
+        """The checks of one change as the one plan the person's go is asked for."""
+        from engine.ai import measure
+
+        return measure.Plan(name, [], None, priced.cases, 0, 1, whole(priced))
+
+    def whole(priced: SwitchPrices) -> float | None:
+        """The price of all the checks of one change together; None when one of them has none."""
+        amounts = list(priced.usd.values())
+        return None if None in amounts else sum(a or 0.0 for a in amounts)
+
+    def switch_prices(name: str, body: AiAccountChange) -> tuple[Config, SwitchPrices | None]:
+        """The settings as this change would leave them, and what the check of each tier it switches costs; no prices
+        when it switches none or checks on a switch are off. Pricing builds a few packets, so the answer is kept for as
+        long as the accounts file and the choices stay."""
         import tempfile
         from pathlib import Path
 
@@ -2762,58 +3038,109 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         changes, _reset, _pending = account_plan(name, body)
         now = current()
         if not now.dispatch.knowledge.check_on_switch:
-            return AiSwitchEstimate(offered=False)
+            return now, None
         try:
             after = load_config(ws.config_dir, env=dict(os.environ), flags=dict(changes))
         except ConfigError as err:
             raise HTTPException(status_code=400, detail=err.plain) from None
         found = switch_check.switches(now, after)
         if not found:
-            return AiSwitchEstimate(offered=False)
+            return after, None
         text = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
         for key, value in changes.items():
             if key.startswith("ai."):
                 text = set_key(text, key.split(".")[1:], value)
-        runs = after.ai.evaluation.runs
-        # Pricing builds a few packets, so the answer is kept for as long as the accounts file and the choices stay.
-        key = (text, tuple((x.tier, x.after) for x in found), runs)
-        if key not in switch_estimates:
-            total: float | None = 0.0
-            cases = 0
+        # As the save does: a price given for the model that goes is no price of the one that comes.
+        text, dropped = config_screens.drop_left_prices(text, now, after, set(changes))
+        for gone in dropped:
+            after.ai.prices.pop(gone.removeprefix("ai.prices."), None)
+        kept_for = (text, tuple((x.tier, x.after) for x in found))
+        if kept_for not in switch_estimates:
+            priced = SwitchPrices({}, 0)
             with tempfile.TemporaryDirectory() as tmp:
                 aside = Path(tmp) / "ai.yaml"
                 write_whole(aside, text)
                 for switch in found:
-                    usd, cases = switch_check.estimate(after, ws, switch.after, ai_config=aside)
-                    total = None if usd is None or total is None else total + usd
+                    priced.usd[switch.tier], priced.cases = switch_check.estimate(
+                        after, ws, switch.after, ai_config=aside, quick=True
+                    )
             if len(switch_estimates) > 50:
                 switch_estimates.clear()
-            switch_estimates[key] = (total, cases)
-        usd, cases = switch_estimates[key]
-        return AiSwitchEstimate(offered=True, usd=usd, cases=cases, runs=runs)
+            switch_estimates[kept_for] = priced
+        return after, switch_estimates[kept_for]
 
     @r.post("/ai/accounts/{name}/switch-check")
+    @waits_outside
     def ai_switch_check(name: str, body: AiAccountChange) -> AiSwitched:
-        """Make the change and check it: when it switches a tier's account or model, the golden cases and the add-ons'
-        own cases run on the new choice in the background, and a failure comes to Today with Switch back."""
-        done, started = change_account(name, body, check=True)
+        """Make the change and check it: when it switches a tier's account or model, a small fixed set of cases runs
+        on the new choice in the background, and a failure comes to Today with Switch back. As with a measuring, a
+        check that needs the person's go is refused without `confirmed`, and one a used-up limit would stop at once is
+        refused too; nothing is changed then."""
+        after, priced = switch_prices(name, body)
+        if priced is not None:
+            refuse_past_limit(after)
+            refuse_without_go(after, switch_plan(name, priced), bool(body.confirmed))
+        done, started = change_account(name, body, check=True, agreed=priced.usd if priced is not None else None)
         if started:
             worker.check_switch_soon()
         return AiSwitched(saved=done, checking=started)
 
+    @r.get("/ai/switches")
+    def ai_switches() -> list[AiSwitchProgress]:
+        """The checks that came with a switch and run now, with how far each is and what it spent, and those that
+        stopped before the end in the last days, with why."""
+        from engine.ai import switch_check
+
+        found = []
+        for p in switch_check.progress(store, current()):
+            account, _, model = p["after"].partition("/")
+            checking = p["state"] == switch_check.CHECKING
+            found.append(
+                AiSwitchProgress(
+                    tier=p["tier"],
+                    account=account,
+                    model=model,
+                    checking=checking,
+                    why=None if checking else SWITCH_WHY.get(p["why"], p["why"]),
+                    done=p["done"],
+                    total=p["total"],
+                    spent_usd=p["spent_usd"],
+                    cost_unknown=p["cost_unknown"],
+                )
+            )
+        return found
+
+    @r.post("/ai/switch/{tier}/stop")
+    def ai_switch_stop(tier: str) -> Ok:
+        """Stop the check of a switch: it makes no further call, and the switch stays."""
+        from engine.ai import switch_check
+
+        if not switch_check.stop(store, tier):
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_check_to_stop"))
+        events.changed()
+        return Ok(ok=tier)
+
     @r.post("/ai/switch/{tier}/back")
     def ai_switch_back(tier: str, body: FingerprintIn) -> SettingsSaved:
         """Put a tier back as it was before the switch whose check didn't pass, or before a move made on its own, with
-        Undo."""
+        Undo. Only what the tier itself used goes back, into the settings as they are now; another kind of work that
+        uses the same entry by now keeps it, and the answer says so."""
         from engine.ai import switch_check
 
         entry = switch_check.failed(store).get(tier) or switch_check.moved(store).get(tier)
         if entry is None:
             raise HTTPException(status_code=404, detail=said("routes.there_is_no_switch_to_go_back"))
-        restore = entry["restore"]
-        done = saved(save(restore["changes"], restore["reset"], body.fingerprint, allow=("ai.providers.", "ai.tiers.")))
+        from engine.ai.task import work_in_words
+
+        back = switch_check.back(current(), tier, entry)
+        done = saved(
+            save(back.changes, back.reset, body.fingerprint, allow=("ai.providers.", "ai.tiers.", "ai.prices."))
+        )
         switch_check.clear(store, tier)
         events.changed()
+        if back.shared:
+            work = ", ".join(work_in_words(other) for other in back.shared)
+            done.warnings.append(said("routes.switch_back_left_other_work", work=work))
         return done
 
     @r.post("/ai/switch/{tier}/keep")
@@ -2859,7 +3186,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             retry(store, request_id)
         except (ValueError, StoreError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         events.changed()
         worker.poke()
         return DataLevelAllowed(request=request_id, account=name, level=level, saved=done)
@@ -2924,6 +3251,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
     def ai_account_add(body: AiAccountAdd) -> AiAccountAdded:
         from engine.ai.adapters import ADAPTERS
         from engine.ai.presets import TierPlan, escalations_for, plan_tiers
+        from engine.ai.shipped_prices import with_prices
         from engine.secrets import SecretError, resolve_secret
 
         if body.adapter not in ADAPTERS or body.adapter == "stub":
@@ -2948,6 +3276,11 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             raise HTTPException(status_code=400, detail=said("routes.paste_a_key_or_give_where_it"))
         if body.key and not local:
             raise HTTPException(status_code=400, detail=HOSTED_KEY)
+        # A pasted key is refused here, before anything is written.
+        key_ref = None if body.key else typed_reference(body.key_ref)
+        if unprotected := setup.unprotected_problem(body.base_url or "", bool(body.accept_unencrypted)):
+            headers = {"X-Cockpit-Needs": "accept-unencrypted"} if unprotected[0] == "own_network" else None
+            raise HTTPException(status_code=400, detail=unprotected[1], headers=headers)
         now = current().ai
         chosen = bool(body.use_for or body.use)
         stand_in = {
@@ -2960,11 +3293,11 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             """What the service says its models cost, asked with the key given here; nothing when it can't be read."""
             address = (kind["base_url"] or body.base_url or "").strip()
             try:
-                key = body.key.strip() if body.key else (resolve_secret(body.key_ref) if body.key_ref else None)
+                key = body.key.strip() if body.key else (resolve_secret(key_ref) if key_ref else None)
                 found, problem = setup.list_models(kind, address, key) if address else ([], "no address")
             except SecretError:
                 return {}
-            return dict(found) if problem is None else {}
+            return with_prices(kind["id"], dict(found)) if problem is None else {}
 
         # Unless the person said what it is for, the service's recommended setup (or, with none, a split by price)
         # fills the tiers still on the stand-in.
@@ -2987,6 +3320,8 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             provider["label"] = body.label.strip()
         if body.base_url:
             provider["base_url"] = body.base_url.strip()
+            if body.accept_unencrypted:
+                provider["accepted_unencrypted"] = True
         if body.agent is not None:
             provider["agent"] = body.agent
         kept = None
@@ -2995,9 +3330,9 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 kept = setup.key_name(ws, body.name)
                 provider["auth"] = setup.keep_secret(ws, kept, body.key, owner=f"ai:{body.name}")
             except StoreError as err:
-                raise HTTPException(status_code=400, detail=str(err)) from None
-        elif body.key_ref:
-            provider["auth"] = body.key_ref.strip()
+                raise HTTPException(status_code=400, detail=refusal_words(err)) from None
+        elif key_ref:
+            provider["auth"] = key_ref
         if body.credential_expires is not None:
             provider["credential_expires"] = body.credential_expires.isoformat()
         if body.flat_rate is not None:
@@ -3023,7 +3358,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 raise HTTPException(
                     status_code=400, detail=said("routes.short_isnt_one_of_this_accounts_models", short=short)
                 )
-            changes[f"ai.prices.{body.name}/{short}"] = price.model_dump()
+            changes[f"ai.prices.{body.name}/{short}"] = {"model": models[short], **price.model_dump()}
         # Unless the person said what it is for, a real account takes over every tier still on the stand-in, so the
         # assistant does real work once one is added; tiers on another real account stay where the person put them.
         for tier_name in stand_in if not chosen else ():
@@ -3076,8 +3411,10 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             except SecretError as err:
                 return AiModelsView(problem=str(err))
             if kind["needs_key"] and not key:
-                return AiModelsView(problem=setup.LIST_PROBLEMS["no_key"])
-            found, problem = setup.list_models_of(kind, saved_account.model_copy(update={"timeout_seconds": 15}), key)
+                return AiModelsView(problem=setup.LIST_PROBLEMS["no_key"], problem_kind="no_key")
+            found, problem, problem_kind = setup.list_models_of_kind(
+                kind, saved_account.model_copy(update={"timeout_seconds": 15}), key
+            )
             # A command-line agent lists nothing itself: the catalog's example models are what it offers.
             if not found and problem is None and kind.get("model_examples"):
                 from engine.ai.task import ModelInfo
@@ -3093,15 +3430,17 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 return AiModelsView(problem="Enter the service's address first.")
             if not kind["base_url"] and (bad := setup.address_problem(base_url)):
                 return AiModelsView(problem=bad)
+            if unprotected := setup.unprotected_problem(base_url, bool(body.accept_unencrypted)):
+                return AiModelsView(problem=unprotected[1], problem_kind=unprotected[0])
             if body.key and body.key_ref:
                 raise HTTPException(status_code=400, detail=said("routes.paste_a_key_or_give_where_it"))
             if body.key and not local:
                 raise HTTPException(status_code=400, detail=HOSTED_KEY)
             try:
-                key = body.key.strip() if body.key else resolve_secret(body.key_ref)
+                key = body.key.strip() if body.key else resolve_secret(typed_reference(body.key_ref))
             except SecretError as err:
                 return AiModelsView(problem=str(err))
-            found, problem = setup.list_models(kind, base_url, key)
+            found, problem, problem_kind = setup.list_models_kind(kind, base_url, key)
         from engine.ai.presets import suggest_models, usable_models
         from engine.ai.shipped_prices import with_prices
 
@@ -3123,6 +3462,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 for name, info in models
             ],
             problem=problem,
+            problem_kind=problem_kind,
         )
 
     def on_this_computer(address: str | None) -> bool:
@@ -3154,6 +3494,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         return AiPricesMissing(unpriced=[m for m in body.models if price_for(kind["id"], m) is None])
 
     @r.post("/ai/account-check")
+    @waits_outside
     def ai_account_check(body: AiAccountCheck) -> AiAccountChecked:
         """Check a new account before it is saved, the moment its key is pasted: every kind of work is tried with the
         exact settings it will use, and the answer says in words that fit the kind of account what to do when it fails.
@@ -3176,8 +3517,11 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             return AiAccountChecked(ok=False, reason="failed", message="Enter the service's address first.")
         if base_url and not kind["base_url"] and (bad := setup.address_problem(base_url)):
             return AiAccountChecked(ok=False, reason="failed", message=bad)
+        if unprotected := setup.unprotected_problem(base_url, bool(body.accept_unencrypted)):
+            reason = "own_network" if unprotected[0] == "own_network" else "failed"
+            return AiAccountChecked(ok=False, reason=reason, message=unprotected[1])
         try:
-            key = body.key.strip() if body.key else (resolve_secret(body.key_ref) if body.key_ref else None)
+            key = body.key.strip() if body.key else resolve_secret(typed_reference(body.key_ref))
         except SecretError as err:
             return AiAccountChecked(ok=False, reason="key_missing", message=str(err))
         if kind["needs_key"] and not key:
@@ -3223,6 +3567,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         )
 
     @r.get("/ai/local")
+    @waits_outside
     def ai_local() -> list[LocalServerView]:
         """Model servers running on this computer now, with their models; none on a hosted app."""
         if not local:
@@ -3245,13 +3590,14 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             released = answer(ws, store, current(), body.tier, f"{body.account}/{body.model}", body.use, worker.now())
         except BorrowError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         if released:
             worker.poke()
         events.changed()
         return AiBorrowed(released=released)
 
     @r.post("/ai/test")
+    @waits_outside
     def ai_test() -> list[AiTestResult]:
         from engine.ai.checked import remember
         from engine.ai.smoke import lift_pauses, record, smoke_test
@@ -3265,7 +3611,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             results = smoke_test(current, os.environ, store=store)
         except BudgetReached as err:
             # The check's calls are paid for out of the spending limits, which have no room for them: nothing was sent.
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         record(ws, results, current)
         remember(ws, current, results)
         release_after_check(lift_pauses(ws, results))

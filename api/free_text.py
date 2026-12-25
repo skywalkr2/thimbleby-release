@@ -58,6 +58,9 @@ ROUTES: dict[str, Declared] = {
     ),
     # Routes that queue the assistant's work with the person's text.
     "POST /api/handin": _to("the person's note and pasted material become an input"),
+    "POST /api/handled/{snapshot_id}/work": _to(
+        "the person's line on why a set-aside message matters goes with the work it starts, as their own words"
+    ),
     "POST /api/missed": _to("the sentence saying what the assistant missed is handed in as the person's own note"),
     "POST /api/asks/{request_id}/correction": _to(
         "what an answer got wrong is recorded as a correction, which the assistant learns from at once"
@@ -98,6 +101,9 @@ ROUTES: dict[str, Declared] = {
         "the words of a to-do the person adds by hand, kept as its text with its day, owners and repeat; no assistant "
         "reads anything and it is not a note"
     ),
+    "POST /api/todos/title": _local(
+        "the title being typed for a to-do, read by rules for the day or the repeat it ends with; nothing is kept"
+    ),
     "POST /api/followups/{person}/mark-sent": _local(
         "the message as sent, compared with the draft for a quality signal; not a note"
     ),
@@ -127,18 +133,14 @@ ROUTES: dict[str, Declared] = {
         "not a note"
     ),
     "POST /api/texts/edit": _local("the person's own edit of a long text, kept as their version of it"),
-    "POST /api/knowledge/{entry_id}/keep": _local(
-        "the person's own wording of an entry they keep: it is guidance because they kept it, never an input for the "
-        "assistant to read as a note"
-    ),
     "POST /api/knowledge/{entry_id}/narrow": _local(
         "the person's own limit on what a rule or entry applies to, kept as its scope; not a note"
     ),
+    "POST /api/changesets/{cs_id}/ops/{index}/release": _local(
+        "a rule in the person's own words, saved as they wrote it in place of the assistant's wording of it"
+    ),
     "POST /api/changesets/{cs_id}/ops/{index}/rule-answer": _local(
         "the person's choice of which rule wins, and the projects they limit the new rule to; not a note"
-    ),
-    "POST /api/knowledge/{entry_id}/discard": _local(
-        "the reason the person discarded a proposal, kept with it so the same one isn't shown again; not a note"
     ),
     "POST /api/organizations": _local(_DETAILS),
     "POST /api/organizations/{oid}": _local(_DETAILS),

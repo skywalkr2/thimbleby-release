@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { expect } from "@playwright/test";
 import { test } from "./test";
 import { choicesOf, choose } from "./choose";
-import { collectProblems, expectBatchTitle, openBatches, fakeAddress, pressStart, revealNewLines, startOnToday, visit, type Info, type Requests, type SignInSeen, FIRST_SCREEN, openView, pickFolder, leaveOut, turnOnAndGoOn, continueBackups, answerHowFarBack } from "./journey-helpers";
+import { collectProblems, nothingToApprove, openWork, workFrom, fakeAddress, pressStart, startOnToday, visit, type Info, type Requests, type SignInSeen, FIRST_SCREEN, openView, pickFolder, leaveOut, turnOnAndGoOn, continueBackups, answerHowFarBack } from "./journey-helpers";
 
 const FAKE = fakeAddress("JOURNEY_NEW_START_FAKE_PORT", 8794);
 
@@ -75,7 +75,7 @@ test.describe.serial("journey: new start", () => {
     await expect(main.getByRole("heading", { level: 2, name: "Your AI account" })).toBeVisible();
     await main.getByRole("radio", { name: /Something else/ }).check();
     await main.getByRole("button", { name: /^Another service/ }).click();
-    await main.getByLabel(/^Another service/).check();
+    await main.getByLabel(/^Another service/).click();
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
@@ -137,7 +137,7 @@ test.describe.serial("journey: new start", () => {
     await expect(fullRead).toHaveCount(1);
     const pick = fullRead.getByRole("combobox");
     await expect(pick).toBeVisible({ timeout: 60_000 });
-    await expect(pick).toContainText("Choose…");
+    await expect(pick).toContainText("Choose how far back…");
     await expect(fullRead.getByRole("button", { name: "Read it" })).toBeDisabled();
     // "From now on" is offered only while the source hasn't been read yet (S-0892), so whether it shows depends on how
     // far the first read has got; apart from it, the choices are exactly these four.
@@ -256,12 +256,14 @@ test.describe.serial("journey: new start", () => {
     expect(seen).toMatchObject({ mail_reads: 2, calendar_reads: 1, unauthorized: 0 });
 
     // 6. People: skipping is fine, in one press. Who the person deals with is the assistant's reading, so the step
-    // offers no one by the shape of a name or an address (the sent mail names several people and a newsletter's reply
-    // address), and still lets the person add by hand. The reading has run, so the assistant's own offers may be listed, but
-    // none of the machine-made addresses (a newsletter's reply address, an automatic sender).
+    // adds no one by the shape of a name or an address (the sent mail names several people and a newsletter's reply
+    // address), and still lets the person add by hand. Once the reading has run, the people the person writes to are in the
+    // list, and none of the machine-made addresses (a newsletter's reply address, an automatic sender).
     const suggested = main.locator("[data-people-suggestions]");
     await expect(suggested).toBeVisible();
-    await expect(suggested).not.toContainText(/responses|8c4261ed|replies\./i);
+    await expect(suggested.locator('[data-people-look-state="added"]')).toBeVisible({ timeout: 120_000 });
+    await expect(main.getByText("Taylor Brandt").first()).toBeVisible();
+    await expect(main).not.toContainText(/responses|8c4261ed|replies\./i);
     await visit(page);
     await leaveOut(page, main);
 
@@ -273,19 +275,17 @@ test.describe.serial("journey: new start", () => {
     // Choosing the folder makes the first backup at once, and Continue goes on to the last screen.
     await visit(page);
 
-    // 8. Done: what was set up and what was skipped, then the optional extras. The last button lands on Today.
-    // Something was passed by, so the last screen says where things stand and is not headed Done.
-    await expect(main.getByRole("heading", { level: 2, name: "Where things stand" })).toBeVisible();
+    // 8. Done: what was set up and what was skipped, then where the optional extras are. The last button lands on Today.
+    // Nothing was passed by, since the people the person writes to were added, so the last screen says so.
+    await expect(main.getByRole("heading", { level: 2, name: "You're set." })).toBeVisible();
     const recap = main.getByRole("list", { name: "What was set up" });
     for (const step of ["workspace", "work", "ai", "mail", "backup"]) await expect(recap.locator(`[data-step="${step}"]`)).toContainText("Done");
     // The first look at the mail is no row here: it waits for the Start on Today.
     await expect(recap.locator('[data-step="promises"]')).toHaveCount(0);
-    // Moving on from People with nobody added passes it, and says so.
-    await expect(recap.locator('[data-step="people"]')).toContainText("No one added");
-    await main.locator("summary", { hasText: "Optional extras" }).click();
-    const extras = main.getByRole("region", { name: "Optional extras" });
-    await expect(extras).toBeVisible();
-    expect(await extras.getByRole("listitem").count()).toBeGreaterThan(0);
+    // The assistant added the people the person writes to, so the step is done.
+    await expect(recap.locator('[data-step="people"]')).toContainText("Done");
+    // The optional extras are in Settings; this screen says so.
+    await expect(main.getByText(/Optional extras are in Settings, under You/)).toBeVisible();
     await visit(page);
     await main.getByRole("button", { name: "Go to Today" }).click();
     await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible();
@@ -322,30 +322,21 @@ test.describe.serial("journey: new start", () => {
     for (const title of recentNoted) await expect(came.getByText(title, { exact: true })).toHaveCount(0);
     await visit(page);
 
-    // 10. What was found is one line for each source, not a line for each item: none of the items' own review lines is on
-    // Today until I open the list.
+    // 10. What was found is not on Today: each thing that gave something is one row of what the assistant did, under its source.
     await expect(page.locator('[data-queue-line="review"], [data-queue-line="intake_review"]')).toHaveCount(0);
-    const found = await openBatches(page);
-    // Only what needs a look is counted: a thank-you, an agreement or a plain announcement is filed quietly.
-    await revealNewLines(page, found, 3);
-    await expectBatchTitle(found.filter({ hasText: "Your inbox" }), "your inbox", mailToCheck.length);
-    await expectBatchTitle(found.filter({ hasText: "Your calendar" }), "your calendar", eventsToCheck.length);
-    // The sent mail is its own source, so it has its own line.
-    await expectBatchTitle(found.filter({ hasText: "Your sent mail" }), "your sent mail", sentToCheck.length);
-    await expect(found).toHaveCount(3);
-    await expect(page.locator('[data-queue-line="review"]')).toHaveCount(0);
+    const found = await openWork(page);
+    await expect(found.first()).toBeVisible({ timeout: 60_000 });
+    expect(await workFrom(page, "your inbox")).toBeGreaterThanOrEqual(mailToCheck.length);
+    expect(await workFrom(page, "your calendar")).toBeGreaterThanOrEqual(eventsToCheck.length);
+    // The sent mail is its own source.
+    expect(await workFrom(page, "your sent mail")).toBeGreaterThanOrEqual(sentToCheck.length);
     await visit(page);
 
-    // Look over opens each list on Today without leaving it, and All looks good reviews it: the lines leave and nothing is
-    // added to Today in their place.
-    for (const label of ["Your inbox", "Your calendar", "Your sent mail"]) {
-      await found.filter({ hasText: label }).getByRole("button", { name: "Look over", exact: true }).click();
-      await expect(page).toHaveURL(/#work\/handled$/);
-      // The items open under the row.
-      await found.filter({ hasText: label }).getByRole("button", { name: /^Keep (it|all \d+)$/ }).click();
-    }
-    await expect(found).toHaveCount(0);
-    await expect(page.locator('[data-queue-line="review"]')).toHaveCount(0);
+    // A row opens in place into each step, and nothing on the screen asks to be approved.
+    await found.first().getByRole("button", { name: /^What .+ did \(\d+\)/ }).click();
+    await expect(page).toHaveURL(/#work\/handled$/);
+    await expect(found.first().locator("[data-handled-result] [data-item]").first()).toBeVisible();
+    await nothingToApprove(page);
     await openView(page, "Today");
     await expect(page.getByRole("button", { name: /^Show \d+ new items?$/ })).toHaveCount(0);
     await visit(page);
@@ -353,9 +344,9 @@ test.describe.serial("journey: new start", () => {
 
     // S-0519, on Handled for you: the mailing to many is there, set aside; the notice to me alone is not, since Reginald has it.
     await visit(page);
-    await openView(page, "Handled for you");
+    await openView(page, "Taken care of");
     const handled = page.locator("main#main");
-    await expect(handled.getByRole("heading", { level: 1, name: "Handled for you" })).toBeVisible();
+    await expect(handled.getByRole("heading", { level: 2, name: "Taken care of" })).toBeVisible();
     await handled.getByRole("button", { name: /^Set aside/ }).click();
     // Each group is a button that opens its rows: the mailing is among the automated notices.
     for (const group of [/^Automated notices/, /^Sales, promotions and social updates/]) await handled.getByRole("button", { name: group }).click();

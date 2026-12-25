@@ -18,14 +18,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Copy waits for the exact-send check (S-0956): tick it for the words on screen before Copy is pressed. */
-const tickCheck = async (user: ReturnType<typeof userEvent.setup>, within_?: HTMLElement) => {
-  const name = "I checked every recipient and address";
-  const boxes = within_ ? within(within_).getAllByRole("checkbox", { name }) : await screen.findAllByRole("checkbox", { name });
-  // Idempotent: a message that is already checked stays checked.
-  if (!(boxes[0] as HTMLInputElement).checked) await user.click(boxes[0]);
-};
-
 const question = (id: string, title: string, extra: Partial<S["FollowupQuestion"]> = {}): S["FollowupQuestion"] => ({
   id,
   title,
@@ -98,7 +90,6 @@ describe("beside the list", () => {
     const pane = await screen.findByRole("complementary", { name: "Robin Sample" });
     expect(within(pane).getByText("Question for Robin Sample")).toBeInTheDocument();
     expect(chosenId()).toBe("PER-2");
-    await tickCheck(user, pane);
     await user.click(within(pane).getAllByRole("button", { name: "Copy message" }).at(-1)!);
     expect(await navigator.clipboard.readText()).toBe(sections[1].message);
     expect(within(pane).getAllByRole("button", { name: "I've sent it" }).length).toBeGreaterThan(0);
@@ -163,6 +154,31 @@ describe("beside the list", () => {
     expect(chosenId()).toBe("PER-2");
   });
 
+  test("after I've sent it the cursor is on the next person's line, and Undo puts it on the person who came back", async () => {
+    const user = userEvent.setup();
+    let list = sections;
+    fakeApi(
+      routes(() => list, {
+        "POST followups/PER-1/mark-sent": () => {
+          list = sections.slice(1);
+          return { questions: 1, actions: 0, question_ids: ["Q-PER-1"], action_ids: [] };
+        },
+        "POST followups/PER-1/unmark-sent": () => {
+          list = sections;
+          return { ok: "PER-1" };
+        },
+      }),
+    );
+    renderApp(<FollowUps />);
+    const pane = await screen.findByRole("complementary", { name: "Ana Person" });
+    await user.click(within(pane).getAllByRole("button", { name: "Copy message" }).at(-1)!);
+    await user.click(within(pane).getAllByRole("button", { name: "I've sent it" })[0]);
+    await waitFor(async () => expect(await line("Robin Sample")).toHaveFocus());
+    expect(chosenId()).toBe("PER-2");
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(async () => expect(await line("Ana Person")).toHaveFocus());
+  });
+
   test("Down and Up move the choice with the cursor, Enter moves the cursor into the detail, Escape closes it and returns to the line", async () => {
     const user = userEvent.setup();
     fakeApi(routes());
@@ -195,7 +211,7 @@ describe("beside the list", () => {
     const other = person("PER-3", "Casey Moor", { to_send: 0, questions: [question("Q-9", "Is the cover final?", { status: "sent", sent: "2026-10-11", waiting_days: 3 })] });
     fakeApi(routes(() => [waiting, other]));
     renderApp(<FollowUps />);
-    await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+    await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
     const row = await line("Robin Sample");
     expect(row).toHaveTextContent("2 waiting");
     expect(within(row).getByText("waiting 6 days · follow up")).toBeInTheDocument();
@@ -207,8 +223,9 @@ describe("beside the list", () => {
   });
 });
 
-// A line never copies by itself (S-0956): its Copy, on Today's compact list or by the row's key on Follow-ups, goes to the
-// detail's exact-send review. Having seen the message before proves nothing about the recipient and address as they are now.
+// A line never copies by itself (S-0956): its Copy, on Today's compact list or by the row's key on Follow-ups, shows the
+// message in the detail first, with the cursor in it, and the Copy there is the one that copies. There is no tick (S-1380):
+// the person sends the copy themselves.
 const CHECK = "I checked every recipient and address";
 const reach = { reach: ["robin@example.com"], attachments: [] };
 const posts = (calls: { route: string }[]) => calls.filter((c) => c.route.startsWith("POST"));
@@ -220,37 +237,36 @@ function WithCopyKey(props: { compact?: boolean }) {
 
 describe("a line's Copy on Today's compact list", () => {
   const copyOn = (name: string) => within(screen.getByRole("listitem", { name })).getByRole("button", { name: "Copy message" });
-  const drawerCheck = async (name: string) => within(await screen.findByRole("dialog", { name })).getByRole("checkbox", { name: CHECK });
+  const drawerBox = async (name: string) => within(await screen.findByRole("dialog", { name })).getByRole("textbox", { name: /^Message to/ });
 
-  test("on a message not shown before, it opens the review with the cursor on its check, and copies nothing", async () => {
+  test("on a message not shown before, it opens the message with the cursor in it, with no tick, and copies nothing", async () => {
     const user = userEvent.setup();
     const calls = fakeApi(routes());
     renderApp(<FollowUps compact />);
     await line("Casey Moor");
     await user.click(copyOn("Casey Moor"));
-    const check = await drawerCheck("Casey Moor");
-    await waitFor(() => expect(check).toHaveFocus());
-    expect(check).not.toBeChecked();
+    const box = await drawerBox("Casey Moor");
+    await waitFor(() => expect(box).toHaveFocus());
+    expect(within(screen.getByRole("dialog", { name: "Casey Moor" })).queryByRole("checkbox", { name: CHECK })).toBeNull();
     expect(await navigator.clipboard.readText()).toBe("");
     expect(posts(calls)).toEqual([]);
   });
 
-  test("on the exact message opened before, it still opens the review and copies nothing until the check is ticked", async () => {
+  test("on the exact message opened before, it still opens the message and copies nothing until the Copy in the detail", async () => {
     const user = userEvent.setup();
     const calls = fakeApi(routes());
     renderApp(<FollowUps compact />);
     await line("Robin Sample");
     await user.click(copyOn("Robin Sample"));
-    await drawerCheck("Robin Sample");
+    await drawerBox("Robin Sample");
     await user.click(within(screen.getByRole("dialog", { name: "Robin Sample" })).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     // The same words, already on screen once: the line still copies nothing by itself.
     await user.click(copyOn("Robin Sample"));
-    const check = await drawerCheck("Robin Sample");
-    await waitFor(() => expect(check).toHaveFocus());
+    const box = await drawerBox("Robin Sample");
+    await waitFor(() => expect(box).toHaveFocus());
     expect(await navigator.clipboard.readText()).toBe("");
-    // The fresh check, then Copy: the exact words are copied and nothing is recorded, so the ask stays open.
-    await user.click(check);
+    // Copy in the detail: the exact words are copied and nothing is recorded, so the ask stays open.
     const drawer = screen.getByRole("dialog", { name: "Robin Sample" });
     await user.click(within(drawer).getByRole("button", { name: "Copy message" }));
     expect(await navigator.clipboard.readText()).toBe(sections[1].message);
@@ -260,32 +276,30 @@ describe("a line's Copy on Today's compact list", () => {
     expect(screen.getByRole("listitem", { name: "Robin Sample", hidden: true })).toBeInTheDocument();
   });
 
-  test("after the address changes with the same words, Copy opens the review unchecked and copies nothing, and a fresh check copies", async () => {
+  test("after the address changes with the same words, Copy opens the message with the new address and copies nothing, and the Copy in the detail copies", async () => {
     const user = userEvent.setup();
     let robin = { ...sections[1], ...reach };
     const calls = fakeApi(routes(() => [sections[0], robin, sections[2]]));
     const view = renderApp(<FollowUps compact />);
     await line("Robin Sample");
     await user.click(copyOn("Robin Sample"));
-    await user.click(await drawerCheck("Robin Sample"));
+    await drawerBox("Robin Sample");
     await user.click(within(screen.getByRole("dialog", { name: "Robin Sample" })).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     robin = { ...robin, reach: ["robin.new@example.com"] };
     await act(() => view.client.invalidateQueries());
     await user.click(copyOn("Robin Sample"));
-    const check = await drawerCheck("Robin Sample");
-    expect(check).not.toBeChecked();
-    await waitFor(() => expect(check).toHaveFocus());
+    const box = await drawerBox("Robin Sample");
+    await waitFor(() => expect(box).toHaveFocus());
     expect(await navigator.clipboard.readText()).toBe("");
     const drawer = screen.getByRole("dialog", { name: "Robin Sample" });
     expect(within(drawer).getByText(/robin\.new@example\.com/)).toBeInTheDocument();
-    await user.click(check);
     await user.click(within(drawer).getByRole("button", { name: "Copy message" }));
     expect(await navigator.clipboard.readText()).toBe(robin.message);
     expect(posts(calls)).toEqual([]);
   });
 
-  test("with browser storage blocked the line still opens the review and copies nothing", async () => {
+  test("with browser storage blocked the line still opens the message and copies nothing", async () => {
     const user = userEvent.setup();
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new Error("blocked");
@@ -297,7 +311,7 @@ describe("a line's Copy on Today's compact list", () => {
     renderApp(<FollowUps compact />);
     await line("Robin Sample");
     await user.click(copyOn("Robin Sample"));
-    await waitFor(async () => expect(await drawerCheck("Robin Sample")).toHaveFocus());
+    await waitFor(async () => expect(await drawerBox("Robin Sample")).toHaveFocus());
     expect(await navigator.clipboard.readText()).toBe("");
   });
 });
@@ -305,7 +319,7 @@ describe("a line's Copy on Today's compact list", () => {
 describe("a line's Copy key on Follow-ups", () => {
   beforeEach(() => besidePane());
 
-  test("on a line not chosen, the key opens its review with the cursor on the check, copies nothing unticked, and once ticked copies and records nothing", async () => {
+  test("on a line not chosen, the key shows its message in the detail and copies it at once, with no tick, and records nothing", async () => {
     const user = userEvent.setup();
     const calls = fakeApi(routes());
     renderApp(<WithCopyKey />);
@@ -313,17 +327,7 @@ describe("a line's Copy key on Follow-ups", () => {
     (await line("Robin Sample")).focus();
     await user.keyboard("c");
     const pane = await screen.findByRole("complementary", { name: "Robin Sample" });
-    const check = within(pane).getByRole("checkbox", { name: CHECK });
-    await waitFor(() => expect(check).toHaveFocus());
-    expect(await navigator.clipboard.readText()).toBe("");
-    // The detail is shown now: the key goes to it, and with the check unticked it still copies nothing.
-    (await line("Robin Sample")).focus();
-    await user.keyboard("c");
-    await waitFor(() => expect(check).toHaveFocus());
-    expect(await navigator.clipboard.readText()).toBe("");
-    await user.click(check);
-    (await line("Robin Sample")).focus();
-    await user.keyboard("c");
+    expect(within(pane).queryByRole("checkbox", { name: CHECK })).toBeNull();
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(sections[1].message));
     expect(posts(calls)).toEqual([]);
     expect(await line("Robin Sample")).toBeInTheDocument();
@@ -331,30 +335,27 @@ describe("a line's Copy key on Follow-ups", () => {
 });
 
 describe("a line's Copy key on Follow-ups below 1024px, where the detail is a drawer", () => {
-  test("after the address changes with the same words, the key copies nothing and opens the review unticked, and a fresh check copies", async () => {
+  test("after the address changes with the same words, the key copies nothing and opens the message with the new address, and the Copy in the detail copies", async () => {
     const user = userEvent.setup();
     let robin = { ...sections[1], ...reach };
     const calls = fakeApi(routes(() => [sections[0], robin, sections[2]]));
     const view = renderApp(<WithCopyKey />);
     const row = await line("Robin Sample");
-    // The message is opened and checked once, then the drawer is closed.
+    // The message is opened once, then the drawer is closed.
     await user.click(within(row).getByRole("button", { name: /^Robin Sample/ }));
     const first = await screen.findByRole("dialog", { name: "Robin Sample" });
-    await user.click(within(first).getByRole("checkbox", { name: CHECK }));
     await user.click(within(first).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     robin = { ...robin, reach: ["robin.new@example.com"] };
     await act(() => view.client.invalidateQueries());
     (await line("Robin Sample")).focus();
     await user.keyboard("c");
-    // Seen before with these exact words, but nothing is copied: the review opens on the new address, unticked.
+    // Seen before with these exact words, but nothing is copied: the message opens on the new address.
     const drawer = await screen.findByRole("dialog", { name: "Robin Sample" });
-    const check = within(drawer).getByRole("checkbox", { name: CHECK });
+    const box = within(drawer).getByRole("textbox", { name: /^Message to/ });
     expect(await navigator.clipboard.readText()).toBe("");
-    expect(check).not.toBeChecked();
-    await waitFor(() => expect(check).toHaveFocus());
+    await waitFor(() => expect(box).toHaveFocus());
     expect(within(drawer).getByText(/robin\.new@example\.com/)).toBeInTheDocument();
-    await user.click(check);
     await user.click(within(drawer).getByRole("button", { name: "Copy message" }));
     expect(await navigator.clipboard.readText()).toBe(robin.message);
     expect(posts(calls)).toEqual([]);
@@ -392,7 +393,6 @@ describe("review mode on a phone", () => {
     // The bar has Next only: nothing here is looked at and approved or sent back.
     const bar = screen.getByRole("group", { name: "What to do with this one" });
     expect(within(bar).getAllByRole("button").map((b) => b.textContent)).toEqual(["Next"]);
-    await tickCheck(user);
     await user.click(screen.getAllByRole("button", { name: "Copy message" }).at(-1)!);
     expect(await navigator.clipboard.readText()).toBe(sections[0].message);
     expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
@@ -408,7 +408,7 @@ describe("review mode on a phone", () => {
     fakeApi(routes());
     renderApp(<FollowUps />);
     await screen.findByRole("button", { name: "Send one at a time" });
-    await user.click(screen.getByRole("button", { name: "Later" }));
+    await user.click(screen.getByRole("button", { name: /^Put off/ }));
     expect(screen.queryByRole("button", { name: "Send one at a time" })).toBeNull();
   });
 

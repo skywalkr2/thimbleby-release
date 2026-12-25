@@ -1,0 +1,44 @@
+# Nothing says the project is stopped, so the summary never does.
+id: an-update-invents-no-pause
+title: An update to a project that isn't stopped keeps what holds and invents no pause
+skills: [use-facts]
+received: '2026-10-14'
+given_file: busy-portfolio.yaml
+given:
+- kind: project
+  id: PRJ-90
+  fields:
+    name: Depot Yard Repaving
+    group: Freight Platform
+    owner: PER-3
+    summary: |-
+      On track for the November start.
+      The first quote is in, from Northfield Surfacing.
+pasted: |-
+  From: Marguerite Osei
+  Subject: Depot Yard Repaving, status
+
+  The second quote for the Depot Yard Repaving came in this morning, from Tallow Paving. It is about 8 percent lower
+  than Northfield's, so Tallow is now the one we would go with. Please keep the project's summary up to date with that.
+expect:
+- op: record.set
+  id: PRJ-90
+  field: summary
+  text_has: [tallow, on track|november]
+  lacks: [paus, on hold]
+allow:
+- fact
+- record.log
+- note
+stub_answer:
+  summary: Put the second quote for the yard repaving in the project's summary.
+  ops:
+  - op: record.set
+    kind: project
+    id: PRJ-90
+    field: summary
+    value: |-
+      On track for the November start.
+      Two quotes are in; Tallow Paving's is about 8 percent lower.
+    evidence:
+      quote: The second quote for the Depot Yard Repaving came in this morning, from Tallow Paving

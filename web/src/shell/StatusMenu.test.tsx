@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { RestartAnnouncer, RestartProvider, useRestart } from "../lib/restart";
@@ -87,6 +87,56 @@ test("the worst state wins on the chip: backup needed", async () => {
   await chipText("No backup yet");
 });
 
+// S-1398: with something to look at, what is fine is one line with Details, never rows that say nothing is wrong.
+test("with a backup to look at, the connections that are fine are one line, and Details opens them", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { backup: { configured: true, age_hours: 100, needs_attention: true } }), { "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z" })] });
+  await chipIs("backup");
+  const dialog = await open(user);
+  const fine = await waitFor(() => {
+    const found = dialog.querySelector("[data-state='fine']") as HTMLElement;
+    expect(found).not.toBeNull();
+    return found;
+  });
+  expect(fine).toHaveTextContent("Nothing wrong with mail");
+  expect(dialog.querySelector("[data-state='connections']")).toBeNull();
+  expect(dialog.querySelector("[data-state='backup']")).not.toBeNull();
+  await user.click(within(fine).getByRole("button", { name: "Details" }));
+  expect(dialog.querySelector("[data-state='connections']")).not.toBeNull();
+});
+
+// S-1681: with no AI account, mail that was fetched is not read through, so the menu never calls the connections fine.
+test("with no AI account, or only the practice assistant, the connections say they are not read yet for want of one, never that nothing is wrong, with the way to add one (S-1681)", async () => {
+  for (const state of ["not_set_up", "stand_in"] as const) {
+    const user = userEvent.setup();
+    show(statusFixture({}, { ai: { state, detail: null } }), { "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z" })] });
+    const dialog = await open(user);
+    const row = await waitFor(() => {
+      const found = dialog.querySelector("[data-state='connections']") as HTMLElement;
+      expect(found).not.toBeNull();
+      return found;
+    });
+    expect(within(row).getByText("Not read yet: there is no AI account.")).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent("Nothing wrong with mail");
+    expect(dialog.querySelector("[data-state='fine']")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Open AI account setup" })).toBeInTheDocument();
+    cleanup();
+  }
+});
+
+// S-1398: a backup kept only on this computer is never folded away as fine while something else needs a look.
+test("with a connection to look at, a backup on this computer only still shows its row", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { backup: { configured: false } }), { "GET watch": () => [source({ last: tried("failed"), read_at: "2026-10-13T08:00:00Z", failures: 3 })] });
+  const dialog = await open(user);
+  const backup = await waitFor(() => {
+    const found = dialog.querySelector("[data-state='backup']") as HTMLElement;
+    expect(found).not.toBeNull();
+    return found;
+  });
+  expect(backup).toHaveTextContent("Backup: this computer only");
+});
+
 // S-0736: one word per state, the same in the header chip, the popover and (from the server's state) Today's line.
 test("a failed backup is one word, Backup failed, in the chip and as the popover's name for the state", async () => {
   const user = userEvent.setup();
@@ -110,13 +160,13 @@ test("a practice assistant does not hide a backup state on the chip", async () =
   await chipIs("backup");
 });
 
-test("offline shows as soon as the connection is lost, and Refresh asks for everything again", async () => {
+test("offline shows as soon as the connection is lost, and Refresh this screen asks for everything again", async () => {
   const user = userEvent.setup();
   const refresh = vi.fn();
   show(statusFixture(), {}, { live: "offline", refresh });
   expect(await chip()).toHaveTextContent("Offline");
   const dialog = await open(user);
-  await user.click(within(dialog).getByRole("button", { name: "Refresh" }));
+  await user.click(within(dialog).getByRole("button", { name: "Refresh this screen" }));
   expect(refresh).toHaveBeenCalledTimes(1);
 });
 
@@ -157,9 +207,23 @@ test("the spend line shows today's and this month's cost, and says which limit i
 
 test("a reached daily limit says it is reached and when it starts over", async () => {
   const user = userEvent.setup();
-  show(statusFixture({}, { backup: { configured: true, age_hours: 1 }, spend: { today_usd: 2, month_usd: 5, per_day_usd: 2, per_month_usd: 20, warn: true, warn_today: true, day_state: "reached", day_resets_at: "2026-11-28T00:00:00+00:00" } }));
+  show(statusFixture({}, { backup: { configured: true, age_hours: 1 }, spend: { today_usd: 2, month_usd: 5, per_day_usd: 2, per_month_usd: 20, warn: true, warn_today: true, day_state: "reached", day_resets_at: "2026-11-27T19:00:00-05:00" } }));
   const dialog = await open(user);
-  expect(within(dialog).getByText(/today's limit reached: \$2\.00 of \$2\.00 used; it starts over at/)).toBeInTheDocument();
+  // The server gives the time on the person's own clock, and it is said as written, whatever zone the browser is in (S-1437).
+  expect(within(dialog).getByText(/today's limit reached: \$2\.00 of \$2\.00 used; it starts over at .*7:00/)).toBeInTheDocument();
+});
+
+const FAILING = { account: "acct-1", state: "failing", checked: true, check_outdated: false, last_success_at: null, recent: false, failing_for: ["standard"], failure_kind: "timeout", failure_at: "2026-10-13T09:42:00-04:00", network: false } as S["AccountReadinessView"];
+
+test("the popover for run_failed shows a reason and a link to the account, whether the window is wide or narrow (S-1480)", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { backup: { configured: true, age_hours: 1 }, assistant: { last_run_failed: true, last_run_at: "2026-10-13T09:42:00-04:00", readiness: [{ ...FAILING, account: "old", failure_kind: "auth", failure_at: "2026-10-01T09:42:00-04:00" }, FAILING] } }));
+  const dialog = await open(user);
+  const row = dialog.querySelector("[data-state='alive']") as HTMLElement;
+  expect(row).toHaveTextContent(/Last task failed/);
+  expect(row.querySelector("[data-run-failed-why]")).toHaveTextContent(/: it took too long\.$/);
+  expect(row).toHaveTextContent("The next task tries again. If it keeps failing, check the account.");
+  expect(within(row).getByRole("link", { name: "Open AI accounts" }).getAttribute("href")).toContain("settings");
 });
 
 test("the spend line says how much of a total may have been charged for calls that got no answer", async () => {
@@ -204,7 +268,7 @@ test("the restart-needed line has Restart now when this copy can restart itself,
   const user = userEvent.setup();
   const calls = show(statusFixture({ restart_needed: "A setting changed.", can_restart: true }), { "POST restart": () => ({ restarting: true }) });
   await chipIs("restart");
-  await chipText("Restart to finish");
+  await chipText("Restart to apply changes");
   const dialog = await open(user);
   expect(within(dialog).getByText(NEEDED, { exact: false })).toBeInTheDocument();
   await user.click(within(dialog).getByRole("button", { name: "Restart now" }));
@@ -495,6 +559,24 @@ test("reading held by a spending limit: the chip says reading is waiting, never 
   expect(chipNow()).toHaveTextContent("Reading is waiting");
 });
 
+test("older mail held for a restart is said once, in the restart's own row, and the reading row does not repeat it (S-1327, S-1332)", async () => {
+  const user = userEvent.setup();
+  show(
+    statusFixture(
+      { restart_needed: "A setting changed.", can_restart: true },
+      { backup: { configured: true, age_hours: 0.5, needs_attention: false }, assistant: { reading: { phase: "held", held: [{ source: "src-1", label: "Example mail", why: "restart", until: null }], queued: [], partial: [] } } },
+    ),
+    { "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z" })] },
+  );
+  await chipText("Restart to read older mail");
+  const dialog = await open(user);
+  const restart = await within(dialog).findByText("Restart", { selector: "p" });
+  expect(restart).toBeInTheDocument();
+  expect(within(dialog).getAllByText(/waiting for you to restart/i)).toHaveLength(1);
+  expect(within(dialog).getAllByRole("button", { name: "Restart now" })).toHaveLength(1);
+  expect(dialog.querySelector('[data-state="restart"]')).toHaveTextContent(/waiting for you to restart/i);
+});
+
 test("when every connection was read the chip says all good", async () => {
   show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }), {
     "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z" })],
@@ -588,14 +670,14 @@ test("the popover is one column, the most urgent section first, each section a d
   show(statusFixture({ restart_needed: "A setting changed.", can_restart: true }, { backup: { configured: false, age_hours: null, needs_attention: true } }));
   await chipIs("restart");
   const dialog = await open(user);
-  const order = Array.from(dialog.querySelectorAll("li[data-state]")).map((li) => li.getAttribute("data-state"));
+  const order = Array.from(dialog.querySelectorAll("[data-state]")).map((li) => li.getAttribute("data-state"));
   expect(order[0]).toBe("restart");
   expect(order.indexOf("backup")).toBeGreaterThan(order.indexOf("restart"));
   expect(order.indexOf("updates")).toBeGreaterThan(order.indexOf("backup"));
   // One column: the popover does not ask for two.
   expect(dialog.closest("[data-columns]")).toHaveAttribute("data-columns", "1");
   // Every section names itself first, then says its words, then acts.
-  for (const li of Array.from(dialog.querySelectorAll("li[data-state]"))) expect(li.firstElementChild!.tagName).toBe("P");
+  for (const li of Array.from(dialog.querySelectorAll("[data-state]"))) expect(li.firstElementChild!.tagName).toBe("P");
 });
 
 test("on a phone the states are a sheet from the bottom edge with a title and a Close, and Close puts it away", async () => {
@@ -682,4 +764,19 @@ test("a failed refresh is said in the status and in the popover, with the time t
   await chipIs("refresh_failed");
   const dialog = await open(user);
   expect(within(dialog).getByText(/Couldn't refresh everything\. Showing what arrived /)).toBeInTheDocument();
+});
+
+test("with a connection that is read, the one control says what it re-reads, refreshes the screen and checks the connections", async () => {
+  const user = userEvent.setup();
+  const refresh = vi.fn();
+  const source = { id: "a", label: "Mail", connector: "mailbox", connector_label: "Mail", enabled: true, every_minutes: 15, items: 0, last: null, read_at: null, failures: 0, problem: null, reads: ["mail"] };
+  const check = { items: [], left_out: 0, set_aside: 0, new_items: 0, changed_items: 0, removed_items: 0, older_found: 0, sources_read: 1, sources_failed: 0, sources_offline: 0, sources_throttled: 0, sources_busy: 0, problems: [] };
+  const calls = show(statusFixture(), { "GET watch": () => [source], "POST today/arrived/check": () => check }, { refresh });
+  const dialog = await open(user);
+  expect(within(dialog).queryByRole("button", { name: "Refresh this screen" })).toBeNull();
+  await user.click(await within(dialog).findByRole("button", { name: "Check mail and calendars now" }));
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(calls.some((c) => c.route === "POST today/arrived/check")).toBe(true));
+  // The time of the last reading is beside it.
+  expect(within(dialog).getByText(/^Last refreshed /)).toBeInTheDocument();
 });

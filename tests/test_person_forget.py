@@ -137,6 +137,17 @@ def test_forgetting_blanks_the_record_the_ledger_and_earlier_changes_and_keeps_t
         store.close()
 
 
+def test_the_database_file_itself_holds_none_of_their_words_after_a_forget(env):
+    client, api, ws, cfg = _client(env)
+    pid = _made(client, api, ws, cfg)
+    row, version = _version(client, api, pid)
+    assert _forget(client, api, pid, version).status_code == 200
+    # The raw bytes of the database and its write-ahead log, not the rows: a deleted value can stay in freed space.
+    held = b"".join(p.read_bytes() for p in (ws.db_path, ws.db_path.with_name(ws.db_path.name + "-wal")) if p.exists())
+    for value in VALUES:
+        assert value.encode() not in held, f"{value!r} is still in the database file"
+
+
 def test_the_export_and_its_git_history_hold_none_of_their_values(env):
     client, api, ws, cfg = _client(env)
     pid = _made(client, api, ws, cfg)
@@ -267,7 +278,12 @@ def test_the_route_refuses_what_cannot_be_forgotten_and_an_edit_after_a_forget(e
     pid = _made(client, api, ws, cfg)
     _, version = _version(client, api, pid)
     assert _forget(client, api, "PER-404", 1).status_code == 404
-    assert _forget(client, api, pid, version + 1).json() == {"changeset": None, "refused": "changed", "reason": None}
+    assert _forget(client, api, pid, version + 1).json() == {
+        "changeset": None,
+        "refused": "changed",
+        "reason": None,
+        "copies": None,
+    }
     me = cfg.workspace.user.person
     assert _forget(client, api, me, 1).json()["refused"] == "you"
     assert NAME in _everything_stored(ws)
@@ -321,7 +337,7 @@ def test_a_forget_on_one_computer_is_replayed_on_the_other_with_no_divergence(tm
     assert opened.action == "loaded"
     for value in (NAME, ROLE, ALIAS):
         assert value not in repr(_local_ledger(b)) and value not in _everything_stored(b)
-    assert compare(_local_ledger(b), _folder_ledger(folder)) == "same"
+    assert compare(_local_ledger(b), _folder_ledger(folder, cfg_b)) == "same"
     assert compare(_local_ledger(b), _local_ledger(a)) == "same"
 
 

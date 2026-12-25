@@ -29,13 +29,19 @@ ANSWER_KINDS = ("note:answered", "note:answered_for")
 
 def answer_words(ws: Any, store: Any, request: Mapping[str, Any]) -> str | None:
     """The person's written answer as it was saved, for the request judging it (the first run and the redone one alike,
-    whatever line the redone run carries as its note); None for any other request."""
+    whatever line the redone run carries as its note); None for any other request. Of an answer with pasted text in it,
+    only the words they typed: what was pasted points at nothing for them."""
     reader = store.read()
     if answer_effect.judged_question(reader, request) is None:
         return None
     source = reader.get("source", request["source"])
     if source is None or source.data.get("kind") not in ANSWER_KINDS:
         return None
+    if source.data.get("trust") != "trusted":
+        first = request
+        while (earlier := first.get("returned_from")) and (found := reader.get("request", earlier)) is not None:
+            first = found.data
+        return str(first.get("note") or "")
     from engine.intake import source_text
 
     return source_text(ws, store, request["source"])
@@ -74,7 +80,7 @@ def check(ctx: Any, view: Any, op: Any) -> list[str]:
     run is judging, and every entry is words that appear in that answer."""
     if not ctx.inputs.request or not answer_effect.judging_answer(view, ctx.inputs.request, op.id):
         return [f"question {op.id} isn't the one whose answer this run is judging; only that question can be kept open"]
-    answer = normalize(ctx.inputs.raw_input)
+    answer = normalize(f"{ctx.inputs.note}\n{ctx.inputs.raw_input}")
     return [
         f"the words {words!r} aren't in the answer; copy them exactly"
         for words in op.unread

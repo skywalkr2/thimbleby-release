@@ -4,9 +4,11 @@
 // reachable from the keyboard (also after the toast has gone with a move to another screen), and F6 moves the cursor to the toast, where Escape puts it away. A toast stays until
 // dismissed when its configured time is 0 (a toast with Undo has a time of its own), and waits while the pointer or the cursor is on it. The same message pushed
 // again is one toast with a count.
-import { onFileShown, onOpenFailed } from "./external-links";
+import { OPEN_EDITED, OPEN_UNMARKED, onFileShown, onOpenFailed } from "./external-links";
+import { settled, type UndoOutcome, type Undone } from "./undo-outcome";
 import { undoEnded, undoStarted } from "./queue-hold";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AddressText } from "../ui/AddressText";
 import { Icon } from "../ui/Icon";
 import { useWords } from "./wording";
 import styles from "./toasts.module.css";
@@ -14,7 +16,8 @@ import styles from "./toasts.module.css";
 /** What an Undo is given: call it the moment the change is undone, before the screens read again, so "Undone." is said then
  * and not after every open screen's reads (which a slow machine makes long). An undo that never calls it is said when it ends. */
 export type Confirmed = () => void;
-type UndoRun = (confirmed: Confirmed) => Promise<unknown> | void;
+/** Undoes the change and answers with what it came to (`undo-outcome.ts`): the type refuses one that says nothing. */
+type UndoRun = (confirmed: Confirmed) => Promise<Undone>;
 
 export interface ToastInput {
   message: string;
@@ -34,6 +37,9 @@ export interface ToastInput {
   /** A notice of the app's own that the status chip and Today also carry: shown only while no other message is, so it
    * never takes the place of the message about what the person just did (and that message's Undo). */
   yields?: boolean;
+  /** The act itself then opens another page (two entries of one person become one): the message stays through that move, however
+   * long the page takes to open on a busy machine. */
+  opens?: boolean;
 }
 
 interface Toast extends ToastInput {
@@ -108,7 +114,7 @@ const MAX_SHOWN = 1;
 const NEW_TOAST_MS = 400;
 
 export function ToastProvider(props: { seconds: number; undoSeconds?: number; children: ReactNode }) {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const [toasts, setToasts] = useState<Toast[]>([]);
   const next = useRef(1);
   const undos = useRef<Array<{ token: number; run: UndoRun }>>([]);
@@ -132,8 +138,9 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
     const onNavigate = () => {
       const now = Date.now();
       setToasts((all) => {
-        const kept = all.filter((x) => !!x.action || (x.more ?? []).length > 0 || now - x.at < NEW_TOAST_MS);
-        return kept.length === all.length ? all : kept;
+        const kept = all.filter((x) => !!x.action || (x.more ?? []).length > 0 || x.opens || now - x.at < NEW_TOAST_MS);
+        if (kept.length === all.length && !all.some((x) => x.opens)) return all;
+        return kept.map((x) => (x.opens ? { ...x, opens: false } : x)); // through that one move only
       });
     };
     window.addEventListener("hashchange", onNavigate);
@@ -175,6 +182,16 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
     () => onFileShown(() => push({ message: t("files.shown_in_folder"), tone: "warn" })),
     [push, t],
   );
+  useEffect(() => {
+    const told = () => push({ message: t("files.open_unmarked"), tone: "warn" });
+    window.addEventListener(OPEN_UNMARKED, told);
+    return () => window.removeEventListener(OPEN_UNMARKED, told);
+  }, [push, t]);
+  useEffect(() => {
+    const told = () => push({ message: t("files.open_edited") });
+    window.addEventListener(OPEN_EDITED, told);
+    return () => window.removeEventListener(OPEN_EDITED, told);
+  }, [push, t]);
   useEffect(
     () => onOpenFailed(() => push({ message: t("files.open_failed"), tone: "warn" })),
     [push, t],
@@ -192,6 +209,26 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
     );
   }, []);
 
+  /** What a toast says of an Undo that didn't do all of it, and the Undo it still offers: whatever is left, unless it has changed since. */
+  const fellShort = useCallback(
+    (came: Exclude<UndoOutcome, { undo: "done" }>, run: UndoRun): ToastInput => {
+      const words = (key: string) => [t(key), came.reason].filter(Boolean).join(" ");
+      if (came.undo === "partly") {
+        const again = came.again;
+        const said = [
+          came.back > 0 ? tn("toast.undo_partly", came.back) : "",
+          ...(came.left > 0 ? [tn("toast.undo_partly_left", came.left), came.reason] : []),
+          ...(came.unclear ? [tn("toast.undo_partly_unclear", came.unclear.n), came.unclear.reason] : []),
+        ];
+        return { message: said.filter(Boolean).join(" "), tone: "warn", undo: again ? () => again() : run };
+      }
+      if (came.unclear) return { message: words("toast.undo_unclear"), tone: "warn", undo: run };
+      if (came.changed) return { message: t("toast.undo_failed"), tone: "warn" };
+      return { message: words(came.unsure ? "toast.undo_unsure" : came.reason ? "toast.undo_refused" : "toast.undo_no_reason"), tone: "warn", undo: run };
+    },
+    [t, tn],
+  );
+
   const runUndo = useCallback(
     async (token: number, run: UndoRun) => {
       spend(token);
@@ -206,15 +243,15 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
         push({ message: t("toast.undone") });
       };
       try {
-        await run(confirmed);
-        confirmed();
-      } catch {
-        if (!said()) push({ message: t("toast.undo_failed"), tone: "warn" });
+        const came = await settled(() => run(confirmed));
+        if (came.undo === "done") confirmed();
+        // One that fell short is always said, and what is left can be undone again, from the toast and the key.
+        else if (!spoke) push({ ...fellShort(came, run), key: came.key });
       } finally {
         undoEnded();
       }
     },
-    [spend, push, t],
+    [spend, push, t, fellShort],
   );
 
   const undoLast = useCallback(() => {
@@ -374,7 +411,9 @@ function ToastView(props: { toast: Toast; seconds: number; undoSeconds: number; 
       <span className={styles.icon} data-tone={props.toast.tone ?? "done"} aria-hidden="true">
         <Icon name={props.toast.tone === "warn" ? "alert" : "check"} size={16} />
       </span>
-      <span className={styles.message}>{message}</span>
+      <span className={styles.message}>
+        <AddressText text={message} />
+      </span>
       {actions.map((action) => (
         <button
           key={action.label}

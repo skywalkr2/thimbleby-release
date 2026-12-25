@@ -4,7 +4,7 @@
 // (the copy channel) has Copy and Mark sent instead. An act that went stale says what changed and asks to be looked at again
 // before the yes is offered. Taking it back is in the menu, with Undo.
 import { useId, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   actPhrase,
   actTitle,
@@ -18,22 +18,33 @@ import {
   linksIn,
   messageLine,
   partLabel,
+  readersOf,
   sidesNamed,
   useOutgoing,
   usesOtherSides,
   type Act,
 } from "../lib/acts";
+import { dayAndTime } from "../lib/dates";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { ActPill } from "./ActPill";
+import { ArchiveFolderPick } from "./ArchiveFolderPick";
 import { ConfirmSend } from "./ConfirmSend";
-import { ExactSendReview, mayCopy, reviewBinding, useReviewTick, type ReviewRecipient } from "./ExactSendReview";
+import { ExactSendReview, reviewBinding, useReviewTick, type ReviewRecipient } from "./ExactSendReview";
 import { RewordAct } from "./RewordAct";
-import { api } from "../lib/api";
+import { BehindNote, LeftOutNote } from "./DraftNotes";
+import { useAct } from "../lib/act";
+import { api, type S } from "../lib/api";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { restoreFocus } from "./ModalPanel";
 import styles from "./Outgoing.module.css";
 import { CheckboxGroup } from "../ui/CheckboxGroup";
+
+/** Which source the week's message is written without, read where the week's own reading says it. */
+function WeekBehind() {
+  const week = useQuery({ queryKey: ["week-ahead"], queryFn: api.weekAhead });
+  return <BehindNote coverage={week.data?.coverage} />;
+}
 
 export function OutgoingDetail(props: {
   act: Act;
@@ -44,10 +55,13 @@ export function OutgoingDetail(props: {
   const { t, tn, has } = useWords();
   const out = useOutgoing();
   const client = useQueryClient();
+  const run = useAct();
   const base = useId();
   const { act } = props;
   // A yes already given covered the recipients called out; one still to be given must name each of them.
   const called = act.status === "approved" ? [] : calledOut(act);
+  // The passwords and codes it holds, each ticked for exactly this content and these readers: a change to either asks again.
+  const codes = (act.status === "approved" ? [] : (act.codes ?? [])).map((c) => ({ ...c, tick: `${act.fingerprint} ${c.key}` }));
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [sidesTicked, setSidesTicked] = useState(false);
   const [confirm, setConfirm] = useState<null | "send" | "again">(null);
@@ -68,14 +82,17 @@ export function OutgoingDetail(props: {
   // Information from another side goes only with the person's own tick: Approve waits for it.
   const needsSides = usesOtherSides(act) && !act.sides_allowed;
   const sidesOk = !needsSides || sidesTicked;
-  const calledTicked = called.every((r) => ticked.has(r.key)) && sidesOk;
+  const linesTicked = called.every((r) => ticked.has(r.key)) && codes.every((c) => ticked.has(c.tick));
+  const calledTicked = linesTicked && sidesOk;
   // A yes already given was given on a ticked check of this exact content; what stands is not asked for again.
   const allTicked = calledTicked && (reviewed || act.status === "approved");
-  const acknowledged = called.filter((r) => ticked.has(r.key)).map((r) => r.key);
+  const acknowledged = [...called.filter((r) => ticked.has(r.key)), ...codes.filter((c) => ticked.has(c.tick))].map((x) => x.key);
   const byHand = isByHand(act);
   const stale = act.status === "stale";
   const mustLook = stale && !props.looked;
-  const offered = canApprove(act) || act.status === "approved";
+  // An Archive with no folder to go to is answered by picking one, which is the yes: approving it again would only be refused again.
+  const picking = !!act.pick_folder;
+  const offered = (canApprove(act) && !picking) || act.status === "approved";
   const blocked = !!act.withheld;
   const noSubject = act.kind === "message" && ["send", "reply", "reply_all", "forward"].includes(act.action) && !(act.parts.subject ?? "").trim();
   const canReword = canApprove(act) && act.kind === "message";
@@ -99,11 +116,11 @@ export function OutgoingDetail(props: {
     }
   };
 
-  const reword = (parts: Record<string, string>) =>
+  // Any change makes it a draft again under a new fingerprint: what goes out is always what the last yes covered.
+  const change = (changes: Omit<S["ActEditIn"], "read_version">) =>
     void guard(async () => {
-      await api.editAct(act.id, { read_version: act.version, parts });
-      setRewording(false);
-      await client.invalidateQueries({ queryKey: ["acts"] });
+      const saved = await run(() => api.editAct(act.id, { read_version: act.version, ...changes }), () => ({ message: t("outgoing.changed") }), undefined, { once: `act-edit:${act.id}` });
+      if (saved) setRewording(false);
     });
   const isAPerson = () =>
     void guard(async () => {
@@ -122,21 +139,28 @@ export function OutgoingDetail(props: {
   const links = linksIn(act.parts);
   const menu: MenuAction[] = canTakeBack(act) ? [{ id: "withdraw", label: t("outgoing.withdraw"), run: () => void out.withdraw(act) }] : [];
   const reasonAck = !allTicked
-    ? t(!called.every((r) => ticked.has(r.key)) ? "outgoing.reason.acknowledge" : !sidesOk ? "outgoing.reason.sides" : "outgoing.review.reason")
+    ? t(!linesTicked ? "outgoing.reason.acknowledge" : !sidesOk ? "outgoing.reason.sides" : "outgoing.review.reason")
     : undefined;
 
   return (
     <div className={styles.detail} data-row="" tabIndex={-1} data-act={act.id}>
       <div className={styles.status}>
-        <ActPill status={act.status} />
-        <p>{t(`outgoing.state_long.${act.status}`)}</p>
+        <ActPill status={act.status} byItself={!!act.goes_at} />
+        <p>{act.goes_at ? t("outgoing.goes_by_itself", { when: dayAndTime(act.goes_at) }) : t(`outgoing.state_long.${act.status}`)}</p>
       </div>
+      {/* Its turn among several came and it couldn't be done: approved still, and nothing tries it again by itself. */}
+      {act.status === "approved" && act.failure && (
+        <div role="alert" className="problem-note">
+          <p>{t("outgoing.failure.text", { reason: act.failure.reason })}</p>
+        </div>
+      )}
       {act.status === "failed" && act.failure && (
         <div role="alert" className="problem-note">
           <p>{t("outgoing.failure.text", { reason: act.failure.reason })}</p>
           <p>{t(`outgoing.failure.${act.failure.kind}`)}</p>
         </div>
       )}
+      {picking && act.pick_folder && <ArchiveFolderPick act={act} pick={act.pick_folder} />}
       {mustLook && <p role="status">{t("outgoing.stale.text", { what: actPhrase(act, t), changed: changedWords(act, t) })}</p>}
       {stale && props.looked && <p role="status">{t("outgoing.stale.looked")}</p>}
       {stale && (
@@ -177,13 +201,15 @@ export function OutgoingDetail(props: {
         </p>
       )}
 
+      {!rewording && <LeftOutNote show={act.secret_left_out} again />}
+      {act.week && act.status !== "sent" && <WeekBehind />}
       {act.copied_because === "acting_off" && (
         <p className="hint" role="note">
           {t("outgoing.copied_because.acting_off", { account: act.account_label ?? act.account ?? "" })}
         </p>
       )}
 
-      {rewording && <RewordAct act={act} busy={busy} onSave={reword} onCancel={() => setRewording(false)} />}
+      {rewording && <RewordAct act={act} busy={busy} onSave={change} onCancel={() => setRewording(false)} />}
       {!rewording && Object.keys(act.parts).length > 0 && (
         <section className={styles.section} aria-label={t("outgoing.section.content")}>
           <h3>{t("outgoing.section.content")}</h3>
@@ -249,9 +275,13 @@ export function OutgoingDetail(props: {
         side={act.side_name}
         attachments={attachments}
         via={t("outgoing.via", { channel: act.channel_label })}
-        check={offered && !mustLook && act.status !== "approved" ? { ticked: reviewed, onTick: setReviewed } : undefined}
+        check={offered && !mustLook && !byHand && act.status !== "approved" ? { ticked: reviewed, onTick: setReviewed } : undefined}
       >
         {act.calendar && <li>{act.calendar === "own" ? t("outgoing.calendar_own", { account: act.account_label ?? "" }) : t("outgoing.calendar_line", { calendar: act.calendar })}</li>}
+        {act.reply_address && (
+          <li data-reply-address="">{t("outgoing.reply_address", { sender: act.reply_from ?? "", address: act.reply_address })}</li>
+        )}
+        {(act.left_out ?? []).length > 0 && <li data-left-out="">{t("outgoing.left_out", { who: (act.left_out ?? []).join(" · ") })}</li>}
         {act.when && <li>{t("outgoing.when_line", { when: act.when })}</li>}
         {act.folder && <li>{t("outgoing.folder_line", { folder: act.folder_name ?? act.folder })}</li>}
         {act.label && <li>{t("outgoing.label_line", { label: act.label_name ?? act.label })}</li>}
@@ -264,7 +294,7 @@ export function OutgoingDetail(props: {
         )}
       </ExactSendReview>
 
-      {offered && !mustLook && called.length > 0 && (
+      {offered && !mustLook && called.length + codes.length > 0 && (
         <CheckboxGroup legend={t("outgoing.callouts.title")} className={styles.callouts}>
           <p className="hint">{t("outgoing.callouts.hint")}</p>
           {called.map((r) => {
@@ -279,13 +309,27 @@ export function OutgoingDetail(props: {
                     aria-describedby={`${id}-why`}
                     onChange={(e) => toggle(r.key, e.target.checked)}
                   />
-                  <span>{t("outgoing.callout.ack", { name: r.name, address: r.address })}</span>
+                  <span>{t(r.name === r.address ? "outgoing.callout.ack_bare" : "outgoing.callout.ack", { name: r.name, address: r.address })}</span>
                 </label>
                 <ul className={styles.reasons} id={`${id}-why`}>
                   {(r.reasons ?? []).map((why) => (
-                    <li key={why}>{t(`outgoing.callout.${why}`)}</li>
+                    <li key={why}>{t(`outgoing.callout.${why}`, { source: r.limited_by ?? "" })}</li>
                   ))}
                 </ul>
+              </div>
+            );
+          })}
+          {codes.map((c, i) => {
+            const id = `${base}-code-${i}`;
+            return (
+              <div key={c.key} className={styles.callout} data-code={c.key}>
+                <label className="check-line" htmlFor={id}>
+                  <input id={id} type="checkbox" checked={ticked.has(c.tick)} aria-describedby={`${id}-why`} onChange={(e) => toggle(c.tick, e.target.checked)} />
+                  <span>{t("outgoing.code.ack", { code: c.name, who: readersOf(act, t) })}</span>
+                </label>
+                <p className={`hint ${styles.reasons}`} id={`${id}-why`}>
+                  {t("outgoing.code.why")}
+                </p>
               </div>
             );
           })}
@@ -352,7 +396,7 @@ export function OutgoingDetail(props: {
           <>
             <Button
               variant={act.status === "approved" ? "secondary" : "primary"}
-              disabled={busy || blocked || !mayCopy(allTicked)}
+              disabled={busy || blocked || !calledTicked}
               reason={blocked ? undefined : reasonAck}
               onClick={() => void guard(() => out.copy(act, acknowledged))}
             >

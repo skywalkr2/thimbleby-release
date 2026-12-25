@@ -64,7 +64,12 @@ function show(lines: Line[], arrived: Arrived[], extra: Routes = {}) {
     "GET stages/requests": () => [],
     "GET today/agenda": () => [],
     "GET today/todo": () => [],
-    "GET today/arrived": () => ({ items: arrived, left_out: 0, set_aside: 0 }),
+    "GET today/arrived": (_body, query) => {
+      // The server applies the side: the mailboxes that serve it, and those that serve none.
+      const side = query?.get("side");
+      const items = arrived.filter((m) => !side || !m.sides?.length || m.sides.includes(side));
+      return { items, total: items.length, mailboxes: [], left_out: 0, set_aside: 0 };
+    },
     "GET watch": () => [source("mail-a", "Inbox, alex@example.com"), source("mail-b", "Inbox, blake@example.com"), source("mail-c", "Inbox, casey@example.com")],
     "GET status": () => statusFixture({}, { assistant: { last_run_at: "2026-10-20T08:00:00Z" } }),
     "GET runtime-config": () => ({ instance: null }),

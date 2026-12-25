@@ -1,5 +1,6 @@
 // What the Knowledge screen shows of an entry or a rule (design 7.18): one shape for both, and the plain words for where it
 // came from, what it reaches and how much it was used. No text is built here that the wording sheet could say.
+import { daysSince } from "./ago";
 import type { S } from "./api";
 import type { useWords } from "./wording";
 
@@ -35,12 +36,10 @@ export interface Item {
   /** A glossary entry's word and what it means; empty for the others. */
   term: string;
   meaning: string;
-  /** How it became active with no Keep (the person's note, a correction, agreeing messages); null for one they kept. */
+  /** How it came into use on its own (the person's note, a correction, something that came in); null for one they chose to use. */
   activated: S["KnowledgeView"]["activated"] | null;
   /** In how many different messages it was seen. */
   messages: number;
-  /** A proposal that is a question for the person (it grants power); a proposal that only describes is tentative. */
-  asks: boolean;
 }
 
 /** Every entry and rule as items, newest first. */
@@ -66,7 +65,6 @@ export function itemsOf(entries: S["KnowledgeView"][], rules: S["RuleView"][]): 
       meaning: e.meaning ?? "",
       activated: e.activated ?? null,
       messages: e.messages ?? 0,
-      asks: e.asks ?? false,
     })),
     ...rules.map((r) => ({
       id: r.id,
@@ -88,11 +86,10 @@ export function itemsOf(entries: S["KnowledgeView"][], rules: S["RuleView"][]): 
       meaning: "",
       activated: null,
       messages: 0,
-      asks: r.status === "proposed",
     })),
   ];
-  // A tentative entry (it only describes and too few messages agree) is kept, unused and never listed.
-  return found.filter((i) => !(i.status === "proposed" && !i.asks)).sort((a, b) => (a.learnedAt === b.learnedAt ? b.id.localeCompare(a.id) : a.learnedAt < b.learnedAt ? 1 : -1));
+  // Nothing waits here: what the person has to answer is a question on Today, never an entry of this list.
+  return found.filter((i) => i.status !== "proposed").sort((a, b) => (a.learnedAt === b.learnedAt ? b.id.localeCompare(a.id) : a.learnedAt < b.learnedAt ? 1 : -1));
 }
 
 /** Which kind of work a rule or lesson is limited to decides its group; one place for all of it. */
@@ -131,11 +128,6 @@ export function groupOf(item: Pick<Item, "kind" | "scope" | "constrains">): Grou
   return item.kind === "lesson" ? "facts" : "other";
 }
 
-/** What a proposal changes, for its line: its group, or "words" for a glossary entry. */
-export function changesOf(item: Item): Group | "words" {
-  return item.kind === "glossary_entry" ? "words" : groupOf(item);
-}
-
 /** Active and not used for `days` days (never used counts from when it was learned). Words are never stale. */
 export function notUsedInAWhile(item: Item, now: Date, days: number | undefined): boolean {
   if (item.status !== "active" || item.kind === "glossary_entry" || days === undefined) return false;
@@ -145,9 +137,6 @@ export function notUsedInAWhile(item: Item, now: Date, days: number | undefined)
 }
 
 export interface Sections {
-  /** Proposed and a question for the person: it grants power, so nothing from outside makes it active. A tentative one
-   * (it only describes, too few messages agree) is in no section. */
-  waiting: Item[];
   /** Active and used lately, by group, in the order of GROUPS; a group with nothing is left out. */
   follows: { group: Group; items: Item[] }[];
   /** The person's words: active glossary entries. */
@@ -156,23 +145,28 @@ export interface Sections {
   idle: Item[];
   /** Retired. */
   retired: Item[];
-  /** Said no to when proposed: set aside, and listed so it can be used again. */
+  /** Never used, or said no to: set aside, and listed so it can be used again. */
   setAside: Item[];
 }
 
 /** Every item in the one section it belongs to; `items` is newest first and each section keeps that order. */
 export function sectionsOf(items: Item[], now: Date, days: number | undefined): Sections {
-  const waiting = items.filter((i) => i.status === "proposed" && i.asks);
   const words = items.filter((i) => i.status === "active" && i.kind === "glossary_entry");
   const idle = items.filter((i) => notUsedInAWhile(i, now, days));
   const lately = items.filter((i) => i.status === "active" && i.kind !== "glossary_entry" && !idle.includes(i));
   const follows = GROUPS.map((group) => ({ group, items: lately.filter((i) => groupOf(i) === group) })).filter((g) => g.items.length > 0);
-  return { waiting, follows, words, idle, retired: items.filter((i) => i.status === "retired"), setAside: items.filter((i) => i.status === "discarded") };
+  return {
+    follows,
+    words,
+    idle,
+    retired: items.filter((i) => i.status === "retired"),
+    setAside: items.filter((i) => i.status === "discarded" || i.status === "expired"),
+  };
 }
 
 /** "today", "yesterday", "3 days ago" or "2 months ago". */
 export function agoWords(iso: string, now: Date, { t }: T): string {
-  const days = Math.max(0, Math.floor((now.getTime() - new Date(iso).getTime()) / 86_400_000));
+  const days = daysSince(iso, now) ?? 0;
   if (days === 0) return t("knowledge.ago.today");
   if (days === 1) return t("knowledge.ago.yesterday");
   if (days < 60) return t("knowledge.ago.days", { n: days });
@@ -222,6 +216,6 @@ export function seenWords(item: Pick<Item, "activated" | "messages">, { t, tn }:
 
 /** One line for a learning: what it means, then where it was seen. */
 export function learnedLine(item: Pick<Item, "term" | "meaning" | "text" | "activated" | "messages">, words: T): string {
-  const means = item.term && item.meaning ? words.t("learned.means", { term: item.term, meaning: item.meaning }) : item.text;
+  const means = item.term && item.meaning && item.meaning !== item.term ? words.t("learned.means", { term: item.term, meaning: item.meaning }) : item.text;
   return [means, seenWords(item, words)].filter(Boolean).join(" · ");
 }

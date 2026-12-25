@@ -134,11 +134,11 @@ test("on a side, picking one saves that side's membership at once with Undo, and
   const calls = onSide({ "POST sides/PRJ-a/people/PER-2": () => ({ changeset: "CS-9" }), "POST changesets/CS-9/undo": () => ({ restored: [0], skipped: [] }) });
   const list = await screen.findByRole("combobox", { name: "How you work with them" });
   await user.selectOptions(list, "I manage them");
-  await waitFor(() => expect(calls.find((c) => c.route === "POST sides/PRJ-a/people/PER-2")?.body).toEqual({ stance: "manage" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST sides/PRJ-a/people/PER-2")?.body).toEqual({ stance: "manage", read_version: 3 }));
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-9/undo")).toBe(true));
   await user.selectOptions(list, "Use my default (I work alongside them)");
-  await waitFor(() => expect(calls.filter((c) => c.route === "POST sides/PRJ-a/people/PER-2").at(-1)?.body).toEqual({ stance: null }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST sides/PRJ-a/people/PER-2").at(-1)?.body).toEqual({ stance: null, read_version: 3 }));
   expect(calls.some((c) => c.route === "POST records/edit")).toBe(false);
 });
 
@@ -151,5 +151,5 @@ test("on a side, a choice that couldn't be saved says so and Try again saves the
   fail = false;
   await user.click(within(problem).getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST sides/PRJ-a/people/PER-2")).toHaveLength(2));
-  expect(calls.filter((c) => c.route === "POST sides/PRJ-a/people/PER-2").at(-1)?.body).toEqual({ stance: "manage" });
+  expect(calls.filter((c) => c.route === "POST sides/PRJ-a/people/PER-2").at(-1)?.body).toEqual({ stance: "manage", read_version: 3 });
 });

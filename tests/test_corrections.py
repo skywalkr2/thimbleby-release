@@ -18,12 +18,13 @@ from api.app import create_app
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.applier import Context, Inputs, apply_as_person, check, release
-from engine.check_text import numbered_questions
+from engine.check_text import asked_questions
 from engine.config.schema import ChecksFile
 from engine.corrections import request_change
 from engine.dispatcher import process, undo_changeset
 from engine.followups import mark_sent
 from engine.intake import hand_in
+from engine.language_words import language_words
 from engine.lists import ensure as ensure_lists
 from engine.names import People
 from engine.ops import CHANGESET, PERSON_ONLY_OPS
@@ -531,35 +532,48 @@ def test_mail_restore_refuses_a_message_that_is_not_in_the_folder(tmp_path):
     [
         ("1. Which printer? 2. What date?", 2),
         ("1) Which printer?\n2) What date?\n3) Who signs off?", 3),
-        ("(1) Which printer? (2) What date?", 2),
         ("1. Which printer? 2. Thanks, that's all.", 1),  # a numbered line that asks nothing isn't a question
-        ("Which printer? What date?", 0),  # two questions that aren't numbered
-        ("2. Which printer? 3. What date?", 0),  # a list counts up from one
-        ("It is 3. Is it ready? Or is the 5. day better?", 0),  # figures in a sentence aren't a list
-        ("1. Which printer?", 1),
+        ("Which printer? What date?", 2),  # two questions need no numbers
+        ("Who owns it, and when is it due?", 2),  # one sentence, two things answered apart
+        ("Who, when and where?", 3),
+        ("Can you send it, and who should be copied?", 2),
+        ("Is the room booked, and do we need chairs?", 2),
+        ("Is it due Friday or Monday?", 1),  # the alternatives of one choice
+        ("Is it Friday? Or Monday?", 1),
+        ("Is the poster for the hall and the street?", 1),
+        ("What is the deadline and the budget?", 1),
+        ("When the car arrives, who drives it?", 1),
+        ("Is this the person who called and who left the message?", 1),
+        ("The room is booked. Is it for Friday?", 1),
+        ("It is 3. Is it ready? Or is the 5. day better?", 1),  # figures in a sentence aren't a list
+        ("The room is booked.", 0),
     ],
 )
-def test_numbered_questions_counts_the_items_of_a_numbered_list_that_ask(text, count):
-    assert numbered_questions(text) == count
+def test_the_questions_in_a_text_are_counted_by_what_is_answered_apart(env, text, count):
+    language = env[1].language
+    words = [language_words(language, name) for name in ("question_marks", "question_words", "choice_words")]
+    assert asked_questions(text, *words) == count
 
 
 def test_several_questions_returns_a_question_or_decision_at_the_configured_number_and_not_below(env):
     _, cfg, store = env
-    two = "1. Which printer takes the run? 2. When does the file go?"
+    two = "Which printer takes the run? When does the file go?"
+    joined = "Which printer takes the run, and when does the file go?"
     for kind in ("question", "decision"):
-        (found,) = problems(env, decision_op(cfg, text=two, kind=kind), "several-questions")
-        assert found.severity == "return" and "own question" in found.message
-    assert not problems(env, decision_op(cfg, text="1. Which printer takes the run? 2. Thanks."), "several-questions")
+        for several in ({"text": two}, {"text": joined}, {"title": joined}):
+            (found,) = problems(env, decision_op(cfg, **{**several, "kind": kind}), "several-questions")
+            assert found.severity == "return" and "own question" in found.message
+    assert not problems(env, decision_op(cfg, text="Which printer takes the run? Thanks."), "several-questions")
     cfg.checks.tuning.several_questions.minimum = 3
     assert not problems(env, decision_op(cfg, text=two), "several-questions")
-    three = two + " 3. Who signs it off?"
+    three = two + " Who signs it off?"
     assert problems(env, decision_op(cfg, text=three), "several-questions")
     cfg.checks.lints["several-questions"] = "off"
     assert not problems(env, decision_op(cfg, text=three), "several-questions")
     assert ChecksFile().lints["several-questions"] == "return" and ChecksFile().tuning.several_questions.minimum == 2
 
 
-def test_a_question_to_someone_else_without_a_stake_is_returned_and_then_held_so_it_is_never_sent(env):
+def test_a_question_to_someone_else_without_a_stake_is_returned_once_and_then_made_with_a_warning(env):
     _, cfg, store = env
     bare = question_to_other(cfg)
     del bare["matters_for"]
@@ -572,7 +586,10 @@ def test_a_question_to_someone_else_without_a_stake_is_returned_and_then_held_so
     assert not problems(env, bare, "question-without-stake")
     cfg.checks.lints["question-without-stake"] = "return"
     cs_id, result = apply(store, cfg, [bare], origin="pm")
-    assert result == ["held"]  # still returned after the fix round: it reaches someone else, so it waits for the person
+    # Still failing after the fix round, it is made with the warning on it: it goes to nobody until the person sends it.
+    assert result == ["applied"]
+    (outcome,) = store.read().get("changeset", cs_id).data["ops"]
+    assert "question-without-stake" in {p["check"] for p in outcome["problems"]}
 
 
 def test_the_stake_is_kept_on_the_question_and_both_lints_default_to_return_in_both_workspaces(env):
@@ -731,12 +748,12 @@ UNKNOWN_TERM = {
 }
 
 
-def test_an_unknown_term_from_an_input_is_added_as_a_proposal_and_from_the_persons_own_note_as_active(env):
+def test_an_unknown_term_is_active_from_an_input_and_from_the_persons_own_note(env):
     _, cfg, store = env
     cs_id, result = apply(store, cfg, [UNKNOWN_TERM], origin="input", trust="untrusted", source_id=source(store))
     assert result == ["applied"]
     entry = store.read().find("glossary_entry", {"term": "Zorbit"})[0]
-    assert (entry.data["status"], entry.data["confidence"], entry.data["origin"]) == ("proposed", "unknown", "input")
+    assert (entry.data["status"], entry.data["confidence"], entry.data["origin"]) == ("active", "unknown", "input")
     own = {**UNKNOWN_TERM, "term": "Quillon", "text": "Quillon: not known yet"}
     cs_id, result = apply(store, cfg, [own], origin="pm")
     assert result == ["applied"]
@@ -760,7 +777,10 @@ def test_the_question_routes_apply_as_the_person_with_undo_and_the_dropped_view_
     client, base, store, cfg = api
     qid = FIXTURE_DECISION["id"]
     other = other_of(cfg)
-    reworded = client.post(f"{base}/questions/{qid}/reword", json={"title": "Matte or soft-touch, then?"})
+    read = store.read().get("question", qid).version
+    reworded = client.post(
+        f"{base}/questions/{qid}/reword", json={"title": "Matte or soft-touch, then?", "read_version": read}
+    )
     assert reworded.status_code == 200, reworded.text
     assert question_of(store, qid)["title"] == "Matte or soft-touch, then?"
     assert client.post(f"{base}/questions/{qid}/reroute", json={"to": other}).status_code == 200
@@ -773,12 +793,30 @@ def test_the_question_routes_apply_as_the_person_with_undo_and_the_dropped_view_
     (row,) = client.get(f"{base}/questions/dropped").json()
     assert row["id"] == qid and row["reason"] == "The printer decided for us." and row["to"] == other
     assert row["to_name"] and row["dropped_at"]
-    again = client.post(f"{base}/questions/{qid}/reword", json={"title": "Too late"})
+    again = client.post(f"{base}/questions/{qid}/reword", json={"title": "Too late", "read_version": read})
     assert again.status_code == 409 and "already closed" in again.text
     undone = client.post(f"{base}/changesets/{dropped.json()['changeset']}/undo", json={})
     assert undone.status_code == 200 and not client.get(f"{base}/questions/dropped").json()
     assert question_of(store, qid)["status"] == "sent"
-    assert client.post(f"{base}/questions/Q-999/reword", json={"title": "x"}).status_code == 404
+    assert client.post(f"{base}/questions/Q-999/reword", json={"title": "x", "read_version": 1}).status_code == 404
+
+
+def test_a_question_reworded_meanwhile_is_not_written_over_and_the_other_half_of_it_is_kept(api):
+    client, base, store, _ = api
+    qid = FIXTURE_DECISION["id"]
+    read = store.read().get("question", qid).version
+
+    def reword(**words):
+        return client.post(f"{base}/questions/{qid}/reword", json={**words, "read_version": read})
+
+    assert reword(title="Matte?").status_code == 200
+    late = reword(title="Soft-touch?")
+    assert late.status_code == 409 and late.headers["X-Cockpit-Needs"] == "look-again"
+    assert question_of(store, qid)["title"] == "Matte?"
+    # The text wasn't touched meanwhile, so a change to it alone is kept beside the new title.
+    assert reword(text="Pick one.").status_code == 200
+    assert (question_of(store, qid)["title"], question_of(store, qid)["text"]) == ("Matte?", "Pick one.")
+    assert client.post(f"{base}/questions/{qid}/reword", json={"title": "x"}).status_code == 422
 
 
 def test_change_this_route_queues_the_request_and_names_the_signal(api):
@@ -797,6 +835,7 @@ def test_change_this_route_queues_the_request_and_names_the_signal(api):
     assert client.post(f"{base}/items/person/{PEOPLE[0]['id']}/change", json={"note": "x y z"}).status_code == 404
 
 
+@pytest.mark.usefixtures("in_november")
 def test_the_owner_suggestion_is_in_todays_line_and_the_held_items_ask(api):
     client, base, store, cfg = api
     entry = routing(store, cfg)

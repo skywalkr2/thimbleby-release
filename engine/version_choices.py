@@ -30,8 +30,7 @@ SAME, NOT_SAME, CURRENT = "watch.versions.same_document", "watch.versions.not_sa
 KEYS = ("watch.versions.",)
 _ENGINE = WriteContext(actor="engine", trust="trusted", op="versions.ask")
 _PM = WriteContext(actor="pm", trust="trusted", op="versions.answer")
-TITLE = "Which copy of {name} is the current one?"
-TEXT = "These copies can't be told apart by their version marks or the dates in their names: {files}."
+UNDO = WriteContext(actor="pm", trust="trusted", op="versions.undo")
 
 
 @dataclass
@@ -76,8 +75,11 @@ def file_of(view: Any, record_id: str) -> FileAt | None:
     watched = (record.data.get("watched") if record is not None else None) or {}
     if record is None or record.data.get("kind") != "watched:folder" or not watched.get("key"):
         return None
-    now = _snapshots(view, watched["source"]).get(watched["key"])
+    snaps = _snapshots(view, watched["source"])
+    now = snaps.get(watched["key"])
     digest = now["content_hash"] if now is not None else record.data.get("content_hash") or ""
+    if digest in versions.shared_digests(s.get("content_hash") or "" for s in snaps.values()):
+        digest = ""  # a hash another file has too names neither: the choice names this file by its path
     return FileAt(watched["source"], watched["key"], PurePosixPath(watched["key"]).name, record.id, digest)
 
 
@@ -92,8 +94,14 @@ def _snapshots(view: Any, source: str) -> dict[str, dict[str, Any]]:
 
 def _canonical(names: list[str], snaps: dict[str, dict[str, Any]]) -> list[str]:
     """A choice's entries with each path of a file in the folder written as that file's hash; any other entry (a hash,
-    or a path no file has now) as it was."""
-    return [snaps[n]["content_hash"] if n in snaps and snaps[n].get("content_hash") else n for n in names]
+    a path no file has now, or a path whose file's hash another file has too or is that of no text) as it was."""
+    shared = versions.shared_digests(s.get("content_hash") or "" for s in snaps.values())
+
+    def own(name: str) -> str:
+        found = snaps[name].get("content_hash") if name in snaps else None
+        return found if found and found not in shared else name
+
+    return [own(n) for n in names]
 
 
 def _top(key: str, archives: Any) -> str:
@@ -214,8 +222,8 @@ def split(
     env: dict[str, str] | None = None,
 ) -> Changed:
     """Say the file a saved copy came from is not the same document as the others its name puts it with: it stands on
-    its own, and leaves any group the person made. `closed` is the change a rule closed as an older version: the
-    correction is that change pulled back, and `reopen` hands it in after all."""
+    its own, and leaves any group the person made. `closed` is the change a rule closed as an older version, which
+    `reopen` handed in after all: that is the correction, so none is recorded here."""
     view = store.read()
     found = file_of(view, record_id)
     if found is None:
@@ -233,24 +241,24 @@ def split(
     held = _canonical(list(cfg.watch.versions.not_same.get(found.source, [])), snaps)
     apart = sorted({*held, found.digest or found.key})
     changes = _save(ws, cfg, store, {SAME: new, NOT_SAME: {**cfg.watch.versions.not_same, found.source: apart}}, env)
-    note = f"Not the same document: {found.key}"
-    kind, refs = ("pulled_back", [closed]) if closed else ("edited", [record_id])
-    return Changed(changes, _signal(store, kind, refs, note, now))
+    if closed:
+        return Changed(changes)
+    return Changed(changes, _signal(store, "edited", record_id, _apart_note(found.key), now))
 
 
-def reopen(store: Any, request_id: str, read_version: int) -> None:
-    """Hand in after all the change a rule closed as an older version, now that its file stands on its own."""
-    current = store.read().get("request", request_id)
-    if current is None or not current.data.get("auto_closed"):
-        raise StoreError("That isn't something a rule closed.")
-    with store.transaction() as tx:
-        tx.update(
-            "request",
-            request_id,
-            {"state": "queued", "waiting": "With the assistant, starting now", "auto_closed": None},
-            WriteContext("pm", "trusted", "versions.reopen"),
-            read_version=read_version,
-        )
+def reopen(store: Any, cfg: Any, record_id: str, request_id: str, read_version: int) -> None:
+    """Hand in after all the change a rule closed as an older version, now that its file stands on its own, and keep
+    the correction."""
+    from engine import closes
+
+    found = file_of(store.read(), record_id)
+    if found is None:
+        raise StoreError("That isn't a file in a watched folder.")
+    closes.take_closer_look(store, cfg, request_id, read_version, _apart_note(found.key))
+
+
+def _apart_note(key: str) -> str:
+    return f"Not the same document: {key}"
 
 
 def undo(
@@ -295,10 +303,21 @@ def _hashed(cfg: Any, snaps_of: Any) -> dict[str, Any]:
     return out
 
 
+def _as_saved(ws: Any, cfg: Any, env: dict[str, str] | None) -> Any:
+    """The settings as the files hold them now, so two start-up repairs in a row each build on what the other wrote."""
+    from engine.config import ConfigError, load_config
+
+    try:
+        return load_config(ws.config_dir, env=env)
+    except ConfigError:
+        return cfg
+
+
 def migrate_to_hashes(ws: Any, cfg: Any, store: Any, env: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Turn the choices an earlier version wrote as paths into the hash of the file at each path, as one change of the
     settings with Undo. A path no file has now stays as it was and still names the file at that path. Nothing changes
     when there is nothing to turn."""
+    cfg = _as_saved(ws, cfg, env)
     view = store.read()
     cache: dict[str, dict[str, dict[str, Any]]] = {}
 
@@ -307,6 +326,48 @@ def migrate_to_hashes(ws: Any, cfg: Any, store: Any, env: dict[str, str] | None 
 
     changes = _hashed(cfg, snaps_of)
     return _save(ws, cfg, store, changes, env) if changes else []
+
+
+def drop_empty_hashes(ws: Any, cfg: Any, store: Any, env: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Take out of the choices every entry that holds the hash of no text, which an earlier version stored for a
+    document, spreadsheet, presentation or PDF and which named every such file of the folder. A group left with one
+    file goes. Each question about which copy is current whose answer no choice names any more is opened again, so the
+    person is asked again, never shown a wrong pin. One change of the settings with Undo; nothing when there is none."""
+    cfg = _as_saved(ws, cfg, env)
+    held = cfg.watch.versions
+    empty = versions.EMPTY_DIGEST
+    changes: dict[str, Any] = {}
+    touched: set[str] = set()
+    same = []
+    for link in held.same_document:
+        files = [f for f in link.files if f != empty]
+        if len(files) != len(link.files):
+            touched.add(link.source)
+        if len(files) > 1:
+            same.append({"source": link.source, "files": files})
+    if same != [link.model_dump(mode="json") for link in held.same_document]:
+        changes[SAME] = same
+    for key, kept in ((NOT_SAME, held.not_same), (CURRENT, held.current)):
+        cleaned = {source: [n for n in names if n != empty] for source, names in kept.items()}
+        if cleaned != {source: list(names) for source, names in kept.items()}:
+            touched |= {source for source, names in kept.items() if empty in names}
+            changes[key] = {source: names for source, names in cleaned.items() if names}
+    if not changes:
+        return []
+    saved = _save(ws, cfg, store, changes, env)
+    after = changes.get(CURRENT, {s: list(n) for s, n in held.current.items()})
+    view = store.read()
+    for source in sorted(touched):
+        snaps = _snapshots(view, source)
+        pinned = set(after.get(source, ()))
+        for question in questions(view, source):
+            answer = question.data.get("answer")
+            if question.data.get("status") != "answered" or not answer:
+                continue
+            if answer in pinned or (snaps.get(answer) or {}).get("content_hash") in pinned:
+                continue
+            reopen_question(store, question.id)
+    return saved
 
 
 def follow_edits(
@@ -352,20 +413,33 @@ def questions(view: Any, source: str) -> list[Any]:
     ]
 
 
-def ask(tx: Any, source: str, person: str, family: str, copies: Any, why: str) -> str | None:
-    """Ask `person` once which copy is current. Returns the question's id, or None when it was asked before (in any
-    state): the question is never put twice for a family."""
+def ask(tx: Any, source: str, person: str, family: str, copies: Any, why: str, cfg: Any = None) -> str | None:
+    """Ask `person` once which copy is current, naming each copy with the folder it is in. Returns the question's id, or
+    None when it was asked before (in any state): the question is never put twice for a family."""
     if any(q.data["resolves"]["family"] == family for q in questions(tx, source)):
         return None
+    from engine.sides import word
+
     files = [c.key for c in copies]
     data = {
         "to": person,
-        "title": TITLE.format(name=_name_of(copies)),
-        "text": TEXT.format(files=", ".join(c.title for c in copies)),
+        "title": word(cfg, "versions.ask.title").format(name=_name_of(copies)),
+        "text": word(cfg, "versions.ask.text").format(files=", ".join(_shown(cfg, c.key) for c in copies)),
         "kind": "decision",
         "resolves": {"kind": VERSION_QUESTION, "source": source, "family": family, "files": files, "why": why},
     }
     return tx.create("question", data, _ENGINE).id
+
+
+def _shown(cfg: Any, key: str) -> str:
+    """A copy as the question names it: its file name and the folder it is in."""
+    from engine.sides import word
+
+    path = PurePosixPath(key)
+    folder = str(path.parent) if str(path.parent) not in ("", ".") else ""
+    if not folder:
+        return word(cfg, "versions.ask.file_at_top").format(name=path.name)
+    return word(cfg, "versions.ask.file").format(name=path.name, folder=folder)
 
 
 def _name_of(copies: Any) -> str:
@@ -409,6 +483,6 @@ def reopen_question(store: Any, question_id: str) -> None:
             "question",
             question_id,
             {"status": "open", "answer": None},
-            WriteContext(actor="pm", trust="trusted", op="versions.undo"),
+            UNDO,
             read_version=question.version,
         )

@@ -7,12 +7,13 @@ import pytest
 import yaml
 
 from engine.config import load_config
-from tests.conftest import DEMO_B
+from tests.conftest import DEMO_B, lock_with_a_key
 
 
 def set_folder(ws, folder):
     storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text()) or {}
     storage["sync"] = {"folder": str(folder), "lease_stale_after_minutes": 10}
+    lock_with_a_key(ws, storage)
     (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
     return load_config(ws.config_dir, env={})
 
@@ -101,6 +102,27 @@ def test_after_release_the_other_computer_loads_the_newer_copy(two):
     assert open_workspace(a, cfg_a).action == "loaded" and "Tide Tables" in projects(a, cfg_a)
 
 
+@pytest.mark.parametrize("name", ["updates.yaml", "Updates.YAML"])
+def test_a_synced_folder_never_says_where_this_computers_updates_come_from(two, name):
+    """Whoever can write to the folder would choose the program this computer installs; some systems read the name in
+    other letters as the same file."""
+    from engine.handover import open_workspace, release
+
+    a, cfg_a, b, cfg_b, folder = two
+    open_workspace(a, cfg_a)
+    change(a, cfg_a, "Harbor Survey")
+    (a.config_dir / "updates.yaml").unlink(missing_ok=True)
+    (a.config_dir / name).write_text("version: 1\nfeed_address: 'https:" + "//elsewhere.example.com/list'\n")
+    write(a, cfg_a)
+    release(a, cfg_a)
+    assert list(folder.rglob(name))  # it is in the folder
+    mine = "version: 1\ncheck: false\n"
+    (b.config_dir / "updates.yaml").write_text(mine)
+    assert open_workspace(b, cfg_b).action == "loaded"
+    assert (b.config_dir / "updates.yaml").read_text() == mine
+    assert [p.name for p in b.config_dir.iterdir() if p.name.casefold() == "updates.yaml"] == ["updates.yaml"]
+
+
 def test_a_computer_ahead_of_the_folder_just_writes(two):
     from engine.handover import open_workspace, release
 
@@ -144,7 +166,7 @@ def test_a_folder_still_syncing_is_never_loaded(two):
     write(a, cfg_a)
     release(a, cfg_a)
     ledger = folder / ".cockpit" / "export" / "ledger.jsonl"
-    ledger.write_text(ledger.read_text()[:-40])
+    ledger.write_bytes(ledger.read_bytes()[:-40])
     with pytest.raises(Refused, match="still bringing in changes"):
         open_workspace(b, cfg_b)
     assert projects(b, cfg_b) == []
@@ -240,6 +262,7 @@ def test_a_new_computer_set_up_on_the_synced_folder_loads_it_and_makes_no_person
     open_workspace(a, cfg_a)
     write(a, cfg_a)
     release(a, cfg_a)
-    assert main(["init", str(tmp_path / "c"), "--sync", str(folder), "--no-git"]) == 0
+    key = f"file:{tmp_path / 'made-up-backup-key'}"
+    assert main(["init", str(tmp_path / "c"), "--sync", str(folder), "--no-git", "--key", key]) == 0
     c = Workspace(tmp_path / "c")
     assert projects(c, load_config(c.config_dir, env={})) == projects(a, cfg_a)

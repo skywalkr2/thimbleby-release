@@ -4,7 +4,7 @@ backup place replaces the old one, and a place can be taken out."""
 
 from pathlib import Path
 
-from engine import folder_rules
+from engine import cloud_folders, folder_rules
 from engine.backup import overview, run_backup
 from engine.config import load_config
 from engine.storage import Store
@@ -44,8 +44,9 @@ def test_the_chooser_starts_at_home_refuses_system_folders_and_gives_a_trail(tmp
         ("Backups", False),
     ]
     assert deep["parent"] == str((home / "Documents").resolve())
-    # Up from home leaves nothing to go up to the computer's own folders: it stops at the way's first step.
-    assert start["parent"] is None
+    # Up from home is never the computer's own folders: no parent folder, only the top level (the home folder and the
+    # other drives, S-1800).
+    assert start["parent"] is None and start["top"] is False
     for system in ("/", "/etc", "/usr"):
         refused = c.get(f"{api}/setup/folders", params={"path": system})
         assert refused.status_code == 400 and "belongs to the computer" in refused.json()["detail"], system
@@ -137,3 +138,82 @@ def test_a_typed_backup_key_has_a_most_as_well_as_a_least(tmp_path):
     assert long.status_code == 400 and f"at most {most} characters" in long.json()["detail"]
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
     assert c.post(f"{api}/backup-key", json={"value": "k" * most, "fingerprint": fingerprint}).status_code == 200
+
+
+def test_above_home_is_the_top_level_with_the_other_drives_and_they_can_be_opened_and_chosen_s1800(
+    tmp_path, monkeypatch
+):
+    """The reviewer's path: no cloud drive, a USB drive plugged in. Up from home is the top level, which lists the home
+    folder and the drive; the drive opens, and a folder on it can take backups. The computer's own folders are never
+    listed there, even under a place drives are put."""
+    home = tmp_path / "home"
+    with_home(monkeypatch, home)
+    media = tmp_path / "media"
+    (media / "USB STICK" / "Backups").mkdir(parents=True)
+    (media / ".hidden").mkdir()
+    user = folder_rules._user() or "someone"
+    monkeypatch.setattr(folder_rules, "_user", lambda: user)
+    (media / user / "Second disk").mkdir(parents=True)
+    monkeypatch.setattr(folder_rules, "MOUNT_ROOTS", (str(media), str(tmp_path / "not-there")))
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    top = c.get(f"{api}/setup/folders", params={"top": "true"}).json()
+    assert top["top"] is True and top["path"] == "" and top["parent"] is None and top["folders"] == []
+    assert top["places"][0]["name"] == home.name and top["places"][0]["home"] is True
+    assert sorted((p["name"], p["home"]) for p in top["places"][1:]) == [("Second disk", False), ("USB STICK", False)]
+    usb = next(p["path"] for p in top["places"] if p["name"] == "USB STICK")
+    opened = c.get(f"{api}/setup/folders", params={"path": usb}).json()
+    assert opened["folders"] == ["Backups"] and opened["trail"][0]["name"] == "USB STICK"
+    check = c.get(f"{api}/setup/folder-check", params={"path": str(Path(usb) / "Backups")}).json()
+    assert check["ok"] is True
+
+
+def test_a_drive_under_a_part_the_computer_keeps_is_the_person_s_but_the_part_itself_is_not(tmp_path, monkeypatch):
+    with_home(monkeypatch, tmp_path / "home")
+    monkeypatch.setattr(folder_rules, "MOUNT_ROOTS", ("/run/media",))
+    assert not folder_rules.is_system_folder(Path("/run/media/someone/USB"))
+    assert folder_rules.is_system_folder(Path("/run/media"))
+    assert folder_rules.is_system_folder(Path("/run/user"))
+
+
+def test_a_backup_folder_on_the_same_disk_as_the_work_is_said_so_and_one_on_another_is_not_s1800(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    with_home(monkeypatch, home)
+    (home / "Documents").mkdir(parents=True)
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    check = c.get(f"{api}/setup/folder-check", params={"path": str(home / "Documents")}).json()
+    assert check["ok"] is True and check["same_disk"] is True
+    monkeypatch.setattr(folder_rules, "same_disk", lambda folder, other: False)
+    other = c.get(f"{api}/setup/folder-check", params={"path": str(home / "Documents")}).json()
+    assert other["ok"] is True and other["same_disk"] is False
+
+
+def test_a_folder_inside_a_cloud_drive_the_step_knows_is_never_called_a_copy_on_the_same_disk_s1968(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    with_home(monkeypatch, home)
+    ws, cfg, store = make(tmp_path)
+    place = next(p for d in cfg.storage.backups.cloud_folders for p in getattr(d, cloud_folders.system_name()))
+    drive = home / place.replace("*", "")
+    (drive / "Backups").mkdir(parents=True)
+    # A folder beside the drive whose name only starts as the drive's does is on this computer's disk alone.
+    beside = drive.with_name(f"{drive.name} old")
+    beside.mkdir()
+    (home / "Documents").mkdir()
+    link = home / "Shortcut"
+    link.symlink_to(drive / "Backups", target_is_directory=True)
+    c, api = client(ws, cfg, store)
+
+    def same_disk(folder: Path) -> bool:
+        check = c.get(f"{api}/setup/folder-check", params={"path": str(folder)}).json()
+        assert check["ok"] is True, check
+        return check["same_disk"]
+
+    assert folder_rules.same_disk(drive, ws.root)  # the disk is the same: only the drive's service makes the difference
+    assert not same_disk(drive / "Backups")
+    assert not same_disk(drive)
+    assert not same_disk(link)
+    assert same_disk(home / "Documents")
+    assert same_disk(beside)

@@ -37,6 +37,7 @@ function open(extra: Routes = {}, review: S["RuleReviewView"] = REVIEW, onBack =
     "GET knowledge/rules/review": () => review,
     "GET projects": () => [{ id: "P-1", name: "First project" }, { id: "P-2", name: "Second project" }],
     "GET people": () => [],
+    "POST knowledge/rules/review/not-now": () => ({ signal: "SIG-1" }),
     ...extra,
   });
   renderApp(<RuleReview onBack={onBack} />);
@@ -54,27 +55,21 @@ test("it lists the flagged rules with how often each was given, and the size aga
   expect(screen.getByText("2 rules are now sent only for relevant tasks.")).toBeInTheDocument();
   const [first, second] = rows();
   expect(first).toHaveTextContent("Every question names its reader.");
-  expect(first).toHaveTextContent("Offered with 7 tasks, never used");
+  expect(first).toHaveTextContent("Helper had this rule in front of it 7 times and never needed it");
   expect(first).toHaveTextContent("All projects");
-  expect(second).toHaveTextContent("Offered with 1 task, never used");
+  expect(second).toHaveTextContent("Helper had this rule in front of it 1 time and never needed it");
   expect(second).toHaveTextContent("All projects except Second project");
 });
 
-test("Keep starts the rule's review clock again with the version that was read, and Undo puts the old clock back", async () => {
-  const user = userEvent.setup();
-  const { calls } = open({
-    "POST knowledge/RULE-1/keep-rule": () => ({ changeset: "CS-1" }),
-    "POST changesets/CS-1/undo": () => ({ restored: [], skipped: [] }),
-  });
+test("opening the list is enough: it takes its line off Today until the next review, and no rule asks to be kept", async () => {
+  const { calls } = open();
   await screen.findByRole("list", { name: "Rules to look over" });
-  await user.click(screen.getByRole("button", { name: "Keep: Every question names its reader." }));
-  await waitFor(() => expect(body(calls, "POST knowledge/RULE-1/keep-rule")).toEqual({ read_version: 3 }));
-  expect(await screen.findByText("Kept for later review.")).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/undo")).toBe(true));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST knowledge/rules/review/not-now")).toHaveLength(1));
+  expect(screen.queryByRole("button", { name: /Keep/ })).toBeNull();
+  for (const row of rows()) expect(within(row).getByRole("button", { name: /^Stop using: / })).toBeInTheDocument();
 });
 
-test("Narrow and Retire are in each row's menu and act at once with Undo", async () => {
+test("Limit where it applies is in the row's menu and Stop using on the row; both act at once with Undo", async () => {
   const user = userEvent.setup();
   const { calls } = open({
     "POST knowledge/RULE-1/narrow": () => ({ changeset: "CS-2" }),
@@ -82,7 +77,7 @@ test("Narrow and Retire are in each row's menu and act at once with Undo", async
   });
   await screen.findByRole("list", { name: "Rules to look over" });
   await user.click(within(rows()[0]).getByRole("button", { name: "More actions for Every question names its reader." }));
-  expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Limit where this applies", "Stop using"]);
+  expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Limit where this applies"]);
   await user.click(screen.getByRole("menuitem", { name: "Limit where this applies" }));
   const row = rows()[0];
   expect(within(row).getByRole("radio", { name: "Only these projects" })).toHaveFocus();
@@ -92,8 +87,7 @@ test("Narrow and Retire are in each row's menu and act at once with Undo", async
     expect(body(calls, "POST knowledge/RULE-1/narrow")).toEqual({ read_version: 3, applies_to: { ...WORKSPACE, scope: "projects", projects: ["P-1"], except: [] } }),
   );
   expect(await screen.findByText("Updated where this applies.")).toBeInTheDocument();
-  await user.click(within(rows()[1]).getByRole("button", { name: "More actions for Close nothing without an owner." }));
-  await user.click(screen.getByRole("menuitem", { name: "Stop using" }));
+  await user.click(within(rows()[1]).getByRole("button", { name: "Stop using: Close nothing without an owner." }));
   await waitFor(() => expect(body(calls, "POST knowledge/RULE-2/retire")).toEqual({ read_version: 3 }));
   expect(await screen.findByText("No longer used by Helper.")).toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "Notifications" })).getAllByRole("button", { name: "Undo" }).length).toBeGreaterThan(0);
@@ -107,7 +101,7 @@ test("with nothing flagged it says so, and Back returns to Knowledge", async () 
   expect(screen.queryByText(/hasn't used them in/)).toBeNull();
   expect(screen.queryByText(/The rules read with every task take/)).toBeNull();
   expect(screen.queryByText(/moved out of the part sent every time/)).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Back to Knowledge" }));
+  await user.click(screen.getByRole("link", { name: "Back to what Helper has learned" }));
   expect(onBack).toHaveBeenCalled();
 });
 
@@ -139,7 +133,7 @@ test("a row carries no tag that says the same word on every row, and the intro n
   await screen.findByRole("list", { name: "Rules to look over" });
   const [first] = rows();
   expect(within(first).queryByText("Rule")).toBeNull();
-  expect(screen.getByText(/open its menu to limit where it applies or stop using it/)).toBeInTheDocument();
+  expect(screen.getByText(/Stop using takes one out of use.*menu to limit where it applies/)).toBeInTheDocument();
 });
 
 test("the intro, the sizes and the rows share one reading width, so their right edges meet", () => {

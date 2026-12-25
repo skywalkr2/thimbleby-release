@@ -18,15 +18,17 @@ export function useFactLabel(): (source: S["FactSource"]) => string {
   return (source) => {
     const date = source.on ? monthDay(source.on) : "";
     const kind = source.kind && has(`fact.src.kind.${source.kind}`) ? source.kind : null;
-    // "<person>'s email", "an email", or "something that came in" when the kind was never kept.
+    // "your email" for the person's own, "<person>'s email", "an email", or "something that came in" when the kind was never kept.
     const input = (name: string | null | undefined) =>
-      kind ? (name ? t("fact.src.of", { name, kind: t(`fact.src.kind.${kind}`) }) : t(`fact.src.kind_a.${kind}`)) : t("fact.src.an_input");
+      kind && source.from_you ? t(`fact.src.yours.${kind}`) : kind ? (name ? t("fact.src.of", { name, kind: t(`fact.src.kind.${kind}`) }) : t(`fact.src.kind_a.${kind}`)) : t("fact.src.an_input");
     switch (source.basis) {
       case "person":
         return t("fact.src.person", { date });
       case "inferred":
         return t("fact.src.inferred", { input: input(source.sender), date });
       case "said":
+        // What the person told is from them, by the message it was in when there is one, never by their own name.
+        if (source.by_you) return kind ? t("fact.src.said", { input: t(`fact.src.yours.${kind}`), date }) : t("fact.src.person", { date });
         if (source.by && source.reported_by) return t("fact.src.reported", { name: source.by, input: input(source.reported_by), date });
         if (source.by) return t("fact.src.said", { input: input(source.by), date });
         return t("fact.src.said_unknown", { input: input(source.sender), date });
@@ -52,10 +54,7 @@ export function FactSource(props: { source: S["FactSource"]; fact: string; versi
       () => api.editRecord({ kind: "fact", id: props.fact, fields: { basis: "person" }, read_version: props.version }),
       (done) => ({
         message: t("fact.confirmed"),
-        undo: async () => {
-          const report = await api.undo(done.changeset);
-          if (!report.restored.length) throw new Error("not undone");
-        },
+        undo: () => api.undo(done.changeset),
       }),
     );
   const Tag = props.inline ? "span" : "p";

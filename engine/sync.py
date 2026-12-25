@@ -25,12 +25,15 @@ import re
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from engine import secrets_readable, sync_lock
+from engine.secrets_readable import Cover
 from engine.yaml_load import COMPILED_SAFE_LOADER, load_with
 
 MACHINE = ".cockpit"
@@ -90,7 +93,7 @@ class Blob:
 def check_layout(template: str, model: Any, models: dict[str, Any] | None = None) -> None:
     """Refuse a layout template that isn't a relative path made of the record's own fields (or, one level deep, the
     fields of a record it refers to), and a collection that can't be one."""
-    from engine.records import ref_fields
+    from engine.records import path_field, ref_fields
     from engine.texts import long_text_fields
 
     if not isinstance(template, str) or not template.strip():
@@ -105,7 +108,7 @@ def check_layout(template: str, model: Any, models: dict[str, Any] | None = None
     if re.search(r"\.(md|ya?ml|txt|json)$", template, re.I):
         raise ValueError(f"layout {template!r} names an extension; the core adds it")
     fields = set(getattr(model, "model_fields", {}))
-    refs = {path: target for path, target in ref_fields(model) if "." not in path and "[]" not in path}
+    refs = {path: target for path, target in ref_fields(model) if path == path_field(path)}
     for name, sub, _spec in _PLACEHOLDER.findall(template):
         if name not in fields:
             raise ValueError(f"layout {template!r} names {name}, which isn't a field of {model.record_kind}")
@@ -148,9 +151,20 @@ def safe_name(text: str, fallback: str) -> str:
     return name
 
 
-def render(template: str, record: Any, view: Any = None, models: dict[str, Any] | None = None) -> str:
+def _as_is(text: str) -> str:
+    return text
+
+
+def render(
+    template: str,
+    record: Any,
+    view: Any = None,
+    models: dict[str, Any] | None = None,
+    shown: Callable[[str], str] = _as_is,
+) -> str:
     """A layout template filled from a record (and, for `{ref.field}`, the record it refers to, found with `view` and
-    the record `models`): each value made safe as a name, a missing one replaced by the id."""
+    the record `models`): each value made safe as a name, a missing one replaced by the id. `shown` is what a readable
+    name shows for a text (`secrets_readable.Cover.text`)."""
     from engine.records import ref_fields
 
     def value(match: re.Match[str]) -> str:
@@ -167,7 +181,7 @@ def render(template: str, record: Any, view: Any = None, models: dict[str, Any] 
             text = format(raw, spec)
         except (TypeError, ValueError):
             text = str(raw)
-        return safe_name(text, record.id)
+        return safe_name(shown(text), record.id)
 
     return _PLACEHOLDER.sub(value, template)
 
@@ -194,12 +208,14 @@ def read_yaml(text: str) -> Any:
     return load_with(text, _FastNoDates, _NoDates)
 
 
-def _fields(record: Any, model: Any, skip: set[str]) -> dict[str, Any]:
+def _fields(record: Any, model: Any, skip: set[str], cover: Cover) -> dict[str, Any]:
+    """The fields a readable file shows, without a source's own words, a password or a code (they stay in the locked
+    copy)."""
     out: dict[str, Any] = {"id": record.id}
     for name in getattr(model, "model_fields", {}):
         if name == "id" or name in skip:
             continue
-        value = record.data.get(name)
+        value = cover.field(record.kind, record.id, name, sync_lock.readable_value(name, record.data.get(name)))
         if value in (None, [], {}, ""):
             continue
         out[name] = value
@@ -224,7 +240,7 @@ class _Names:
         return unique
 
 
-def project_folders(view: Any) -> dict[str, str]:
+def project_folders(view: Any, shown: Callable[[str], str] = _as_is) -> dict[str, str]:
     """{project id: its folder in the synced folder}: named after the project, inside its parent's folder."""
     projects = {p.id: p for p in view.list("project")}
     folders: dict[str, str] = {}
@@ -238,7 +254,7 @@ def project_folders(view: Any) -> dict[str, str]:
         project = projects[project_id]
         parent = project.data.get("parent")
         base = folder(parent, depth + 1) + "/" if parent in projects and depth < 50 else ""
-        folders[project_id] = names.claim(base + safe_name(project.data.get("name", ""), project.id), project.id)
+        folders[project_id] = names.claim(base + safe_name(shown(project.data.get("name", "")), project.id), project.id)
         return folders[project_id]
 
     for project_id in sorted(projects, key=_id_order):
@@ -254,15 +270,17 @@ def _id_order(record_id: str) -> tuple[int, str]:
 def readable_files(store: Any, view: Any) -> tuple[dict[str, bytes | Blob], dict[str, Entry]]:
     """The readable layout: {path in the folder: content} and {path: what it holds}."""
     from engine.placement import project_for
-    from engine.texts import long_text_fields
+    from engine.texts import long_text_fields, read_text
 
     files: dict[str, bytes | Blob] = {}
     index: dict[str, Entry] = {}
-    folders = project_folders(view)
+    texts = [read_text(store, v.data["sha256"]) for v in view.list("text_version")]
+    cover = secrets_readable.of(store, view, texts)
+    folders = project_folders(view, cover.text)
     project_model = store.plugins.records["project"]
     for project in view.list("project"):
         rel = f"{folders[project.id]}/project.yaml"
-        files[rel] = _yaml(_fields(project, project_model, set())).encode()
+        files[rel] = _yaml(_fields(project, project_model, set(), cover)).encode()
         index[rel] = Entry("fields", "project", project.id, record_version=project.version)
     names = _Names()
     for path in files:
@@ -277,15 +295,15 @@ def readable_files(store: Any, view: Any) -> tuple[dict[str, bytes | Blob], dict
         model = models[kind]
         records = sorted(view.list(kind), key=lambda r: _id_order(r.id))
         if getattr(model, "layout_collection", False):
-            _collection_files(store.plugins.records, model, records, base_of, view, names, files, index)
+            _collection_files(store.plugins.records, model, records, base_of, view, names, files, index, cover)
             continue
         texts = long_text_fields(model)
         for record in records:
-            rendered = render(model.layout, record, view, store.plugins.records)
+            rendered = render(model.layout, record, view, store.plugins.records, cover.text)
             path = names.claim(f"{base_of(record)}/{rendered}", record.id)
-            _record_files(store, view, record, model, texts, path, files, index)
-    _file_copies(store, view, folders, names, files, index)
-    _derived_files(store, view, folders, names, files, index)
+            _record_files(store, view, record, model, texts, path, files, index, cover)
+    _file_copies(store, view, folders, names, files, index, cover)
+    _derived_files(store, view, folders, names, files, index, cover)
     return files, index
 
 
@@ -298,10 +316,13 @@ def _collection_files(
     names: _Names,
     files: dict[str, bytes | Blob],
     index: dict[str, Entry],
+    cover: Cover,
 ) -> None:
     groups: dict[str, list[Any]] = {}
     for record in records:
-        groups.setdefault(f"{base_of(record)}/{render(model.layout, record, view, models)}", []).append(record)
+        groups.setdefault(f"{base_of(record)}/{render(model.layout, record, view, models, cover.text)}", []).append(
+            record
+        )
     sort = getattr(model, "layout_sort", None)
 
     def order(record: Any) -> tuple[Any, ...]:
@@ -316,7 +337,7 @@ def _collection_files(
         if sort:
             members.sort(key=order)
         rel = names.claim(path, members[0].id) + ".yaml"
-        files[rel] = _yaml([_fields(r, model, set()) for r in members]).encode()
+        files[rel] = _yaml([_fields(r, model, set(), cover) for r in members]).encode()
         index[rel] = Entry("collection", model.record_kind, records=tuple((r.id, r.version) for r in members))
 
 
@@ -329,10 +350,11 @@ def _record_files(
     path: str,
     files: dict[str, bytes | Blob],
     index: dict[str, Entry],
+    cover: Cover,
 ) -> None:
     from engine.texts import current, read_text, versions
 
-    fields = _fields(record, model, set(texts))
+    fields = _fields(record, model, set(texts), cover)
     head, _, name = path.rpartition("/")
     if not texts:
         files[f"{path}.yaml"] = _yaml(fields).encode()
@@ -344,7 +366,7 @@ def _record_files(
         index[f"{path}/record.yaml"] = Entry("fields", record.kind, record.id, record_version=record.version)
     for text_field, fmt in texts.items():
         now = current(view, record.kind, record.id, text_field)
-        text = read_text(store, now.data["sha256"]) if now else ""
+        text = cover.text(read_text(store, now.data["sha256"])) if now else ""
         number = now.data["number"] if now else None
         if single:
             rel = f"{path}.md"
@@ -359,9 +381,9 @@ def _record_files(
         listed = []
         for version in versions(view, record.kind, record.id, text_field):
             rel = f"{history}/v{version.data['number']}{_extension(fmt)}"
-            files[rel] = read_text(store, version.data["sha256"]).encode()
+            files[rel] = cover.text(read_text(store, version.data["sha256"])).encode()
             index[rel] = Entry("history", record.kind, record.id, text_field, version.data["number"])
-            listed.append(_version_entry(version))
+            listed.append(_version_entry(version, cover, store))
         if listed:
             files[f"{history}/versions.yaml"] = _yaml(listed).encode()
             index[f"{history}/versions.yaml"] = Entry("history", record.kind, record.id, text_field)
@@ -371,8 +393,14 @@ def _extension(fmt: str) -> str:
     return ".txt" if fmt == "plain" else ".md"
 
 
-def _version_entry(version: Any) -> dict[str, Any]:
+def _version_entry(version: Any, cover: Cover, store: Any) -> dict[str, Any]:
+    from engine.texts import read_text
+
     data = version.data
+    spans = [{k: s[k] for k in ("start", "end", "kind")} for s in data.get("authorship") or []]
+    text = read_text(store, data["sha256"]) if spans else ""
+    if spans and cover.held(text):  # the places are those of the text as its file shows it
+        spans = [{**s, "start": cover.moved(text, s["start"]), "end": cover.moved(text, s["end"])} for s in spans]
     words: dict[str, int] = {}
     for span in data.get("authorship") or []:
         words[span["kind"]] = words.get(span["kind"], 0) + int(span.get("words", 0))
@@ -381,12 +409,12 @@ def _version_entry(version: Any) -> dict[str, Any]:
         "status": data["status"],
         "source": data["source"],
         "base": data.get("base"),
-        "note": data.get("note"),
+        "note": cover.value(data.get("note")),
         "created_at": str(data["created_at"]),
         "words": words,
-        "authorship": [{k: s[k] for k in ("start", "end", "kind")} for s in data.get("authorship") or []],
-        "unmapped": data.get("unmapped"),
-        "questions": data.get("questions"),
+        "authorship": spans,
+        "unmapped": cover.value(data.get("unmapped")),
+        "questions": cover.value(data.get("questions")),
     }
     return {k: v for k, v in entry.items() if v not in (None, [], {})}
 
@@ -398,6 +426,7 @@ def _file_copies(
     names: _Names,
     files: dict[str, bytes | Blob],
     index: dict[str, Entry],
+    cover: Cover,
 ) -> None:
     """Sources (texts handed in, files the person added) in `sources/`, files the person approved from actions in
     `outputs/` (the newest of each), working copies that are out in `working/`."""
@@ -412,7 +441,7 @@ def _file_copies(
         if not text.is_file():
             continue
         projects = [p for p in source.data.get("projects") or [] if p in folders]
-        name = safe_name(source.data.get("title") or source.id, source.id) + ".txt"
+        name = safe_name(cover.text(source.data.get("title") or source.id), source.id) + ".txt"
         rel = names.claim(f"{base(projects[0] if projects else None)}/sources/{name}", source.id)
         files[rel] = Blob(_file_digest(text), text)
         index[rel] = Entry("source", "source", source.id)
@@ -426,7 +455,7 @@ def _file_copies(
         if item.data.get("origin") == "tool" and item.id in replaced:
             continue
         folder = "sources" if item.data.get("origin") == "upload" else "outputs"
-        name = safe_name(item.data["name"], item.id)
+        name = safe_name(cover.text(item.data["name"]), item.id)
         rel = names.claim(f"{base(item.data.get('project'))}/{folder}/{name}", item.id)
         files[rel] = Blob(item.data["sha256"], blob_path(store, item.data["sha256"]))
         index[rel] = Entry(folder[:-1], "file", item.id)
@@ -440,7 +469,9 @@ def _file_copies(
         from engine.placement import project_for
 
         owner_project = project_for(store.plugins, view, owner)
-        rel = names.claim(f"{base(owner_project)}/working/{safe_name(handed.data['name'], copy.id)}", copy.id)
+        rel = names.claim(
+            f"{base(owner_project)}/working/{safe_name(cover.text(handed.data['name']), copy.id)}", copy.id
+        )
         files[rel] = Blob(handed.data["sha256"], blob_path(store, handed.data["sha256"]))
         index[rel] = Entry("working", "working_copy", copy.id)
 
@@ -452,6 +483,7 @@ def _derived_files(
     names: _Names,
     files: dict[str, bytes | Blob],
     index: dict[str, Entry],
+    cover: Cover,
 ) -> None:
     """Files plugins generate from their records, per project that has records of the kinds they depend on."""
     from engine.plugin_api import ReadView
@@ -482,7 +514,7 @@ def _derived_files(
                     store.plugins.disable(plugin, f"generated file {name} returned something other than text")
                     break
                 rel = names.claim(f"{folder}/{derived.path}", project_id)
-                files[rel] = text.encode()
+                files[rel] = cover.text(text).encode()
                 index[rel] = Entry("derived", name, project_id)
 
 
@@ -497,7 +529,7 @@ def machine_files(store: Any, ws: Any) -> dict[str, bytes | Blob]:
 
     files: dict[str, bytes | Blob] = {}
     with tempfile.TemporaryDirectory(prefix="thimbleby-sync-") as tmp:
-        export_data(store, Path(tmp))
+        export_data(store, Path(tmp), with_secrets=True)  # this copy is locked, and it is what a load reads
         for path in sorted(Path(tmp).rglob("*")):
             if path.is_file():
                 files[f"{MACHINE}/export/{path.relative_to(tmp).as_posix()}"] = path.read_bytes()
@@ -525,6 +557,10 @@ def restore_bytes(root: Path, files: dict[str, Path], sources: dict[str, Path]) 
     the hash it is named by."""
     from engine.files import blob_path_in
 
+    for name in files:
+        sync_lock.check_file_name(name)
+    for name in sources:
+        sync_lock.check_source_name(name)
     for name, path in files.items():
         if _file_digest(path) != name:
             raise ValueError(f"{MACHINE}/files/{name} doesn't match its name")
@@ -568,6 +604,10 @@ def folder_problem(ws: Any, cfg: Any) -> str | None:
         # Another workspace's folder: its own private files would read as a sync service's conflict copies, and
         # writing there would mix this workspace's copy into that one.
         return f"the synced folder {folder} is another workspace's own folder; choose an empty folder for syncing"
+    try:
+        sync_lock.sealer_for(folder, cfg)
+    except sync_lock.LockError as err:
+        return str(err)
     return None
 
 
@@ -604,12 +644,24 @@ def _before_replace(path: Path) -> None:
     """A seam between the temporary file being complete and it replacing the file; does nothing."""
 
 
-def _write_atomic(path: Path, data: bytes | Blob, *, expect: str | None = None) -> bool:
+def _write_atomic(
+    path: Path, data: bytes | Blob, *, expect: str | None = None, seal: tuple[Any, str] | None = None
+) -> bool:
     """Replace `path` with `data`. When `expect` is given, the file's hash is read again, uncached, just before the
-    replacement, and a file that no longer has it is left alone (False): it was edited after the pass compared it."""
+    replacement, and a file that no longer has it is left alone (False): it was edited after the pass compared it.
+    With `seal` (a key and the file's name in the folder) the bytes are sealed as they are written."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}{TEMP_SUFFIX}")
-    if isinstance(data, Blob):
+    if seal is not None:
+        sealer, name = seal
+        if isinstance(data, Blob):
+            sealer.seal(data.path, tmp, name)
+        else:
+            with open(tmp, "wb") as fh:
+                fh.write(sealer.seal_bytes(data, name))
+                fh.flush()
+                os.fsync(fh.fileno())
+    elif isinstance(data, Blob):
         shutil.copyfile(data.path, tmp)
     else:
         with open(tmp, "wb") as fh:
@@ -630,7 +682,7 @@ def _write_atomic(path: Path, data: bytes | Blob, *, expect: str | None = None) 
 
 
 def _prune(folder: Path, start: Path) -> None:
-    current = start
+    folder, current = folder.resolve(), start.resolve()
     while current != folder and current.is_relative_to(folder):
         try:
             current.rmdir()
@@ -674,14 +726,33 @@ def write_folder(
     with store.snapshot() as view:
         readable, index = readable_files(store, view)
         wanted = {**readable, **machine_files(store, ws)}
+    try:
+        sealer = sync_lock.sealer_for(folder, cfg, create=True)
+    except sync_lock.LockError as err:
+        raise ValueError(str(err)) from None
+    salt = sync_lock.salt_of(folder)
+    known = sync_lock.read_known(ws.private_dir, salt)
+    sealed_now: dict[str, str] = {}
     manifest = read_manifest(folder)
     result = SyncResult()
     for rel in sorted(wanted):
         data, path = wanted[rel], folder / rel
         digest = data.digest if isinstance(data, Blob) else _digest(data)
         entry = index.get(rel)
+        locked = sealer is not None and sync_lock.is_locked(rel, entry.part if entry else None)
         expect = None
-        if path.is_file():
+        if locked:
+            if path.is_file():
+                found = _file_digest(path)
+                if manifest.get(rel) == found and known.get(rel) == digest:
+                    sealed_now[rel] = digest  # unchanged: sealing again would give new bytes for the same content
+                    continue
+                if manifest.get(rel) == found:
+                    expect = found
+            elif rel in manifest and entry is not None and entry.part == "source":
+                result.removed_outside.append(rel)
+                continue
+        elif path.is_file():
             found = _file_digest(path)
             if found == digest:
                 manifest[rel] = digest
@@ -697,15 +768,25 @@ def write_folder(
         elif rel in manifest and entry is not None and entry.part in ("source", "output", "working"):
             result.removed_outside.append(rel)
             continue
-        written = _write_atomic(path, data, expect=expect)
+        written = _write_atomic(path, data, expect=expect, seal=(sealer, rel) if locked else None)
         _HASHES.pop(str(path), None)
         if not written:
             result.changed_outside.append(rel)
             continue
-        manifest[rel] = digest
+        if locked:
+            manifest[rel] = _file_digest(path)
+            sealed_now[rel] = digest
+        else:
+            manifest[rel] = digest
         result.written.append(rel)
     for rel in sorted(set(manifest) - set(wanted)):
-        path = folder / rel
+        try:
+            path = sync_lock.confined(folder, rel)
+        except sync_lock.UnsafeName:
+            # The folder's plain manifest names a file outside it: never touched, dropped and reported.
+            del manifest[rel]
+            result.changed_outside.append(rel)
+            continue
         if not path.is_file():
             del manifest[rel]
         elif _file_digest(path) == manifest[rel]:
@@ -719,22 +800,36 @@ def write_folder(
     index_json = {rel: {k: v for k, v in asdict(e).items() if v not in (None, ())} for rel, e in sorted(index.items())}
     _write_atomic(folder / INDEX, (json.dumps(index_json, sort_keys=True, indent=1) + "\n").encode())
     _write_atomic(folder / MANIFEST, (json.dumps(manifest, sort_keys=True, indent=1) + "\n").encode())
+    if sealer is not None:
+        sync_lock.write_known(ws.private_dir, salt, sealed_now)
     return result
 
 
-def load_folder(store: Any, folder: Path) -> int:
-    """Load a synced folder's machine copy into an empty store. Returns the number of records loaded."""
+def load_folder(store: Any, folder: Path, cfg: Any = None) -> int:
+    """Load a synced folder's machine copy into an empty store. Returns the number of records loaded. A locked folder
+    needs `cfg` (the backup key is read from it); a file that doesn't open stops the load before anything is read."""
+    from engine.legacy_names import private_dir
     from engine.storage.export import import_data
 
     export = folder / MACHINE / "export"
     if not export.is_dir():
         raise ValueError(f"{folder} has no workspace in it ({MACHINE}/export is missing)")
-    count = import_data(store, export)
-    blobs = folder / MACHINE / "files"
-    texts = folder / MACHINE / "sources"
-    restore_bytes(
-        store.path.parent,
-        {p.name: p for p in blobs.iterdir() if p.is_file()} if blobs.is_dir() else {},
-        {p.name: p for p in texts.iterdir() if p.is_file()} if texts.is_dir() else {},
-    )
+    sealer = None
+    if sync_lock.locked_folder(folder):
+        if cfg is None:
+            raise ValueError(sync_lock.NO_KEY)
+        sealer = sync_lock.sealer_for(folder, cfg)
+    private = private_dir(store.path.parent)
+    private.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="thimbleby-folder-", dir=private) as tmp:
+        parts = {}
+        for part in ("export", "files", "sources"):
+            there = folder / MACHINE / part
+            found = {p.name: p for p in sorted(there.iterdir()) if p.is_file()} if there.is_dir() else {}
+            if part == "export":
+                found = {p.relative_to(there).as_posix(): p for p in sorted(there.rglob("*")) if p.is_file()}
+            parts[part] = sync_lock.open_all(sealer, f"{MACHINE}/{part}/", found, Path(tmp) / part)
+        data = Path(tmp) / "export" if sealer is not None else export
+        count = import_data(store, data)
+        restore_bytes(store.path.parent, parts["files"], parts["sources"])
     return count

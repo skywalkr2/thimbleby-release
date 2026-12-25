@@ -45,6 +45,7 @@ def _on(store, day: str) -> None:
     store.clock = lambda: f"{day}T12:00:00Z"
 
 
+@pytest.mark.usefixtures("in_november")
 def test_five_own_edits_to_one_item_in_a_day_are_one_row_with_five_inside(served):
     client, store, _cfg = served
     _on(store, "2026-11-02")
@@ -64,6 +65,21 @@ def test_five_own_edits_to_one_item_in_a_day_are_one_row_with_five_inside(served
     assert all(e["edits"] == [] for e in row["edits"]), "an edit inside the row folds nothing further"
 
 
+def test_saying_a_learned_word_is_wrong_and_using_it_again_is_one_row_with_the_words_name_and_no_field_name(served):
+    client, _store, _cfg = served
+    made = client.post("/api/knowledge/terms", json={"term": "the shop", "meaning": "Willowbrook"})
+    assert made.status_code == 200, made.text
+    word = next(e for e in client.get("/api/knowledge").json() if "the shop" in e["text"])
+    for turn in ("wrong", "reuse", "wrong"):
+        now = next(e for e in client.get("/api/knowledge").json() if e["id"] == word["id"])
+        done = client.post(f"/api/knowledge/{word['id']}/{turn}", json={"read_version": now["version"]})
+        assert done.status_code == 200, done.text
+    named = [r["edited"] for r in _rows(client) if r["edits"]]
+    assert named and all("the shop" in name for name in named)
+    assert "discard_reason" not in " ".join(named) and "kept_at" not in " ".join(named)
+
+
+@pytest.mark.usefixtures("in_november")
 def test_one_edit_is_a_row_as_before_and_two_items_are_two_rows(served):
     client, store, _cfg = served
     _on(store, "2026-11-02")
@@ -79,6 +95,7 @@ def test_one_edit_is_a_row_as_before_and_two_items_are_two_rows(served):
     assert folded["edited"] == "Dana Lark" and len(folded["edits"]) == 2
 
 
+@pytest.mark.usefixtures("in_november")
 def test_edits_on_two_days_are_two_rows(served):
     client, store, cfg = served
     who = _person(client, "Dana Lark")
@@ -93,6 +110,7 @@ def test_edits_on_two_days_are_two_rows(served):
     assert zone(cfg) is not None
 
 
+@pytest.mark.usefixtures("in_november")
 def test_what_the_assistant_changed_is_not_folded(served):
     client, store, cfg = served
     _on(store, "2026-11-02")

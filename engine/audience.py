@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping
-from email.utils import parseaddr
 from typing import Any
 
 from engine import reply_lines
 from engine.contacts import all_values
+from engine.mail_addresses import one
+from engine.replies_owed import Address
 
 #: The longest sentence kept as the reason a message is limited.
 WHY_MAX = 300
@@ -49,40 +50,46 @@ def marking_in(text: str, markings: Iterable[str]) -> tuple[str, str] | None:
     return best[2], " ".join(plain[before:stop].split())[:WHY_MAX]
 
 
-def _kept(people: Any, entry: str, lenient: bool = False) -> str | None:
+def _kept(people: Any, entry: Address, lenient: bool = False) -> str | None:
     """A header entry as it is kept in an audience: the id of the one known person it is, else its address lowercased
     (its name lowercased when it has none). `lenient` also reads a name beside an address nobody has as that person."""
     found = people.match_entries([entry], lenient=lenient)
     if len(found) == 1:
         return next(iter(found))
-    name, address = parseaddr(entry)
-    kept = (address or name or entry).strip().lower()
-    return kept or None
+    return _shown(entry).lower() or None
 
 
-def people_of(text: str, people: Any, lenient: bool = False) -> list[str]:
-    """Who a message went to and came from (its From, To and Cc lines), each once: known people by id, anyone else by
-    lowercased address. Empty for a text that isn't a message with those lines. `lenient` reads a name beside an
-    address nobody has as that person, for a check that only reads and saves nothing."""
-    read = reply_lines.read_message(text)
+def _shown(entry: Address | str) -> str:
+    """Someone as text: their address, else their name; a name or an address given as text stays as it is."""
+    return (entry.email or entry.name or "").strip() if isinstance(entry, Address) else entry
+
+
+def people_of(text: str, people: Any, lenient: bool = False, watched: Mapping[str, Any] | None = None) -> list[str]:
+    """Who a message went to and came from (its From, To and Cc lines, and where it asks for replies), each once: known
+    people by id, anyone else by lowercased address. Empty for a text that isn't a message with those lines. `lenient`
+    reads a name beside an address nobody has as that person, for a check that only reads and saves nothing. `watched`
+    is what the message's source keeps of it (`reply_lines.read_message`)."""
+    read = reply_lines.read_message(text, watched=watched)
     if read is None:
         return []
     kept: list[str] = []
-    for entry in (read.sender, *read.to, *read.cc):
+    for entry in (*(read.senders or (read.sender,)), *read.reply_to, *read.to, *read.cc):
         who = _kept(people, entry, lenient)
         if who is not None and who not in kept:
             kept.append(who)
     return kept
 
 
-def limit_of(text: str, markings: Iterable[str], people: Any) -> dict[str, Any] | None:
+def limit_of(
+    text: str, markings: Iterable[str], people: Any, watched: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
     """The audience a message's own words give it, or None when its new text holds no marking, or the text doesn't say
     who it went to (a note to oneself has nobody to limit it to)."""
     read = reply_lines.read_message(text)
     if read is None:
         return None
     found = marking_in(read.new_text, markings)
-    audience = people_of(text, people)
+    audience = people_of(text, people, watched=watched)
     if found is None or not audience:
         return None
     return {"people": audience, "marking": found[0], "why": found[1], "group": None, "widened_by": None}
@@ -104,13 +111,13 @@ def addresses_of(people: Any, person: str) -> set[str]:
     return {v.strip().lower() for v in all_values(data.get("how_to_reach")) if "@" in str(v)}
 
 
-def within(audience: Mapping[str, Any], people: Any, person: str | None, written: str) -> bool:
+def within(audience: Mapping[str, Any], people: Any, person: str | None, written: Address | str) -> bool:
     """Whether a recipient is inside an audience: the person running the app always is; a known person is when their id
     or an address their record holds is in it; anyone else is when their address (or name) as written is."""
     allowed = set(audience["people"])
     if person is not None:
         return person == people.pm or person in allowed or bool(addresses_of(people, person) & allowed)
-    return written.strip().lower() in allowed or parseaddr(written)[1].strip().lower() in allowed
+    return _shown(written).strip().lower() in allowed or one(written).email.lower() in allowed
 
 
 def names_of(people: Any, audience: Mapping[str, Any]) -> str:
@@ -148,24 +155,25 @@ def left_out_for(
 
 
 def sender_reader(people: Any, text: str) -> tuple[str | None, str] | None:
-    """Who a message is from, as `left_out_for` takes a reader: the one known person's id, else the From entry as
-    written; None for a text that isn't a message."""
+    """Who a message is from, as `left_out_for` takes a reader: the one known person's id, and the address (else the
+    name) it gives; None for a text that isn't a message."""
     read = reply_lines.read_message(text)
     if read is None:
         return None
     found = people.match_entries([read.sender])
-    return (next(iter(found)) if len(found) == 1 else None), read.sender
+    return (next(iter(found)) if len(found) == 1 else None), _shown(read.sender)
 
 
 def recipient_problem(
     view: Any,
     people: Any,
     sources: Iterable[str | None],
-    written: str,
+    written: Address | str,
     records: Iterable[Mapping[str, Any]] = (),
 ) -> str | None:
     """Why something drawn from these sources, and from these records (which rest on sources of their own), can't go
-    to `written` (a name, an id or an address), or None. Each source that has an audience must hold the recipient."""
+    to `written` (a name, an id, an address or an entry already read), or None. Each source that has an audience must
+    hold the recipient."""
     resolved = people.resolve(written)
     person = resolved.person if resolved.status == "ok" else None
     sources = [*sources, *(s for record in records for s in sources_of(record))]
@@ -173,28 +181,22 @@ def recipient_problem(
         source = view.get("source", source_id)
         audience = source.data.get("audience") if source is not None else None
         if audience and not within(audience, people, person, written):
-            who = people.name(person) if person else written
+            who = people.name(person) if person else _shown(written)
             return f"this draws on a message limited to {names_of(people, audience)}, so it can't go to {who}"
     return None
 
 
-def records_problem(view: Any, people: Any, records: Iterable[Mapping[str, Any]], written: str) -> str | None:
-    """Why something that was given these records (facts, actions, questions) can't go to `written`, or None: a record
-    that rests on a limited source carries its limit, so each recipient must be inside it. Decided from the records
-    alone, never from the words of what is sent."""
+def limited_source(view: Any, people: Any, records: Iterable[Mapping[str, Any]], written: str) -> str | None:
+    """The title of the limited message that one of these records (facts, actions, questions) rests on and `written`
+    is outside of, or None: a record carries the limit of its sources."""
     resolved = people.resolve(written)
     person = resolved.person if resolved.status == "ok" else None
     for record in records:
         limit = limit_of_record(view, record)
         if limit is None or within(limit, people, person, written):
             continue
-        for source_id in sources_of(record):
-            source = view.get("source", source_id)
-            if (
-                source is not None
-                and source.data.get("audience")
-                and not within(source.data["audience"], people, person, written)
-            ):
-                return f"uses restricted information from {source.data.get('title') or source_id}"
-        return "uses restricted information"
+        bounded = [s for i in sources_of(record) if (s := view.get("source", i)) is not None and s.data.get("audience")]
+        # Inside each source's own limit and outside the people all of them hold: the first one names it.
+        outside = [s for s in bounded if not within(s.data["audience"], people, person, written)] or bounded
+        return str(outside[0].data.get("title") or outside[0].id)
     return None

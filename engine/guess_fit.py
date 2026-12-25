@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from datetime import date
 from typing import Any
 
+from engine import knowledge
 from engine.storage.store import WriteContext
 from engine.untrusted import neutralize
 
@@ -38,9 +39,8 @@ OFF = "Checking guesses is switched off."
 
 
 def _waiting(entry: Any) -> bool:
-    """Whether a lesson or routing entry is a guess still waiting for the person's Keep that names a kind of work."""
-    data = entry.data
-    return bool(data.get("status") == "proposed" and data.get("guess_until_kept") and data.get("kind_of_work"))
+    """Whether a lesson or routing entry is applied as a marked guess to a kind of work it names."""
+    return bool(knowledge.is_guess(entry.data) and entry.data.get("kind_of_work"))
 
 
 def _entries(view: Any) -> list[Any]:

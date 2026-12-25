@@ -3,16 +3,17 @@
 // (folders, feeds) share one card. The header's account states and the cards are built from the same sources, so they never
 // say different things about one account.
 import type { S } from "./api";
-import { accountStates, signInNeed, type AccountState } from "./connections";
+import { accountKey, accountStates, accountTitles, signInNeed, type AccountState, type Numbered } from "./connections";
 
 type Source = S["WatchSourceView"];
 type SignIn = S["SignInView"];
 type SignInAccount = S["SignInAccount"];
 
 export interface ConnectionCard {
-  /** The account's address (or, for a connection with no named account, its name); "other" for the shared card of places. */
+  /** `accountKey` of its connections; "other" for the shared card of places. */
   key: string;
   kind: "account" | "other";
+  /** The account's address, or the name of a connection with no named account. */
   name: string;
   /** What kind of service it is, in words (the first of its connections that says), empty when none does. */
   service: string;
@@ -42,8 +43,9 @@ export function partRank(s: Source): number {
 const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase() && !!a && !!b;
 
 /** The cards for a list of connections and sign-ins: the accounts that need the person first, then the rest in the order
- * their connections are listed, then the shared card of places. A signed-in account that reads nothing yet is a card of its own. */
-export function connectionCards(sources: Source[], signIns: SignIn[] = []): ConnectionCard[] {
+ * their connections are listed, then the shared card of places. A signed-in account that reads nothing yet is a card of its own.
+ * `numbered` tells two cards of the same name apart. */
+export function connectionCards(sources: Source[], signIns: SignIn[] = [], numbered?: Numbered): ConnectionCard[] {
   const groups = new Map<string, Source[]>();
   const others: Source[] = [];
   for (const source of sources) {
@@ -51,7 +53,7 @@ export function connectionCards(sources: Source[], signIns: SignIn[] = []): Conn
       others.push(source);
       continue;
     }
-    const key = source.account ?? source.label;
+    const key = accountKey(source);
     groups.set(key, [...(groups.get(key) ?? []), source]);
   }
   const findSignIn = (address: string | null, connector: string): { signIn: SignIn | null; signedIn: SignInAccount | null } => {
@@ -63,14 +65,15 @@ export function connectionCards(sources: Source[], signIns: SignIn[] = []): Conn
     const byAddon = addon ? signIns.find((s) => s.name.split("/", 1)[0] === addon) : null;
     return { signIn: byAddon ?? null, signedIn: null };
   };
-  const states = new Map(accountStates(sources).map((a) => [a.key, a]));
+  const titles = accountTitles(sources, numbered);
+  const states = new Map(accountStates(sources, numbered).map((a) => [a.key, a]));
   const cards: ConnectionCard[] = [...groups.entries()].map(([key, mine]) => {
     const parts = [...mine].sort((a, b) => partRank(a) - partRank(b));
     const address = mine.find((s) => s.account)?.account ?? null;
     return {
       key,
       kind: "account" as const,
-      name: key,
+      name: titles.get(key) ?? key,
       service: mine.find((s) => s.connector_label)?.connector_label ?? "",
       address,
       sources: parts,

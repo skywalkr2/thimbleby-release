@@ -20,6 +20,7 @@ from engine.applier import Context, Inputs, apply_changeset, pick_owner
 from engine.dispatcher import process, send_back, signal, undo_changeset
 from engine.followups import mark_sent, sections, unmark_sent
 from engine.intake import hand_in
+from engine.knowledge import GIVES_POWER, WAITS
 from engine.names import People
 from engine.ops import CHANGESET
 from engine.storage import Store, WriteContext
@@ -121,7 +122,7 @@ def lesson_answer(quote: str, **more) -> dict:
             {
                 "op": "lesson.add",
                 "text": "Interior files go to the editor before the printer.",
-                "guard": "Name the editor as the first recipient of interior files.",
+                "guard": "Name the editor first for interior files.",
                 "evidence": {"quote": quote},
                 **more,
             }
@@ -151,7 +152,7 @@ def test_a_lesson_whose_answer_fills_the_signal_itself_is_tied_to_the_real_corre
 # ---- when it runs ----------------------------------------------------------------------------------------------------
 
 
-def test_a_send_back_with_a_note_queues_one_learning_request_at_once_and_its_proposal_waits_for_keep(env):
+def test_a_send_back_with_a_note_queues_one_learning_request_at_once_and_what_it_learns_is_in_use(env):
     ws, cfg, store = env
     cs_id, _, _ = interior(env)
     note = "Interior files go to the editor first."
@@ -164,7 +165,8 @@ def test_a_send_back_with_a_note_queues_one_learning_request_at_once_and_its_pro
     scripted(lesson_answer("go to the editor first"))
     run_learning(env, queued.id)
     (lesson,) = store.read().list("lesson")
-    assert lesson.data["status"] == "proposed" and lesson.data["origin"] == "assistant"
+    assert lesson.data["status"] == "active" and lesson.data["origin"] == "assistant"
+    assert lesson.data["activated"] == "correction"
     assert lesson.data["kept_by"] is None and lesson.data["signal"] == made.id
     assert lesson.data["evidence"]["quote"] == "go to the editor first"
     assert lesson.data["evidence"]["signal"] == made.id and lesson.data["evidence"]["changeset"] == cs_id
@@ -186,7 +188,7 @@ def test_one_correction_is_one_piece_of_learning_however_often_the_signal_is_not
     assert len(learning(store)) == 1
 
 
-def test_picking_an_owner_queues_learning_at_once_and_a_routing_proposal_can_quote_the_input(env):
+def test_picking_an_owner_queues_learning_at_once_and_what_it_teaches_can_quote_the_input(env):
     ws, cfg, store = env
     words = "Launch: someone should book a photographer."
     _, cs_id = read(
@@ -217,7 +219,7 @@ def test_picking_an_owner_queues_learning_at_once_and_a_routing_proposal_can_quo
     )
     run_learning(env, queued.id)
     (entry,) = store.read().list("routing_entry")
-    assert entry.data["status"] == "proposed" and entry.data["person"] == chosen
+    assert entry.data["status"] == "active" and entry.data["person"] == chosen
 
 
 def test_silent_corrections_wait_for_the_next_batch_and_run_together(env):
@@ -372,7 +374,7 @@ def test_a_run_with_nothing_to_propose_marks_the_corrected_to_do_until_it_change
     run_learning(env, queued.id)
     latest = store.read().list("signal")[-1]
     assert latest.data.get("nothing_learned_at") is None
-    assert [x.state for x in learned.lines(store.read()) if x.signal == latest.id] == [learned.PROPOSED]
+    assert [x.state for x in learned.lines(store.read()) if x.signal == latest.id] == [learned.LEARNED]
 
 
 def test_more_than_one_proposal_refuses_the_whole_answer_and_asks_for_one(env):
@@ -406,7 +408,7 @@ def test_a_lesson_naming_kinds_of_work_must_include_the_one_corrected_and_the_pa
     assert lesson.data["applies_to"]["task_kinds"] == ["notes", "ask"]
 
 
-def test_a_lesson_change_from_learning_that_grants_power_is_held_and_a_rule_from_learning_is_a_proposal(env):
+def test_a_lesson_change_from_learning_that_grants_power_is_held_and_so_is_a_rule_from_learning(env):
     ws, cfg, store = env
     with store.transaction() as tx:
         active = tx.create(
@@ -446,10 +448,9 @@ def test_a_lesson_change_from_learning_that_grants_power_is_held_and_a_rule_from
     (_, second) = learning(store)
     scripted({"summary": "A rule.", "ops": [{"op": "rule.add", "text": "Interior files go to the editor first."}]})
     run_learning(env, second.id)
-    (proposed_rule,) = ops_of(store, second.id)
-    made = [r for r in store.read().list("rule") if r.data["text"] == "Interior files go to the editor first."]
-    assert proposed_rule["status"] == "applied" and len(store.read().list("rule")) == rules + 1
-    assert [r.data["status"] for r in made] == ["proposed"], "a rule from learning waits for Keep"
+    (held_rule,) = ops_of(store, second.id)
+    assert held_rule["status"] == "held" and held_rule["reason"] == WAITS[GIVES_POWER]
+    assert len(store.read().list("rule")) == rules, "a rule is asked about, never listed as waiting"
 
 
 def test_a_lesson_change_from_learning_that_only_describes_applies_at_once_and_one_that_would_grant_power_waits(env):
@@ -485,6 +486,31 @@ def test_a_lesson_change_from_learning_that_only_describes_applies_at_once_and_o
     (held,) = ops_of(store, second.id)
     assert held["status"] == "held"
     assert store.read().get("lesson", active).data["text"] == describing
+
+
+def test_the_same_describing_lesson_change_read_from_someone_elses_mail_waits(env):
+    # Only learning about the person's correction changes a lesson they kept at once; a mail that says the same waits.
+    from tests.test_knowledge_records import apply, source
+
+    ws, cfg, store = env
+    with store.transaction() as tx:
+        kept = tx.create(
+            "lesson",
+            {
+                "text": "Saved-search alerts about signed books are filed under Personal.",
+                "origin": "person",
+                "learned_at": NOW.isoformat(),
+                "status": "active",
+                "kept_by": cfg.workspace.user.person,
+                "kept_at": NOW.isoformat(),
+            },
+            _TEST,
+        ).id
+    describing = "Saved-search alerts about signed books are filed under the book collecting area."
+    op = {"op": "lesson.update", "id": kept, "text": describing}
+    _, statuses = apply(store, cfg, [op], origin="input", trust="untrusted", source_id=source(store), raw=describing)
+    assert statuses == ["held"]
+    assert store.read().get("lesson", kept).data["text"] != describing
 
 
 # ---- the packet ------------------------------------------------------------------------------------------------------
@@ -602,7 +628,7 @@ def test_a_report_to_the_maintainers_whose_content_is_a_rule_is_refused_and_a_re
 # ---- account independence --------------------------------------------------------------------------------------------
 
 
-def test_the_learning_proposal_applies_on_a_command_line_agent_account(env, tmp_path):
+def test_what_a_correction_teaches_applies_on_a_command_line_agent_account(env, tmp_path):
     ws, cfg, store = env
     without_first_go(ws.config_dir)
     cs_id, _, _ = interior(env)
@@ -633,7 +659,7 @@ def test_the_learning_proposal_applies_on_a_command_line_agent_account(env, tmp_
     agent_cfg = ws.config(env={})
     process(ws, store, agent_cfg, Router(agent_cfg, store, env={}), queued.id, now=NOW)
     (lesson,) = store.read().list("lesson")
-    assert lesson.data["status"] == "proposed" and lesson.data["signal"] == store.read().list("signal")[0].id
+    assert lesson.data["status"] == "active" and lesson.data["signal"] == store.read().list("signal")[0].id
     assert [r.data["provider"] for r in store.read().list("run") if r.data["task"] == learn.TASK] == ["agent"]
 
 
@@ -830,12 +856,12 @@ def _send_back_with(env, note: str, answers: list[dict]):
     return asked, env[2]
 
 
-def test_a_lesson_that_turns_one_tuesday_into_every_tuesday_is_returned_once_and_still_waits_for_keep(env):
+def test_a_lesson_that_turns_one_tuesday_into_every_tuesday_is_returned_once_and_no_more(env):
     note = "I'm unavailable after 9 that Tuesday, go to the editor first."
     asked, store = _send_back_with(env, note, [_day_lesson("Never schedule anything on Tuesdays after 9.")])
     assert len(asked) == 2, "it was returned once for a fix round, and no more"
     (lesson,) = store.read().list("lesson")
-    assert lesson.data["status"] == "proposed", "a returned lint never keeps it: the person's Keep still decides"
+    assert lesson.data["status"] == "active", "a lint that still fails only warns, and a wrong one is taken out"
 
 
 def test_a_lesson_that_keeps_to_the_one_day_passes_the_check(env):

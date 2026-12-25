@@ -30,18 +30,18 @@ const SCREENS: Array<{ name: string; hash: string; heading: string | RegExp }> =
   { name: "Today", hash: "today", heading: /^Good (morning|afternoon|evening)/ },
   { name: "Follow-ups", hash: "work/followups", heading: "Follow-ups" },
   { name: "To-dos and questions", hash: "work/open", heading: "To-dos and questions" },
-  { name: "What changed", hash: "work/changed", heading: "What changed" },
-  { name: "Handled for you", hash: "work/handled", heading: "Handled for you" },
+  { name: "What changed", hash: "work/changed", heading: /^What .+ did$/ },
+  { name: "Taken care of", hash: "work/handled", heading: /^What .+ did$/ },
   { name: "Stages", hash: "work/stages", heading: "Stages" },
   { name: "Projects", hash: "records/projects", heading: "Projects" },
   { name: "People", hash: "records/people", heading: "People" },
   { name: "Files", hash: "records/files", heading: "Files" },
   { name: "Notes", hash: "records/notes", heading: "Notes" },
-  { name: "Knowledge", hash: "records/knowledge", heading: "Knowledge" },
+  { name: "Knowledge", hash: "records/knowledge", heading: /^What .+ has learned$/ },
   { name: "Connections", hash: "settings/connections", heading: "Settings" },
   { name: "Add-ons", hash: "settings/addons", heading: "Settings" },
   { name: "Settings", hash: "settings", heading: "Settings" },
-  { name: "Quality", hash: "quality", heading: /^How .+ is doing$/ },
+  { name: "Quality", hash: "quality", heading: /^.+ accuracy and costs$/ },
 ];
 
 async function open(page: Page, screen: (typeof SCREENS)[number]) {

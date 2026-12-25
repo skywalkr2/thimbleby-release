@@ -3,6 +3,7 @@
 import { api, type S } from "./api";
 import { useAct } from "./act";
 import { useWords } from "./wording";
+import { undone } from "./undo-outcome";
 
 type Line = S["QueueLineView"];
 export type Choice = "drop" | "weekly" | "hold" | "no_reply" | "leave" | "keep" | "snooze";
@@ -31,7 +32,7 @@ export function useChoices(line: Line): { id: string; label: string; run: () => 
             waiting: t("queue.choice.waiting"),
             weekly: t("queue.choice.weekly_words"),
           }),
-        (done) => ({ message: t(`queue.choice.done.${id}`), undo: () => api.undoChoice(done.signal) }),
+        (done) => ({ message: t(`queue.choice.done.${id}`), undo: () => undone(api.undoChoice(done.signal)) }),
       ),
   }));
 }

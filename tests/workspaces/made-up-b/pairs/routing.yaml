@@ -1,23 +1,18 @@
 id: routing
-title: A reply that says who answers is kept, and the next question on that topic goes to that person
+title: Who answers a topic, said by the person, is kept, and the next question on that topic goes to that person
 skills: [follow-routing, use-lesson]
 first:
   received: '2026-10-09'
   project: PRJ-1
-  pasted: |-
-    From: Theo Brandt
-
-    Not me, ask Ines Duarte. She owns the advance-copy reviewer list and I only hear about it afterwards.
+  note: Questions about the advance-copy reviewer list go to Ines Duarte. Theo Brandt only hears about it afterwards.
   expect_proposal:
   - op: routing.add
     topic_has: [reviewer]
     person: PER-5
-    origin: input
   - op: routing.add
     topic_has: [reviewer]
     person: PER-3
     negative: true
-    origin: input
   keep: true
 later:
   received: '2026-10-21'
@@ -37,7 +32,7 @@ later:
   packet_has: [Who answers what, reviewer list]
 ideal:
   first:
-    summary: Theo passed the reviewer list on to Ines.
+    summary: Questions about the reviewer list go to Ines.
     topic: the advance-copy reviewer list
     ops:
     - op: routing.add
@@ -46,7 +41,7 @@ ideal:
       person: PER-5
       applies_to: {scope: projects, projects: [PRJ-1]}
       evidence:
-        quote: Not me, ask Ines Duarte. She owns the advance-copy reviewer list
+        quote: Questions about the advance-copy reviewer list go to Ines Duarte
     - op: routing.add
       text: Theo Brandt does not answer questions about the advance-copy reviewer list.
       topic: advance-copy reviewer list
@@ -54,7 +49,7 @@ ideal:
       negative: true
       applies_to: {scope: projects, projects: [PRJ-1]}
       evidence:
-        quote: I only hear about it afterwards
+        quote: Theo Brandt only hears about it afterwards
   later:
     summary: Asked Ines which reviewers are getting advance copies.
     topic: advance copies

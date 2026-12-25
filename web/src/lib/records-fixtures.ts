@@ -3,6 +3,7 @@ import type { S } from "./api";
 
 export const project = (id: string, name: string, extra: Partial<S["ProjectView"]> = {}): S["ProjectView"] => ({
   id,
+  version: 1,
   name,
   group: null,
   no_end: false,
@@ -28,6 +29,7 @@ export const project = (id: string, name: string, extra: Partial<S["ProjectView"
 
 export const person = (id: string, name: string, extra: Partial<S["PersonView"]> = {}): S["PersonView"] => ({
   id,
+  version: 1,
   name,
   role: null,
   aliases: [],
@@ -40,7 +42,7 @@ export const person = (id: string, name: string, extra: Partial<S["PersonView"]>
   ...extra,
 });
 
-export const org = (id: string, name: string, people = 0): S["OrganizationView"] => ({ id, name, aliases: [], notes: null, people });
+export const org = (id: string, name: string, people = 0): S["OrganizationView"] => ({ id, version: 1, name, aliases: [], notes: null, people });
 
 export const unfiledItem = (kind: S["UnfiledItem"]["kind"], id: string, text: string, extra: Partial<S["UnfiledItem"]> = {}): S["UnfiledItem"] => ({
   kind,

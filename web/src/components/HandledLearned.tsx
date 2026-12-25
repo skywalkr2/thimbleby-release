@@ -16,7 +16,7 @@ export function HandledLearned() {
   const words = useWords();
   const { t, tn } = words;
   const found = useQuery({
-    queryKey: ["knowledge", "learned-today"],
+    queryKey: ["learned-today"],
     queryFn: api.learnedToday,
   });
   const acts = useKnowledgeActs();

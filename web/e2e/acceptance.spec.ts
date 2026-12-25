@@ -5,7 +5,8 @@ import { expect, type Page } from "@playwright/test";
 import { serverDay, test } from "./test";
 import { openScreen, screenReady } from "./open-screen";
 import { choicesOf, choose } from "./choose";
-import { expectQueueShows, openFold, pressStart, settingsSections, showSteps, widerThanWindow, FIRST_SCREEN, toToday } from "./journey-helpers";
+import { pasteIn } from "./paste-in";
+import { openAddPerson, expectQueueShows, openFold, pressStart, settingsSections, showSteps, widerThanWindow, FIRST_SCREEN, toToday } from "./journey-helpers";
 
 interface Case {
   id: string;
@@ -110,8 +111,8 @@ async function handIn(page: Page, c: Case) {
   await page.getByRole("button", { name: "Hand something in" }).first().click();
   const box = page.getByLabel("Paste or type it here");
   if (c.pasted) {
-    // Someone else's words are the default; what to do with them is the optional line.
-    await box.fill(c.pasted);
+    // Words brought in are someone else's; what to do with them is the optional line.
+    await pasteIn(box, c.pasted);
     if (c.note) {
       // What to do with it is one of the choices under Options.
       await page.getByText("Options", { exact: true }).click();
@@ -119,7 +120,7 @@ async function handIn(page: Page, c: Case) {
     }
   } else {
     await page.getByText("Options", { exact: true }).click();
-    await page.getByRole("radio", { name: "Mine" }).click();
+    await page.getByRole("radio", { name: "I did" }).click();
     await box.fill(c.note ?? "");
   }
   await page.getByRole("button", { name: "Hand in", exact: true }).click();
@@ -147,7 +148,7 @@ async function handIn(page: Page, c: Case) {
   // list, which is what the steps read.
   const rows = page.getByRole("main").locator("[data-row-list] > li[data-row]");
   const line = mine ? rows.and(page.locator(`[data-changeset="${mine}"]`)).first() : rows.first();
-  await expect(line.locator("[data-state-mark]").first()).toHaveText(/Review|unchecked|filed/i, { timeout: 20_000 });
+  await expect(line.locator("[data-state-mark]").first()).toHaveText(/^\s*(New|Done|Saved)\s*$/, { timeout: 20_000 });
   const expander = line.locator("[data-expander]").first();
   if ((await expander.getAttribute("aria-expanded")) !== "true") await expander.click();
   const detail = page.locator("aside[data-detail-pane] [data-detail-item]");
@@ -163,7 +164,7 @@ async function handIn(page: Page, c: Case) {
 }
 
 /** Opens a view from the sidebar, or on a phone from the bottom bar's sheets. */
-async function go(page: Page, label: string) {
+async function goEntry(page: Page, label: string) {
   // As a person does before moving on.
   const dismiss = page.getByRole("region", { name: "Notifications" }).getByRole("button", { name: "Dismiss" });
   while (await dismiss.count()) await dismiss.last().click();
@@ -177,7 +178,9 @@ async function go(page: Page, label: string) {
   }
   const nav = page.getByRole("navigation", { name: "Views" });
   // On a phone To-dos is a tab of the bar under its short name; every other view is in the More sheet.
-  const name = new RegExp(`^${label === "To-dos and questions" ? "To-dos" : label}`);
+  // What changed, Since yesterday and Handled for you are tabs of one screen, one menu entry ("What <assistant> did").
+  const didTab = ["What changed", "Since yesterday", "Taken care of"].includes(label) ? label : null;
+  const name = didTab ? /^What .+ did/ : new RegExp(`^${label === "To-dos and questions" ? "To-dos" : label}`);
   const link = nav.getByRole("link", { name });
   if (await link.count()) {
     // The address changes, then the view with it: wait for the entry to say it is the current one. A heavy view (Settings)
@@ -216,7 +219,10 @@ async function focusRing(page: Page) {
     const inset = shadows
       .filter((s) => s.includes("inset"))
       .map((s) => Number((s.match(/-?\d+(?:\.\d+)?px/g) ?? [])[3]?.replace("px", "") ?? 0));
-    const outline = cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0;
+    // Beside a ring drawn as a shadow there is an outline with no color, which only a contrast theme draws: it is not a ring a
+    // person sees here, and it still has to keep off the text.
+    const drawn = cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0;
+    const outline = drawn && !/^(transparent|rgba\(.*, 0\))$/.test(cs.outlineColor);
     const box = el.getBoundingClientRect();
     let room = Infinity;
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -249,7 +255,7 @@ async function focusRing(page: Page) {
       shown: shadows.length > 0 || outline,
       insetPx: Math.max(0, ...inset),
       room,
-      outlineOffset: outline ? parseFloat(cs.outlineOffset) : 0,
+      outlineInsetPx: drawn ? Math.max(0, -parseFloat(cs.outlineOffset)) : 0,
       text: el.textContent?.slice(0, 40) ?? "",
     };
   });
@@ -436,13 +442,8 @@ test.describe.serial("acceptance scenario", () => {
     await expect(page.getByRole("heading", { level: 2, name: "Where things stand" })).toBeVisible();
     await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("H2");
     expect((await focusRing(page)).shown).toBe(false);
-    await page.locator("summary", { hasText: "Optional extras" }).click();
-    await page.locator('[data-step="first_note"]').getByRole("button", { name: "Hand something in" }).click();
-    await expect(page.getByLabel("Paste or type it here")).toBeFocused();
-    await checkAccessibility(page);
-    await page.getByRole("button", { name: "Cancel" }).click();
-    // The hand-in box opened over setup, so closing it leaves the person where they were, on the same screen of setup.
-    await expect(page.getByRole("heading", { level: 2, name: "Where things stand" })).toBeVisible();
+    // The optional extras are in Settings, not on this screen.
+    await expect(page.locator("summary", { hasText: "Optional extras" })).toHaveCount(0);
     await screens.getByRole("button", { name: /^People/ }).click();
     // The People step lists the people already there, each with an empty relation to pick, above the form to add someone;
     // the cursor is on its heading, never in a field.
@@ -477,7 +478,7 @@ test.describe.serial("acceptance scenario", () => {
     await checkAccessibility(page);
     await sections.getByRole("link", { name: "Appearance" }).click();
     await expect(page).toHaveURL(/#settings\/appearance$/);
-    await expect(page.getByRole("combobox", { name: "Theme" })).toBeVisible();
+    await expect(page.getByRole("radiogroup", { name: "Theme" })).toBeVisible();
     // The rarely changed settings of the page are in one closed fold at its foot.
     await expect(page.locator("details.more-settings")).toHaveCount(1);
     await expect(page.locator("details.more-settings")).not.toHaveAttribute("open", /.*/);
@@ -486,9 +487,9 @@ test.describe.serial("acceptance scenario", () => {
     await expect(page.getByRole("checkbox", { name: "Back up automatically" })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "This workspace's name" })).toHaveCount(0);
     // The setup guide link is on You only.
-    await expect(page.getByRole("button", { name: "Open the setup guide" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Run setup again (keeps what you have)" })).toHaveCount(0);
     await sections.getByRole("link", { name: "You", exact: true }).click();
-    await page.getByRole("button", { name: "Open the setup guide" }).click();
+    await page.getByRole("button", { name: "Run setup again (keeps what you have)" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Getting started" })).toBeVisible(FIRST_SCREEN);
     await pressStart(page);
     const screens = page.getByRole("navigation", { name: "Setup steps" });
@@ -498,7 +499,7 @@ test.describe.serial("acceptance scenario", () => {
     // The workspace has an account, so the accounts lead and the provider choice opens from "Add another AI account".
     await page.getByRole("button", { name: "Add another AI account" }).click();
     const panel = page.getByRole("dialog", { name: "Add an account" });
-    await panel.getByRole("radio").first().check();
+    await panel.getByRole("radio").first().click();
     await expect(panel.getByLabel("Access key", { exact: true })).toBeVisible();
     await expect(panel.getByLabel("Name it")).toBeVisible();
     await checkAccessibility(page);
@@ -507,7 +508,11 @@ test.describe.serial("acceptance scenario", () => {
     await page.route("**/ai/accounts", (route) => (route.request().method() === "GET" ? route.fulfill({ json: [] }) : route.fallback()));
     await page.reload();
     await screens.getByRole("button", { name: /^Your AI account/ }).click();
-    await page.getByRole("radio").first().check();
+    // A service chosen before the reload may be remembered; going back to the list is one button.
+    const backToList = page.getByRole("button", { name: "Choose a different service" });
+    await expect(page.getByRole("radio").first().or(backToList)).toBeVisible();
+    if (await backToList.isVisible()) await backToList.click();
+    await page.getByRole("radio").first().click();
     await expect(page.getByRole("heading", { name: /^Connect / })).toBeVisible();
     await expect(page.getByLabel("Access key", { exact: true })).toBeVisible();
     await page.getByText("Advanced", { exact: true }).click();
@@ -516,7 +521,10 @@ test.describe.serial("acceptance scenario", () => {
     await page.unroute("**/ai/accounts");
     await screens.getByRole("button", { name: /^Mail and calendar/ }).click();
     await expect(page.getByRole("heading", { level: 2, name: "Mail and calendar" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Connect one" })).toBeVisible();
+    // This workspace reads a folder, so the step lists it with its own Remove and offers another, never "Connect one" (S-1801).
+    await expect(page.getByRole("list", { name: "What you connected" }).getByRole("button", { name: /^Remove / })).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Connect another account" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Connect one" })).toHaveCount(0);
     await checkAccessibility(page);
     await screens.getByRole("button", { name: /^Backups/ }).click();
     // A folder is already chosen, so "Choose another folder…" is a choice to make first; the folder list opens from its field.
@@ -526,16 +534,13 @@ test.describe.serial("acceptance scenario", () => {
     await checkAccessibility(page);
     await page.getByRole("button", { name: "Cancel" }).click();
     await screens.getByRole("button", { name: /^(Done|Where things stand)/ }).click();
-    // The optional extras are folded under their name until the person opens them.
-    await page.locator("summary", { hasText: "Optional extras" }).click();
-    await expect(page.getByRole("region", { name: "Optional extras" })).toBeVisible();
-    // The recap is a compact list (a row is one line, not a card) and the extras take the pane's full width.
+    // The optional extras are in Settings: this screen only says so.
+    await expect(page.getByRole("region", { name: "Optional extras" })).toHaveCount(0);
+    await expect(page.getByText(/Optional extras are in Settings, under You/)).toBeVisible();
+    // The recap is a compact list (a row is one line, not a card).
     const recap = page.getByRole("list", { name: "What was set up" });
     const rowHeights = await recap.locator("li").evaluateAll((rows) => rows.map((r) => r.getBoundingClientRect().height));
     expect(Math.max(...rowHeights)).toBeLessThanOrEqual(64);
-    const listWidth = (await recap.boundingBox())!.width;
-    const extrasWidth = (await page.getByRole("region", { name: "Optional extras" }).boundingBox())!.width;
-    expect(extrasWidth).toBeGreaterThanOrEqual(listWidth - 2);
     await checkAccessibility(page);
     await toToday(page);
     await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible();
@@ -565,7 +570,7 @@ test.describe.serial("acceptance scenario", () => {
     await go(page, "Settings");
     await screenReady(page);
     await page.getByRole("searchbox", { name: "Search settings" }).fill("who you deal with");
-    await expect(page.getByRole("combobox", { name: "Days between looks at who you deal with" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "How often to look again at the people you deal with" })).toBeVisible();
     // Put it back, as the next scenarios expect.
     await go(page, "People");
     await screenReady(page);
@@ -576,7 +581,7 @@ test.describe.serial("acceptance scenario", () => {
     await expect(line).toContainText(/every week\./);
   });
 
-  test("a workspace of made-up data says so on every screen, and feedback is a mail draft the person sends", async ({ page }) => {
+  test("a workspace of made-up data says so on every screen, and an idea shows what would be sent to the makers", async ({ page }) => {
     await signIn(page);
     const header = page.getByRole("banner");
     await expect(header.getByText("Made up", { exact: true })).toBeVisible();
@@ -598,15 +603,14 @@ test.describe.serial("acceptance scenario", () => {
     const help = page.getByRole("button", { name: "Help" });
     await help.click();
     await expect(page.getByRole("menuitem", { name: /^Version / })).toBeDisabled();
-    await page.getByRole("menuitem", { name: "Write feedback" }).click();
-    const dialog = page.getByRole("dialog", { name: "Write feedback" });
+    await page.getByRole("menuitem", { name: "Send feedback" }).click();
+    await page.getByRole("button", { name: "An idea or a comment" }).click();
+    const dialog = page.getByRole("dialog", { name: "Your idea or comment" });
     await expect(dialog).toBeVisible();
     await dialog.getByLabel("What happened, or what would help?").fill("The page was slow");
-    await expect(dialog.getByLabel("Subject")).toHaveValue("Feedback on Thimbleby");
-    await expect(dialog.getByLabel("Message")).toHaveValue(/^The page was slow\n\nScreen: Settings(\n\n(You didn't use )?[“"]?Missed something\?[^]*)?$/);
-    // The version is a technical line, kept under "Details for the makers" (collapsed), and goes with the message.
-    await expect(dialog.getByLabel("Details for the makers")).toHaveValue(/^App version: .+/);
-    await expect(dialog.getByRole("link", { name: "Open in your email app" })).toHaveAttribute("href", /^mailto:/);
+    // What would go to the makers' form is shown whole; nothing is sent here (the report-problem spec sends one to a stand-in).
+    await expect(dialog.getByRole("textbox", { name: "What will be sent" })).toHaveValue(/^The page was slow\n\nReply to: .+\nApp version: (?!added).+\nSystem: (?!added).+$/);
+    await expect(dialog.getByRole("button", { name: "Send to the makers" })).toBeEnabled();
     await checkAccessibility(page);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
@@ -649,9 +653,8 @@ test.describe.serial("acceptance scenario", () => {
     await row.getByRole("button", { name: "Show source" }).first().click();
     await expect(row.locator("mark").first()).toBeVisible();
     await checkAccessibility(page);
-    // A change not yet checked has its Looks good on its own line of What changed.
-    await page.getByRole("main").locator("[data-row-list] > li[data-row]").getByRole("button", { name: "Looks good" }).first().click();
-    await expect(page.getByText("Reviewed and filed.")).toBeVisible();
+    // What was done asks for no approval, on its line or in its detail.
+    await expect(page.getByRole("main").getByRole("button", { name: /^(Looks good|Keep it|Keep all)/ })).toHaveCount(0);
 
     // A first name two contributors share is one decision, and nothing is filed under either until the person picks.
     const sharedCase = byId("shared-first-name");
@@ -801,8 +804,6 @@ test.describe.serial("acceptance scenario", () => {
     // Text that would be markup if it were not escaped, added to what is shown.
     const hostile = `<img src=x onerror="window.pasted=1"> & "quoted"`;
     await box.fill(`${target!.message}\n\n${hostile}`);
-    // Copy waits for the recipient-and-address check, as Waiting to go out's does (S-0956).
-    await page.locator("aside[data-detail-pane]").getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await page.locator("aside[data-detail-pane]").getByRole("button", { name: "Copy message" }).first().click();
     await expect(page.getByText("Copied. Nothing has been sent yet. Paste it into your email and send it there.", { exact: true })).toBeVisible();
 
@@ -870,7 +871,6 @@ test.describe.serial("acceptance scenario", () => {
       // The message is on screen before it is copied (design 7.5): choosing the person shows it; Copy puts it on the clipboard.
       await choose(s.name);
       await expect(pane.getByRole("textbox").first()).toBeVisible();
-      await page.locator("aside[data-detail-pane]").getByRole("checkbox", { name: "I checked every recipient and address" }).check();
       await page.locator("aside[data-detail-pane]").getByRole("button", { name: "Copy message" }).first().click();
       // Copy writes the formatted and the plain message together, which finishes a moment after the click.
       await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(s.message);
@@ -905,7 +905,6 @@ test.describe.serial("acceptance scenario", () => {
     const card = sectionOf(target.name);
     await choose(target.name);
     await expect(pane.getByRole("textbox").first()).toBeVisible();
-    await page.locator("aside[data-detail-pane]").getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await page.locator("aside[data-detail-pane]").getByRole("button", { name: "Copy message" }).first().click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(target.message);
     await expect(page.getByText(`Marked as sent to ${target.name}`)).toHaveCount(0);
@@ -924,7 +923,7 @@ test.describe.serial("acceptance scenario", () => {
     for (const a of actions) expect(sent.actions.find((x) => x.id === a.id)!.told).not.toBeNull();
     // Sent items leave "To send" and wait under "Waiting on them", one line each.
     await expect(card).toHaveCount(0);
-    await page.getByRole("button", { name: "Waiting on them" }).click();
+    await page.getByRole("button", { name: /^Waiting on them/ }).click();
     await choose(target.name);
     const waiting = page.locator("aside[data-detail-pane]", { has: page.getByRole("heading", { name: target.name }) });
     await expect(waiting).toContainText(/sent (today|.* \(\d+ days?\))/);
@@ -932,7 +931,7 @@ test.describe.serial("acceptance scenario", () => {
     await expect(waiting.getByRole("button", { name: "Mark their work done" }).first()).toBeVisible();
     await checkAccessibility(page);
     // Undo puts it all back to send.
-    await page.getByRole("button", { name: "To send", exact: true }).click();
+    await page.getByRole("button", { name: /^To send/ }).click();
     await page.getByRole("button", { name: "Undo" }).last().click();
     await screenReady(page);
     await expect(card).toBeVisible();
@@ -1016,7 +1015,8 @@ test.describe.serial("acceptance scenario", () => {
     await expect(chip).toContainText("No backup yet");
     await expect(chip).not.toContainText("ago");
     const waiting = page.getByRole("group", { name: "Back up your work", exact: true });
-    await expect(waiting).toContainText("No backup yet · No backup has worked yet");
+    await expect(waiting).toContainText("No backup has worked yet");
+    await expect(waiting).not.toContainText("No backup yet");
 
     // After one succeeds Today's line goes; the chip stays concise and the popover shows how long ago it ran.
     await waiting.getByRole("button", { name: "Back up now" }).click();
@@ -1029,7 +1029,11 @@ test.describe.serial("acceptance scenario", () => {
     await expect(chip).not.toContainText("Backed up less than an hour ago");
     await expect(chip).toHaveAccessibleName(/^App status: .*needs a look$/);
     const status = await openStatus(page);
-    await expect(status).toContainText("Backed up less than an hour ago");
+    // A healthy backup is one line, folded with the rest that is fine; Details opens it with how long ago it ran.
+    const fine = status.locator("[data-state='fine']");
+    await expect(fine).toContainText(/Nothing wrong with .*backups/);
+    await fine.getByRole("button", { name: "Details" }).click();
+    await expect(status.locator("[data-state='backup']")).toContainText("Backed up less than an hour ago");
     await checkAccessibility(page);
   });
 
@@ -1041,6 +1045,8 @@ test.describe.serial("acceptance scenario", () => {
     await expect(page.locator("[data-row]:focus")).toHaveCount(1);
     await page.keyboard.press("?");
     await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
+    // The list is longer than the window; its Close stays in sight at the foot while it scrolls (S-1367).
+    await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" }).getByRole("button", { name: "Close" })).toBeInViewport();
     await checkAccessibility(page);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -1077,7 +1083,7 @@ test.describe.serial("acceptance scenario", () => {
         const ring = await focusRing(page);
         expect(ring.shown, ring.text).toBe(true);
         expect(ring.insetPx, ring.text).toBeLessThanOrEqual(ring.room);
-        expect(ring.outlineOffset, ring.text).toBeGreaterThanOrEqual(0);
+        expect(ring.outlineInsetPx, ring.text).toBeLessThanOrEqual(ring.room);
       }
     }
   });
@@ -1087,7 +1093,8 @@ test.describe.serial("acceptance scenario", () => {
     await go(page, "Connections");
     const sources = page.getByRole("list", { name: "Connections", exact: true }).first();
     // One row per source in its card, each saying it reads by itself and when it last did, with its status beside it.
-    const rows = sources.getByRole("listitem").filter({ has: page.getByRole("button", { name: /^More actions for / }) });
+    // The rows themselves, not the card around them (with several accounts a card is closed until Details is pressed).
+    const rows = sources.getByRole("listitem").filter({ has: page.getByRole("button", { name: /^More actions for / }) }).filter({ hasNot: page.getByRole("listitem") });
     // A source that is turned off says so, (its state is "Off") and reads nothing; every other one says how often it is read.
     const reading = rows.filter({ hasNotText: /Off$/ });
     await expect(reading.first()).toContainText(/Read every \d+ minutes · /);
@@ -1096,9 +1103,12 @@ test.describe.serial("acceptance scenario", () => {
     await expect(form).toBeVisible();
     // The cursor starts in the form's first field: the kind of source to add (design 7.0).
     await expect(form.getByRole("radio").first()).toBeFocused();
-    await form.getByRole("radio").first().check();
+    // A calendar's details step asks for its name; a mailbox's first asks which mail service it is.
+    await form.getByRole("radio", { name: /^A calendar/ }).click();
     // Adding takes two steps: the kind, then its details.
-    await form.getByRole("button", { name: "Continue" }).click();
+    // Choosing a card is the step; Continue is only there for a kind that was already chosen.
+    await expect(form.getByLabel("Name", { exact: true }).or(form.getByRole("button", { name: "Continue" })).first()).toBeVisible();
+    if ((await form.getByRole("button", { name: "Continue" }).count()) > 0) await form.getByRole("button", { name: "Continue" }).click();
     await expect(form.getByLabel("Name", { exact: true })).toBeVisible();
     // How often, the area and who writes in it are options, kept behind one line.
     await expect(form.getByLabel("How often to read")).toBeHidden();
@@ -1138,7 +1148,7 @@ test.describe.serial("acceptance scenario", () => {
     const askRow = page.getByRole("list", { name: "Results" }).getByRole("button", { name: /^Ask / });
     await field.click();
     await askRow.click();
-    const dialog = page.getByRole("dialog", { name: /^Ask / });
+    const dialog = page.getByRole("dialog", { name: /^Ask / }).or(page.getByRole("complementary", { name: /^Ask / }));
     await expect(dialog).toBeVisible();
     await expect(dialog.getByLabel("Your question")).toBeFocused();
     await expect(dialog.getByRole("button", { name: "Ask", exact: true })).toBeDisabled();
@@ -1246,15 +1256,22 @@ test.describe.serial("acceptance scenario", () => {
     await signIn(page);
     await go(page, "People");
     await expect(page.getByRole("heading", { level: 1, name: "People", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Add a person" }).click();
+    await openAddPerson(page);
     const adding = page.getByRole("dialog", { name: "Add a person" });
     await expect(adding.getByLabel(/Full name/)).toBeFocused();
     await adding.getByLabel(/Full name/).fill("Test Person");
-    await adding.getByText("More details").click();
-    await adding.getByLabel(/^Role/).fill("Proofreader");
+    await expect(adding.getByText("More details")).toHaveCount(0);
     await checkAccessibility(page);
     await adding.getByRole("button", { name: "Add a person" }).click();
     const row = page.getByRole("row").filter({ hasText: /Test Person/ });
+    await expect(row).toBeVisible();
+    // Their part is added on their own form, behind More details.
+    await row.getByRole("button", { name: /More actions for/ }).click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+    const part = page.getByRole("dialog", { name: "Edit person" });
+    await part.getByText("More details").click();
+    await part.getByLabel(/^Role/).fill("Proofreader");
+    await part.getByRole("button", { name: "Save" }).click();
     await expect(row).toContainText("Proofreader");
     await row.getByRole("button", { name: /More actions for/ }).click();
     await page.getByRole("menuitem", { name: "Edit" }).click();
@@ -1278,9 +1295,15 @@ test.describe.serial("acceptance scenario", () => {
   test("an organization added from the person form is selected and shows by name in the person's details", async ({ page }) => {
     await signIn(page);
     await go(page, "People");
-    await page.getByRole("button", { name: "Add a person" }).click();
-    const form = page.getByRole("dialog", { name: "Add a person" }).locator("form.setup-form");
-    await form.getByLabel(/Full name/).fill("Org Person");
+    await openAddPerson(page);
+    const adding = page.getByRole("dialog", { name: "Add a person" });
+    await adding.getByLabel(/Full name/).fill("Org Person");
+    await adding.getByRole("button", { name: "Add a person" }).click();
+    await expect(adding).toHaveCount(0);
+    const made = page.getByRole("row").filter({ hasText: /Org Person/ });
+    await made.getByRole("button", { name: /More actions for/ }).click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+    const form = page.getByRole("dialog", { name: "Edit person" }).locator("form.setup-form");
     await form.getByText("More details").click();
     const org = form.getByRole("combobox", { name: /Organization/ });
     expect((await choicesOf(org)).map((c) => c.label)).toEqual(expect.arrayContaining(["Not set", "Add an organization…"]));
@@ -1293,7 +1316,7 @@ test.describe.serial("acceptance scenario", () => {
     // Enter adds the organization; it does not send the person.
     await field.press("Enter");
     await expect(org).toContainText(name);
-    await page.getByRole("dialog", { name: "Add a person" }).getByRole("button", { name: "Add a person" }).click();
+    await page.getByRole("dialog", { name: "Edit person" }).getByRole("button", { name: "Save" }).click();
     const row = page.getByRole("row").filter({ hasText: /Org Person/ });
     await expect(row).toBeVisible();
     // The row says who they are; the organization is in the person's details, by name, never by its id.
@@ -1309,7 +1332,7 @@ test.describe.serial("acceptance scenario", () => {
   test("a value added to the project status list from a project form is selected, and still there after a reload", async ({ page }) => {
     await signIn(page);
     await go(page, "Projects");
-    await page.getByRole("button", { name: "Add a project" }).click();
+    await page.getByRole("button", { name: "Add a project", exact: true }).click();
     const drawer = page.getByRole("dialog", { name: "Add a project" });
     const form = drawer.locator("form.setup-form");
     await expect(form.getByRole("textbox", { name: "Name", exact: true })).toBeFocused();
@@ -1472,15 +1495,14 @@ test.describe.serial("acceptance scenario", () => {
     const first = "A line to make a note from";
     const body = `\n${first}\nand a second line\n`;
     const words = body.split(/\s+/).filter(Boolean).length;
-    // The one Add button: the empty page's card holds it and the header does not repeat it (S-0746); the form gives focus back to it.
-    const opener = page.getByRole("button", { name: "Add a file", exact: true });
+    // The header's Add a file is there in every state, the empty page's card holds a quiet one too (S-1385); the form gives focus back to the header's.
+    const opener = page.locator("[data-page-header]").getByRole("button", { name: "Add a file", exact: true });
     await opener.click();
     const dialog = page.getByRole("dialog", { name: "Add a file" });
     await expect(dialog).toBeVisible();
-    await dialog.getByLabel("File").setInputFiles({ name: "short-note.txt", mimeType: "text/plain", buffer: Buffer.from(body) });
-    await dialog.getByLabel(/^Description/).fill("Written by the browser test");
     await checkAccessibility(page);
-    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    // Choosing the file is the whole step: it is added at once, with nothing else asked.
+    await dialog.getByLabel("File").setInputFiles({ name: "short-note.txt", mimeType: "text/plain", buffer: Buffer.from(body) });
     await expect(page.getByText("Added short-note.txt.")).toBeVisible();
     await expect(dialog).toHaveCount(0);
     await expect(opener).toBeFocused();
@@ -1519,7 +1541,7 @@ test.describe.serial("acceptance scenario", () => {
     await checkAccessibility(page);
   });
 
-  test("Add-ons is a section of Settings, lists the bundled add-on under Installed, and passes the accessibility checks", async ({ page }) => {
+  test("Add-ons is a section of Settings, lists the bundled add-on as Installed in one list, and passes the accessibility checks", async ({ page }) => {
     await signIn(page);
     await go(page, "Settings");
     await page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: "Add-ons", exact: true }).click();
@@ -1527,12 +1549,11 @@ test.describe.serial("acceptance scenario", () => {
     await go(page, "Today");
     await go(page, "Add-ons");
     await expect(page.getByRole("heading", { name: "Add-ons", exact: true })).toBeVisible();
-    await expect(page.getByRole("tab", { name: "Available" })).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByText(/No add-ons are listed because no catalog is set/)).toBeVisible();
+    await expect(page.getByRole("tab")).toHaveCount(0);
+    await expect(page.getByText(/There are no add-ons to install yet\./)).toBeVisible();
     await checkAccessibility(page);
-    await page.getByRole("tab", { name: "Installed" }).click();
-    await expect(page.getByRole("tab", { name: "Installed" })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("listitem", { name: "Example", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open Example" })).toHaveAttribute("href", /#settings\/addon\/example$/);
     await checkAccessibility(page);
   });
 
@@ -1601,3 +1622,11 @@ test.describe.serial("acceptance scenario", () => {
     expect(problems.filter((p) => !p.includes("Failed to load resource"))).toEqual([]);
   });
 });
+
+/** Opens a view; the three tabs of "What <assistant> did" open the entry and then the tab. */
+async function go(page: Page, label: string) {
+  await goEntry(page, label);
+  if (["Since yesterday", "Taken care of"].includes(label)) {
+    await page.getByRole("group", { name: /^What .+ did, by view$/ }).getByRole("button", { name: new RegExp(`^${label}`) }).click();
+  }
+}

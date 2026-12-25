@@ -166,3 +166,17 @@ test("three quick edits and a reload before the first save is answered keep all 
   await expect(box(page, LABELS[0])).toBeVisible();
   for (const f of fields) await expect(box(page, f.label), `${f.label} after a second reload`).toHaveValue(f.shown);
 });
+
+test("the three spending limits sit on one row under one name, with no sideways scroll, at 1440 and 1024", async ({ page }) => {
+  test.setTimeout(120_000);
+  for (const width of [1440, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
+    await openScreen(page, "settings/ai");
+    await expect(box(page, LABELS[0])).toBeVisible(LOADED);
+    const tops = await Promise.all(LABELS.map(async (label) => Math.round((await box(page, label).boundingBox())!.y)));
+    expect(new Set(tops).size, `the three boxes share a row at ${width}px: ${tops.join(", ")}`).toBe(1);
+    await expect(page.getByRole("group", { name: /asks you before anything that would cost more/ })).toBeVisible();
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    expect(wide, `sideways scroll at ${width}px`).toBe(false);
+  }
+});

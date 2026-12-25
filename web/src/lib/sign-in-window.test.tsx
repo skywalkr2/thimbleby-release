@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { announceSignIn, useSignInWindow } from "./sign-in-window";
+import { announceSignIn, GIVE_UP_MS, useSignInWindow } from "./sign-in-window";
 import { WordingProvider } from "./wording";
 import { fakeApi } from "../test-utils";
 
@@ -82,4 +82,36 @@ test("in the app's own window the service's page opens in the person's browser, 
   expect(startedWith).toContain("away_from_app=true");
   outcome = "done";
   await waitFor(() => expect(result.current.phase).toBe("done"), { timeout: 3000 });
+});
+
+test("a sign-in nobody finishes is given up on when the server would no longer take its answer, and can be started again (S-1454)", async () => {
+  popup();
+  const { result } = renderHook(() => useSignInWindow(NAME));
+  vi.useFakeTimers();
+  try {
+    await act(() => result.current.start());
+    expect(result.current.busy).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(GIVE_UP_MS + 1000));
+    expect(result.current.busy).toBe(false);
+    expect(result.current.problem).toBe("That sign-in took too long. Start it again from Connections.");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a sign-in cancelled while the server is still answering stays cancelled (S-1454)", async () => {
+  const win = popup();
+  let answer: (value: unknown) => void = () => undefined;
+  fakeApi({ "POST sign-ins/pack/account/start": () => new Promise((resolve) => (answer = resolve)), "GET sign-ins": () => [] });
+  const { result } = renderHook(() => useSignInWindow(NAME));
+  let started: Promise<void> = Promise.resolve();
+  act(() => void (started = result.current.start()));
+  expect(result.current.phase).toBe("starting");
+  act(() => result.current.cancel());
+  await act(async () => {
+    answer({ url: "http://localhost:9090/login" });
+    await started;
+  });
+  expect(result.current.phase).toBe("idle");
+  expect(win.location.href).toBe("");
 });

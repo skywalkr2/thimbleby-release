@@ -17,6 +17,9 @@ import { DecisionRow, PersonSection, WaitingSection } from "./FollowUps";
 import { PromiseWhy } from "./PromiseWhy";
 import { ReassignForm } from "./ReassignAction";
 import { SideChoose } from "./SideChoose";
+import { SamePersonChoose } from "./SamePersonChoose";
+import { WhoseChoose } from "./WhoseChoose";
+import { useAskedFocus } from "../lib/asked-focus";
 import { TermsCard } from "./TermsCard";
 import { BatchDetail } from "./BatchDetail";
 import { DraftOfferDetail } from "./DraftOfferDetail";
@@ -30,7 +33,7 @@ import { ItemList } from "../ui/ItemList";
 import { OnlyFirstFilled } from "../ui/rowContext";
 
 /** The kinds of line that open to items; the rest are a single act on the line itself. */
-const OPENS = new Set<QueueLine["kind"]>(["capacity", "clash", "decision", "question", "who_is", "owner", "held", "draft_offer", "moved", "terms", "project_ending", "go", "refused", "failed", "review", "intake_review", "batches", "send", "nudge", "escalate", "promise"]);
+const OPENS = new Set<QueueLine["kind"]>(["capacity", "clash", "decision", "question", "who_is", "owner", "held", "whose", "same_person", "draft_offer", "moved", "terms", "project_ending", "go", "refused", "failed", "review", "intake_review", "batches", "send", "nudge", "escalate", "promise"]);
 
 export function opensItems(line: QueueLine): boolean {
   // The line that asks which side items belong to opens the list of sides to pick from.
@@ -42,7 +45,7 @@ const paysFromOutside = (line: QueueLine): boolean => line.kind === "date_remind
 
 /** What a line opens, headed by its action's notes when it is about one: where there is no hover (the phone, and below the
  * inspector's width) this is where they are read. */
-export function LineDetail(props: { line: QueueLine; sendBack?: boolean; onOpenGuide?: (step: string) => void }) {
+export function LineDetail(props: { line: QueueLine; sendBack?: boolean; /** The press that opened the line, when it was one: the first field then takes the cursor, once. */ asked?: number; onOpenGuide?: (step: string) => void }) {
   return (
     <>
       {props.line.notes && (
@@ -57,7 +60,7 @@ export function LineDetail(props: { line: QueueLine; sendBack?: boolean; onOpenG
   );
 }
 
-function LineItems(props: { line: QueueLine; sendBack?: boolean; onOpenGuide?: (step: string) => void }) {
+function LineItems(props: { line: QueueLine; sendBack?: boolean; asked?: number; onOpenGuide?: (step: string) => void }) {
   const { line } = props;
   switch (line.kind) {
     case "decision":
@@ -67,12 +70,16 @@ function LineItems(props: { line: QueueLine; sendBack?: boolean; onOpenGuide?: (
       return <QuestionDetail line={line} onOpenGuide={props.onOpenGuide} />;
     case "held":
       return <HeldDetail line={line} />;
+    case "same_person":
+      return <SamePersonChoose line={line} />;
+    case "whose":
+      return <WhoseChoose line={line} />;
     case "draft_offer":
       return <DraftOfferDetail line={line} />;
     case "moved":
       return <MovedDetail line={line} />;
     case "terms":
-      return <TermsDetail line={line} />;
+      return <TermsDetail line={line} asked={props.asked} />;
     case "project_ending":
       return <ProjectEndingDetail line={line} />;
     case "send":
@@ -80,7 +87,7 @@ function LineItems(props: { line: QueueLine; sendBack?: boolean; onOpenGuide?: (
     case "nudge":
       return <NudgeDetail line={line} />;
     case "escalate":
-      return <EscalateDetail line={line} />;
+      return <EscalateDetail line={line} asked={props.asked} />;
     case "capacity":
       return <CapacityDetail />;
     case "clash":
@@ -235,13 +242,13 @@ function MovedDetail(props: { line: QueueLine }) {
 }
 
 /** The questions about words, together: one word at a time, with its answer box, Skip and Not a term. */
-function TermsDetail(props: { line: QueueLine }) {
+function TermsDetail(props: { line: QueueLine; asked?: number }) {
   const followups = useQuery({ queryKey: ["followups"], queryFn: api.followups });
   if (followups.isPending) return <Skeleton />;
   const mine = followups.data?.find((s) => s.is_pm)?.questions ?? [];
   const rows = (props.line.questions ?? []).map((id) => mine.find((q) => q.id === id)).filter((q) => q !== undefined);
   if (rows.length === 0) return <Gone />;
-  return <TermsCard questions={rows} />;
+  return <TermsCard questions={rows} asked={props.asked} />;
 }
 
 /** What is ready to send to a person: the message in a box, to copy and then mark as sent. */
@@ -273,20 +280,17 @@ function NudgeDetail(props: { line: QueueLine }) {
 /** The suggestion to ask someone else about the one thing a person hasn't answered: a list of people. For a question it
  * asks them instead; for an action it takes the person off it and gives it to them. Nothing is sent: what goes to the new
  * person is the next message to copy. */
-function EscalateDetail(props: { line: QueueLine }) {
+function EscalateDetail(props: { line: QueueLine; asked?: number }) {
   const { t } = useWords();
   const id = (props.line.questions ?? [])[0];
   const action = (props.line.actions ?? [])[0];
   const items = useQuery({ queryKey: ["open-items"], queryFn: api.openItems, enabled: !!action });
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const look = window.setTimeout(() => box.current?.querySelector<HTMLElement>("[data-ui=select]")?.focus(), 0);
-    return () => window.clearTimeout(look);
-  });
+  useAskedFocus(box, "[data-ui=select]", props.asked, !!id || !items.isPending);
   if (id) {
     return (
       <div ref={box}>
-        <RerouteForm q={{ id }} onClose={() => undefined} />
+        <RerouteForm q={{ id }} onClose={() => undefined} autoFocus={false} />
       </div>
     );
   }
@@ -295,7 +299,7 @@ function EscalateDetail(props: { line: QueueLine }) {
   if (!found) return <Gone />;
   return (
     <div ref={box}>
-      <ReassignForm action={found} from={props.line.person ?? undefined} label={t("question.reroute_label")} />
+      <ReassignForm action={found} from={props.line.person ?? undefined} label={t("question.reroute_label")} autoFocus={false} />
     </div>
   );
 }

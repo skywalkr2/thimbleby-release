@@ -9,6 +9,8 @@ from datetime import date, datetime
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
+from engine.html_text import known_characters
+
 type When = date | datetime
 
 #: Elements nested deeper than this are read as flat, so hostile markup cannot exhaust the stack.
@@ -136,7 +138,7 @@ def read_bookings(html: str) -> BookingRead:
 
     parser = Parser()
     try:
-        parser.feed(html)
+        parser.feed(known_characters(html))
         parser.close()
     except (ValueError, RecursionError) as error:
         report("html", "markup", f"Malformed markup: {type(error).__name__}.")

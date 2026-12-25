@@ -1,17 +1,19 @@
-"""Work taken care of (design 7.20): what the assistant did with the person's inputs, as results, on Handled.
+"""What the assistant did (design 7.20): one result for each thing that came in or that the person asked for, on
+Handled.
 
-A result is one finished request of an outside input with at least one applied item: its summary in one sentence, the
-items made, the input it came from and when. It is listed under its day, newest first, for `watch.handled_keep_days`
-(a filter made when the list is read: no record changes). Reading it changes nothing; **View source** opens the input
-the result cites, read-only, at the quote the item rests on.
+A result is one finished request with a step to show: what it was, what was done in one sentence, when, and how it
+stands (`standing`). It is listed under its day, newest first, for `watch.handled_keep_days` (a filter made when the
+list is read: no record changes). Opened (`detail`), it names every single step of the change, each with how it stands
+now, so a fact, a field, an item, a thing learned and a question asked are all there with their own way back. Reading it
+changes nothing; **View source** opens the input the result cites, read-only, at the quote the item rests on.
+
+What the engine settled of what the assistant had learned is listed the same way (`_settled_learning`), so nothing about
+it is only in a log.
 
 **Ask to reconsider** starts one rerun of that work, named after it: a new request that redoes the result (as a
 send-back does, with the earlier work as its `previous`), recorded as a signal. While that rerun waits for a go, is
 queued or is running, asking again queues nothing more; Undo takes the rerun back until it has started.
 
-An intake item (one read for a newly added source) has three separate things that happen to it: it is read, a change is
-applied, and the person checks it. `reading_state` works them out from the records, each on its own, so none implies
-another: reading is the request finishing, applying is an item that took effect, checking is the person's Looks good.
 Nothing here calls AI or reaches a service.
 """
 
@@ -21,14 +23,22 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from engine import change_rows, review_batches, sides, source_intake
-from engine.handled import _expired, _stamp, kept_since
+from engine import change_rows, knowledge, redo, reversal, sides, source_intake
+from engine.handled import _expired, _stamp, kept_since, read_part_line
 from engine.storage import StoreError, WriteContext
 
-#: What an intake item that has not been read, and one read and awaiting the person's check, are called.
+#: What an intake item that has not been read yet is called.
 NOT_READ = "not_read"
-READ_UNCHECKED = "read_unchecked"
-ReadingWord = Literal["not_read", "read_unchecked"]
+
+#: How a result stands: `done`; `asks` (a step waits for the person's answer); `part_undone` and `undone` (they took
+#: some or all of it back); `not_done` (nothing in it could be recorded).
+Standing = Literal["done", "asks", "part_undone", "undone", "not_done"]
+
+#: How a step ended when it is not simply done: a held step the person answered, a question put to someone, or something
+#: learned that is no longer used.
+Ended = Literal["waiting", "yes", "no", "answered", "dropped", "taken_out"]
+
+_LEARNED = frozenset((*knowledge.KINDS, "rule"))
 
 _PM = WriteContext(actor="pm", trust="trusted", op="handled.reconsider")
 _UNDO = WriteContext(actor="pm", trust="trusted", op="handled.reconsider.undo")
@@ -37,32 +47,6 @@ _UNDO = WriteContext(actor="pm", trust="trusted", op="handled.reconsider.undo")
 ASKED_NOTE = "Asked to reconsider"
 #: What a rerun's note tells the assistant: no new instruction, only to look at the work again.
 RECONSIDER_NOTE = "The person asked for this work to be reconsidered, with no new instruction. Look at it again."
-
-
-def reading_state(request: dict[str, Any], changeset: dict[str, Any] | None) -> dict[str, Any]:
-    """Where an item stands on three separate questions, each from its own record and none inferred from another:
-    `read` (the assistant finished reading it: the intake request's own state, as `acquisition` counts it), `applied`
-    (an item of its change took effect) and `checked` (the person's own act on it: Looks good, which marks the change
-    reviewed, or Dismiss). `word` is what a screen says of an intake item: `not_read` until it is read, `read_unchecked`
-    once it is read and the person has not checked it, None otherwise."""
-    ops = (changeset or {}).get("ops") or []
-    dismissed = bool(request.get("dismissed"))
-    not_started = dismissed and request.get("dismissed_from") in (None, "queued", "running", "needs_you")
-    read = bool(
-        request.get("state") in ("review", "done")
-        and not request.get("set_aside")
-        and not request.get("auto_closed")
-        and not not_started
-    )
-    applied = any(o.get("status") == "applied" for o in ops)
-    checked = review_batches.person_checked(changeset) or dismissed
-    word: ReadingWord | None = None
-    if request.get("intake"):
-        if not read and not dismissed and source_intake.unfinished(request):
-            word = NOT_READ
-        elif read and not checked:
-            word = READ_UNCHECKED
-    return {"read": read, "applied": applied, "checked": checked, "word": word}
 
 
 def _source_of(view: Any, request: dict[str, Any]) -> tuple[Any | None, dict[str, Any]]:
@@ -77,15 +61,36 @@ def _title(source: Any | None, changeset: dict[str, Any] | None) -> str:
     return topic or " ".join(str((changeset or {}).get("summary") or "").split())
 
 
-def _items(changeset: dict[str, Any]) -> list[dict[str, Any]]:
-    """What a change made: each applied item that is news to the person, with the record it made and the exact words it
-    rests on, when it has any."""
+def _ended(view: Any, outcome: Mapping[str, Any], ref: Mapping[str, Any] | None) -> tuple[Ended | None, str | None]:
+    """How a step ended, and the answer when a question got one; (None, None) for a step that is simply done."""
+    asked = any(p.get("severity") == "hold" for p in outcome.get("problems") or [])
+    status = outcome.get("status")
+    if status == "held":
+        return "waiting", None
+    if asked and status == "undone":
+        return "no", None
+    if status != "applied" or ref is None:
+        return None, None
+    found = view.get(ref["kind"], ref["id"])
+    if ref["kind"] in _LEARNED and (found is None or found.data.get("status") != "active"):
+        return "taken_out", None
+    if ref["kind"] == "question" and found is not None:
+        state = found.data.get("status")
+        if state == "answered":
+            return "answered", found.data.get("answer") or None
+        return ("dropped", None) if state == "dropped" else ("waiting", None)
+    return ("yes", None) if asked else (None, None)
+
+
+def _items(changeset: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every step of a change that is news to the person, whatever became of it, with the record it made and the exact
+    words it rests on, when it has any."""
     ops = changeset.get("ops") or []
     found = []
     for o in ops:
-        if o.get("status") != "applied" or change_rows.bookkeeping_op(o, ops):
-            continue
         op = o.get("op") or {}
+        if op.get("op") == "answer" or change_rows.bookkeeping_op(o, ops):
+            continue
         text = o.get("label") or next(
             (str(op[k]) for k in ("text", "title", "name", "full_name", "answer") if op.get(k)), ""
         )
@@ -95,6 +100,7 @@ def _items(changeset: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "index": o["index"],
                 "title": " ".join(str(text).split()),
+                "status": o.get("status"),
                 "kind": ref["kind"] if ref else None,
                 "record": ref["id"] if ref else None,
                 "quote": quote or None,
@@ -103,22 +109,54 @@ def _items(changeset: dict[str, Any]) -> list[dict[str, Any]]:
     return found
 
 
+def _settled_learning(changeset: Mapping[str, Any]) -> bool:
+    """Whether a change is the engine's own settling of what the assistant had learned."""
+    touched = [
+        ((o.get("op") or {}).get("record") or {}).get("kind")
+        for o in changeset.get("ops") or []
+        if (o.get("op") or {}).get("op") == "record.edit"
+    ]
+    return bool(touched) and len(touched) == len(changeset["ops"]) and set(touched) <= _LEARNED
+
+
 def is_result(
     view: Any, cfg: Any, request: Any, changes: Mapping[str, Any] | None = None
 ) -> tuple[Any, dict[str, Any]] | None:
-    """The request's changeset and the request's data when it is a result Handled lists as work taken care of: an
-    outside input's finished request with an applied item, that What changed would list (`change_rows.hidden`), and not
-    one still waiting for the person's look (that is a batch Handled lists beside the results). `changes` holds the
-    changes already read, by id, for a caller that read them together."""
+    """The request's changeset and the request's data when it is a result: finished work on something that came in or
+    that the person handed over or asked for (an edit they made on a screen themselves is not the assistant's work), or
+    what the engine settled of what was learned, with a step to show, that What changed would list
+    (`change_rows.hidden`). `changes` holds the changes already read, by id, for a caller that read them together."""
     d = request.data
-    if d.get("origin") != "input" or d.get("state") != "done" or not d.get("changeset") or d.get("dismissed"):
+    if d.get("state") not in ("done", "review") or not d.get("changeset") or d.get("dismissed"):
         return None
     cs = changes.get(d["changeset"]) if changes is not None else view.get("changeset", d["changeset"])
-    if cs is None or cs.data["status"] not in ("applied", "partly_undone"):
+    if cs is None or cs.data["status"] == "rejected":
+        return None
+    origin = d.get("origin")
+    if origin == "pm" and not (d.get("source") or cs.data.get("run")):
+        return None
+    if origin not in ("input", "pm") and not _settled_learning(cs.data):
         return None
     if change_rows.hidden(d, cs.data, cfg) or not _items(cs.data):
         return None
     return cs, d
+
+
+def standing(changeset: Mapping[str, Any]) -> Standing:
+    """How a result stands, from its steps."""
+    states = [i["status"] for i in _items(changeset)]
+    if "held" in states:
+        return "asks"
+    if "applied" not in states:
+        return "undone" if "undone" in states else "not_done"
+    return "part_undone" if changeset.get("status") == "partly_undone" else "done"
+
+
+def sentence(cfg: Any, request: Mapping[str, Any], changeset: Mapping[str, Any]) -> str:
+    """What was taken care of, in one sentence: the change's summary, then the line that says the rest of the input
+    wasn't read when only its first part was."""
+    said = " ".join(str(changeset.get("summary") or "").split())
+    return " ".join(part for part in (said, read_part_line(cfg, request)) if part)
 
 
 def results(
@@ -145,8 +183,7 @@ def results(
     asked = [
         r
         for r in view.since("request", "created_at", first_day)
-        if r.data.get("origin") == "input"
-        and r.data.get("state") == "done"
+        if r.data.get("state") in ("done", "review")
         and not r.data.get("dismissed")
         and r.data.get("changeset")
         and not _expired(r.data["created_at"], cutoff)
@@ -171,20 +208,38 @@ def results(
             "id": request.id,
             "changeset": cs.id,
             "title": _title(source, cs.data),
-            "sentence": " ".join(str(cs.data.get("summary") or "").split()),
+            "sentence": sentence(cfg, d, cs.data),
             "source": labels.get(source_id or "", source_id or ""),
             "source_id": source_id,
             "side": side_of[source_id] if source_id else None,
             "at": str(d["created_at"]),
-            "made": len(items),
-            "reading": reading_state(d, cs.data)["word"],
-            "checked": review_batches.person_checked(cs.data),
+            "steps": len(items),
+            "standing": standing(cs.data),
+            "came": came(d),
+            "done_at": str(cs.data["created_at"]),
         }
         hay = " ".join([row["title"], row["sentence"], row["source"], *(i["title"] for i in items)]).lower()
         if all(w in hay for w in words):
             out.append(row)
     out.sort(key=lambda r: (_stamp(r["at"]) or datetime.min.replace(tzinfo=UTC), r["id"]), reverse=True)
     return out
+
+
+def came(request: Mapping[str, Any]) -> Literal["in", "asked", "own"]:
+    """Where a result's work came from: something that came in, something the person asked for or handed over, or the
+    engine's own settling."""
+    return {"input": "in", "pm": "asked"}.get(str(request.get("origin")), "own")  # type: ignore[return-value]
+
+
+def new_count(ws: Any, store: Any, cfg: Any, now: datetime | None = None, side: str | None = None) -> int:
+    """How many results were done since the person last opened Handled (all of them when they never have): the number
+    the home screen's way to the list carries."""
+    from engine.names import People
+    from engine.waiting import looked_at
+
+    since = looked_at(store.read(), People(store, cfg).pm, "handled")
+    found = results(ws, store, cfg, now, side)
+    return sum(1 for r in found if since is None or (at := _stamp(r["done_at"])) is None or at > since)
 
 
 def unread(ws: Any, store: Any, cfg: Any, now: datetime | None = None, side: str | None = None) -> list[dict[str, Any]]:
@@ -231,9 +286,9 @@ def _rerun_of(view: Any, request_id: str) -> Any | None:
 
 
 def detail(ws: Any, store: Any, cfg: Any, request_id: str) -> dict[str, Any] | None:
-    """One result opened: what was taken care of in one sentence, the items made, the saved input it came from and the
-    words of the first item that rests on one (`quote`), where View source opens it, and the rerun already started, if
-    any. None when the request is not a result."""
+    """One result opened: what was done in one sentence, every step with how it stands now, the saved input it came from
+    and the words of the first item that rests on one (`quote`), where View source opens it, and the rerun already
+    started, if any. None when the request is not a result."""
     view = store.read()
     request = view.get("request", request_id)
     found = is_result(view, cfg, request) if request is not None else None
@@ -242,19 +297,30 @@ def detail(ws: Any, store: Any, cfg: Any, request_id: str) -> dict[str, Any] | N
     cs, d = found
     source, watched = _source_of(view, d)
     items = _items(cs.data)
+    outcomes = {o["index"]: o for o in cs.data["ops"]}
+    opened = []
+    for item in items:
+        ref = {"kind": item["kind"], "id": item["record"]} if item["record"] else None
+        ended, answer = _ended(view, outcomes[item["index"]], ref)
+        entry = item["status"] == "applied" and item["kind"] in _LEARNED
+        known = view.get(ref["kind"], ref["id"]) if entry and ref else None
+        version = known.version if known is not None else None
+        opened.append({**item, "learned": entry, "version": version, "ended": ended, "answer": answer})
     cited = next((i for i in items if i["quote"]), None)
     rerun = _rerun_of(view, request_id)
     return {
         "id": request.id,
         "changeset": cs.id,
         "title": _title(source, cs.data),
-        "sentence": " ".join(str(cs.data.get("summary") or "").split()),
+        "sentence": sentence(cfg, d, cs.data),
         "at": str(d["created_at"]),
-        "checked": review_batches.person_checked(cs.data),
-        "items": items,
+        "standing": standing(cs.data),
+        "came": came(d),
+        "items": opened,
         "source": source.id if source is not None else None,
         "quote": cited["quote"] if cited else None,
         "reconsidering": rerun.id if rerun is not None else None,
+        "can_reconsider": came(d) != "own",
     }
 
 
@@ -268,6 +334,7 @@ def reconsider(store: Any, cfg: Any, request_id: str, now: datetime | None = Non
 
     now = now or datetime.now(UTC)
     with store.transaction() as tx:
+        start = tx.ledger_position()
         old = tx.get("request", request_id)
         if old is None or is_result(tx, cfg, old) is None:
             raise StoreError("That isn't work the assistant took care of.")
@@ -275,47 +342,21 @@ def reconsider(store: Any, cfg: Any, request_id: str, now: datetime | None = Non
             d = other.data
             if not d.get("dismissed") and d["state"] in ("queued", "running", "needs_you"):
                 return other.id, True
-        made = tx.create(
-            "request",
-            {
-                "task": old.data["task"],
-                "note": "\n\n".join(x for x in (old.data.get("note"), RECONSIDER_NOTE) if x),
-                "source": old.data.get("source"),
-                "origin": "pm",
-                "state": "queued",
-                "waiting": "With the assistant, next in line",
-                "created_at": now.isoformat(),
-                "previous": request_id,
-                "intake": old.data.get("intake"),
-            },
-            _PM,
-        ).id
-        signal_in(tx, cfg, "pulled_back", [request_id], ASKED_NOTE, now, changeset=old.data["changeset"])
+        made = redo.again_in(tx, old, RECONSIDER_NOTE, _PM, now, previous=request_id)
+        changeset = old.data["changeset"]
+        signal_in(tx, cfg, "pulled_back", [request_id], ASKED_NOTE, now, changeset=changeset, from_entry=start)
     return made, False
 
 
 def take_back_reconsider(store: Any, request_id: str) -> None:
-    """Undo `reconsider` while the rerun has not started: it is set aside without running. Raises `StoreError` once the
-    assistant has started on it, or when it is not a rerun asked for here."""
+    """Undo `reconsider` while the rerun has not started: it is set aside without running, and the correction is taken
+    back. Raises `StoreError` once the assistant has started on it, or when it is not a rerun asked for here."""
     with store.transaction() as tx:
         rerun = tx.get("request", request_id)
         if rerun is None or not str(rerun.data.get("note") or "").endswith(RECONSIDER_NOTE):
             raise StoreError("That isn't a reconsideration that was asked for.")
-        if rerun.data["state"] != "queued":
-            raise StoreError("The assistant has started on it, so it can't be taken back.")
-        tx.update(
-            "request",
-            rerun.id,
-            {"state": "done", "dismissed": True, "dismissed_from": "queued", "waiting": None},
-            _UNDO,
-            read_version=rerun.version,
-        )
-        earlier = rerun.data.get("previous")
-        for asked in tx.find("signal", {"kind": "pulled_back", "note": ASKED_NOTE}):
-            if earlier in (asked.data.get("refs") or []):
-                tx.update("signal", asked.id, {"note": "taken back"}, _UNDO, read_version=asked.version)
-    if earlier:
-        # The person took the asking back: the signal it recorded must not teach (learning not yet run is cancelled).
-        from engine import learn
-
-        learn.net_out(store, "pulled_back", [earlier])
+        asked = reversal.signal_of(tx, ("pulled_back",), "request", request_id)
+        if asked is None:
+            raise StoreError(reversal.NOTHING if rerun.data.get("dismissed") else reversal.STARTED)
+        after = reversal.take_back_in(store, tx, asked, _UNDO)
+    after()

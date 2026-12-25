@@ -126,7 +126,7 @@ def test_a_workspace_used_through_the_screens_round_trips(tmp_path):
                 assert app.state.worker.run_pending() == 1
                 item = next(i for i in client.get("/api/changes").json() if i["id"] == handed.json()["request"])
                 changesets[case_id] = item["changeset"]["id"]
-            assert client.post(f"/api/changesets/{changesets['production-checkin']}/looks-good").status_code == 200
+            assert client.post("/api/waiting/looked", json={"screen": "changed"}).status_code == 200
             undone = client.post(f"/api/changesets/{changesets['printer-proof-date']}/undo", json={})
             assert undone.status_code == 200 and undone.json()["restored"]
             proof = changesets["printer-proof-date"]

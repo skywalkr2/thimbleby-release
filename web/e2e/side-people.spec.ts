@@ -3,8 +3,9 @@
 // contact details; each side shows only its own roles. Adding, editing and taking off each work, with Undo, from the keyboard too,
 // at a desktop and a phone width with no sideways scroll. The server (`--sides --plain-stages`) has a job and a business; names typed
 // here are made-up ones.
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { test } from "./test";
+import { openAddPerson } from "./journey-helpers";
 
 const LOADED = { timeout: 20_000 };
 const AUTH = { Authorization: "Bearer e2e-token" };
@@ -19,6 +20,14 @@ const go = (page: Page, hash: string) =>
   }, hash);
 const heading = (page: Page, name: string | RegExp) => expect(page.getByRole("heading", { level: 1, name }).first()).toBeVisible(LOADED);
 const wider = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+/** A person's own page, by address (a narrow window opens a preview from a name in the list). */
+async function openPageOf(page: Page, request: APIRequestContext, name: string) {
+  const found = (await (await request.get("api/people", { headers: AUTH })).json()) as { id: string; name: string }[];
+  const id = found.find((x) => x.name === name)?.id;
+  expect(id).toBeTruthy();
+  await go(page, `records/person/${id}`);
+  await heading(page, name);
+}
 const section = (page: Page) => page.locator("[data-side-people]");
 
 const widths = [
@@ -109,7 +118,7 @@ for (const size of widths) {
       await page.getByRole("button", { name: "Undo" }).click();
       await expect(bizRow).toContainText("beta reader, beta tester", LOADED);
 
-      // The keyboard reaches Edit and Back, and Add.
+      // The keyboard reaches Edit and Cancel, and Add.
       const more = page.getByRole("button", { name: `More actions for ${name}` });
       await more.focus();
       await page.keyboard.press("Enter");
@@ -117,7 +126,7 @@ for (const size of widths) {
       await page.keyboard.press("Enter");
       const again = page.getByRole("form", { name: `What ${name} is here` });
       await expect(again.getByRole("textbox", { name: "Role 1" })).toBeFocused(LOADED);
-      await again.getByRole("button", { name: "Back" }).focus();
+      await again.getByRole("button", { name: "Cancel" }).focus();
       await page.keyboard.press("Enter");
       await expect(again).toHaveCount(0, LOADED);
       const add: Locator = section(page).getByRole("combobox", { name: "Add someone" });
@@ -168,7 +177,7 @@ for (const size of widths) {
       await page.getByRole("option", { name, exact: true }).click();
       const form = page.getByRole("form", { name: `What ${name} is here` });
       await expect(form).toBeVisible(LOADED);
-      await form.getByRole("button", { name: "Back" }).click();
+      await form.getByRole("button", { name: "Cancel" }).click();
       const row = section(page).locator("li", { hasText: name });
       await row.getByRole("button", { name: `Add a date for ${name}` }).click();
       const dates = page.getByRole("form", { name: `What ${name} is here` });
@@ -208,7 +217,7 @@ for (const size of widths) {
       await row.getByRole("button", { name: `More actions for ${name}` }).click();
       await page.getByRole("menuitem", { name: "Edit" }).click();
       const rm = page.getByRole("form", { name: `What ${name} is here` });
-      await rm.getByRole("button", { name: "Remove date 1" }).click();
+      await rm.getByRole("button", { name: "Remove this date" }).click();
       await rm.getByRole("button", { name: "Save" }).click();
       await expect(row).not.toContainText("Birthday", LOADED);
       await page.getByRole("button", { name: "Undo" }).click();
@@ -256,6 +265,7 @@ for (const size of widths) {
       await heading(page, business.name);
       const holidays = page.locator("[data-side-holidays]");
       await expect(holidays.getByRole("heading", { name: "Holidays" })).toBeVisible(LOADED);
+      await holidays.getByRole("button", { name: "Change" }).click();
       const row = holidays.locator("li", { hasText: label }).first();
       await expect(row).toContainText("From your holiday calendar", LOADED);
       const pick = row.getByRole("combobox", { name: new RegExp(label) });
@@ -285,7 +295,8 @@ for (const size of widths) {
           await go(page, "schedule");
           await expect(page.getByRole("main").getByRole("heading", { level: 1, name: "Schedule" })).toBeVisible(LOADED);
           await page.getByRole("tab", { name: "Timeline" }).click();
-          await page.getByRole("radio", { name: "10 weeks" }).click();
+          await page.getByRole("main").getByRole("heading", { level: 2 }).getByRole("button").click();
+          await page.getByRole("menuitemradio", { name: "10 weeks" }).click();
           await expect(page.locator('main [data-timeline][data-mode="wide"]')).toBeVisible(LOADED);
           const marks = (id: string) => page.locator(`[data-lane="${id}"] [data-off="holiday"]`).count();
           await expect(page.locator(`[data-lane="${job.id}"]`)).toBeVisible(LOADED);
@@ -303,6 +314,8 @@ for (const size of widths) {
       // As the calendar has it: the business takes the day off again, and the Timeline follows.
       await go(page, `records/project/${encodeURIComponent(business.id)}`);
       await heading(page, business.name);
+      // The page was reloaded where the Timeline was visited, so the list is closed again there.
+      if (size.width >= 1000) await holidays.getByRole("button", { name: "Change" }).click();
       await pick.click();
       await page.getByRole("option", { name: "As the calendar has it" }).click();
       await expect(row).toContainText("From your holiday calendar", LOADED);
@@ -311,7 +324,8 @@ for (const size of widths) {
       if (size.width >= 1000) {
         await go(page, "schedule");
         await page.getByRole("tab", { name: "Timeline" }).click();
-        await page.getByRole("radio", { name: "10 weeks" }).click();
+        await page.getByRole("main").getByRole("heading", { level: 2 }).getByRole("button").click();
+        await page.getByRole("menuitemradio", { name: "10 weeks" }).click();
         await expect(page.locator('main [data-timeline][data-mode="wide"]')).toBeVisible(LOADED);
         await expect
           .poll(async () => (await page.locator(`[data-lane="${business.id}"] [data-off="holiday"]`).count()) - (await page.locator(`[data-lane="${job.id}"] [data-off="holiday"]`).count()), LOADED)
@@ -334,13 +348,22 @@ for (const size of widths) {
       await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
       await go(page, "records/people");
       await heading(page, "People");
-      await page.getByRole("button", { name: "Add a person" }).first().click();
-      const dialog = page.getByRole("dialog", { name: "Add a person" });
-      await expect(dialog.getByRole("textbox", { name: "Full name" })).toBeFocused(LOADED);
-      await dialog.getByLabel("Full name").fill(name);
-      await expect(dialog.getByRole("group", { name: "Where they belong" }).getByRole("checkbox", { name: "Personal" })).toBeChecked();
+      // A new person is asked the name only; their birthday and who they are to you are added on their own form afterwards.
+      await openAddPerson(page);
+      const adding = page.getByRole("dialog", { name: "Add a person" });
+      await expect(adding.getByRole("textbox", { name: "Full name" })).toBeFocused(LOADED);
+      await adding.getByLabel("Full name").fill(name);
+      await expect(adding.getByRole("group", { name: "Which sides do you know them from?" }).getByRole("checkbox", { name: "Personal" })).toBeChecked();
+      await expect(adding.getByText("Important dates")).toHaveCount(0);
+      await expect(adding.getByText("More details")).toHaveCount(0);
+      expect(await wider(page)).toBeLessThanOrEqual(0);
+      await adding.getByRole("button", { name: "Add a person" }).click();
+      await expect(adding).toHaveCount(0, LOADED);
+      await openPageOf(page, request, name);
+      await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+      const dialog = page.getByRole("dialog", { name: "Edit person" });
       // Important dates is in the panel itself, not behind More details.
-      await expect(dialog.getByText("Important dates")).toBeVisible();
+      await expect(dialog.getByText("Important dates")).toBeVisible(LOADED);
       await dialog.getByRole("button", { name: "Add a date" }).click();
       await dialog.getByRole("combobox", { name: "Month of date 1" }).click();
       await page.getByRole("option", { name: "December", exact: true }).click();
@@ -350,7 +373,7 @@ for (const size of widths) {
       await dialog.getByRole("combobox", { name: /^Who they are to you/ }).click();
       await page.getByRole("option", { name: "Friend", exact: true }).click();
       expect(await wider(page)).toBeLessThanOrEqual(0);
-      await dialog.getByRole("button", { name: "Add a person" }).click();
+      await dialog.getByRole("button", { name: "Save" }).click();
       await expect(dialog).toHaveCount(0, LOADED);
 
       // A narrow window opens a preview from a name in the list, so the person's own page is opened by its address.
@@ -366,7 +389,7 @@ for (const size of widths) {
       // Edit opens with the date held; removing it is saved, and Undo brings it back.
       await page.getByRole("button", { name: "Edit", exact: true }).first().click();
       const edit = page.getByRole("dialog", { name: "Edit person" });
-      await edit.getByRole("button", { name: "Remove date 1" }).click({ timeout: 20_000 });
+      await edit.getByRole("button", { name: "Remove this date" }).click({ timeout: 20_000 });
       await edit.getByRole("button", { name: "Save" }).click();
       await expect(edit).toHaveCount(0, LOADED);
       await expect(page.getByText("Birthday · every year, next on")).toHaveCount(0, LOADED);
@@ -385,12 +408,17 @@ for (const size of widths) {
       await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
       await go(page, "records/people");
       await heading(page, "People");
-      await page.getByRole("button", { name: "Add a person" }).first().click();
-      const dialog = page.getByRole("dialog", { name: "Add a person" });
-      await dialog.getByLabel("Full name").fill(`Role Taker ${stamp}`);
-      const group = dialog.getByRole("group", { name: "Where they belong" });
+      await openAddPerson(page);
+      const adding = page.getByRole("dialog", { name: "Add a person" });
+      await adding.getByLabel("Full name").fill(`Role Taker ${stamp}`);
+      const group = adding.getByRole("group", { name: "Which sides do you know them from?" });
       await group.getByRole("checkbox", { name: "Personal" }).uncheck();
       await group.getByRole("checkbox", { name: seeded.sides.job.name }).check();
+      await adding.getByRole("button", { name: "Add a person" }).click();
+      await expect(adding).toHaveCount(0, LOADED);
+      await openPageOf(page, request, `Role Taker ${stamp}`);
+      await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+      const dialog = page.getByRole("dialog", { name: "Edit person" });
       await dialog.getByText("More details").click();
       await dialog.getByRole("combobox", { name: "Pick from roles already used" }).click();
       await page.getByRole("option", { name: used, exact: true }).click();
@@ -398,7 +426,7 @@ for (const size of widths) {
       expect(await wider(page)).toBeLessThanOrEqual(0);
     });
 
-    test("S-1125. a person is added with a first name picked from their full name and two other names in a box each", async ({ page, request }) => {
+    test("S-1125. a person is added, then given a first name changed from their full name and two other names in a box each", async ({ page, request }) => {
       test.setTimeout(180_000);
       const stamp = `${size.label}${Date.now().toString(36)}`;
       const name = `Fay Marie Names${stamp}`;
@@ -406,17 +434,23 @@ for (const size of widths) {
       await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
       await go(page, "records/people");
       await heading(page, "People");
-      await page.getByRole("button", { name: "Add a person" }).first().click();
-      const dialog = page.getByRole("dialog", { name: "Add a person" });
-      await dialog.getByLabel("Full name").fill(name);
+      await openAddPerson(page);
+      const adding = page.getByRole("dialog", { name: "Add a person" });
+      await adding.getByLabel("Full name").fill(name);
+      await adding.getByRole("button", { name: "Add a person" }).click();
+      await expect(adding).toHaveCount(0, LOADED);
+      await openPageOf(page, request, name);
+      await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+      const dialog = page.getByRole("dialog", { name: "Edit person" });
       await dialog.getByText("More details").click();
-      await dialog.getByRole("combobox", { name: "First name" }).click();
-      await page.getByRole("option", { name: "Marie", exact: true }).click();
+      // The first name starts as the first word of the full name, in a box.
+      await expect(dialog.getByRole("textbox", { name: "First name" })).toHaveValue("Fay");
+      await dialog.getByRole("textbox", { name: "First name" }).fill("Marie");
       await dialog.getByRole("textbox", { name: "Other names" }).fill(`Fifi${stamp}`);
       await dialog.getByRole("button", { name: "Add another name" }).click();
       await dialog.getByRole("textbox", { name: "Other name 2" }).fill(`F Names${stamp}`);
       expect(await wider(page)).toBeLessThanOrEqual(0);
-      await dialog.getByRole("button", { name: "Add a person" }).click();
+      await dialog.getByRole("button", { name: "Save" }).click();
       await expect(dialog).toHaveCount(0, LOADED);
       const found = (await (await request.get("api/people", { headers: AUTH })).json()) as { name: string; first_name: string | null; aliases: string[] }[];
       const saved = found.find((x) => x.name === name);
@@ -450,10 +484,132 @@ for (const size of widths) {
       // The same date is in the panel; personal dates are on no work side's list.
       await page.getByRole("button", { name: "Edit", exact: true }).first().click();
       const edit = page.getByRole("dialog", { name: "Edit person" });
-      await expect(edit.getByRole("button", { name: "Remove date 1" })).toBeVisible(LOADED);
+      await expect(edit.getByRole("button", { name: "Remove this date" })).toBeVisible(LOADED);
       await edit.getByRole("button", { name: "Cancel" }).click();
       const job = (await (await request.get(`api/sides/${seeded.sides.job.id}/people`, { headers: AUTH })).json()) as { people: { name: string; dates: unknown[] }[] };
       expect(job.people.filter((x) => x.name === name).every((x) => x.dates.length === 0)).toBe(true);
+    });
+  });
+}
+
+// S-1272: a person on Personal is described as family or a friend. The form asks how you know them first, then the dates on one line
+// each and one note, with the work fields behind a closed More details; a work side keeps its fields as they were. Fields are as wide
+// as what they hold, labels share one style, and no window scrolls sideways.
+const formSizes = [
+  { label: "1440", width: 1440, height: 900 },
+  { label: "390", width: 390, height: 844 },
+];
+for (const size of formSizes) {
+  test.describe(`A person on Personal and on a work side, at ${size.label} wide`, () => {
+    test.use({ viewport: { width: size.width, height: size.height } });
+
+    test("S-1272. Personal asks how you know them, dates and one note with the work fields under More details; the relation and a one-line date are saved and shown on the person's page; a work side keeps its fields", async ({ page, request }) => {
+      test.setTimeout(240_000);
+      const seeded = (await (await request.get("__e2e/sides")).json()) as Seeded;
+      const { personal, job } = seeded.sides;
+      const stamp = `${size.label}${Date.now().toString(36)}`;
+      const name = `Family Friend ${stamp}`;
+      const made = await request.post("api/people", { headers: AUTH, data: { full_name: name, how_to_reach: { email: [`family.${stamp}@example.com`] } } });
+      expect(made.ok()).toBeTruthy();
+      const id = ((await made.json()) as { id: string }).id;
+      expect((await request.post(`api/sides/${encodeURIComponent(job.id)}/people`, { headers: AUTH, data: { person: id, fields: {} } })).ok()).toBeTruthy();
+      expect((await request.post(`api/sides/${encodeURIComponent(personal.id)}/people`, { headers: AUTH, data: { person: id, fields: {} } })).ok()).toBeTruthy();
+
+      await page.goto("?token=e2e-token#today");
+      await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
+      await go(page, `records/project/${encodeURIComponent(personal.id)}`);
+      await heading(page, personal.name);
+      const row = section(page).locator("li", { hasText: name });
+      await row.getByRole("button", { name: `More actions for ${name}` }).click();
+      await page.getByRole("menuitem", { name: "Edit" }).click();
+      const form = page.getByRole("form", { name: `What ${name} is here` });
+      await expect(form).toBeVisible(LOADED);
+
+      // Which fields show: the personal ones open, the work ones behind a closed More details.
+      await expect(form.getByRole("combobox", { name: "How you know them" })).toBeVisible();
+      await expect(form.getByText("Important dates")).toBeVisible();
+      await expect(form.getByRole("textbox", { name: "Anything to remember" })).toBeVisible();
+      await expect(form.locator("details")).toHaveJSProperty("open", false);
+      await expect(form.getByRole("textbox", { name: "Role 1" })).toBeHidden();
+      await expect(form.getByText("Organization here")).toBeHidden();
+
+      // Add a date: one line, and no second Add a date while it is being added.
+      await form.getByRole("button", { name: "Add a date" }).click();
+      await expect(form.getByRole("button", { name: "Add a date" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /Add a date for/ })).toHaveCount(0);
+      const kind = form.getByRole("combobox", { name: "Date 1", exact: true });
+      const month = form.getByRole("combobox", { name: "Month of date 1" });
+      const dayList = form.getByRole("combobox", { name: "Day of date 1" });
+      const year = form.getByRole("combobox", { name: "Year of date 1" });
+      const remove = form.getByRole("button", { name: "Remove this date" });
+      await month.click();
+      await page.getByRole("option", { name: "April", exact: true }).click();
+      await dayList.click();
+      await expect(page.getByRole("option", { name: "30", exact: true })).toBeVisible();
+      await expect(page.getByRole("option", { name: "31", exact: true })).toHaveCount(0);
+      await page.getByRole("option", { name: "9", exact: true }).click();
+      const top = async (l: Locator) => {
+        const box = (await l.boundingBox())!;
+        return Math.round((box.y + box.height / 2) / 4);
+      };
+      if (size.width >= 1000) {
+        const tops = [await top(kind), await top(month), await top(dayList), await top(year), await top(remove)];
+        expect(new Set(tops).size, `the date's controls share a line (centers in 4px steps): ${tops}`).toBe(1);
+      }
+
+      // Family asks which relative.
+      await form.getByRole("combobox", { name: "How you know them" }).click();
+      await page.getByRole("option", { name: "Family", exact: true }).click();
+      await form.getByRole("combobox", { name: "Which relative" }).click();
+      await page.getByRole("option", { name: "Daughter", exact: true }).click();
+
+      // Measured: a list is no wider than 24 characters of the form's own text, a short box no wider than 60, one label style.
+      const m = await form.evaluate((f) => {
+        const probe = (ch: number) => {
+          const p = document.createElement("span");
+          p.style.cssText = `position:absolute;visibility:hidden;width:${ch}ch;font:inherit`;
+          f.appendChild(p);
+          const w = p.getBoundingClientRect().width;
+          p.remove();
+          return w;
+        };
+        const widest = (sel: string) => Math.max(0, ...Array.from(f.querySelectorAll<HTMLElement>(sel)).map((n) => n.getBoundingClientRect().width));
+        const labels = Array.from(f.querySelectorAll<HTMLElement>("[data-field] > label, [data-field-group] > span")).map((n) => {
+          const c = getComputedStyle(n);
+          return `${c.fontSize}/${c.fontWeight}/${c.textTransform}`;
+        });
+        return { list: probe(24), box: probe(60), listWidest: widest("[data-field] button[aria-haspopup]"), boxWidest: widest("[data-field] > input[type=text]"), labels, form: f.getBoundingClientRect().width };
+      });
+      expect(m.listWidest, `a list is at most 24ch (${m.list}px)`).toBeLessThanOrEqual(m.list + 1);
+      expect(m.boxWidest, `a short box is at most 60ch (${m.box}px)`).toBeLessThanOrEqual(m.box + 1);
+      expect(new Set(m.labels).size, `one label style: ${[...new Set(m.labels)]}`).toBe(1);
+      expect(await wider(page)).toBeLessThanOrEqual(0);
+
+      await form.getByRole("textbox", { name: "Anything to remember" }).fill("Likes the garden");
+      await form.getByRole("button", { name: "Save" }).click();
+      await expect(form).toHaveCount(0, LOADED);
+      await expect(row).toContainText("Birthday · every year, next on", LOADED);
+
+      // The person's own page shows the relation, and the work side shows neither it nor the date.
+      await go(page, `records/person/${id}`);
+      await heading(page, name);
+      await expect(page.getByText(/my daughter/).first()).toBeVisible(LOADED);
+      await expect(page.getByText("Birthday · every year, next on").first()).toBeVisible(LOADED);
+      expect(await wider(page)).toBeLessThanOrEqual(0);
+
+      await go(page, `records/project/${encodeURIComponent(job.id)}`);
+      await heading(page, job.name);
+      const jobRow = section(page).locator("li", { hasText: name });
+      await expect(jobRow).not.toContainText("my daughter");
+      await jobRow.getByRole("button", { name: `More actions for ${name}` }).click();
+      await page.getByRole("menuitem", { name: "Edit" }).click();
+      const work = page.getByRole("form", { name: `What ${name} is here` });
+      await expect(work.getByRole("textbox", { name: "Role 1" })).toBeVisible(LOADED);
+      await expect(work.getByText("Organization here")).toBeVisible();
+      await expect(work.getByText("How you know them")).toHaveCount(0);
+      await expect(work.getByText("Important dates")).toHaveCount(0);
+      await expect(work.locator("details")).toHaveCount(0);
+      expect(await wider(page)).toBeLessThanOrEqual(0);
     });
   });
 }

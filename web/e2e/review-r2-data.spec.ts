@@ -19,7 +19,7 @@ test.describe("one filled action per place (S-0362)", () => {
     await open(page, "work/followups");
     await expect(page.getByRole("heading", { name: "Follow-ups", level: 1 })).toBeVisible(LOADED);
     let rows = 0;
-    for (const tab of ["To send", "Waiting on them", "Later"]) {
+    for (const tab of ["To send", "Waiting on them", "Put off"]) {
       const button = page.getByRole("button", { name: tab, exact: false }).first();
       if (await button.count()) await button.click();
       // The tab's rows are drawn before they are counted.

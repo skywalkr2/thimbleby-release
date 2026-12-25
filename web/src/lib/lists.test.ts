@@ -18,7 +18,7 @@ test("with no side the Lists page holds every list, less the project lists under
   expect(listsOn(all, "business", { sides: false, justMe: false })).toEqual([]);
 });
 
-test("with a side the business page holds the project lists and the Lists page the rest, so a list shows in one place only", () => {
-  expect(listsOn(all, "business", { sides: true, justMe: false })).toEqual([project]);
-  expect(listsOn(all, "lists", { sides: true, justMe: false })).toEqual([other, loose, mixed]);
+test("with a side the Lists page holds every list, project lists too, and the business page none: Lists is in one fixed place (S-1345)", () => {
+  expect(listsOn(all, "business", { sides: true, justMe: false })).toEqual([]);
+  expect(listsOn(all, "lists", { sides: true, justMe: false })).toEqual(all);
 });

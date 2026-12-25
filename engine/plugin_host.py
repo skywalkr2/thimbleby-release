@@ -10,7 +10,9 @@ import logging
 import re
 import sys
 import threading
+import time
 import uuid
+import weakref
 from collections import deque
 from collections.abc import Callable
 from copy import deepcopy
@@ -27,6 +29,7 @@ from pydantic import ValidationError
 
 from engine import api_window
 from engine.annotations import local_annotations
+from engine.config.loader import ConfigError
 from engine.config.stages import validate_rules, validate_stages
 from engine.legacy_names import addon_entry_points, private_dir
 from engine.ops import ACT_OPS, ACT_PUBLISHER_OPS, OP_MODELS, TIERS
@@ -43,7 +46,7 @@ from engine.plugin_api import (
     StageCheckResult,
 )
 from engine.plugin_manifest import MANIFEST_PARTS, NOT_YET, Manifest, installed_manifest, plain_error, read_manifest
-from engine.records import REFERENCES, REGISTRY, ref_fields, soft_ref_paths, values_at
+from engine.records import REFERENCES, REGISTRY, blocking_references, path_field, ref_fields, soft_ref_paths, values_at
 from engine.rules import rule_names
 from engine.storage import StoreError, WriteContext
 from engine.tasks import TASKS
@@ -130,14 +133,15 @@ EVENT_SPECS: dict[str, tuple[str, dict[str, str]]] = {
         },
     ),
     "changeset.reviewed": (
-        "The person accepted the assistant's answer to a request, sent it back with a note (which undoes it and "
-        "queues the work again), or let a batch go without doing it. A draft the person accepts raises "
+        "The assistant's answer to a request was shown to the person, who took nothing back (nobody is asked to "
+        "approve what was done), or the person sent it back with a note (which undoes it and queues the work again), "
+        "or let go of what couldn't be recorded. A draft the person accepts raises "
         "text.accepted instead.",
         {
             "id": "The changeset's id.",
             "outcome": "accepted; sent_back; not_done (every item was refused, so nothing was done); or dismissed (the "
-            "person let a refused or routine batch go with Dismiss). Test for sent_back itself: any outcome other than "
-            "accepted is no longer a send-back.",
+            "person let a batch with something refused go with Dismiss). Test for sent_back itself: any outcome other "
+            "than accepted is no longer a send-back.",
             "reviewed_by": "person or app: who marked the changeset reviewed (None when it isn't, as after a send-back "
             "of one never reviewed).",
             "request": "The request it answered.",
@@ -201,13 +205,39 @@ class PluginStatus:
 
 #: Held while a plugin is loaded under its own name, so two loads in one process never interleave.
 _IMPORTING = threading.RLock()
+#: The plugin hosts open in this process: a host opened while another runs leaves the add-ons' loaded modules alone.
+_LIVE_HOSTS: weakref.WeakSet = weakref.WeakSet()
+_LIVE_LOCK = threading.Lock()
 
 
-def _is_offline(err: object) -> bool:
-    """Whether a failure is only that no network connection could be made (`ConnectorError` kind `offline`)."""
+def log_place(*args: Any, **kwargs: Any) -> None:
+    from engine.app_log import log_place as write
+
+    write(*args, **kwargs)
+
+
+def _log_failure(what: str, err: object, *, level: int = logging.WARNING) -> None:
+    """A contained failure of an add-on's call, logged with where it failed and never its message. A caller that has
+    only the words of a failure still leaves its place behind: the error being handled right now is the one meant."""
+    error = err if isinstance(err, BaseException) else sys.exc_info()[1]
+    log_place(log, what, error, level=level)
+
+
+#: Where a reason the person is shown starts to quote an error: what follows is the error's own message.
+_QUOTES_AN_ERROR = re.compile(r"\b(failed|contract): .*", re.S)
+
+
+def _without_message(reason: str) -> str:
+    """A reason for the log: the host's own words, without the error's message they quote, which can hold anything."""
+    return _QUOTES_AN_ERROR.sub(r"\1", reason)
+
+
+def _no_connection(err: object) -> bool:
+    """Whether a failure is only that no connection could be made: no network, or a certificate this computer doesn't
+    trust, as behind a hotel's or cafe's sign-in page (`ConnectorError` kinds `offline` and `certificate`)."""
     from engine.connectors import ConnectorError
 
-    return isinstance(err, ConnectorError) and err.kind == "offline"
+    return isinstance(err, ConnectorError) and err.kind in ("offline", "certificate")
 
 
 class PluginHost:
@@ -236,7 +266,12 @@ class PluginHost:
         self.proposals = Proposals()
         self.candidates: dict[str, Path] = {}
         self.notes: dict[str, list[str]] = {}  # things the person should know about a plugin that still loads
-        self.failures: dict[tuple[str, str], int] = {}  # (plugin, where) -> failures in a row
+        self.failures: dict[tuple[str, str], int] = {}  # (plugin, where) -> failures counted, one per incident
+        self._counted_at: dict[tuple[str, str], float] = {}  # (plugin, where) -> when its last failure was counted
+        #: (plugin, where) -> why: read-only calls turned off on their own after failing, the plugin still running.
+        self.features_off: dict[tuple[str, str], str] = {}
+        self._stopped_running: set[str] = set()  # plugins turned off after failing while the app ran
+        self._now: Callable[[], float] = time.monotonic
         self._job_counted: dict[str, datetime] = {}  # job -> when its last counted failure started
         self._job_unrecorded: dict[str, datetime] = {}  # job -> when a run that couldn't be recorded was tried
         self._ungrouped: set[tuple[str, str]] = set()  # Today contributors already warned about lines with no group
@@ -256,11 +291,23 @@ class PluginHost:
         self.pack_calls = PackCalls(lambda: float(self.cfg.steward.pack_call_limit_seconds))
         from engine import addons
 
-        addons.activate(cfg.server.addons_dir)  # installed add-ons are found on the import path from here on
+        with _LIVE_LOCK:
+            # Alone in this process, any app that ran add-ons before has stopped, so their modules are loaded afresh;
+            # beside a running one (a store opened to read a file or stage a restore), its modules are left alone.
+            alone = not _LIVE_HOSTS
+            _LIVE_HOSTS.add(self)
+        addons.activate(cfg.server.addons_dir, fresh=alone)  # installed add-ons are found on the import path from here
         self._discover(bundled)
         for name in cfg.workspace.plugins.enabled:
             self._load(name, set())
         defaults = {kind: value for reg in self.registrars.values() for kind, value in reg.stage_defaults.items()}
+        #: Each kind whose list of stages a running plugin supplied (no workspace entry gives one), and that plugin.
+        self._stages_from = {
+            kind: name
+            for name, reg in self.registrars.items()
+            for kind in reg.stage_defaults
+            if kind not in self.stages.types or self.stages.types[kind].stages is None
+        }
         merged = dict(defaults)
         for kind, override in self.stages.types.items():
             pack = defaults.get(kind)
@@ -272,19 +319,46 @@ class PluginHost:
         self.stages.types = merged
         self._check_interfaces()
         self._offer_to_notes()
-        running = {name for name in self.status if self.active(name)}
         try:
-            validate_rules(cfg.rules, self.stage_checks, running)
-            validate_stages(
-                self.stages,
-                self.records,
-                set(self.stage_checks) | {r.id for r in cfg.rules.rules} | rule_names(self.store),
-                self.tasks,
-                running,
-            )
+            self._check_stages_and_rules(cfg)
         except Exception:
             self.close()
             raise
+
+    def _check_stages_and_rules(self, cfg: Any) -> None:
+        """Check the stages and standing rules against what the running plugins registered. A fault in something a
+        running plugin supplied (its default stages, or a check of its that clashes with a rule) turns that plugin off
+        with the reason, and the check runs again without it; a fault in the workspace's own files is raised."""
+        from types import SimpleNamespace
+
+        while True:
+            running = {name for name in self.status if self.active(name)}
+            code = {check: owner for check, (owner, _) in self.stage_checks.items() if owner in running}
+            checks = set(code) | {r.id for r in cfg.rules.rules} | rule_names(self.store)
+            culprit: tuple[str, ConfigError] | None = None
+            for rule in cfg.rules.rules:
+                try:
+                    validate_rules(SimpleNamespace(rules=[rule]), code, running)
+                except ConfigError as err:
+                    if rule.id not in code:  # a rule naming a check that doesn't exist: the workspace's own file
+                        raise
+                    culprit = (code[rule.id], err)  # a running plugin's check has a workspace rule's name
+                    break
+            if culprit is None:
+                for kind, settings in self.stages.types.items():
+                    try:
+                        one = SimpleNamespace(types={kind: settings}, moves=self.stages.moves)
+                        validate_stages(one, self.records, checks, self.tasks, running)
+                    except ConfigError as err:
+                        owner = self._stages_from.get(kind)
+                        if owner is None or owner not in running:
+                            raise
+                        culprit = (owner, err)
+                        break
+            if culprit is None:
+                return
+            name, err = culprit
+            self.disable(name, f"its stages or checks can't be used here: {err.plain}")
 
     def _discover(self, bundled: Path) -> None:
         """Bundled plugins, then the workspace's plugins/ folder, then installed ones. A plugin in the workspace's
@@ -316,7 +390,7 @@ class PluginHost:
                 self.candidates[ep.name] = path
             except Exception as err:
                 if ep.name in self.cfg.workspace.plugins.enabled:
-                    self.disable(ep.name, str(err))
+                    self.disable(ep.name, str(err), error=err)
 
     def note_candidates(self, allowed: tuple[str, ...], project: str | None = None) -> str:
         """The records offered ops may name, for the notes packet: one block per op that lists them. A candidates
@@ -330,8 +404,10 @@ class PluginHost:
             for name, op in sorted(registrar.ops.items()):
                 if name not in allowed or op.candidates is None:
                     continue
-                reader = self._with_files(ReadView(self.store.read(), plugin))
                 where = f"candidates for {name}"
+                if not self.feature_on(plugin, where):
+                    continue
+                reader = self._with_files(ReadView(self.store.read(), plugin))
                 try:
                     args = [reader, registrar.config.model_copy(deep=True)]
                     if _positional_count(op.candidates) >= 3:
@@ -339,7 +415,7 @@ class PluginHost:
                     found = list(op.candidates(*args))[:50]
                     lines = [f"- {str(i)}: {' '.join(str(n).split())[:120]}" for i, n in found]
                 except Exception as err:
-                    self.failed(plugin, where, err)
+                    self.failed(plugin, where, err, read_only=True)
                     continue
                 self.succeeded(plugin, where)
                 if lines:
@@ -441,6 +517,8 @@ class PluginHost:
             fn = registrar.interface_provisions[name].items
             wanted = project if project is not ANY else None
             where = f"its {name} items"
+            if not self.feature_on(provider, where):
+                continue
             per_project = _positional_count(fn) >= 3
             try:
                 if per_project:
@@ -449,7 +527,7 @@ class PluginHost:
                     items = list(fn(reader, registrar.config.model_copy(deep=True)))
             except Exception as err:
                 if not per_project or wanted is not None:
-                    self.failed(provider, where, err)
+                    self.failed(provider, where, err, read_only=True)
                     continue
                 # Reading everything failed: ask project by project, so one project's failure leaves out only its
                 # items.
@@ -460,7 +538,12 @@ class PluginHost:
                         items += list(fn(reader, registrar.config.model_copy(deep=True), each.id))
                     except Exception as inner:
                         failures.append(f"{each.id}: {inner}")
-                self.failed(provider, where, f"{err}; left out the items of {', '.join(failures) or 'no project'}")
+                self.failed(
+                    provider,
+                    where,
+                    f"{err}; left out the items of {', '.join(failures) or 'no project'}",
+                    read_only=True,
+                )
                 if not items:
                     continue
             else:
@@ -529,6 +612,8 @@ class PluginHost:
         provision = self.registrars[provider].interface_provisions[name]
         if provision.about is None:
             raise StoreError(f"{provider} doesn't say which of its records an item of {name} stands for")
+        if not self.feature_on(provider, f"its {name} about"):
+            raise StoreError(f"{provider} couldn't say which record that item stands for")
         reader = self._with_files(ReadView(self.store.read(), provider))
         try:
             args = [reader, self.registrars[provider].config.model_copy(deep=True), deepcopy(raw)]
@@ -536,7 +621,7 @@ class PluginHost:
                 args.append(task)
             found = provision.about(*args)
         except Exception as err:
-            self.failed(provider, f"its {name} about", err)
+            self.failed(provider, f"its {name} about", err, read_only=True)
             raise StoreError(f"{provider} couldn't say which record that item stands for") from None
         if isinstance(found, Stored):
             found = (found.kind, found.id)
@@ -596,43 +681,33 @@ class PluginHost:
 
     def today(self) -> list[tuple[str, Any]]:
         """(plugin, TodayLine) from every running plugin's Today contributors, each checked."""
-        from engine.plugin_api import CORE_LINE_ACTIONS, TODAY_GROUPS, ReadView, TodayLine
+        from engine.plugin_api import TODAY_GROUPS, ReadView
 
         found = []
         for plugin, registrar in sorted(self.registrars.items()):
             if not self.active(plugin):
                 continue
             for name, contributor in sorted(registrar.today_lines.items()):
+                where = f"Today lines {name}"
+                if not self.feature_on(plugin, where):
+                    continue
                 reader = self._with_files(ReadView(self.store.read(), plugin))
                 try:
-                    lines = self.pack_calls.run(
-                        plugin, contributor.lines, reader, registrar.config.model_copy(deep=True)
+                    given = list(
+                        self.pack_calls.run(plugin, contributor.lines, reader, registrar.config.model_copy(deep=True))
                     )
-                    for line in lines:
-                        if not isinstance(line, TodayLine):
-                            raise ValueError("lines must be TodayLine objects")
-                        if not line.text.strip() or "\n" in line.text or len(line.text) > 300:
-                            raise ValueError("a Today line is one line of up to 300 characters")
-                        if line.group is not None and line.group not in TODAY_GROUPS:
-                            raise ValueError(f"a Today line's group is one of {', '.join(TODAY_GROUPS)}")
-                        if line.action in CORE_LINE_ACTIONS:
-                            needs = CORE_LINE_ACTIONS[line.action]
-                            if line.about is None or (needs is not None and line.about[0] != needs):
-                                raise ValueError(f"the core's {line.action} needs about=({needs or 'kind'!r}, id)")
-                            if line.action == "move-stage" and not (
-                                self.stages.types.get(line.about[0]) and self.stages.types[line.about[0]].stages
-                            ):
-                                raise ValueError(f"{line.about[0]} has no stages to move")
-                        elif line.action is not None and line.action not in registrar.actions | registrar.tasks:
-                            raise ValueError(
-                                f"{line.action} isn't one of this plugin's actions or task kinds, or a core action"
-                            )
-                        if line.about is not None and "/" in line.about[0] and not line.about[0].startswith(plugin):
-                            raise ValueError("a Today line is about a core record or one of the plugin's own")
                 except Exception as err:
-                    self.failed(plugin, f"Today lines {name}", err)
+                    self.failed(plugin, where, err, read_only=True)
                     continue
-                self.succeeded(plugin, f"Today lines {name}")
+                # One line that breaks the rules is shortened or left out, with a note; the others still show.
+                lines = []
+                for line in given:
+                    fitted, problem = self._fit_today_line(plugin, registrar, line)
+                    if problem:
+                        self._note(plugin, f"{where}: {problem}")
+                    if fitted is not None:
+                        lines.append(fitted)
+                self.succeeded(plugin, where)
                 lines = self._left_out_for_ended_projects(lines)
                 if any(line.group is None for line in lines) and (plugin, name) not in self._ungrouped:
                     self._ungrouped.add((plugin, name))
@@ -645,6 +720,41 @@ class PluginHost:
                     )
                 found += [(plugin, line) for line in lines]
         return found
+
+    def _fit_today_line(self, plugin: str, registrar: Registrar, line: Any) -> tuple[Any, str]:
+        """A plugin's Today line made to fit the rules, and what was wrong with it ("" when nothing): text on more than
+        one line is joined into one and text longer than `TODAY_LINE_MAX` is shortened; a line that is no line, has no
+        text, or names a group, action or record it may not is left out (None)."""
+        from dataclasses import replace
+
+        from engine.plugin_api import CORE_LINE_ACTIONS, TODAY_GROUPS, TodayLine
+
+        if not isinstance(line, TodayLine):
+            return None, "a line that isn't a TodayLine was left out"
+        text = " ".join(str(line.text).split())
+        if not text:
+            return None, "a line with no text was left out"
+        problem = ""
+        if len(text) > TODAY_LINE_MAX:
+            text = text[: TODAY_LINE_MAX - 1].rstrip() + "\u2026"
+            problem = f"a line longer than {TODAY_LINE_MAX} characters was shortened"
+        elif text != line.text:
+            problem = "a line on more than one line was joined into one"
+        if line.group is not None and line.group not in TODAY_GROUPS:
+            return None, f"a line was left out: its group is one of {', '.join(TODAY_GROUPS)}"
+        if line.action in CORE_LINE_ACTIONS:
+            needs = CORE_LINE_ACTIONS[line.action]
+            if line.about is None or (needs is not None and line.about[0] != needs):
+                return None, f"a line was left out: the core's {line.action} needs about=({needs or 'kind'!r}, id)"
+            if line.action == "move-stage" and not (
+                self.stages.types.get(line.about[0]) and self.stages.types[line.about[0]].stages
+            ):
+                return None, f"a line was left out: {line.about[0]} has no stages to move"
+        elif line.action is not None and line.action not in registrar.actions | registrar.tasks:
+            return None, f"a line was left out: {line.action} isn't one of this plugin's actions or task kinds"
+        if line.about is not None and "/" in line.about[0] and not line.about[0].startswith(plugin):
+            return None, "a line was left out: it is about a record of another plugin"
+        return (replace(line, text=text) if text != line.text else line), problem
 
     def answer_labels(self, kind: Any) -> AnswerLabels | None:
         """How a task kind's answer is grouped for the review: an object whose `label(op)` gives each op its group, or
@@ -677,7 +787,7 @@ class PluginHost:
                 result = self.pack_calls.run(plugin, fn, target, read, **extra)
                 ops = self._hook_result(registrar, result)
             except PluginMisuse as err:
-                self.disable(plugin, f"{where} broke the plugin contract: {err}")
+                self.disable(plugin, f"{where} broke the plugin contract: {err}", error=err)
                 continue
             except Exception as err:
                 self.failed(plugin, where, err)
@@ -989,19 +1099,21 @@ class PluginHost:
                 raise ValueError("a scorer returns a list of problems in words")
             return [" ".join(item.split()) for item in found]
         except Exception as err:
-            log.warning("Plugin %s: scorer %s failed: %s", plugin, name, err)
+            _log_failure(f"Plugin {plugin}: scorer {name} failed", err)
             return [f"the scorer {name} failed ({type(err).__name__})"]
 
     def run_matcher(self, name: str, match: Any, change: dict[str, Any], params: dict[str, Any]) -> str | None:
         """A plugin's matcher on one change; a failure counts as no match and is contained."""
         plugin = name.split("/", 1)[0]
         where = f"triage matcher {name}"
+        if not self.feature_on(plugin, where):
+            return None
         try:
             reason = match(deepcopy(change), deepcopy(params))
             if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 300):
                 raise ValueError("a matcher returns None or one line of up to 300 characters")
         except Exception as err:
-            self.failed(plugin, where, err)
+            self.failed(plugin, where, err, read_only=True)
             return None
         self.succeeded(plugin, where)
         return " ".join(reason.split()) if reason else None
@@ -1020,6 +1132,8 @@ class PluginHost:
                 if media_type not in registration.media_types:
                     continue
                 where = f"extractor {registration.name}"
+                if not self.feature_on(plugin, where):
+                    continue
                 try:
                     text = registration.extract(data, name)
                     if text is not None and not isinstance(text, str):
@@ -1028,7 +1142,7 @@ class PluginHost:
                     self.succeeded(plugin, where)
                     raise ExtractError(err.reason, registration.label) from None
                 except Exception as err:
-                    self.failed(plugin, where, err)
+                    self.failed(plugin, where, err, read_only=True)
                     continue
                 self.succeeded(plugin, where)
                 if text is not None:
@@ -1038,20 +1152,24 @@ class PluginHost:
     def file_text(self, file_id: str) -> str:
         """A file's text by id, read the way a connector's attachment is: the plugins' extractors first, then the
         core's. Raises `StoreError` in plain words when it can't be read."""
-        from engine.extract import read_file
+        from engine.extract import bounds_of
+        from engine.extract.bounded import read_bounded
         from engine.extract.core import ExtractError
         from engine.files import read_bytes
 
         record, data = read_bytes(self.store, file_id)
         limits = self.cfg.storage.files
         try:
-            return read_file(
+            return read_bounded(
                 data,
                 record.data["name"],
                 record.data["media_type"],
                 max_chars=limits.read_max_chars,
                 max_bytes=int(limits.read_max_mb * 1024 * 1024),
+                seconds=limits.read_seconds,
+                memory_mb=limits.read_memory_mb,
                 plugin=self.read_with_plugins,
+                bounds=bounds_of(limits),
             ).text
         except ExtractError as err:
             raise StoreError(f"{record.data['name']} can't be read: {err.reason}") from None
@@ -1417,6 +1535,8 @@ class PluginHost:
         view = self.store.read()
         reader = self._with_files(ReadView(view, plugin))
         where = f"document {name}"
+        if not self.feature_on(plugin, where):
+            raise StoreError(f"{panel.title} is turned off for now: {self.features_off[(plugin, where)]}")
 
         def can_link(kind: str, record_id: str) -> bool:
             if "/" in kind and not kind.startswith(plugin + "/"):
@@ -1429,7 +1549,7 @@ class PluginHost:
             text = panel.render(reader, settings, deepcopy(record) if record is not None else None)
             found = None if text is None else blocks(text, can_link)
         except (DocumentError, Exception) as err:
-            self.failed(plugin, where, err)
+            self.failed(plugin, where, err, read_only=True)
             raise StoreError(f"{panel.title} couldn't be shown: {err}") from None
         self.succeeded(plugin, where)
         return found
@@ -1487,6 +1607,8 @@ class PluginHost:
         """One computed cell: a short value, or None when the function fails (contained, noted on the plugin). A
         function taking a fourth argument gets `shared`, one dict for every cell of the column in this listing."""
         where = f"panel {panel.name} column {column}"
+        if not self.feature_on(plugin, where):
+            return None
         fn = panel.computed[column]
         try:
             args = [deepcopy(record), reader, settings.model_copy(deep=True)]
@@ -1498,7 +1620,7 @@ class PluginHost:
             if isinstance(value, str) and (len(value) > 200 or "\n" in value):
                 raise ValueError("a computed column's text is one short line")
         except Exception as err:
-            self.failed(plugin, where, err)
+            self.failed(plugin, where, err, read_only=True)
             return None
         self.succeeded(plugin, where)
         return value
@@ -1514,10 +1636,13 @@ class PluginHost:
         record = view.get("project", project)
         if record is None:
             return False
+        where = f"panel {panel.name} show_for"
+        if not self.feature_on(plugin, where):
+            return False
         try:
             shown = bool(panel.show_for(deepcopy(record), self._with_files(ReadView(view, plugin))))
         except Exception as err:
-            self.failed(plugin, f"panel {panel.name} show_for", err)
+            self.failed(plugin, where, err, read_only=True)
             return False
         return shown
 
@@ -1595,21 +1720,26 @@ class PluginHost:
             self._commands(plugin, context.commands, f"job:{name}", {})
         except PluginMisuse as err:
             outcome, error = "failed", str(err)
-            self.disable(plugin, f"job {name} broke the plugin contract: {error}")
+            self.disable(plugin, f"job {name} broke the plugin contract: {error}", error=err)
         except Exception as err:
-            if _is_offline(err):
-                # No network here is not the add-on's failure: nothing is counted; the job runs again on schedule.
+            if _no_connection(err):
+                # No connection from here is not the add-on's failure: nothing is counted; the job runs again.
                 outcome, error = "offline", str(err) or "no network connection"
-                log.info("Plugin %s: job %s found no network and will run again", plugin, name)
+                log.info(
+                    "Plugin %s: job %s couldn't connect (%s) and will run again",
+                    plugin,
+                    name,
+                    getattr(err, "kind", "offline"),
+                )
             else:
                 outcome, error = "failed", str(err) or type(err).__name__
                 every = self.job_settings(name)[1]
                 counted = self._job_counted.get(name)
                 if counted is None or started - counted >= timedelta(minutes=every):
                     self._job_counted[name] = started
-                    self.failed(plugin, f"job {name}", error)
+                    self.failed(plugin, f"job {name}", err, backoff=False)
                 else:
-                    log.warning("Plugin %s: job %s failed again in its interval (%s); not counted", plugin, name, error)
+                    _log_failure(f"Plugin {plugin}: job {name} failed again in its interval; not counted", err)
         else:
             self._job_counted.pop(name, None)
             self.succeeded(plugin, f"job {name}")
@@ -1632,43 +1762,124 @@ class PluginHost:
             )
         return outcome
 
-    def failed(self, plugin: str, where: str, err: object) -> None:
+    def failed(self, plugin: str, where: str, err: object, *, read_only: bool = False, backoff: bool = True) -> None:
         """A contained failure of one call (Today lines, interface items, an event handler, a job): noted on the plugin
-        where the person sees it, and the plugin is turned off once the same place has failed the configured number of
-        times in a row."""
-        if _is_offline(err):
-            return  # no network is never counted toward turning a plugin off
+        where the person sees it. Failures count as distinct incidents: one within the back-off of the last counted
+        failure at the same place is the same incident, and the back-off doubles with each count
+        (`workspace.plugins.failure_backoff_seconds`). At the configured number of incidents, a `read_only` call (one
+        that only reads or shows, such as Today lines or a panel) is turned off on its own; any other turns the plugin
+        off. Either way the person can start it again (`start_again`). A job counts one failure per interval of its
+        own, so it passes `backoff=False`."""
+        if _no_connection(err):
+            return  # no connection from here is never counted toward turning a plugin off
         key = (plugin, where)
-        count = self.failures.get(key, 0) + 1
-        self.failures[key] = count
-        limit = self.cfg.workspace.plugins.failures_before_off
         message = f"{where} failed: {err}" if str(err) else f"{where} failed: {type(err).__name__}"
-        if count >= limit:
-            self.disable(plugin, message + (f" ({count} times in a row)" if count > 1 else ""))
+        now, count = self._now(), self.failures.get(key, 0)
+        last = self._counted_at.get(key)
+        wait = float(self.cfg.workspace.plugins.failure_backoff_seconds) * 2 ** max(count - 1, 0)
+        if backoff and last is not None and now - last < wait:
+            _log_failure(f"Plugin {plugin}: {where} failed again within its back-off; not counted", err)
             return
-        log.warning("Plugin %s: %s (%d of %d before it is turned off)", plugin, message, count, limit)
+        count += 1
+        self.failures[key], self._counted_at[key] = count, now
+        limit = self.cfg.workspace.plugins.failures_before_off
+        if count >= limit:
+            why = message + (f" ({count} times)" if count > 1 else "")
+            if read_only:
+                self.features_off[key] = why
+                self._clear_failure_notes(plugin, where)
+                self._note(plugin, f"{where} is turned off for now: {why}", err)
+            else:
+                self._stopped_running.add(plugin)
+                self.disable(plugin, why, error=err)
+            return
+        _log_failure(f"Plugin {plugin}: {where} failed ({count} of {limit} before it is turned off)", err)
+        status = self.status.get(plugin)
+        if status is not None:
+            self._clear_failure_notes(plugin, where)
+            off = "this part of the plugin" if read_only else "the plugin"
+            status.notes.append(f"{message} (it was skipped; {limit - count} more times turns {off} off)")
+
+    def _clear_failure_notes(self, plugin: str, where: str) -> None:
         status = self.status.get(plugin)
         if status is not None:
             status.notes = [n for n in status.notes if not n.startswith(where + " failed")]
-            status.notes.append(f"{message} (it was skipped; {limit - count} more in a row turns the plugin off)")
 
-    def _note(self, plugin: str, note: str) -> None:
-        """Something the person should know about a running plugin, noted once."""
+    def feature_on(self, plugin: str, where: str) -> bool:
+        """Whether a read-only call of a plugin still runs: one that kept failing is turned off on its own."""
+        return (plugin, where) not in self.features_off
+
+    def turned_off(self) -> dict[str, str]:
+        """What the host turned off while the app runs, by plugin, in plain words: a plugin that kept failing (or whose
+        declarations can't be used), or the parts of one that did. Each can be started again by the person."""
+        found: dict[str, str] = {}
+        for name in self.cfg.workspace.plugins.enabled:
+            status = self.status.get(name)
+            if status is not None and status.state == "disabled":
+                found[name] = status.reason or ""
+        for (plugin, _where), why in sorted(self.features_off.items()):
+            if self.active(plugin):
+                found[plugin] = f"{found[plugin]}; {why}" if plugin in found else why
+        return found
+
+    def start_again(self, name: str) -> bool:
+        """The person starts again a plugin the host turned off while the app runs, or the parts of one it turned off:
+        its failure counts are cleared and it runs again, with the plugins that stopped only because it did. False when
+        it was turned off as it loaded (its files or declarations), which only building the app again can retry."""
+        if name in self.status and self.status[name].state == "disabled" and name not in self._stopped_running:
+            return False
+        for key in [k for k in self.features_off if k[0] == name]:
+            del self.features_off[key]
+        for key in [k for k in self.failures if k[0] == name]:
+            self.failures.pop(key, None)
+            self._counted_at.pop(key, None)
+        status = self.status.get(name)
+        if status is None:
+            return False
+        status.notes = [n for n in status.notes if " failed" not in n and "turned off for now" not in n]
+        if name in self._stopped_running:
+            self._stopped_running.discard(name)
+            status.state, status.reason = "enabled", None
+            log.info("Plugin %s started again by the person", name)
+            for other, its in list(self.status.items()):
+                if its.state == "disabled" and its.reason == f"dependency {name} is disabled":
+                    self._stopped_running.add(other)
+                    self.start_again(other)
+        return self.active(name)
+
+    def _note(self, plugin: str, note: str, error: object = None) -> None:
+        """Something the person should know about a running plugin, noted once. The log gets the note without an error's
+        message it quotes, and where the `error` happened."""
         status = self.status.get(plugin)
         if status is not None and note not in status.notes:
             status.notes.append(note)
-            log.warning("Plugin %s: %s", plugin, note)
+            said = _without_message(note)
+            if error is None and said == note:
+                log.warning("Plugin %s: %s", plugin, note)
+            else:
+                _log_failure(f"Plugin {plugin}: {said}", error)
 
     def succeeded(self, plugin: str, where: str) -> None:
         """A call that worked after failures: the count starts again and its note goes."""
+        self._counted_at.pop((plugin, where), None)
         if self.failures.pop((plugin, where), None) is not None and plugin in self.status:
             status = self.status[plugin]
             status.notes = [n for n in status.notes if not n.startswith(where + " failed")]
 
-    def disable(self, name: str, reason: str) -> None:
+    def disable(self, name: str, reason: str, *, error: object = None) -> None:
+        """Turn an add-on off for this run with the reason the person is shown. With the `error` that caused it, the
+        log says where it failed (its type and the add-on's and the app's frames) in place of the reason, which can
+        quote the error's message. A caller that gives none, or gives something that isn't an error, loses nothing but
+        the place: a reason that quotes one is logged without it."""
         status = self.status.setdefault(name, PluginStatus(name, "disabled"))
         status.state, status.reason = "disabled", reason
-        log.error("Plugin %s disabled for this run: %s", name, reason)
+        said = _without_message(reason)
+        if isinstance(error, BaseException):
+            log_place(log, f"Plugin {name} disabled for this run", error, level=logging.ERROR)
+        elif said != reason:
+            _log_failure(f"Plugin {name} disabled for this run: {said}", error, level=logging.ERROR)
+        else:
+            log.error("Plugin %s disabled for this run: %s", name, reason)
         for other, manifest in list(self.manifests.items()):
             if self.active(other) and any(dep.name == name for dep in manifest.depends_on):
                 self.disable(other, f"dependency {name} is disabled")
@@ -1680,6 +1891,27 @@ class PluginHost:
 
     def active(self, name: str) -> bool:
         return name in self.status and self.status[name].state == "enabled"
+
+    def asked_of_code(self) -> set[str]:
+        """The screen families (`web/src/lib/live-table.json`) an enabled add-on answers with code of its own, which may
+        read any record. No table of kinds can say when such an answer changes, so these read again after every
+        change."""
+        found = set()
+        for name, registrar in self.registrars.items():
+            if not self.active(name):
+                continue
+            panels = registrar.panels.values()
+            if registrar.today_lines:
+                found |= {"plugin-today", "notifications-waiting"}
+            if any(action.show_for for action in registrar.actions.values()):
+                found.add("plugin-actions")
+            if any(panel.show_for for panel in panels):
+                found.add("panels")
+            if any(panel.computed for panel in panels):
+                found.add("panel-rows")
+            if any(panel.view == "document" for panel in panels):
+                found.add("panel-document")
+        return found | ({"setup"} if self.setup_steps() else set())
 
     def _load(self, name: str, visiting: set[str]) -> None:
         if name in visiting:
@@ -1739,7 +1971,7 @@ class PluginHost:
                 if info.is_required() or not info.description:
                     raise ValueError(f"the setting {key} needs a default and a description")
             config_path = self.store.path.parent / "config" / "plugins" / f"{name}.yaml"
-            raw = load_yaml(config_path.read_text()) if config_path.exists() else {}
+            raw = load_yaml(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
             try:
                 config = schema.model_validate({} if raw is None else raw)
             except ValidationError as err:
@@ -1761,7 +1993,7 @@ class PluginHost:
             self.status[name].notes += self._file_kind_notes(registrar)
             self.status[name].state = "enabled"
         except Exception as err:
-            self.disable(name, str(err))
+            self.disable(name, str(err), error=err)
 
     def _file_kind_notes(self, registrar: Registrar) -> list[str]:
         """A file kind keeps only the media types the workspace accepts; say so when that drops some or all of them."""
@@ -2148,7 +2380,7 @@ class PluginHost:
                 raise ValueError("stage check must return StageCheckResult with a reason")
             return result
         except Exception as err:
-            self.disable(owner, f"stage check failed: {err}")
+            self.disable(owner, f"stage check failed: {err}", error=err)
             return StageCheckResult(False, wording(self.cfg, "check_failed"))
         finally:
             self._in_stage_check = outer
@@ -2181,7 +2413,7 @@ class PluginHost:
                         raise ValueError("lints return a list of LintFinding")
                     found += [(lint.name, level, f) for f in result]
                 except Exception as err:
-                    self.disable(name, f"lint {lint.name} failed: {err}")
+                    self.disable(name, f"lint {lint.name} failed: {err}", error=err)
                     break
         return found
 
@@ -2386,7 +2618,8 @@ class PluginHost:
     def references(self, *, blocking: bool = False) -> dict[str, list[tuple[str, str]]]:
         """Every declared reference, core and plugin: kind -> [(field path, kind it points to)]. With `blocking`, only
         those that keep the record they point at from being deleted (a `RefTo(blocks_delete=False)` doesn't)."""
-        refs = {kind: list(paths) for kind, paths in REFERENCES.items()}
+        core = blocking_references() if blocking else REFERENCES
+        refs = {kind: list(paths) for kind, paths in core.items()}
         for kind, model in self.records.items():
             if "/" in kind:
                 soft = soft_ref_paths(model) if blocking else frozenset()
@@ -2444,7 +2677,7 @@ class PluginHost:
                         raise ValueError("validators return a list of refusal messages")
                     problems.extend(result)
                 except Exception as err:
-                    self.disable(name, f"validator failed: {err}")
+                    self.disable(name, f"validator failed: {err}", error=err)
                     problems.append(f"validator plugin {name} failed")
         return problems
 
@@ -2468,7 +2701,7 @@ class PluginHost:
         try:
             registration.apply(op.model_copy(deep=True), writer, self.registrars[name].config.model_copy(deep=True))
         except PluginMisuse as err:
-            self.disable(name, f"op broke its contract: {err}")
+            self.disable(name, f"op broke its contract: {err}", error=err)
             raise
         except NeedsPerson:
             # Held for the person by the applier; nothing is wrong with the plugin.
@@ -2477,7 +2710,7 @@ class PluginHost:
             # An ordinary refusal (stale version, invalid value) refuses this op only.
             raise
         except Exception as err:
-            self.disable(name, f"op callback failed: {err}")
+            self.disable(name, f"op callback failed: {err}", error=err)
             raise StoreError(f"plugin {name} op failed") from err
         tx.emitted.extend(writer.emitted)
         return writer.touched
@@ -2506,7 +2739,7 @@ class PluginHost:
                             self.pack_calls.run(name, registrar.handlers[event], deepcopy(payload), context)
                             self._commands(name, context.commands, event, payload)
                         except PluginMisuse as err:
-                            self.disable(name, f"event {event} broke the plugin contract: {err}")
+                            self.disable(name, f"event {event} broke the plugin contract: {err}", error=err)
                         except Exception as err:
                             self.failed(name, f"event {event}", err)
                         else:
@@ -2530,7 +2763,8 @@ class PluginHost:
 
     def _apply_own_ops(self, plugin: str, ops: list[dict[str, Any]], event: str) -> str:
         """Apply ops a handler or job staged, as a changeset from the plugin: only its own ops, treated like work
-        from outside content (system ops and person-only values wait for the person)."""
+        from outside content (system ops, person-only values and changes to records the person added wait for the
+        person)."""
         from engine.applier import Context, Inputs, apply_changeset
         from engine.names import People
         from engine.ops import CHANGESET
@@ -2662,6 +2896,8 @@ class PluginHost:
                 tx.create(kind, data, context)
 
     def close(self) -> None:
+        with _LIVE_LOCK:
+            _LIVE_HOSTS.discard(self)
         self.pack_calls.close()
         for key in list(sys.modules):
             if any(key == name or key.startswith(name + ".") for name in self._modules):
@@ -2674,6 +2910,9 @@ def _same_sign_in(found: Any, identity: dict[str, Any], any_account: bool = Fals
         return False
     return any_account or found.get("account") == identity.get("account")
 
+
+#: The longest a plugin's Today line may be, in characters; a longer one is shortened to fit.
+TODAY_LINE_MAX = 300
 
 #: The longest a group's label may be, in characters.
 GROUP_LABEL_MAX = 120
@@ -2706,7 +2945,7 @@ class AnswerLabels:
                 raise ValueError(f"a group's label is one line of up to {GROUP_LABEL_MAX} characters")
         except PluginMisuse as err:
             self.ok = False
-            self.host.disable(self.plugin, f"{self.where} broke the plugin contract: {err}")
+            self.host.disable(self.plugin, f"{self.where} broke the plugin contract: {err}", error=err)
             return None
         except Exception as err:
             self.ok = False
@@ -2728,7 +2967,7 @@ def _check_where(
     model = plugin_records.get(kind) or REGISTRY.get(kind)
     if model is None:
         raise ValueError(f"{what} narrows {kind} by a field it doesn't have")
-    single = {p: t for p, t in ref_fields(model) if "." not in p and "[]" not in p}
+    single = {p: t for p, t in ref_fields(model) if p == path_field(p)}
     for key in where:
         head, dot, tail = key.partition(".")
         if head not in model.model_fields:

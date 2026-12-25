@@ -159,6 +159,7 @@ def test_a_follow_up_message_is_tracked_work_and_a_mailbox_act_is_not(tmp_path):
         store.close()
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_the_kinds_say_what_a_new_source_starts_as_and_a_page_or_feed_is_added_as_understand(tmp_path, monkeypatch):
     from engine import source_trial
     from tests.test_capture_mail_setting import added, fingerprint, source_of

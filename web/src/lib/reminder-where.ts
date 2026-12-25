@@ -18,11 +18,14 @@ export function changeWords(reasons: string[], t: T): string {
   return new Intl.ListFormat(undefined, { style: "long", type: "conjunction" }).format(words);
 }
 
+/** Which way of sending has gone stale, or null when nothing needs looking at: what makes it a line of Today. */
+export function staleForm(view: ReminderWhere | undefined): "calendar" | "mail" | null {
+  if (!view || (view.stale ?? []).length === 0) return null;
+  return view.standing?.form ?? (view.where === "calendar" || view.where === "mail" ? view.where : null);
+}
+
 /** The line for Today when the yes (or the chosen account) can't work now, or null when nothing needs looking at. */
 export function staleLine(view: ReminderWhere | undefined, t: T): string | null {
-  const stale = view?.stale ?? [];
-  if (!view || stale.length === 0) return null;
-  const form = view.standing?.form ?? (view.where === "calendar" || view.where === "mail" ? view.where : null);
-  if (!form) return null;
-  return t("reminders.where.stale", { where: whereWords(form, t), changed: changeWords(stale, t) });
+  const form = staleForm(view);
+  return form && t("reminders.where.stale", { where: whereWords(form, t), changed: changeWords(view?.stale ?? [], t) });
 }

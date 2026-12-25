@@ -45,7 +45,7 @@
 .cell[data-selected] { background: var(--accent); color: var(--text-on-accent); font-weight: var(--weight-semibold); }
 .cell[data-disabled], .cell[data-unavailable] { color: var(--text-subtle); cursor: not-allowed; }
 .cell[data-unavailable], .cell[data-disabled]:not([data-outside-month]) { text-decoration: line-through; }
-.cell[data-focus-visible] { box-shadow: 0 0 0 2px var(--focus-gap), 0 0 0 4px var(--focus-ring); }
+.cell[data-focus-visible] { box-shadow: 0 0 0 2px var(--focus-gap), 0 0 0 4px var(--focus-ring); outline: var(--focus-outline); }
 .legend { margin: var(--space-2) 0 0; font-size: var(--text-xs); color: var(--text-muted); }
 .open:active:not(:disabled) { background: var(--surface-sunk); }
 .step:active:not([data-disabled]) { background: var(--surface-sunk); }

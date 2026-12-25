@@ -31,6 +31,9 @@ const KINDS: Array<S["HeldAsk"]> = [
   { ask: "contradiction", item: "A to-do never needs a project.", against: ["Every to-do names a project."], record: "RULE-3" },
   { ask: "fact_date", item: "Print date", value: "2026-11-02", quote: "printing moved to the second" },
   { ask: "organization", item: "Ana Example", quote: "Ana is at the printer" },
+  { ask: "typed_rule", item: "Send the proof without me", typed: "Never send the proof without me", left_out: ["Never"] },
+  { ask: "step", step: "set", item: "Send the proofs", field: "notes", value: "Call first.", quote: "call them first" },
+  { ask: "step", step: "delete", item: "Send the proofs" },
 ];
 
 test("a held decision of every kind is one decision: what yes does, then its answers", async () => {
@@ -129,7 +132,7 @@ test("Keep, Correct, Create draft and an exact approval each say what they did o
   };
   // Keep: the held item's first answer leaves it as it was.
   await user.click(within(document.querySelector<HTMLElement>("[data-held-decision]")!).getAllByRole("button")[0]!);
-  await receipt(/Kept as it was: 'Send the proofs'/);
+  await receipt(/Left as it was: 'Send the proofs'/);
   // Correct: a note sent back.
   await user.type(screen.getByRole("textbox"), "the date is wrong");
   await user.click(screen.getByRole("button", { name: /send/i }));
@@ -141,4 +144,101 @@ test("Keep, Correct, Create draft and an exact approval each say what they did o
   await user.click(screen.getByRole("button", { name: "Approve the exact message" }));
   await receipt(/You approved the message to Ana Example\. It has not gone yet\./);
   expect(seen).toHaveLength(4);
+});
+
+test("the same proposal made by four messages is one decision with every message's words and one answer for all (S-1288)", async () => {
+  fakeApi({ "GET changes": () => [] });
+  const held: S["HeldAsk"] = {
+    ask: "close",
+    item: "Send the proofs",
+    quote: "that one is done",
+    quotes: ["that one is done", "the proofs went out", "Ana sent them"],
+  };
+  renderApp(<HeldDetail line={{ changeset: "CS-1", op: 0, request: "REQ-1", title: null, waiting: "waits", held, copies: 4 }} />);
+  await screen.findByText("If you say yes");
+  const region = document.querySelector<HTMLElement>("[data-held-decision]")!;
+  for (const words of ["that one is done", "the proofs went out", "Ana sent them"]) expect(region).toHaveTextContent(`\u201c${words}\u201d`);
+  expect(region.querySelector("[data-copies]")).toHaveTextContent("4 messages, the same proposal each time. Your one answer applies to all of them.");
+  expect(document.querySelectorAll("[data-held-decision]")).toHaveLength(1);
+});
+
+test("a proposal made once says nothing about copies", async () => {
+  fakeApi({ "GET changes": () => [] });
+  renderApp(<HeldDetail line={{ changeset: "CS-1", op: 0, request: "REQ-1", title: null, waiting: "waits", held: { ask: "close", item: "Send the proofs", quote: "done" }, copies: 1 }} />);
+  await screen.findByText("If you say yes");
+  expect(document.querySelector("[data-copies]")).toBeNull();
+});
+
+// S-1974: a step that waits says that nothing changes until it is answered, opens its item to change it, and a rule that isn't what the person typed
+// is shown beside their words.
+test("a step that waits says it stays until it is answered, and opens its item to change it", async () => {
+  fakeApi({ "GET changes": () => [] });
+  const held: S["HeldAsk"] = { ask: "step", step: "event_move", item: "Hall visit", value: "2026-10-23", from_value: "2026-10-22", quote: "on Friday instead", record: "EVT-1", record_kind: "event" };
+  const view = renderApp(<HeldDetail line={{ changeset: "CS-1", op: 0, request: "REQ-1", title: null, waiting: "waits", held }} />);
+  const region = await screen.findByRole("region", { name: "Move 'Hall visit' to Fri, Oct 23?" });
+  expect(within(region).getAllByRole("button").map((b) => b.textContent)).toEqual(["Leave it on Thu, Oct 22", "Move it to Fri, Oct 23", "Open it to change it"]);
+  expect(region.querySelector("[data-unanswered]")).toHaveTextContent("It waits for your answer. Nothing changes until then.");
+  view.unmount();
+  renderApp(<HeldDetail line={{ changeset: "CS-1", op: 0, request: "REQ-1", title: null, waiting: "waits", held: { ask: "step", step: "delete", item: "Hall visit" } }} />);
+  expect((await screen.findByRole("region", { name: "Delete 'Hall visit'?" })).querySelector("[data-unanswered]")).toHaveTextContent("It waits for your answer.");
+});
+
+const RULE: S["HeldAsk"] = { ask: "typed_rule", item: "Send the proof without me", typed: "Never send the proof without me", added: [], left_out: ["Never"] };
+const ruleLine = { changeset: "CS-1", op: 0, request: "REQ-1", title: null, waiting: null, held: RULE };
+
+test("a rule that isn't word for word is shown beside what was typed with the difference named, and Save saves it as shown", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({ "GET changes": () => [], "POST changesets/CS-1/ops/0/release": () => ({ ok: "CS-1" }) });
+  renderApp(<HeldDetail line={ruleLine} />);
+  const region = await screen.findByRole("region", { name: "Save this rule: 'Send the proof without me'?" });
+  expect(region.querySelector("[data-typed]")).toHaveTextContent("Never send the proof without me");
+  expect(region.querySelector("[data-saved]")).toHaveTextContent("Send the proof without me");
+  expect(region.querySelector("[data-difference]")).toHaveTextContent("It leaves out “Never”");
+  expect(within(region).getAllByRole("button").map((b) => b.textContent)).toEqual(["Don't save", "Save", "Change"]);
+  await user.click(within(region).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.find((c) => c.route.endsWith("/release"))?.body).toEqual({ person: null }));
+});
+
+test("a rule question says where the rule applies, what it stops questions about and the check it runs", async () => {
+  const everywhere = { everywhere: true, targets: [], filter: [], projects: [], except: [], people: [], task_kinds: [] };
+  fakeApi({ "GET changes": () => [] });
+  const view = renderApp(<HeldDetail line={{ ...ruleLine, held: { ...RULE, applies: everywhere } }} />);
+  const effect = async () => (await screen.findByRole("region", { name: "Save this rule: 'Send the proof without me'?" })).querySelector("[data-effect]");
+  expect(await effect()).toHaveTextContent("'Send the proof without me' is a rule from now on. It applies everywhere it fits, not only here.");
+  view.unmount();
+  const held: S["HeldAsk"] = {
+    ...RULE,
+    applies: { ...everywhere, everywhere: false, projects: [{ id: "PRJ-1", name: "Launch reading" }] },
+    pauses: { kind: "action", id: "ACT-2", title: "Send the board pack", until: "the printer writes back" },
+    check: "example/has-text",
+  };
+  renderApp(<HeldDetail line={{ ...ruleLine, held }} />);
+  expect(await effect()).toHaveTextContent(
+    "'Send the proof without me' is a rule from now on. Where it applies: in Launch reading. It stops questions about 'Send the board pack' until the printer writes back. It runs the check 'Has text' on each change, and one that fails waits for you.",
+  );
+});
+
+test("a question about a day that passed while it waited says so", async () => {
+  fakeApi({ "GET changes": () => [] });
+  const held: S["HeldAsk"] = { ask: "step", step: "event_move", item: "Hall visit", value: "2026-10-23", from_value: "2026-10-22", record: "EVT-1", record_kind: "event", day_passed: "2026-10-23" };
+  renderApp(<HeldDetail line={{ changeset: "CS-1", op: 0, request: "REQ-1", title: null, waiting: null, held }} />);
+  await waitFor(() => expect(document.querySelector("[data-effect]")).toHaveTextContent(/Fri, Oct 23 has passed\.$/));
+});
+
+test("Change opens the rule's words to write over, Escape leaves them, and saving sends the person's own", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({ "GET changes": () => [], "POST changesets/CS-1/ops/0/release": () => ({ ok: "CS-1" }) });
+  renderApp(<HeldDetail line={ruleLine} />);
+  await user.click(await screen.findByRole("button", { name: "Change" }));
+  const box = screen.getByRole("textbox", { name: "The rule to save" });
+  expect(box).toHaveValue("Send the proof without me");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Change" }));
+  await user.clear(screen.getByRole("textbox"));
+  expect(screen.getByRole("button", { name: "Save the rule" })).toBeDisabled();
+  await user.type(screen.getByRole("textbox"), "Never send the proof without me");
+  await user.click(screen.getByRole("button", { name: "Save the rule" }));
+  await waitFor(() => expect(calls.find((c) => c.route.endsWith("/release"))?.body).toEqual({ person: null, text: "Never send the proof without me" }));
+  expect(await screen.findByText("Saved the rule 'Never send the proof without me'")).toBeInTheDocument();
 });

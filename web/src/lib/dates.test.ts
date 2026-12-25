@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { longDay, clockDay, clockTime, dayAndTime, inputOn, isAfternoon, momentOf, nextMonday, onTheClock, setClockZone, setTimePrefs, shortDay, shortRange, sinceDay, time, timeOfDay, timeStep, todayOn, wallTime, whenText } from "./dates";
+import { longDay, clockDay, clockTime, day, dayAndTime, dayWithYear, holdPresentYear, monthDay, monthDayLong, monthDays, inputOn, isAfternoon, momentOf, nextMonday, onTheClock, setClockZone, setTimePrefs, shortDay, shortRange, sinceDay, time, tomorrowOn, timeOfDay, timeStep, todayOn, wallTime, whenText } from "./dates";
 
 test("the coming Monday is never the day itself: a Monday holds for the Monday a week on", () => {
   // The 19th of October is a Monday in this year.
@@ -184,4 +184,67 @@ test("the heading's day is the person's own day: 11:30 PM in New York on Monday 
   setClockZone("Asia/Tokyo");
   expect(longDay(lateMonday)).toBe("Tuesday, November 24");
   setClockZone(undefined);
+});
+
+test("tomorrow, the coming Monday and the age of a day follow the person's own clock, not the computer's", () => {
+  // 23:30 UTC on Thursday the 22nd: Friday morning in Tokyo, still Thursday evening in New York.
+  const instant = new Date("2026-10-22T23:30:00Z");
+  setClockZone("Asia/Tokyo");
+  expect(tomorrowOn(instant)).toBe("2026-10-24");
+  expect(nextMonday(instant)).toBe("2026-10-26");
+  expect(sinceDay("2026-10-22", instant)).toBe("Thu");
+  setClockZone("America/New_York");
+  expect(tomorrowOn(instant)).toBe("2026-10-23");
+  expect(sinceDay("2026-10-22", instant)).toBe("");
+  // a Sunday evening in one zone is already Monday in another: the coming Monday is a week on for the second
+  const sunday = new Date("2026-10-25T20:00:00Z");
+  setClockZone("America/New_York");
+  expect(nextMonday(sunday)).toBe("2026-10-26");
+  setClockZone("Asia/Tokyo");
+  expect(nextMonday(sunday)).toBe("2026-11-02");
+});
+
+test("a day in another year than the person's present one shows its year, in every form a day is written in (S-2456)", () => {
+  holdPresentYear(2026);
+  expect([day("2026-11-12"), monthDay("2026-11-12"), monthDayLong("2026-11-12"), longDay(new Date(2026, 10, 12)), shortDay("2026-11-12")].join()).not.toContain("2026");
+  for (const year of ["2024", "2027", "2029"]) {
+    for (const write of [day, monthDay, monthDayLong, shortDay]) expect(write(`${year}-01-05`), `${write.name} ${year}`).toContain(year);
+    expect(longDay(new Date(Number(year), 0, 5, 12)), year).toContain(year);
+    expect(dayAndTime(`${year}-01-05T12:00:00`), year).toContain(year);
+  }
+  expect(dayWithYear("2026-11-12")).toBe("Thu, Nov 12, 2026");
+  // Two days side by side say one year once.
+  expect(monthDays("2027-03-05", "2027-03-09")).toEqual({ start: "Mar 5", end: "Mar 9, 2027" });
+  expect(monthDays("2026-12-30", "2027-01-02")).toEqual({ start: "Dec 30", end: "Jan 2, 2027" });
+  // The year turns over with the person's own calendar.
+  holdPresentYear(2027);
+  expect(monthDay("2027-01-05")).toBe("Jan 5");
+  expect(monthDay("2026-12-30")).toBe("Dec 30, 2026");
+});
+
+test("a long list of dates and times makes each formatter once, not one for every row", () => {
+  setClockZone("America/New_York");
+  dayAndTime(MOMENT);
+  const Real = Intl.DateTimeFormat;
+  let made = 0;
+  Intl.DateTimeFormat = new Proxy(Real, { construct: (target, args) => { made += 1; return new target(...(args as [])); } });
+  try {
+    const rows = Array.from({ length: 200 }, (_, n) => dayAndTime(new Date(Date.UTC(2026, 9, 1, n)).toISOString()));
+    expect(new Set(rows).size).toBe(200);
+  } finally {
+    Intl.DateTimeFormat = Real;
+  }
+  expect(made).toBeLessThan(5);
+});
+
+test("a change of the person's zone or their clock is written at once, though formatters are kept", () => {
+  setClockZone("America/New_York");
+  const there = time(new Date(MOMENT));
+  setClockZone("Europe/London");
+  const here = time(new Date(MOMENT));
+  expect(here).not.toBe(there);
+  setTimePrefs({ format: "24h" });
+  expect(time(new Date(MOMENT))).toBe("14:37");
+  setTimePrefs({ format: "auto" });
+  expect(time(new Date(MOMENT))).toBe(here);
 });

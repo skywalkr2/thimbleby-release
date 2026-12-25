@@ -4,11 +4,11 @@ import { useAct } from "./act";
 import { useSettingWordsFromCache } from "./setting-words";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { api, type S } from "./api";
+import { api, ApiError, type S } from "./api";
 import { useRestart } from "./restart";
 import { leaksInternals } from "./raw-data";
 import { applyAppearanceChanges } from "./theme";
-import { formatValue, labelForKey, undoBody } from "./settings";
+import { formatValue, labelForKey, undoBody, undoLists } from "./settings";
 import { useToasts } from "./toasts";
 import { useWords } from "./wording";
 import { lastWriteMark, refreshSince, writeMark } from "./write";
@@ -62,7 +62,11 @@ export function useAfterSave() {
         const item = known.find((i) => i.key === c.key);
         const value = item ? words.value(item, c.after) : formatValue(c.after, t);
         if (leaksInternals(value)) return t("settings.saved_changed", { label: label(c.key) });
-        return c.is_default ? t("settings.saved_default", { label: label(c.key), value }) : t("settings.saved_line", { label: label(c.key), value });
+        if (c.is_default) return t("settings.saved_default", { label: label(c.key), value });
+        // What it was is said too, so the line reads as a change and not only as a state.
+        const before = item && c.before !== undefined && c.before !== null && c.before !== "" ? words.value(item, c.before) : "";
+        if (before && before !== value && !leaksInternals(before)) return t("settings.saved_from", { label: label(c.key), before, value });
+        return t("settings.saved_line", { label: label(c.key), value });
       };
       const lines = saved.changes.slice(0, SHOWN).map(line);
       if (saved.changes.length > SHOWN) lines.push(t("settings.saved_more", { n: saved.changes.length - SHOWN }));
@@ -71,13 +75,14 @@ export function useAfterSave() {
         undo: async (confirmed) => {
           // Saves made since then moved the fingerprint on; a change made elsewhere still gets the refusal.
           const mark = writeMark();
-          const undone = await api.saveSettings(undoBody(saved.changes, knownFingerprint(client, saved.fingerprint) ?? saved.fingerprint));
+          const undone = await putBack(client, saved);
           rememberFingerprint(client, undone.fingerprint);
           if (undone.needs_restart) restart.offer();
           applyAppearanceChanges(undone.changes);
           // Said once the server has undone it; the screens then read again, and the toast never waits for their reads.
           confirmed();
           await refreshSince(client, mark);
+          return { undo: "done" };
         },
       });
       return refreshed;
@@ -104,6 +109,45 @@ export async function freshSettings(client: QueryClient): Promise<S["SettingsVie
   const view = await api.settings();
   client.setQueryData(["settings"], view);
   return view;
+}
+
+/** What a save sends, without the fingerprint it goes out on. */
+export interface Changes {
+  changes?: Record<string, unknown>;
+  reset?: string[];
+}
+
+/** The value a setting has in a read of the settings. */
+export const valueIn = (view: S["SettingsView"], key: string): unknown => view.items.find((i) => i.key === key)?.value;
+
+/** A save worked out from the settings just read, never from what a screen last drew: `how` gives what to send from what is there now. One
+ * refused because the settings moved on in between is worked out again from what is there then (twice at most), so a change made at
+ * the same moment is never lost and never written over. */
+export async function saveOnFresh(client: QueryClient, how: (now: S["SettingsView"]) => Changes): Promise<S["SettingsSaved"]> {
+  for (let attempt = 1; ; attempt += 1) {
+    const now = await freshSettings(client);
+    const { changes = {}, reset = [] } = how(now);
+    try {
+      return await api.saveSettings({ changes, reset, fingerprint: now.fingerprint });
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 409) || attempt >= 3) throw err;
+    }
+  }
+}
+
+/** Undoes a save. With nothing saved since, everything goes back as it was; a value changed elsewhere since is refused. A list something was
+ * saved after, here or elsewhere, gets back only what this save added or took out, so the later change stays. */
+async function putBack(client: QueryClient, saved: S["SettingsSaved"]): Promise<S["SettingsSaved"]> {
+  const known = knownFingerprint(client, saved.fingerprint) ?? saved.fingerprint;
+  const lists = undoLists(saved.changes, () => undefined) !== null;
+  if (!lists || known === saved.fingerprint) {
+    try {
+      return await api.saveSettings(undoBody(saved.changes, known));
+    } catch (err) {
+      if (!lists || !(err instanceof ApiError && err.status === 409)) throw err;
+    }
+  }
+  return inOrder(() => saveOnFresh(client, (now) => undoLists(saved.changes, (key) => valueIn(now, key)) ?? {}));
 }
 
 /** The fingerprint of the settings as they are now, read fresh, so a change made meanwhile is noticed, not overwritten. */

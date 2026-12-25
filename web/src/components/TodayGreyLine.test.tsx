@@ -18,7 +18,7 @@ const AT = "2026-10-27T14:30:00+00:00";
 const make = (kind: Line["kind"], over: Partial<Line> = {}): Line => {
   const group: Line["group"] = ["decision", "question", "who_is", "owner", "held", "go", "first_go", "restart", "catch_up_go", "intake_go", "sent_folder", "folder_rename", "work_access", "identity", "pack_tier", "invitation", "guests", "tie", "attention", "called_off", "called_off_todos"].includes(kind)
     ? "decide"
-    : ["review", "intake_review", "batches", "batch_item", "rule_review", "learned", "catch_up", "unfiled", "terms", "stale", "needs_date", "pattern", "answer", "since_yesterday", "meeting_prep", "meeting_capture", "area"].includes(kind)
+    : ["review", "intake_review", "batches", "batch_item", "rule_review", "people_offers", "unfiled", "terms", "stale", "needs_date", "pattern", "answer", "since_yesterday", "meeting_prep", "meeting_capture", "area"].includes(kind)
       ? "review"
       : ["send", "nudge", "reply", "sent_check", "quiet_promise", "escalate"].includes(kind)
         ? "send"
@@ -58,8 +58,7 @@ const FILLED: Line[] = [
   make("source_unread", { subject: "Inbox", problem_kind: "auth", waiting_since: AT, count: 1 }),
   make("review", { count: 3, subject: "Spring book" }),
   make("rule_review", { count: 2 }),
-  make("learned", { count: 2 }),
-  make("catch_up", { count: 4 }),
+  make("people_offers", { count: 2 }),
   make("send", { person_name: "Robin Sample", count: 2, questions: ["Q-2"], actions: ["ACT-2"] }),
   make("nudge", { person_name: "Robin Sample", waiting_days: 3, count: 1 }),
   make("escalate", { text: "Is the index final?", person_name: "Robin Sample", waiting_days: 5 }),

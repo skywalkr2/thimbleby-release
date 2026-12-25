@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime, time, timedelta
 import pytest
 
 from engine import dated_facts, held_ask, today_queue
-from engine.applier import Context, Inputs, apply_changeset, check, decline_held, release
+from engine.applier import Context, Inputs, apply_changeset, check, undo
 from engine.names import People
 from engine.ops import CHANGESET
 from engine.storage import Store, WriteContext
@@ -78,7 +78,7 @@ def make(store, kind, **data) -> str:
         return tx.create(kind, data, _TEST).id
 
 
-def test_a_dated_fact_carries_its_day_and_a_reminder_waits_for_the_persons_yes(env):
+def test_a_dated_fact_carries_its_day_and_its_reminder_is_set_at_once_with_undo(env):
     _, cfg, store = env
     cs_id, outcomes = apply(env, [fact_op()])
     fact_outcome, reminder = outcomes
@@ -86,27 +86,20 @@ def test_a_dated_fact_carries_its_day_and_a_reminder_waits_for_the_persons_yes(e
     fact_id = fact_outcome["records"][0]["id"]
     fact = store.read().get("fact", fact_id)
     assert (fact.data["on"], fact.data["on_kind"]) == (RENEWAL.isoformat(), "renewal")
-    assert fact.data.get("remind_at") is None
 
-    # The proposal is a held change of the fact, at the working morning two weeks before the day.
-    assert reminder["status"] == "held" and "only you can set remind_at" in reminder["reason"]
+    # The reminder is a step of its own on the fact, at the working morning two weeks before the day.
+    assert reminder["status"] == "applied"
     assert reminder["op"]["id"] == fact_id and reminder["op"]["field"] == "remind_at"
     assert datetime.fromisoformat(reminder["op"]["value"]) == morning(cfg, 2026, 12, 1)
     assert reminder["op"]["evidence"]["quote"] == WORDS
     asked = held_ask.describe(store.read(), People(store, cfg), reminder["op"])
     assert asked["ask"] == "remind" and asked["day"] == RENEWAL.isoformat() and asked["quote"] == WORDS
 
-    # Keeping it sets the fact's reminder; leaving it sets nothing and is a signal.
-    release(store, cfg, cs_id, 1)
     assert datetime.fromisoformat(str(store.read().get("fact", fact_id).data["remind_at"])) == morning(cfg, 2026, 12, 1)
 
-
-def test_leaving_the_proposed_reminder_sets_none(env):
-    _, _, store = env
-    cs_id, outcomes = apply(env, [fact_op()])
-    decline_held(store, cs_id, 1)
-    assert store.read().get("fact", outcomes[0]["records"][0]["id"]).data.get("remind_at") is None
-    assert [s for s in store.read().list("signal") if s.data["kind"] == "held_declined"]
+    undo(store, cs_id, [1])
+    kept = store.read().get("fact", fact_id)
+    assert kept.data.get("remind_at") is None and kept.data["on"] == RENEWAL.isoformat()
 
 
 @pytest.mark.parametrize(
@@ -227,7 +220,7 @@ def test_the_persons_own_change_gets_no_proposal(env):
     assert len(outcomes) == 1
 
 
-def test_a_to_do_due_on_a_labeled_day_gets_a_held_reminder_and_one_with_another_day_gets_none(env):
+def test_a_to_do_due_on_a_labeled_day_gets_a_reminder_and_one_with_another_day_gets_none(env):
     _, cfg, store = env
     person = cfg.workspace.user.person
     name = People(store, cfg).name(person)
@@ -239,10 +232,9 @@ def test_a_to_do_due_on_a_labeled_day_gets_a_held_reminder_and_one_with_another_
         "evidence": {"quote": WORDS},
     }
     cs_id, outcomes = apply(env, [action])
-    assert [o["status"] for o in outcomes] == ["applied", "held"]
+    assert [o["status"] for o in outcomes] == ["applied", "applied"]
     action_id = outcomes[0]["records"][0]["id"]
     assert outcomes[1]["op"]["kind"] == "action" and outcomes[1]["op"]["id"] == action_id
-    release(store, cfg, cs_id, 1)
     assert datetime.fromisoformat(str(store.read().get("action", action_id).data["remind_at"])) == morning(
         cfg, 2026, 12, 1
     )

@@ -88,6 +88,35 @@ test("in the Mac window, where the library's functions never appear, the page sp
   expect((posted[1] as { params: string[] }).params).toEqual([OUT]);
 });
 
+test("in the Windows window the page speaks on that window's channel, in the form the window library reads", async () => {
+  const { ask, inAppWindow, installExternalLinks } = await import("./external-links");
+  const OUT = "http://192.0.2.1/page";
+  const posted: unknown[] = [];
+  const w = window as unknown as { pywebview?: unknown; chrome?: unknown };
+  w.pywebview = { api: {} }; // the library's functions never appear under the app's script policy
+  w.chrome = { webview: { postMessage: (body: unknown) => posted.push(body) } };
+  const undo = installExternalLinks();
+  expect(inAppWindow()).toBe(true);
+  expect(ask("zoom", 1.5)).toBe(true);
+  window.open(OUT);
+  undo();
+  delete w.pywebview;
+  delete w.chrome;
+  expect(posted).toEqual([
+    ["zoom", "[1.5]", expect.stringMatching(/^\d+$/)],
+    ["open_external", JSON.stringify([OUT]), expect.stringMatching(/^\d+$/)],
+  ]);
+});
+
+test("a browser tab that has Chrome's own object is not the app's window", async () => {
+  const { ask, inAppWindow } = await import("./external-links");
+  const w = window as unknown as { chrome?: unknown };
+  w.chrome = { runtime: {} };
+  expect(inAppWindow()).toBe(false);
+  expect(ask("zoom", 1.5)).toBe(false);
+  delete w.chrome;
+});
+
 describe("a failed open", () => {
   it("tells the person when the window answers that a kept file did not open", async () => {
     const { openKeptFile, onOpenFailed } = await import("./external-links");
@@ -99,5 +128,22 @@ describe("a failed open", () => {
     off();
     delete (window as unknown as { pywebview?: unknown }).pywebview;
     expect(told).toBe(1);
+  });
+
+  it("tells the person what the app says of a file the Windows window was asked for, and says nothing in a browser tab", async () => {
+    const { openKeptFile, onFileShown, onOpenFailed, toldByWindow } = await import("./external-links");
+    const w = window as unknown as { chrome?: unknown };
+    const told: string[] = [];
+    const off = [onOpenFailed(() => told.push("failed")), onFileShown(() => told.push("shown"))];
+    toldByWindow("open-failed");
+    expect(told).toEqual([]);
+    w.chrome = { webview: { postMessage: () => undefined } };
+    expect(openKeptFile("file-1")).toBe(true);
+    toldByWindow("open-failed");
+    toldByWindow("file-shown");
+    toldByWindow("something else");
+    off.forEach((stop) => stop());
+    delete w.chrome;
+    expect(told).toEqual(["failed", "shown"]);
   });
 });

@@ -5,10 +5,12 @@ from pathlib import Path
 import pytest
 import yaml
 
+from engine.backup import note_started
 from engine.cli import main
 from engine.folder_names import DEFAULT_FOLDER, FORMER_FOLDER
 from engine.storage import Store
 from engine.storage.lease import Lease
+from engine.workspace import resolve
 from tests.conftest import DEMO_B, fixture_records
 
 
@@ -102,6 +104,8 @@ def test_backup_needs_a_target_then_copies(tmp_path, demo, capsys, monkeypatch):
     (tmp_path / "offsite").mkdir()
     assert main(["backup", "-w", str(ws)]) == 0
     assert len(list((tmp_path / "offsite").iterdir())) == 1
+    note_started(resolve(ws))  # the app was opened: the backup record holds the day it first looked, too
+    assert main(["backup", "-w", str(ws)]) == 0
     assert "Backed up" in capsys.readouterr().out
 
 

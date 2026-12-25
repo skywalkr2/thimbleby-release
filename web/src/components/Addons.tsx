@@ -6,7 +6,6 @@
 // need a restart before the app uses the change, and neither turns anything on.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Heading, Tab, TabList, TabPanel, Tabs } from "react-aria-components";
 import { api, ApiError, type S } from "../lib/api";
 
 import { copyPlain } from "../lib/copy";
@@ -37,7 +36,10 @@ import { AddonSecrets } from "./KeptSecrets";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { Skeleton } from "../ui/Skeleton";
 import { DeveloperSettings } from "./DeveloperSettings";
-import { Button } from "../ui/Button";
+import { Heading } from "react-aria-components";
+import { Button, ButtonLink } from "../ui/Button";
+import { settingsView, viewHref, type SettingsSection } from "../lib/views";
+import { useSettingsSections } from "./Settings";
 import { EmptyState } from "../ui/EmptyState";
 import { FormField } from "../ui/FormField";
 import { Actions } from "../ui/Actions";
@@ -58,7 +60,6 @@ export function Addons(props: { onBack?: () => void }) {
   const { restarts } = useRestart();
   const packs = useQuery({ queryKey: ["packs"], queryFn: api.packs });
   const client = useQueryClient();
-  const [tab, setTab] = useState("available");
   const [removed, setRemoved] = useState<Set<string>>(() => new Set());
   // An add-on installed from the list stays in it, with its note and Restart now, until the restart it asks for has happened.
   const [kept, setKept] = useState<Set<string>>(() => new Set());
@@ -81,22 +82,8 @@ export function Addons(props: { onBack?: () => void }) {
         )}
       </div>
       <p className="hint">{t("addons.intro")}</p>
-      <Tabs selectedKey={tab} onSelectionChange={(key) => setTab(String(key))} className="addon-tabs">
-        <TabList aria-label={t("addons.tabs")} className="tablist">
-          <Tab id="available" className="tab">
-            {t("addons.tab.available")}
-          </Tab>
-          <Tab id="installed" className="tab">
-            {t("addons.tab.installed")}
-          </Tab>
-        </TabList>
-        <TabPanel id="available" className="tab-panel">
-          <Loaded query={packs}>{(view) => <Available onRefresh={() => void api.refreshPacks().then((view) => client.setQueryData(["packs"], view)).catch(() => undefined)} view={view} removed={removed} onRemove={hideRemoved} kept={kept} onKeep={keepInstalled} />}</Loaded>
-        </TabPanel>
-        <TabPanel id="installed" className="tab-panel">
-          <Loaded query={packs}>{(view) => <InstalledList items={view.installed} removed={removed} onRemove={hideRemoved} />}</Loaded>
-        </TabPanel>
-      </Tabs>
+      {/* One list: every add-on, the installed ones first and marked Installed with Open, the others with Add. */}
+      <Loaded query={packs}>{(view) => <Available onRefresh={() => void api.refreshPacks().then((view) => client.setQueryData(["packs"], view)).catch(() => undefined)} view={view} removed={removed} onRemove={hideRemoved} kept={kept} onKeep={keepInstalled} />}</Loaded>
       <DeveloperSettings />
     </section>
   );
@@ -127,6 +114,32 @@ function useSwitch(name: string, label: string) {
       if (err instanceof ApiError && err.status === 409) void client.invalidateQueries({ queryKey: ["settings"] });
       setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
       return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, problem, run };
+}
+
+/** Start again for an add-on that is on in the settings but that the app stopped (it kept failing, or what it declares
+ * couldn't be used when the app started): the person's own act runs it again, or the app replaces itself in place to try
+ * it, or it waits for the restart the person chooses. */
+function useStartAgain(name: string, label: string) {
+  const { t } = useWords();
+  const client = useQueryClient();
+  const { push } = useToasts();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const run = async () => {
+    setBusy(true);
+    setProblem("");
+    try {
+      const done = await api.startAgainPack(name);
+      push({ message: t(done.running ? "queue.addon_off.started" : done.applying ? "queue.addon_off.applying" : "queue.addon_off.after_restart", { name: label }) });
+      await client.refetchQueries({ queryKey: ["packs"] });
+      void client.invalidateQueries({ queryKey: ["queue"] });
+    } catch (err) {
+      setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
     } finally {
       setBusy(false);
     }
@@ -239,13 +252,12 @@ export function RestartNowButton() {
   );
 }
 
-/** The row's one primary action for an installed add-on: Turn on when it is off, Turn off when it is on. */
+/** An installed add-on's switch: Turn on when it is off, Turn off when it is on. */
 function SwitchButton(props: { on: boolean; label: string; busy: boolean; id?: string; onRun: () => void }) {
   const { t } = useWords();
   return (
-    <Button variant="primary"
+    <Button
       id={props.id}
-      data-key="primary"
       disabled={props.busy}
       aria-label={t(props.on ? "addons.switch_off_named" : "addons.switch_on_named", { name: props.label })}
       onClick={props.onRun}
@@ -253,6 +265,33 @@ function SwitchButton(props: { on: boolean; label: string; busy: boolean; id?: s
       {t(props.on ? "addons.switch_off" : "addons.switch_on")}
     </Button>
   );
+}
+
+/** An installed add-on's one primary action: its own page in Settings when it has one, and otherwise its details, opened in place. */
+function OpenAddon(props: { name: string; label: string; page: boolean; onDetails: () => void; id?: string }) {
+  const { t } = useWords();
+  const label = t("addons.open_named", { name: props.label });
+  return props.page ? (
+    <ButtonLink variant="primary" id={props.id} data-key="primary" aria-label={label} href={viewHref(settingsView(`addon/${props.name}` as SettingsSection))}>
+      {t("addons.open")}
+    </ButtonLink>
+  ) : (
+    <Button variant="primary" id={props.id} data-key="primary" aria-label={label} onClick={props.onDetails}>
+      {t("addons.open")}
+    </Button>
+  );
+}
+
+/** Opens a row's details in place, for an add-on that has no page of its own. */
+function useDetails() {
+  const ref = useRef<HTMLDetailsElement>(null);
+  return {
+    ref,
+    show: () => {
+      if (ref.current) ref.current.open = true;
+      ref.current?.scrollIntoView?.({ block: "nearest" });
+    },
+  };
 }
 
 function Loaded(props: {
@@ -272,31 +311,40 @@ function Loaded(props: {
 }
 
 /** Why the list of add-ons to get is empty, in words, or null when it holds some. */
-export function emptyReason(view: S["PacksView"], t: (key: string) => string): string | null {
+export function emptyReason(view: S["PacksView"], t: (key: string, params?: Record<string, string | number>) => string): string | null {
   if (!view.enabled) return t("addons.off");
   if (view.feeds.length === 0) return t("addons.no_catalog");
   if (view.available.length > 0) return null;
   // A catalog that couldn't be read is not an empty one: say so, and the reason is listed below.
-  return view.feeds.every((feed) => feed.error) ? t("addons.no_packs_failed") : t("addons.no_packs");
+  return view.feeds.every((feed) => feed.error) ? t("addons.no_packs_failed", { reason: view.feeds[0]?.error ?? "" }).trim() : t("addons.no_packs");
 }
 
 function Available(props: { onRefresh: () => void; view: S["PacksView"]; removed: ReadonlySet<string>; onRemove: (id: string) => void; kept: ReadonlySet<string>; onKeep: (id: string) => void }) {
   const { t } = useWords();
   const { view } = props;
-  // An add-on that is installed is listed under Installed, not here again; one with an update on offer, or one waiting for
-  // the restart the person just asked for, stays, so the row they acted on does not vanish.
-  const available = view.available.filter((pack) => !props.removed.has(pack.id) && (!view.installed.some((i) => i.name === pack.id) || updateOffered(pack) || restartNeeded(pack, view.installed) || props.kept.has(pack.id)));
+  // An installed add-on is its own row from what is installed; one with an update on offer, or one just installed from this list
+  // and waiting for its restart, keeps the catalog's row, so the row they acted on does not vanish.
+  const available = view.available.filter((pack) => !props.removed.has(pack.id) && (!view.installed.some((i) => i.name === pack.id) || updateOffered(pack) || props.kept.has(pack.id)));
+  // The installed add-ons that no row of the catalog stands for are listed from what is installed, first.
+  const shownIds = new Set(available.map((p) => p.id));
+  const installedOnly = view.installed.filter((i) => !props.removed.has(i.name) && !shownIds.has(i.name));
   const [getting, setGetting] = useState<number | null>(null);
+  const { listed } = useSettingsSections();
+  const pageOf = (name: string) => listed.includes(`addon/${name}`);
   const empty = emptyReason({ ...view, available }, t);
+  const failed = !!empty && view.enabled && view.feeds.length > 0 && available.length === 0 && view.feeds.every((feed) => feed.error);
+  const nothing = installedOnly.length === 0 && available.length === 0;
   return (
     <div className="addons-body">
-      {empty && view.enabled && view.feeds.length > 0 && available.length === 0 && view.feeds.every((feed) => feed.error) ? (
-        // Nothing could be read: one failed card with its one Try again, the reason once in the Catalog below.
+      {failed && (
+        // Nothing could be read: one failed card with its one Try again, and the reason in its own words.
         <LoadFailed message={empty} onRetry={props.onRefresh} />
-      ) : empty ? (
-        <EmptyState text={empty} />
-      ) : (
+      )}
+      {!failed && nothing && <EmptyState text={empty ?? t("addons.installed.empty")} />}
+      {!failed && !nothing && empty && <p className="hint">{empty}</p>}
+      {!nothing && (
         <RowList>
+          {installedOnly.length > 0 && <InstalledList items={installedOnly} removed={props.removed} onRemove={props.onRemove} pageOf={pageOf} />}
           {groupByFile(available).map((slots) =>
             slots.length === 1 ? (
               <PackRow
@@ -304,6 +352,8 @@ function Available(props: { onRefresh: () => void; view: S["PacksView"]; removed
                 pack={slots[0].item}
                 index={slots[0].index}
                 restartNeeded={restartNeeded(slots[0].item, view.installed)}
+                stoppedBecause={stoppedBecause(slots[0].item, view.installed)}
+                pageOf={pageOf}
                 onGet={() => setGetting(slots[0].index)}
                 onRemoved={() => props.onRemove(slots[0].item.id)}
                 onInstalled={() => props.onKeep(slots[0].item.id)}
@@ -317,13 +367,20 @@ function Available(props: { onRefresh: () => void; view: S["PacksView"]; removed
                 onGet={(i) => setGetting(i)}
                 onRemove={props.onRemove}
                 onKeep={props.onKeep}
+                pageOf={pageOf}
               />
             ),
           )}
         </RowList>
       )}
       {view.enabled && view.feeds.length === 0 && <AddCatalog first />}
-      {view.enabled && view.feeds.length > 0 && <Catalog feeds={view.feeds} oneRetry={available.length === 0 && view.feeds.every((feed) => feed.error)} />}
+      {view.enabled && view.feeds.length > 0 && (
+        // The catalogs themselves are rarely touched, so they are folded, under a name of their own: More settings is the fold after it.
+        <details className="more-options" data-pack-catalog="">
+          <summary>{t("addons.catalog_fold")}</summary>
+          <Catalog feeds={view.feeds} oneRetry={available.length === 0 && view.feeds.every((feed) => feed.error)} />
+        </details>
+      )}
       {getting !== null && available[getting] && (
         <GetIt
           pack={available[getting]}
@@ -338,7 +395,7 @@ function Available(props: { onRefresh: () => void; view: S["PacksView"]; removed
   );
 }
 
-/** What a pack adds, reaches and keeps, as three short labelled lists. Used by both tabs. */
+/** What a pack adds, reaches and keeps, as three short labelled lists. Used by every row. */
 /** Removing an add-on asks first: what goes, and what stays (the backup is made first, and its sign-ins and settings stay). */
 function ConfirmAddonRemove(props: { name: string; on: boolean; busy: boolean; onGo: () => void; onCancel: () => void }) {
   const { t } = useWords();
@@ -384,6 +441,9 @@ function PackRow(props: {
   pack: Pack;
   index: number;
   restartNeeded: boolean;
+  /** Set when the add-on is on but the app stopped it: why, for the row to say beside Start again. */
+  stoppedBecause?: string | null;
+  pageOf?: (name: string) => boolean;
   onGet: () => void;
   onRemoved: () => void;
   onInstalled?: () => void;
@@ -408,6 +468,9 @@ function PackRow(props: {
   const safeHomepage = pack.homepage && pack.homepage_domain && domainOf(pack.homepage) ? pack.homepage : null;
   const size = (n: number) => n.toLocaleString();
   const power = useSwitch(pack.id, pack.name);
+  const again = useStartAgain(pack.id, pack.name);
+  const stopped = installed && props.stoppedBecause != null;
+  const opening = useDetails();
   const change = usePackChange(
     pack.id,
     pack.name,
@@ -416,13 +479,16 @@ function PackRow(props: {
     props.onRemoved,
     props.onInstalled,
   );
-  const problem = change.problem || power.problem;
+  const problem = change.problem || power.problem || again.problem;
   const installSheet = useInstallSheet([pack], () => void change.install());
   const [confirming, setConfirming] = useState(false);
   // In a group, the file is installed from the group's row; this row offers it only once the others are installed.
   const offerInstall = !props.group || props.group.anyInstalled;
 
   const actions: MenuAction[] = [];
+  if (stopped) {
+    actions.push({ id: "turn-off", label: t("addons.switch_off"), run: () => void power.run(false) });
+  }
   if (installed && update && pack.installable) {
     actions.push({ id: "update", label: t("addons.update_now"), run: () => void change.install() });
   } else if (installed && update) {
@@ -440,8 +506,8 @@ function PackRow(props: {
     });
   }
   // An add-on's state is a dot and a word in its meta; one that waits for a restart is a warning, with its edge and tint.
-  const stateTone: StateTone = !installed ? "neutral" : props.restartNeeded ? "warn" : pack.enabled ? "ok" : "neutral";
-  const stateWord = t(!installed ? "addons.pill.not_installed" : props.restartNeeded ? "addons.pill.restart" : pack.enabled ? "addons.pill.on" : "addons.pill.off");
+  const stateTone: StateTone = !installed ? "neutral" : props.restartNeeded || stopped ? "warn" : pack.enabled ? "ok" : "neutral";
+  const stateWord = t(!installed ? "addons.pill.not_installed" : props.restartNeeded ? "addons.pill.restart" : stopped ? "addons.pill.stopped" : pack.enabled ? "addons.pill.on" : "addons.pill.off");
   const details = [
     !props.group && <p key="facts" className="hint">{facts.join(" · ")}</p>,
     !props.group && <p key="price" className="hint">{priceText(pack.price, amount, t)}</p>,
@@ -450,7 +516,7 @@ function PackRow(props: {
   return (
     <Row id={`pack-row-${index}`} aria-labelledby={`${base}-name`} title={pack.name} titleId={`${base}-name`} state={needsYou(stateTone) ? stateTone : undefined} meta={
         <>
-          <StateMark tone={stateTone}>{stateWord}</StateMark>
+          <StateMark tone={stateTone}>{installed ? t("addons.pill.installed_state", { state: stateWord }) : stateWord}</StateMark>
           {!installed && offerInstall && ` · ${t("addons.install_needs_restart")}`}
         </>
       } actions={<>{!installed && pack.installable && !change.installed && offerInstall && (
@@ -477,11 +543,20 @@ function PackRow(props: {
               {t("addons.get")}
             </Button>
           )}
+          {installed && (
+            <OpenAddon name={pack.id} label={pack.name} page={props.pageOf?.(pack.id) ?? false} onDetails={opening.show} />
+          )}
           {installed && !pack.enabled && (
             <SwitchButton on={false} label={pack.name} busy={power.busy} id={`pack-switch-${index}`} onRun={() => void power.run(true)} />
           )}
+          {stopped && (
+            <Button disabled={again.busy || power.busy} loading={again.busy} aria-label={t("queue.addon_off.run_named", { name: pack.name })} onClick={() => void again.run()}>
+              {t("queue.addon_off.run")}
+            </Button>
+          )}
           <RowMenu label={pack.name} actions={actions} /></>}>
 {pack.summary && <p className="pack-summary">{pack.summary}</p>}
+{stopped && props.stoppedBecause && <p className="hint">{t("addons.state.because", { reason: props.stoppedBecause })}</p>}
 {installSheet.sheet}
 {installed && props.restartNeeded && !change.note && (
             <p className="hint" id={`${base}-state`}>
@@ -503,7 +578,7 @@ function PackRow(props: {
               {t("addons.token.saved_note")}
             </p>
           )}
-<details className="more-options" data-pack-details="">
+<details ref={opening.ref} className="more-options" data-pack-details="">
 <summary>{t("addons.details")}</summary>
 {details}
 <WhatLines what={pack.what} base={base} />
@@ -581,6 +656,7 @@ function PackGroup(props: {
   onGet: (index: number) => void;
   onRemove: (id: string) => void;
   onKeep: (id: string) => void;
+  pageOf?: (name: string) => boolean;
 }) {
   const { t } = useWords();
   const price = usePrice();
@@ -656,6 +732,8 @@ function PackGroup(props: {
                 pack={slot.pack}
                 index={slot.index}
                 restartNeeded={restartNeeded(slot.pack, props.installed)}
+                stoppedBecause={stoppedBecause(slot.pack, props.installed)}
+                pageOf={props.pageOf}
                 onGet={() => props.onGet(slot.index)}
                 onRemoved={() => props.onRemove(slot.pack.id)}
                 onInstalled={() => props.onKeep(slot.pack.id)}
@@ -810,6 +888,7 @@ function AddCatalog(props: { first?: boolean; onDone?: () => void }) {
   );
 }
 
+/** `oneRetry`: nothing could be read, so the warning above already says why and each catalog line leaves its reason out. */
 function Catalog(props: { feeds: Feed[]; oneRetry?: boolean }) {
   const { t } = useWords();
   const client = useQueryClient();
@@ -860,7 +939,7 @@ function Catalog(props: { feeds: Feed[]; oneRetry?: boolean }) {
       )}
       <ul className="catalog-list">
         {props.feeds.map((feed, i) => (
-          <FeedLine key={`${feed.domain}-${i}`} feed={feed} busy={busy} onRemove={() => void take(feed)} />
+          <FeedLine key={`${feed.domain}-${i}`} feed={feed} busy={busy} reasonShown={props.oneRetry} onRemove={() => void take(feed)} />
         ))}
       </ul>
       {adding ? (
@@ -882,7 +961,7 @@ function Catalog(props: { feeds: Feed[]; oneRetry?: boolean }) {
 /** The addresses of this computer itself, which a person reads as "on this computer", never as a number. */
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
-function FeedLine(props: { feed: Feed; busy: boolean; onRemove: () => void }) {
+function FeedLine(props: { feed: Feed; busy: boolean; reasonShown?: boolean; onRemove: () => void }) {
   const { t, tn } = useWords();
   const feed = { ...props.feed, domain: LOOPBACK.has(props.feed.domain) ? t("addons.feed.here") : props.feed.domain };
   const read = feed.read_at ? when(feed.read_at) : "";
@@ -903,7 +982,7 @@ function FeedLine(props: { feed: Feed; busy: boolean; onRemove: () => void }) {
           {t("addons.catalog_remove")}
         </Button>
       )}
-      {feed.error && <p className="problem-note">{t("addons.feed.error", { error: feed.error })}</p>}
+      {feed.error && !props.reasonShown && <p className="problem-note">{t("addons.feed.error", { error: feed.error })}</p>}
       {feed.notes.length > 0 && (
         <details className="feed-notes">
           <summary>{tn("addons.feed.notes", feed.notes.length)}</summary>
@@ -924,30 +1003,36 @@ const restartNeeded = (pack: Pack, installed: Installed[]) => {
   return pack.enabled && running !== undefined && waitsForRestart(running);
 };
 
-function InstalledList(props: { items: Installed[]; removed: ReadonlySet<string>; onRemove: (id: string) => void }) {
-  const { t } = useWords();
+/** Why an add-on that is on in the settings was stopped by the app, or null when it runs or waits for a restart. */
+const stoppedBecause = (pack: Pack, installed: Installed[]): string | null => {
+  const running = installed.find((i) => i.name === pack.id);
+  return pack.enabled && running !== undefined && running.enabled && running.state === "disabled" && !waitsForRestart(running) ? (running.reason ?? "") : null;
+};
+
+/** The installed add-ons' rows, to sit in the one list of add-ons. */
+function InstalledList(props: { items: Installed[]; removed: ReadonlySet<string>; onRemove: (id: string) => void; pageOf: (name: string) => boolean }) {
   const items = props.items.filter((item) => !props.removed.has(item.name));
-  if (items.length === 0) return <EmptyState text={t("addons.installed.empty")} />;
   return (
-    <RowList>
+    <>
       {groupByFile(items).map((slots) =>
         slots.length === 1 ? (
           <InstalledRow
             key={`${slots[0].item.name}-${slots[0].index}`}
             item={slots[0].item}
             index={slots[0].index}
+            page={props.pageOf(slots[0].item.name)}
             onRemoved={() => props.onRemove(slots[0].item.name)}
           />
         ) : (
-          <InstalledGroup key={`group-${slots[0].index}`} slots={slots} onRemove={props.onRemove} />
+          <InstalledGroup key={`group-${slots[0].index}`} slots={slots} onRemove={props.onRemove} pageOf={props.pageOf} />
         ),
       )}
-    </RowList>
+    </>
   );
 }
 
 /** Installed add-ons that come in one file, as one row with each one's own state, switch and Remove under it. */
-function InstalledGroup(props: { slots: { item: Installed; index: number }[]; onRemove: (id: string) => void }) {
+function InstalledGroup(props: { slots: { item: Installed; index: number }[]; onRemove: (id: string) => void; pageOf: (name: string) => boolean }) {
   const { t } = useWords();
   const nameOf = useAddonName();
   const names = props.slots.map((s) => nameOf(s.item.name));
@@ -969,6 +1054,7 @@ function InstalledGroup(props: { slots: { item: Installed; index: number }[]; on
             key={`${slot.item.name}-${slot.index}`}
             item={slot.item}
             index={slot.index}
+            page={props.pageOf(slot.item.name)}
             onRemoved={() => props.onRemove(slot.item.name)}
           />
         ))}
@@ -977,13 +1063,15 @@ function InstalledGroup(props: { slots: { item: Installed; index: number }[]; on
   );
 }
 
-function InstalledRow(props: { item: Installed; index: number; onRemoved: () => void }) {
+function InstalledRow(props: { item: Installed; index: number; page: boolean; onRemoved: () => void }) {
   const { t } = useWords();
   const { item } = props;
   const nameOf = useAddonName();
   const name = nameOf(item.name);
   const base = `installed-${props.index}`;
   const power = useSwitch(item.name, name);
+  const again = useStartAgain(item.name, name);
+  const details = useDetails();
   const change = usePackChange(
     item.name,
     name,
@@ -991,15 +1079,21 @@ function InstalledRow(props: { item: Installed; index: number; onRemoved: () => 
     nameOf,
     props.onRemoved,
   );
-  const problem = change.problem || power.problem;
+  const problem = change.problem || power.problem || again.problem;
   const actions: MenuAction[] = [];
   const [confirming, setConfirming] = useState(false);
+  const isOn = item.enabled;
+  const pending = waitsForRestart(item);
+  // On in the settings but stopped by the app: the row offers Start again, never a Turn off beside an Off mark; turning
+  // it off stays in the menu.
+  const stopped = isOn && !pending && item.state === "disabled";
+  if (stopped) {
+    actions.push({ id: "turn-off", label: t("addons.switch_off"), run: () => void power.run(false) });
+  }
   // Every installed add-on can be removed from here; one that is on is turned off as part of it.
   if (item.removable) {
     actions.push({ id: "remove", danger: true, label: t("addons.remove"), run: () => setConfirming(true) });
   }
-  const isOn = item.enabled;
-  const pending = waitsForRestart(item);
   const statusText = pending
     ? t(isOn ? "addons.state.after_restart" : "addons.state.off_after_restart")
     : item.state === "enabled"
@@ -1007,15 +1101,21 @@ function InstalledRow(props: { item: Installed; index: number; onRemoved: () => 
       : item.reason
         ? t("addons.state.because", { reason: item.reason })
         : t("addons.state.off");
-  const stateTone: StateTone = pending ? "warn" : item.state === "enabled" ? "ok" : "neutral";
-  const stateWord = t(pending ? "addons.pill.restart" : item.state === "enabled" ? "addons.pill.on" : "addons.pill.off");
+  const stateTone: StateTone = pending || stopped ? "warn" : item.state === "enabled" ? "ok" : "neutral";
+  const stateWord = t(pending ? "addons.pill.restart" : stopped ? "addons.pill.stopped" : item.state === "enabled" ? "addons.pill.on" : "addons.pill.off");
   return (
     <Row id={`${base}-row`} aria-labelledby={`${base}-name`} title={name} titleId={`${base}-name`} state={needsYou(stateTone) ? stateTone : undefined} meta={
         <>
-          <StateMark tone={stateTone}>{stateWord}</StateMark>
+          <StateMark tone={stateTone}>{t("addons.pill.installed_state", { state: stateWord })}</StateMark>
           {item.version && ` · ${t("addons.version", { version: item.version })}`}
         </>
-      } actions={<><SwitchButton on={isOn} label={name} busy={power.busy} onRun={() => void power.run(!isOn)} />
+      } actions={<><OpenAddon name={item.name} label={name} page={props.page} onDetails={details.show} />{stopped ? (
+            <Button disabled={again.busy || power.busy} loading={again.busy} aria-label={t("queue.addon_off.run_named", { name })} onClick={() => void again.run()}>
+              {t("queue.addon_off.run")}
+            </Button>
+          ) : (
+            <SwitchButton on={isOn} label={name} busy={power.busy} onRun={() => void power.run(!isOn)} />
+          )}
           <RowMenu label={name} actions={actions} /></>}>
 {item.description && <p className="pack-summary">{item.description}</p>}
 {pending && (
@@ -1030,7 +1130,7 @@ function InstalledRow(props: { item: Installed; index: number; onRemoved: () => 
               {problem}
             </p>
           )}
-<details className="more-options" data-pack-details="">
+<details ref={details.ref} className="more-options" data-pack-details="">
 <summary>{t("addons.details")}</summary>
 {!pending && <p className="hint">{statusText}</p>}
 {item.version && <p className="hint">{t("addons.version", { version: item.version })}</p>}

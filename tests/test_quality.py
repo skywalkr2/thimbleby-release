@@ -418,7 +418,7 @@ def test_a_failed_check_or_a_changed_account_is_not_checked_and_an_account_alrea
     set_responder(connection_answer)
     remember(ws, cfg, account_test(cfg, {}, "second", tier="routine", store=store))
     assert is_checked(ws, cfg, "second/default", "routine")
-    add_account(ws, "second", timeout_seconds=77)
+    add_account(ws, "second", json_mode=False)
     changed = ws.config(env={})
     assert account_fingerprint(changed, "second/default") != account_fingerprint(cfg, "second/default")
     assert not is_checked(ws, changed, "second/default", "routine"), "a changed account is checked again"

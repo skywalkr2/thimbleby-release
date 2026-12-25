@@ -1,0 +1,20 @@
+# The mail services known to write the results of their sender checks (the Authentication-Results header, RFC 8601) on
+# top of every message they receive, and the name each writes them under. `hosts` are the mail servers a person signs
+# in to: only a mailbox read from one of them uses the entry, so a name a sender wrote in a message is never what
+# decides whose service it is. `names` are the service's own names; `*.` stands for any name under the domain.
+# `several: true` is for a service that writes a few headers on one message, one for each kind of check, and `results`
+# are then the names whose header holds the sender's result (left out, any of its names). A service is listed only when
+# it is known to write the header on the messages it receives; any other mailbox can say its service's name in its own
+# settings (`results_name`), and until it does no sender of its mail counts as proven.
+services:
+  - hosts: [imap.gmail.com, imap.googlemail.com]
+    names: [mx.google.com]
+  - hosts: [imap.mail.yahoo.com, export.imap.mail.yahoo.com, imap.aol.com, export.imap.aol.com]
+    names: ["*.yahoo.com"]
+  - hosts: [imap.mail.me.com, "*.imap.mail.me.com"]
+    names: ["*.icloud.com"]
+    several: true
+    results: [dmarc.icloud.com]
+  - hosts: [imap.fastmail.com, imaps.fastmail.com]
+    names: ["*.messagingengine.com"]
+    several: true

@@ -3,7 +3,7 @@
   padding: 0 calc(var(--space-3) + var(--space-3) + var(--space-2)) 0 var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-btn); background: transparent; vertical-align: middle;
   color: var(--text); font-size: var(--text-sm); line-height: var(--lh-sm);
 }
-.chip:focus-within { box-shadow: 0 0 0 2px var(--focus-gap), 0 0 0 4px var(--focus-ring); }
+.chip:focus-within { box-shadow: 0 0 0 2px var(--focus-gap), 0 0 0 4px var(--focus-ring); outline: var(--focus-outline); }
 .chip::after { content: ""; position: absolute; right: var(--space-3); top: 50%; width: var(--space-3); height: var(--space-3); background: currentColor; clip-path: var(--chevron-clip); transform: translateY(-50%) rotate(90deg); color: var(--text-subtle); pointer-events: none; }
 .name { flex: none; color: var(--text-muted); }
 /* The name and the choice read as one pattern, "Who Everyone", in every filter: the name muted, the choice in full strength, no colon. */

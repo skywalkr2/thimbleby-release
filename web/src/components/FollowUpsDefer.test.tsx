@@ -35,7 +35,7 @@ test("Put off follow-up on a Waiting row offers the days to pick from and a day 
     "POST suggestions/not-now/SIG-4/undo": () => ({ ok: "SIG-4" }),
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(await screen.findByRole("button", { name: "More actions for Is the index final?" }));
   await user.click(await screen.findByRole("menuitem", { name: "Put off follow-up…" }));
   const choice = screen.getByRole("combobox", { name: "Follow up again" });
@@ -66,7 +66,7 @@ test("Later lists what was sent and put off, with its first wait kept and a way 
     "POST suggestions/not-now/SIG-5/undo": () => ({ ok: "SIG-5" }),
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Later" }));
+  await user.click(await screen.findByRole("button", { name: /^Put off/ }));
   expect(await screen.findByText("Is the index final?")).toBeInTheDocument();
   expect(screen.getByText("Send the index")).toBeInTheDocument();
   expect(screen.getAllByText(/^Put off until /)).toHaveLength(2);
@@ -95,7 +95,7 @@ test("a reply that did not settle it says Still waiting, with the quoted words a
     "GET people": () => [],
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const heard = await screen.findByText(/^Still waiting: they replied on /);
   expect(heard).toHaveTextContent("They said: “Thanks, will look”");
   expect(within(heard).getByRole("link", { name: "Re: the index" })).toBeInTheDocument();

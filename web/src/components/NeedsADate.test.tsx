@@ -78,9 +78,8 @@ test("with every to-do dated there is no group", async () => {
   expect(screen.queryByRole("region", { name: /Needs a date/ })).toBeNull();
 });
 
-const setButton = (text: string) => within(screen.getByLabelText(`Date for ${text}`).closest("[data-needs-row]") as HTMLElement).getByRole("button", { name: "Set" });
 
-test("a card left alone sets no date: the field starts empty with 'Pick a day', and Set is shown but waits for a day", async () => {
+test("a card left alone sets no date: the field starts empty with 'Pick a day' and there is no Set button", async () => {
   const sent: unknown[] = [];
   api([undated], { "POST records/edit": (body) => { sent.push(body); return { changeset: "CS-7" }; } });
   renderApp(<OpenItems />);
@@ -89,21 +88,17 @@ test("a card left alone sets no date: the field starts empty with 'Pick a day', 
   expect(picker).toHaveAttribute("placeholder", "Pick a day");
   // The label that repeated the title is gone; the name stays for a screen reader.
   expect(screen.queryByText("Date for Tidy the style sheet")).toBeNull();
-  expect(setButton("Tidy the style sheet")).toHaveAttribute("aria-disabled", "true");
-  // Choosing a day alone does not save it either.
-  fireEvent.change(picker, { target: { value: "2026-10-22" } });
+  expect(screen.queryByRole("button", { name: "Set" })).toBeNull();
   await act(async () => undefined);
   expect(sent).toEqual([]);
-  expect(setButton("Tidy the style sheet")).toHaveAttribute("aria-disabled", "false");
 });
 
-test("Set saves the picked day as the person's own change, and Undo takes it back", async () => {
+test("a picked day is saved at once as the person's own change, and Undo takes it back", async () => {
   const sent: unknown[] = [];
   api([undated], { "POST records/edit": (body) => { sent.push(body); return { changeset: "CS-7" }; } });
   renderApp(<OpenItems />);
   const picker = await screen.findByLabelText("Date for Tidy the style sheet");
   fireEvent.change(picker, { target: { value: "2026-10-22" } });
-  fireEvent.click(setButton("Tidy the style sheet"));
   await waitFor(() => expect(sent).toHaveLength(1));
   expect(sent[0]).toEqual({ kind: "action", id: "A-1", fields: { due: "2026-10-22", due_words: null, due_check: false }, read_version: 4 });
   expect(await screen.findByText(/Dated Tidy the style sheet/)).toBeInTheDocument();
@@ -149,7 +144,7 @@ test("Enter after typing 'next Tuesday' sets the day the server's reader gives, 
   expect(asked).toEqual(["whenever", "next Tuesday"]);
 });
 
-test("a year only half typed is never saved, and Set stays off", async () => {
+test("a year only half typed is never saved", async () => {
   const sent: unknown[] = [];
   api([undated], { "POST records/edit": (body) => { sent.push(body); return { changeset: "CS-7" }; } });
   renderApp(<OpenItems />);
@@ -158,7 +153,6 @@ test("a year only half typed is never saved, and Set stays off", async () => {
   fireEvent.keyDown(picker, { key: "Enter" });
   await act(async () => undefined);
   expect(sent).toEqual([]);
-  expect(setButton("Tidy the style sheet")).toHaveAttribute("aria-disabled", "true");
 });
 
 test("the card shows 5 rows, then 'Show N more', and 'Give them all a day…' sets one day on every one, with one Undo", async () => {
@@ -172,7 +166,6 @@ test("the card shows 5 rows, then 'Show N more', and 'Give them all a day…' se
   expect(within(group).getAllByRole("listitem").filter((r) => r.hasAttribute("data-needs-row"))).toHaveLength(8);
   fireEvent.click(within(group).getByRole("button", { name: "Give them all a day…" }));
   fireEvent.change(within(group).getByLabelText("Day for all 8 to-dos"), { target: { value: "2026-10-22" } });
-  fireEvent.click(within(group).getByRole("button", { name: "Set all" }));
   await waitFor(() => expect(sent).toHaveLength(8));
   expect(await screen.findByText(/Dated 8 to-dos/)).toBeInTheDocument();
 });

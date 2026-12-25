@@ -78,12 +78,14 @@ test("a checkbox group's panel carries the legend's top padding itself, so the l
 
 test("a drawer's body shows a shadow at the edge where the form continues, and a row's lead sits on its title's line", () => {
   expect(css("Drawer.module.css")).toMatch(/\.body \{[^}]*radial-gradient\(farthest-side at 50% 0/s);
-  expect(css("Row.module.css")).toMatch(/\.row:has\(> \.main > \.meta\) > \.lead \{ align-self: start;/);
+  expect(css("Row.module.css")).toMatch(/\.row:has\(> \.main > \.meta:not\(:empty\)\) > \.lead \{ align-self: start;/);
 });
 
 test("the search box has one focus ring, and the status popover keeps Refresh at its bottom edge", () => {
-  expect(css("SearchField.module.css")).toMatch(/\.input:focus-visible \{ border-color: var\(--focus-ring\); box-shadow: 0 0 0 1px var\(--focus-ring\); \}/);
-  expect(shell("StatusMenu.module.css")).toMatch(/\.state\[data-state="updates"\] \{ position: sticky; bottom: 0;/);
+  expect(css("SearchField.module.css")).toMatch(/\.input:focus-visible \{ border-color: var\(--focus-ring\); box-shadow: 0 0 0 1px var\(--focus-ring\); outline: var\(--focus-outline\); \}/);
+  // Refresh is the popover's footer outside the scroll box, so it can never cover a row (S-1319).
+  expect(shell("StatusMenu.module.css")).toMatch(/\.state\[data-state="updates"\] \{ flex: none;/);
+  expect(shell("StatusMenu.module.css")).toMatch(/\.scroll \{[^}]*overflow-y: auto;/s);
 });
 
 test("the page sections are one section gap apart, from one token", () => {

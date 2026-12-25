@@ -1,5 +1,5 @@
-"""Knowledge as records (design 6.22, phase L1): lessons, glossary entries, routing entries and style notes, their ops,
-the person's Keep, Discard and Retire, scopes with exclusions, and where each came from.
+"""Knowledge as records (design 6.22): lessons, glossary entries, routing entries and style notes, their ops, the
+person's "That's wrong", Stop using and Use again, scopes with exclusions, and where each came from.
 
 Nothing here reads knowledge into a packet; that is the next phase. Names and ids come from the fixtures.
 """
@@ -31,7 +31,7 @@ PROJECT = fixture_records(DEMO_B, "project")[0]["id"]
 PAGE = fixture_records(DEMO_B, "project")[0]["links"][0]["url"]
 _TEST = WriteContext(actor="pm", trust="trusted", op="test.knowledge")
 NOW = datetime(2026, 10, 14, 9, 0, tzinfo=UTC).isoformat()
-LESSON = {"op": "lesson.add", "text": "Questions about work another team owns must wait for an impact check."}
+LESSON = {"op": "lesson.add", "text": "Questions about work another team owns wait for an impact check."}
 
 
 @pytest.fixture
@@ -71,14 +71,27 @@ def request(store, origin: str, **fields) -> str:
         ).id
 
 
-def apply(store, cfg, ops, *, origin="pm", trust="trusted", source_id=None, actor="assistant", confirmed=False, raw=""):
-    """Apply ops the way the applier does for a request of this origin: the changeset id and each op's status."""
+def apply(
+    store,
+    cfg,
+    ops,
+    *,
+    origin="pm",
+    trust="trusted",
+    source_id=None,
+    actor="assistant",
+    confirmed=False,
+    raw="",
+    about=None,
+):
+    """Apply ops the way the applier does for a request of this origin: the changeset id and each op's status. `about`:
+    fields of the request, whose names are then read as an input's are, by its side."""
     cs = CHANGESET.validate_python({"ops": ops}, context={"op_models": store.plugins.ops})
-    request_id = request(store, origin, **({"source": source_id} if source_id else {}))
+    request_id = request(store, origin, **({"source": source_id} if source_id else {}), **(about or {}))
     ctx = Context(
         store,
         cfg,
-        People(store, cfg),
+        People(store, cfg) if about is None else People.for_input(store, cfg, request_id, raw),
         tuple(store.plugins.ops),
         Inputs(request_id, source_id, raw, "", trust),
         confirmed_by_pm=confirmed,
@@ -108,8 +121,8 @@ def person_adds(store, cfg, op=None):
     return store.read().get("changeset", cs_id).data["ops"][0]["records"][0]["id"]
 
 
-def proposal(store, cfg, op=None):
-    """An entry proposed from an input: waits for Keep. Returns its id."""
+def learned(store, cfg, op=None):
+    """An entry learned from an input: in use at once. Returns its id."""
     cs_id, statuses = apply(store, cfg, [op or LESSON], origin="input", trust="untrusted", source_id=source(store))
     assert statuses == ["applied"]
     return store.read().get("changeset", cs_id).data["ops"][0]["records"][0]["id"]
@@ -262,26 +275,25 @@ def test_an_update_names_something_and_only_changes_what_is_proposed_or_active(a
     assert apply(store, cfg, [{"op": "knowledge.retire", "id": "NOTE-1"}], origin="pm")[1] == ["refused"]
 
 
-def test_a_lesson_from_the_persons_own_words_is_active_at_once_and_from_an_input_it_is_proposed(app):
+def test_a_lesson_is_active_at_once_whoever_it_came_from_and_says_where_it_came_from(app):
     _, store, cfg, _ = app
     own = store.read().get("lesson", person_adds(store, cfg)).data
     assert (own["status"], own["origin"], own["trust"], own["kept_by"]) == ("active", "person", "trusted", PM)
     assert own["kept_at"] and own["learned_at"]
-    from_input = store.read().get("lesson", proposal(store, cfg, lesson_saying("From an input."))).data
-    assert (from_input["status"], from_input["origin"], from_input["trust"]) == ("proposed", "input", "untrusted")
-    assert from_input["kept_by"] is None and from_input["kept_at"] is None
-    # The assistant's own generalization, with nothing outside behind it, is a proposal too.
-    cs_id, statuses = apply(store, cfg, [lesson_saying("From the assistant.")], origin="schedule")
+    from_input = store.read().get("lesson", learned(store, cfg, lesson_saying("The printer is closed in August."))).data
+    assert (from_input["status"], from_input["origin"], from_input["trust"]) == ("active", "input", "untrusted")
+    assert from_input["kept_by"] is None and from_input["activated"] == "input"
+    # The assistant's own generalization, with nothing outside behind it, is in use too.
+    cs_id, statuses = apply(store, cfg, [lesson_saying("The proofs are in the shared folder.")], origin="schedule")
     assert statuses == ["applied"]
-    assert added(store, cs_id)["status"] == "proposed" and added(store, cs_id)["origin"] == "assistant"
-    # So is content the person reports on a button that relays someone else: that note is not their rule.
+    assert (added(store, cs_id)["status"], added(store, cs_id)["origin"]) == ("active", "assistant")
+    # What the person reports on a button that relays someone else is marked as having come in: it is not their words.
     reported = source(store, kind="note:they_finished", trust="trusted")
-    cs_id, statuses = apply(store, cfg, [lesson_saying("Reported.")], origin="pm", source_id=reported)
-    assert (
-        statuses == ["applied"]
-        and added(store, cs_id)["status"] == "proposed"
-        and added(store, cs_id)["origin"] == "input"
+    cs_id, statuses = apply(
+        store, cfg, [lesson_saying("The office is on the third floor.")], origin="pm", source_id=reported
     )
+    assert statuses == ["applied"]
+    assert (added(store, cs_id)["origin"], added(store, cs_id)["kept_by"]) == ("input", None)
     # A note typed on the person's own button is their own words.
     own_note = source(store, kind="note:action", trust="trusted")
     cs_id, statuses = apply(store, cfg, [lesson_saying("Typed by the person.")], origin="pm", source_id=own_note)
@@ -406,90 +418,37 @@ def test_learning_ops_are_kept_from_plugin_actions_and_reading_notes_gets_only_g
     assert {store.plugins.tiers[name] for name in KNOWLEDGE_OPS} == {"system"}
 
 
-# ---- the person's Keep, Discard and Retire ---------------------------------------------------------------------------
+# ---- the person's acts on what was learned
+# ------------------------------------------------------------------------------
 
 
 def signals(store, kind):
     return [s for s in store.read().list("signal") if s.data["kind"] == kind]
 
 
-def test_keep_with_an_edited_text_makes_it_active_and_the_person_its_author(app):
+def test_where_an_entry_came_from_cannot_be_edited(app):
     client, store, cfg, _ = app
-    entry_id = proposal(store, cfg)
-    row = entry_of(client, entry_id)
-    assert row["status"] == "proposed" and row["learned_from"] == "input" and row["kept_by"] is None
-    kept_body = {
-        "read_version": row["version"],
-        "text": "My own wording of the lesson.",
-        "applies_to": {"except": [second_project(store)]},
-    }
-    done = client.post(f"/api/knowledge/{entry_id}/keep", json=kept_body)
-    assert done.status_code == 200, done.text
-    row = entry_of(client, entry_id)
-    assert (row["status"], row["kept_by"], row["text"]) == ("active", PM, "My own wording of the lesson.")
-    # The person read the restatement and kept it as their own words, so it guides runs as theirs.
-    assert row["kept_at"] and row["learned_from"] == "input" and row["trust"] == "trusted"
-    assert (
-        row["applies_to"]["scope"] == "workspace" and row["applies_to"]["except"] == kept_body["applies_to"]["except"]
-    )
-    assert [s.data["refs"] for s in signals(store, "kept")] == [[entry_id]]
-    undone = client.post(f"/api/changesets/{done.json()['changeset']}/undo", json={})
-    assert undone.status_code == 200 and undone.json()["restored"]
-    row = entry_of(client, entry_id)
-    assert row["status"] == "proposed" and row["kept_by"] is None and row["text"] == LESSON["text"]
-    assert row["trust"] == "untrusted"
-    assert row["applies_to"]["except"] == [] and len(signals(store, "kept")) == 1  # undoing records no signal
-    stale = client.post(f"/api/knowledge/{entry_id}/keep", json={"read_version": row["version"] - 1})
-    assert stale.status_code == 409 and "changed since" in stale.json()["detail"]
-    assert client.post("/api/knowledge/LES-99/keep", json={"read_version": 1}).status_code == 404
-    assert client.post("/api/knowledge/NOTE-1/keep", json={"read_version": 1}).status_code == 404
-
-
-def test_only_a_proposal_can_be_kept_and_where_an_entry_came_from_cannot_be_edited(app):
-    client, store, cfg, _ = app
-    entry_id = proposal(store, cfg)
-    row = entry_of(client, entry_id)
-    assert client.post(f"/api/knowledge/{entry_id}/keep", json={"read_version": row["version"]}).status_code == 200
-    again = client.post(f"/api/knowledge/{entry_id}/keep", json={"read_version": entry_of(client, entry_id)["version"]})
-    assert again.status_code == 409 and "isn't waiting" in again.json()["detail"]
-    # Where an entry came from can't be rewritten by an edit, the person's included.
+    entry_id = learned(store, cfg)
     edit = {
         "op": "record.edit",
         "record": {"kind": "lesson", "id": entry_id},
         "fields": {"origin": "person", "trust": "trusted"},
     }
-    cs_id, statuses = apply(
-        store,
-        cfg,
-        [{**edit, "read_version": entry_of(client, entry_id)["version"]}],
-        origin="pm",
-        confirmed=True,
-        actor="pm",
-    )
+    version = entry_of(client, entry_id)["version"]
+    cs_id, statuses = apply(store, cfg, [{**edit, "read_version": version}], origin="pm", confirmed=True, actor="pm")
     assert statuses == ["refused"] and "can't be changed this way" in reasons(store, cs_id)[0]
 
 
-def test_discard_keeps_the_proposal_with_its_reason_and_undo_brings_it_back(app):
+def test_nothing_learned_waits_for_the_person_to_keep_it(app):
     client, store, cfg, _ = app
-    entry_id = proposal(store, cfg)
-    row = entry_of(client, entry_id)
-    done = client.post(
-        f"/api/knowledge/{entry_id}/discard", json={"read_version": row["version"], "reason": "  Too broad. "}
-    )
-    assert done.status_code == 200, done.text
-    row = entry_of(client, entry_id)
-    assert (row["status"], row["discard_reason"], row["kept_by"]) == ("discarded", "Too broad.", None)
-    assert [s.data["refs"] for s in signals(store, "discarded")] == [[entry_id]]
-    assert signals(store, "discarded")[0].data["note"] is None
-    assert client.post(f"/api/changesets/{done.json()['changeset']}/undo", json={}).status_code == 200
-    row = entry_of(client, entry_id)
-    assert row["status"] == "proposed" and row["discard_reason"] is None
-    # With no reason given, none is kept; and a discarded entry can't be discarded or kept again.
-    assert client.post(f"/api/knowledge/{entry_id}/discard", json={"read_version": row["version"]}).status_code == 200
-    row = entry_of(client, entry_id)
-    assert row["status"] == "discarded" and row["discard_reason"] is None
-    assert client.post(f"/api/knowledge/{entry_id}/keep", json={"read_version": row["version"]}).status_code == 409
-    assert client.post(f"/api/knowledge/{entry_id}/discard", json={"read_version": row["version"]}).status_code == 409
+    learned(store, cfg)
+    row = entry_of(client, learned(store, cfg, lesson_saying("The printer is closed in August.")))
+    for act in ("keep", "discard", "just-this-time"):
+        assert client.post(f"/api/knowledge/{row['id']}/{act}", json={"read_version": row["version"]}).status_code in (
+            404,
+            405,
+        )
+    assert client.get("/api/knowledge", params={"status": "proposed"}).json() == []
 
 
 def test_retire_ends_an_active_entry_and_undo_makes_it_active_again(app):
@@ -504,19 +463,54 @@ def test_retire_ends_an_active_entry_and_undo_makes_it_active_again(app):
     assert client.post(f"/api/knowledge/{entry_id}/retire", json={"read_version": row["version"]}).status_code == 409
     assert client.post(f"/api/changesets/{done.json()['changeset']}/undo", json={}).status_code == 200
     assert entry_of(client, entry_id)["status"] == "active"
-    proposed = proposal(store, cfg, lesson_saying("Not kept yet."))
-    refused = client.post(
-        f"/api/knowledge/{proposed}/retire", json={"read_version": entry_of(client, proposed)["version"]}
-    )
-    assert refused.status_code == 409 and "nothing to retire" in refused.json()["detail"]
 
 
-def test_keeping_needs_the_person_to_be_known(app):
+def test_what_the_person_took_out_or_stopped_using_can_be_used_again_as_their_own(app):
     client, store, cfg, _ = app
-    entry_id = proposal(store, cfg)
+    entry_id = learned(store, cfg)
+
+    def act(name):
+        done = client.post(
+            f"/api/knowledge/{entry_id}/{name}", json={"read_version": entry_of(client, entry_id)["version"]}
+        )
+        assert done.status_code == 200, done.text
+        return entry_of(client, entry_id)
+
+    for out, status in (("wrong", "discarded"), ("retire", "retired")):
+        assert act(out)["status"] == status
+        back = act("reuse")
+        assert (back["status"], back["kept_by"], back["discard_reason"]) == ("active", PM, None)
+    # One an earlier version left waiting until it lapsed can be used too.
+    with store.transaction() as tx:
+        lapsed = tx.create(
+            "lesson",
+            {
+                "text": "Never answered.",
+                "origin": "input",
+                "trust": "untrusted",
+                "learned_at": NOW,
+                "status": "expired",
+            },
+            _TEST,
+        )
+    done = client.post(f"/api/knowledge/{lapsed.id}/reuse", json={"read_version": lapsed.version})
+    assert done.status_code == 200, done.text
+    assert entry_of(client, lapsed.id)["status"] == "active" and entry_of(client, lapsed.id)["trust"] == "trusted"
+
+
+def test_an_act_needs_the_version_read_the_entry_and_the_person_to_be_known(app):
+    client, store, cfg, _ = app
+    entry_id = learned(store, cfg)
+    version = entry_of(client, entry_id)["version"]
+    stale = client.post(f"/api/knowledge/{entry_id}/wrong", json={"read_version": version + 1})
+    assert stale.status_code == 409 and "changed since" in stale.json()["detail"]
+    assert client.post("/api/knowledge/LES-99/wrong", json={"read_version": 1}).status_code == 404
+    assert client.post("/api/knowledge/NOTE-1/wrong", json={"read_version": 1}).status_code == 404
+    out = client.post(f"/api/knowledge/{entry_id}/wrong", json={"read_version": version})
+    assert out.status_code == 200, out.text
     cfg.workspace.user.person = None
-    row = entry_of(client, entry_id)
-    refused = client.post(f"/api/knowledge/{entry_id}/keep", json={"read_version": row["version"]})
+    version = entry_of(client, entry_id)["version"]
+    refused = client.post(f"/api/knowledge/{entry_id}/reuse", json={"read_version": version})
     assert refused.status_code == 409 and "Say who you are first" in refused.json()["detail"]
 
 
@@ -528,10 +522,12 @@ def test_the_list_filters_by_kind_and_status_and_carries_each_entrys_own_fields(
     person_adds(store, cfg)
     person_adds(store, cfg, {"op": "glossary.add", "text": "T.", "term": "TERM", "meaning": "Means this"})
     person_adds(store, cfg, {"op": "routing.add", "text": "R.", "topic": "Topic", "person": OTHER, "negative": True})
-    proposed = proposal(store, cfg, {"op": "style.add", "text": "S.", "audience": OTHER, "observation": "Brief."})
+    note = learned(store, cfg, {"op": "style.add", "text": "S.", "audience": OTHER, "observation": "Brief."})
+    version = next(e["version"] for e in client.get("/api/knowledge").json() if e["id"] == note)
+    assert client.post(f"/api/knowledge/{note}/wrong", json={"read_version": version}).status_code == 200
     allof = client.get("/api/knowledge").json()
     assert [e["kind"] for e in allof].count("lesson") == 1 and len(allof) == 4
-    assert [e["id"] for e in client.get("/api/knowledge", params={"status": "proposed"}).json()] == [proposed]
+    assert [e["id"] for e in client.get("/api/knowledge", params={"status": "discarded"}).json()] == [note]
     assert {e["kind"] for e in client.get("/api/knowledge", params={"status": "active"}).json()} == {
         "lesson",
         "glossary_entry",
@@ -565,7 +561,7 @@ def test_the_origin_of_an_entry_is_the_page_else_the_saved_text_else_the_change_
         return added_id(cs_id), source_id
 
     # An input with a page: the link. The address is read from the source the evidence names.
-    with_page, with_page_source = propose("From a page.", url=PAGE)
+    with_page, with_page_source = propose("The page is about the spring list.", url=PAGE)
     assert entry_of(client, with_page)["origin"] == {
         "kind": "link",
         "url": PAGE,
@@ -575,11 +571,11 @@ def test_the_origin_of_an_entry_is_the_page_else_the_saved_text_else_the_change_
         "watch": None,
     }
     # An input saved with no page of its own: its saved text.
-    saved, saved_source = propose("From saved text.")
+    saved, saved_source = propose("The list is about the summer season.")
     assert entry_of(client, saved)["origin"]["kind"] == "source"
     assert entry_of(client, saved)["origin"]["source"] == saved_source
     # No input behind it: the change that made it and the request behind that change.
-    cs_id, _ = apply(store, cfg, [lesson_saying("From a note.")], origin="pm")
+    cs_id, _ = apply(store, cfg, [lesson_saying("The hall is on the first floor.")], origin="pm")
     own = added_id(cs_id)
     request_id = store.read().get("changeset", cs_id).data["request"]
     assert entry_of(client, own)["origin"] == {
@@ -641,9 +637,7 @@ def test_every_kind_of_knowledge_is_in_the_export_and_loads_back(app):
         store, cfg, {"op": "glossary.add", "text": "T.", "term": "T", "meaning": "M", "id_patterns": ["T-[0-9]+"]}
     )
     person_adds(store, cfg, {"op": "routing.add", "text": "R.", "topic": "Topic", "person": OTHER, "negative": True})
-    kept_id = proposal(store, cfg, {"op": "style.add", "text": "S.", "audience": OTHER, "observation": "Brief."})
-    row = entry_of(client, kept_id)
-    client.post(f"/api/knowledge/{kept_id}/keep", json={"read_version": row["version"], "text": "Edited."})
+    learned(store, cfg, {"op": "style.add", "text": "S.", "audience": OTHER, "observation": "Brief."})
     report = round_trip(store, cfg, tmp_path / "round-trip")
     assert report["differences"] == [], report
     exported = {p.stem for p in (tmp_path / "round-trip" / "export-1").glob("*.json")}

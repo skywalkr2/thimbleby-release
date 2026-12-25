@@ -3,19 +3,22 @@ an invitation, has not been called off, starts within `steward.meetings.invitati
 has not answered. It opens the entry's page, where Accept, Maybe, Decline and Propose a time draft the answer for the
 person's yes (design 6.12). Rules only: no AI run, and nothing is sent from here.
 
-An invitation counts as unanswered when the calendar's answer for the person is "needs action"; an answer already
-drafted for it (waiting, sent or failed, not withdrawn or undone) also ends the line, since the person has acted."""
+An invitation counts as unanswered when the calendar's answer for the person is "needs action". An answer already
+drafted for it (waiting or sent) also ends the line, since the person has acted, and only for the meeting they
+answered: one that has since moved, or that its organizer sent again, asks again. An answer that failed, or that was
+taken back, reached nobody, so it ends nothing."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from engine.meeting_guests import window
 
-#: The acts that end the line: an answer in any state but one taken back.
-_TAKEN_BACK = ("withdrawn", "undone")
+#: The states of an answer that reached nobody: it ends no line.
+_NOT_ANSWERED = ("withdrawn", "undone", "failed")
 
 
 @dataclass(frozen=True)
@@ -34,17 +37,28 @@ def _needs_answer(data: dict[str, Any]) -> bool:
     return str(data.get("response") or "").strip().casefold().replace("_", "-") in ("needs-action", "needsaction")
 
 
-def _answered_by_an_act(view: Any, entry: str) -> bool:
+def _answers(view: Any) -> dict[str, list[Any]]:
+    """The answers that ended an invitation's line, by the calendar entry each is for."""
+    found: dict[str, list[Any]] = {}
     for act in view.list("act"):
         target = act.data.get("target") or {}
-        if (
-            target.get("kind") == "calendar"
-            and target.get("action") == "answer"
-            and entry in (target.get("about") or [])
-            and act.data.get("status") not in _TAKEN_BACK
-        ):
-            return True
-    return False
+        if target.get("kind") != "calendar" or target.get("action") != "answer":
+            continue
+        if act.data.get("status") not in _NOT_ANSWERED:
+            for entry in target.get("about") or []:
+                found.setdefault(entry, []).append(act)
+    return found
+
+
+def _still_answers(act: Any, data: dict[str, Any], here: ZoneInfo) -> bool:
+    """Whether an answer is for the meeting as it is now: the same start and the same revision as when it was made. A
+    source that gives no revision number is on its first one. An answer made before these were kept stands."""
+    answered = act.data.get("answered")
+    if answered is None:
+        return True
+    was, now = window({"start": answered["start"]}, here), window({"start": data["start"]}, here)
+    same_start = was[0] == now[0] if was and now else answered["start"] == data["start"]
+    return same_start and (answered.get("sequence") or 0) == (data.get("sequence") or 0)
 
 
 def waiting(store: Any, cfg: Any, now: datetime) -> list[Waiting]:
@@ -56,6 +70,7 @@ def waiting(store: Any, cfg: Any, now: datetime) -> list[Waiting]:
     from engine.today import zone
 
     here = zone(cfg)
+    answers: dict[str, list[Any]] | None = None  # read only once an invitation needs it
     found: list[Waiting] = []
     for entry in view.list("event"):
         data = entry.data
@@ -64,7 +79,8 @@ def waiting(store: Any, cfg: Any, now: datetime) -> list[Waiting]:
         spans = window(data, here)
         if spans is None or not now <= spans[0] <= now + timedelta(days=days):
             continue
-        if _answered_by_an_act(view, entry.id):
+        answers = _answers(view) if answers is None else answers
+        if any(_still_answers(act, data, here) for act in answers.get(entry.id, ())):
             continue
         organizer = data.get("organizer") or {}
         found.append(

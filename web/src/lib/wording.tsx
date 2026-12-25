@@ -20,8 +20,13 @@ const UNNAMED = ".unnamed";
 /** The suffix of a variant of an entry used for a person whose workspace holds only their own life: no job, no business, no team. */
 const JUST_ME = ".just_me";
 
-/** A value put into a sentence: a text's dates are written as words, so a label made from a title reads as the title does. */
-const readable = (value: string | number): string => (typeof value === "string" ? plainDates(value) : String(value));
+/** The names a sentence gives to somebody's exact words. Set between quotation marks, they are shown as they were written, so they
+ * can be checked against the message or the note they come from. */
+const EXACT_WORDS = new Set(["quote", "words", "evidence", "phrase", "typed", "query"]);
+
+/** A value put into a sentence: a text's dates are written as words, so a label made from a title reads as the title does. A quote
+ * of somebody's exact words is left as it is. */
+const readable = (value: string | number, exact: boolean): string => (typeof value === "string" && !exact ? plainDates(value) : String(value));
 
 /** A value put into a sentence where punctuation follows it: its own closing full stop is dropped, so a title that ends with one
  * never reads "Send the headcount.: ..." or "title..". This is the one rule for every entry that quotes a title. A value that ends
@@ -38,7 +43,8 @@ export function format(words: Words, key: string, vars: Vars = {}): string {
   const template = words[key] ?? key;
   return template.replace(/\{(\w+)\}/g, (match, name: string, at: number) => {
     if (!(name in vars)) return match;
-    const value = readable(vars[name]);
+    const quoted = template.charAt(at - 1) === "“" && template.charAt(at + match.length) === "”";
+    const value = readable(vars[name], quoted && EXACT_WORDS.has(name));
     return typeof vars[name] === "string" ? beforePunctuation(value, template.charAt(at + match.length)) : value;
   });
 }

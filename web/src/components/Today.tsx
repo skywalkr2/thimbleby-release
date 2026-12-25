@@ -16,7 +16,6 @@ import { useReadiness } from "../lib/ai-ready";
 import { useNoneText } from "./Coverage";
 import { useNextSetupStep } from "../lib/setup-next";
 import { AreaFilter } from "./AreaFilter";
-import { SideFilter } from "./SideFilter";
 import { opensItems } from "./TodayDetail";
 import { LearningNotice } from "./LearningNotice";
 import { TodayQueue, type QueueHandlers, type Selection } from "./TodayQueue";
@@ -24,6 +23,7 @@ import { REVIEW_KINDS, ReviewSheet, useFocusRailPanel, useReviewBack } from "./R
 import { TodayNext } from "./TodayNext";
 import { TodayRail } from "./TodayRail";
 import { ThisWeekLine } from "./ThisWeekCard";
+import { WhatWasDone } from "./WhatWasDone";
 import styles from "./Today.module.css";
 
 import { PageHeader } from "../ui/PageHeader";
@@ -176,7 +176,7 @@ export function Today(props: {
               {count === null ? null : count === 0 ? (
                 <>
                   {" · "}
-                  {setupNext ? t("today.needs.setup_next", { step: setupNext.label }) : readiness === "none" ? t("today.needs.connect") : filter.choice === "all" ? none : t("sides.today.none", { side: filter.named })}
+                  {filter.choice !== "all" ? t("sides.today.none", { side: filter.named }) : setupNext ? t("today.needs.setup_next", { step: setupNext.label }) : readiness === "none" ? t("today.needs.connect") : none}
                 </>
               ) : (
                 <>
@@ -185,17 +185,16 @@ export function Today(props: {
                   {filter.choice === "all" ? <strong>{tn("today.needs.count", count)}</strong> : bare ? t("sides.today.none", { side: filter.named }) : <strong>{tn("today.needs.count_side", count, { side: filter.named })}</strong>}
                 </>
               )}
+              {/* The room held for "N new" shows nothing until something is new, so it comes last in the line and never leaves a gap inside
+                  it. On a phone what was done is a line of its own, and the room stays on the count's. */}
+              {!narrowLayout && <WhatWasDone />}
               <span ref={setNewSlot} data-new-slot="" />
+              {narrowLayout && <WhatWasDone />}
               <TodayNext />
               {!wideWindow && <ThisWeekLine />}
             </>
           }
-          filters={
-            <>
-              <SideFilter />
-              <AreaFilter />
-            </>
-          }
+          filters={<AreaFilter />}
         />
       </div>
       <div className={styles.center} data-today-center="">

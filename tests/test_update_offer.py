@@ -169,6 +169,46 @@ def test_test_releases_follow_the_setting_and_drafts_and_other_systems_installer
     assert look(tmp_path, Feed([release("v0.4.0", installer="app.dmg")]), system="Darwin").version == "0.4.0"
 
 
+def _mac_feed(*images):
+    feed = release("v0.4.0", installer=images[0])
+    for name in images[1:]:
+        feed["assets"].append(
+            {"name": name, "browser_download_url": f"{HOST}/v0.4.0/{name}", "digest": f"sha256:{SHA}"}
+        )
+    return json.dumps([feed])
+
+
+@pytest.mark.parametrize("chip, own", [("arm64", "macos-arm64"), ("x86_64", "macos-x86_64")])
+def test_a_mac_is_offered_the_disk_image_for_its_own_chip_whichever_the_release_lists_first(monkeypatch, chip, own):
+    monkeypatch.setattr(update_offer, "_chip", lambda: chip)
+    both = _mac_feed("Thimbleby-0.4.0-macos-x86_64.dmg", "Thimbleby-0.4.0-macos-arm64.dmg")
+    found = update_offer.choose(both, "0.1.0", True, system="Darwin")
+    assert found is not None and found[0].download_url.endswith(f"{own}.dmg")
+    other = "macos-x86_64" if chip == "arm64" else "macos-arm64"
+    # a release with only the other chip's image offers nothing, rather than an image that won't run
+    assert update_offer.choose(_mac_feed(f"Thimbleby-0.4.0-{other}.dmg"), "0.1.0", True, system="Darwin") is None
+
+
+def test_an_intel_mac_is_told_there_is_no_update_for_it_and_never_offered_the_apple_chip_image(
+    tmp_path, monkeypatch, caplog
+):
+    """S-1875: a release has a Mac installer for an Apple chip only. On a Mac with an Intel chip nothing is offered or
+    downloaded, the look keeps the version with no installer for this computer, and says so plainly once."""
+    monkeypatch.setattr(update_offer, "_chip", lambda: "x86_64")
+    feed = Feed([release("v0.4.0", installer="Thimbleby-0.4.0-macos-arm64.dmg")])
+    with caplog.at_level(logging.WARNING, logger="engine.update_offer"):
+        assert look(tmp_path, feed, system="Darwin") is None
+        look(tmp_path, feed, system="Darwin")  # said once, not at every look
+    assert update_offer.no_installer(tmp_path) == "0.4.0"
+    said = [r.getMessage() for r in caplog.records if "no update for this computer" in r.getMessage()]
+    assert len(said) == 1 and "0.4.0" in said[0] and "x86_64" in said[0]
+    assert not any(url.endswith(".dmg") for url in feed.fetched)
+    # The same release on an Apple-chip Mac is offered, and nothing is kept as missing.
+    monkeypatch.setattr(update_offer, "_chip", lambda: "arm64")
+    assert look(tmp_path, feed, system="Darwin").download_url.endswith("macos-arm64.dmg")
+    assert update_offer.no_installer(tmp_path) is None
+
+
 def test_the_look_is_due_once_a_day_and_a_build_with_no_feed_looks_at_nothing(tmp_path):
     assert update_offer.due(tmp_path, NOW, 24)
     look(tmp_path, Feed([release("v0.1.0")]))
@@ -404,15 +444,27 @@ def test_the_trusted_keys_are_the_builds_own_and_the_ones_the_settings_add(runni
     assert update_offer.trusted_keys(cfg.updates, {}) == [PUBLIC]
     assert update_offer.trusted_keys(cfg.updates, {"release_key": OTHER_PUBLIC}) == [OTHER_PUBLIC, PUBLIC]
     assert update_offer.trusted_keys(None, {"release_key": ""}) == []
-    from engine.shipped import product
+    from engine.shipped import product, release_keys
 
-    shipped = (product().get("release_key") or "").strip()
-    assert update_offer.keys_now(ws, cfg) == [*([shipped] if shipped else []), PUBLIC]  # the build's own key first
+    assert update_offer.keys_now(ws, cfg) == [*release_keys(product()), PUBLIC]  # the build's own keys first
     (ws.config_dir / "updates.yaml").write_text('version: 1\ntrusted_keys: ["not a key"]\n')
     from engine.config import ConfigError, load_config
 
     with pytest.raises(ConfigError):
         load_config(ws.config_dir, env={})
+
+
+def test_a_build_may_ship_more_than_one_key_and_a_release_signed_with_any_of_them_is_offered(tmp_path):
+    """The first signs today; the second is kept for the day the first is lost. A key the build doesn't carry signs
+    nothing the app takes."""
+    second_key, second = release_signing.new_key()
+    keys = update_offer.trusted_keys(None, {"release_key": [PUBLIC, second]})
+    assert keys == [PUBLIC, second] == update_offer.trusted_keys(None, {"release_key": f"{PUBLIC} {second}"})
+    assert update_offer.trusted_keys(None, {"release_key": PUBLIC}) == [PUBLIC]
+    assert update_offer.trusted_keys(None, {"release_key": [" ", None, PUBLIC, PUBLIC]}) == [PUBLIC]
+    assert look(tmp_path / "a", Feed([release("v0.2.0")]), keys=keys).version == "0.2.0"
+    assert look(tmp_path / "b", Feed([release("v0.2.0", key=second_key)]), keys=keys).version == "0.2.0"
+    assert look(tmp_path / "c", Feed([release("v0.2.0", key=OTHER_KEY)]), keys=keys) is None
 
 
 def test_a_look_that_found_no_network_or_failed_is_due_after_the_retry_wait_not_the_check_interval(tmp_path):
@@ -434,3 +486,83 @@ def test_a_look_that_raises_unexpectedly_saves_its_retry_instead_of_raising(tmp_
     assert look(tmp_path, Odd(), retry_minutes=15) is None
     assert not update_offer.due(tmp_path, NOW + timedelta(minutes=14), 24)
     assert update_offer.due(tmp_path, NOW + timedelta(minutes=15), 24)
+
+
+# ---- a look the person asks for, and who signed what is offered ------------------------------------------------------
+
+
+def ask(ws, feed, monkeypatch, **more):
+    """Check for a new version, as the menu asks for it."""
+    monkeypatch.setattr(update_offer, "feed_address", lambda *_a, **_k: ADDRESS)
+    return update_offer.check_now(
+        ws, ws.config(env={}), web_for=lambda _url: feed, now=NOW, fetch=feed.fetch, system="Windows", **more
+    )
+
+
+def test_a_look_the_person_asks_for_offers_a_version_put_off_with_later_again(running, monkeypatch):
+    ws, client = running
+    look(ws.private_dir, Feed([release("v0.2.0")]))
+    assert client.post("/api/update/0.2.0/later").status_code == 200 and rows(ws) == []
+    ended = ask(ws, Feed([release("v0.2.0")]), monkeypatch)
+    assert (ended.state, ended.version) == ("found", "0.2.0")
+    assert [r.subject for r in rows(ws)] == ["0.2.0"]
+
+
+def test_a_look_the_person_asks_for_is_answered_while_the_daily_look_is_off(running, monkeypatch):
+    ws, _client = running
+    release_signing.trust(ws)
+    with (ws.config_dir / "updates.yaml").open("a") as out:
+        out.write("check: false\n")
+    look(ws.private_dir, Feed([release("v0.2.0")]))
+    assert rows(ws) == []  # found by a look nobody asked for
+    assert ask(ws, Feed([release("v0.2.0")]), monkeypatch).state == "found"
+    assert [r.subject for r in rows(ws)] == ["0.2.0"]
+
+
+@pytest.mark.parametrize(
+    ("feed", "state", "version", "reason"),
+    [
+        (lambda: Feed([release("v0.1.0")]), "newest", None, None),
+        (lambda: Feed([release("v0.2.0", key=None)]), "unsigned", "0.2.0", None),
+        (lambda: Feed(error=ConnectorError("offline", "no network")), "failed", None, "offline"),
+        (lambda: Feed(error=ConnectorError("outage", "down")), "failed", None, "other"),
+        (lambda: Feed(b"<html>not json"), "failed", None, "other"),
+    ],
+)
+def test_every_look_the_person_asks_for_ends_in_an_answer_the_page_reads(
+    running, monkeypatch, feed, state, version, reason
+):
+    ws, client = running
+    assert client.get("/api/update/look").json() == {
+        "running": "0.1.0", "at": None, "state": None, "version": None, "reason": None,
+    }  # fmt: skip
+    ended = ask(ws, feed(), monkeypatch)
+    assert (ended.state, ended.version, ended.reason) == (state, version, reason)
+    assert client.get("/api/update/look").json() == {
+        "running": "0.1.0", "at": NOW.isoformat(), "state": state, "version": version, "reason": reason,
+    }  # fmt: skip
+
+
+def test_a_copy_that_names_no_release_site_says_that_when_asked_to_look(running, monkeypatch):
+    ws, _client = running
+    monkeypatch.setattr(update_offer, "feed_address", lambda *_a, **_k: None)
+    assert update_offer.check_now(ws, ws.config(env={}), now=NOW).state == "no_feed"
+
+
+def test_a_release_signed_by_a_key_the_settings_add_says_so_on_its_row(running, monkeypatch):
+    ws, _client = running
+    look(ws.private_dir, Feed([release("v0.2.0")]))
+    assert [r.reason for r in rows(ws)] == ["other_key"]
+    real = update_offer.trusted_keys
+    monkeypatch.setattr(update_offer, "trusted_keys", lambda *a: [PUBLIC, *real(*a)])  # the build's own
+    assert [r.reason for r in rows(ws)] == [None]
+
+
+def test_settings_from_a_copy_or_a_folder_never_say_where_updates_come_from_and_who_signs_them(tmp_path):
+    path = tmp_path / "updates.yaml"
+    path.write_text(f'version: 1\n# mine\ncheck: false\nfeed_address: {ADDRESS}\ntrusted_keys: ["{PUBLIC}"]\n')
+    assert update_offer.leave_out_deciding_keys(tmp_path) is True
+    kept = path.read_text()
+    assert "feed_address" not in kept and "trusted_keys" not in kept
+    assert "# mine" in kept and "check: false" in kept
+    assert update_offer.leave_out_deciding_keys(tmp_path) is False

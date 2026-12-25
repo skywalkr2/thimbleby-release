@@ -17,7 +17,7 @@ from api.scoped import read_scoped
 from engine import attention_learning, suggestions
 from engine import settings as config_screens
 from engine.config import Config, ConfigError, load_config
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.today import zone
 from engine.worker import Events, Worker
@@ -42,7 +42,7 @@ def build_attention_router(ws: Workspace, cfg: Config, store: Store, events: Eve
         try:
             attention_learning.choose(ws, current(), store, kind, state)
         except (StoreError, config_screens.SettingsError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         worker.apply_live()  # the kinds are a live setting: Today and the brief read them at once
         events.changed()
         return AttentionChosen(kind=kind, state=state or "shown")  # type: ignore[arg-type]

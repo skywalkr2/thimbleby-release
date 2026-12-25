@@ -9,7 +9,7 @@ Every way something is closed, dropped, set aside or answered without the person
   `action.drop`, `question.drop`, `question.done`).
 
 A close is not silent when the person made it themselves (a note, a screen, a person action), or saw and approved it:
-confirmed the set-aside mail, marked a rule's close as seen, looked over the changeset ("Looks good") or released the op
+confirmed the set-aside mail, marked a rule's close as seen, dismissed the changeset or released the op
 from held. A close that was undone, or that the person took a closer look at, is no longer a close. `silent` lists the
 closes nobody has seen, newest first, and `measure` counts them with their denominators for the quality figures.
 Nothing here writes except `mark_seen`.
@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
+from engine import reversal
+from engine.reply_lines import ANSWERED_RULE
 from engine.set_aside import BY_PERSON
 from engine.storage import StoreError, WriteContext
 
@@ -35,7 +37,19 @@ CLOSING_OPS: dict[str, tuple[str, How]] = {
     "question.done": ("question", "answered"),
 }
 _SEEN = WriteContext(actor="pm", trust="trusted", op="closes.seen")
+_LOOK = WriteContext(actor="pm", trust="trusted", op="triage.closer_look")
 _SEEN_UNDO = WriteContext(actor="pm", trust="trusted", op="triage.closer_look_undo")
+
+
+#: The op that puts a reopened to-do back to done, and with a change's Undo the ones whose "done" is an earlier close.
+REOPEN_UNDO = "done.reopen.undo"
+_PUT_BACK = ("undo", REOPEN_UNDO)
+
+
+def closing(row: dict[str, Any]) -> bool:
+    """Whether a ledger entry on a to-do closed it. An Undo that put the status back to done is no close of its own:
+    the one before it stands, with who made it, when and on which words."""
+    return row["field"] == "status" and row["after"] == "done" and row["op"] not in _PUT_BACK
 
 
 class NotAClose(StoreError):
@@ -62,6 +76,9 @@ class Close:
     request: str | None = None
     changeset: str | None = None
     snapshot: str | None = None
+    #: The input the close rests on (a mail, a file), and its title, when one was read.
+    source: str | None = None
+    source_title: str | None = None
     by_person: bool = False
     approved: bool = False
 
@@ -155,7 +172,8 @@ def _set_aside_closes(view: Any) -> list[Close]:
                 rule=mark.get("rule"),
                 snapshot=snap.id,
                 by_person=by_person,
-                approved=bool(mark.get("confirmed_at")) or bool(data.get("deleted")),
+                # Deleted because its days were over is nobody's yes; deleted after the person confirmed it is.
+                approved=bool(mark.get("confirmed_at")) or bool(data.get("deleted") and not mark.get("aged_out_at")),
             )
         )
     return found
@@ -182,24 +200,83 @@ def changesets_since(view: Any, since: datetime, leaving: frozenset[str] = froze
     return view.derived(("changesets since", start, leaving), read)
 
 
+def persons_own(changeset: dict[str, Any], origin: str | None, source: Any) -> bool:
+    """Whether a change is the person's own, though the assistant wrote it: one a to-do made, one asked for on screen
+    or in the ask box (its request's `origin` is the person's), one their sent reply settled (the answered rule), and
+    one the assistant made from reading their own sent mail (`source`, the input the request read)."""
+    sent_by_you = bool(source is not None and (source.data.get("watched") or {}).get("by_you"))
+    return bool(changeset.get("action")) or origin == "pm" or changeset.get("by_rule") == ANSWERED_RULE or sent_by_you
+
+
+def change_is_persons(view: Any, changeset_id: str | None) -> bool:
+    """`persons_own` for one change, read by its id; False for no change or one that is gone."""
+    cs = view.get("changeset", changeset_id) if changeset_id else None
+    if cs is None:
+        return False
+    request = view.get("request", cs.data["request"]) if cs.data.get("request") else None
+    origin = request.data.get("origin") if request is not None else None
+    source = view.get("source", request.data["source"]) if request is not None and request.data.get("source") else None
+    return persons_own(cs.data, origin, source)
+
+
+#: The status a closing op leaves its record in, by the kind of record and how it closed.
+_LEFT_AS = {
+    ("action", "closed"): "done",
+    ("action", "dropped"): "dropped",
+    ("question", "dropped"): "dropped",
+    ("question", "answered"): "answered",
+}
+
+
+def _in_force(view: Any, closed: list[tuple[str, str, How, str]]) -> set[tuple[str, str]]:
+    """Which of these closes (kind, id, how, the change that made it) still stand, as (change, id): the record is as the
+    close left it, and nothing closed it again since. One the person reopened, whatever they did with it next, is
+    no longer a close; one whose reopening was undone is again."""
+    standing = [
+        (kind, rid, how, cs)
+        for kind, rid, how, cs in closed
+        if (found := view.get(kind, rid)) is not None and found.data.get("status") == _LEFT_AS[(kind, how)]
+    ]
+    found: set[tuple[str, str]] = set()
+    for kind in ("action", "question"):
+        rows = view.entries_on(kind, "status", {rid for k, rid, _, _ in standing if k == kind})
+        for k, rid, how, cs in standing:
+            made = [r for r in rows.get(rid, ()) if r["after"] == _LEFT_AS[(k, how)] and r["op"] not in _PUT_BACK]
+            if k == kind and made and made[-1]["changeset"] == cs:
+                found.add((cs, rid))
+    return found
+
+
 def _assistant_closes(view: Any, since: datetime | None = None, leaving: frozenset[str] = frozenset()) -> list[Close]:
     found = []
     changesets = view.shared_list("changeset") if since is None else changesets_since(view, since, leaving)
     # Only a request's origin is read, and only for a change no to-do made: the database gives it, no request is parsed.
-    origins = view.values_of(
-        "request",
-        "origin",
-        [c.data["request"] for c in changesets if c.data.get("request") and not c.data.get("action")],
-    )
+    asked = [c.data["request"] for c in changesets if c.data.get("request") and not c.data.get("action")]
+    origins = view.values_of("request", "origin", asked)
+    # The input each request read, for the mail it rests on and for whether that mail is the person's own sent mail.
+    read_from = view.values_of("request", "source", asked)
+    sources = view.get_many("source", set(read_from.values()))
+    named: dict[str, list[tuple[str, str, How, str]]] = {"action": [], "question": []}
+    for cs in changesets:
+        for outcome in cs.data["ops"]:
+            closing = CLOSING_OPS.get((outcome.get("op") or {}).get("op", ""))
+            if closing is not None and outcome.get("status") == "applied":
+                named[closing[0]].append((closing[0], outcome["op"]["id"], closing[1], cs.id))
+    for kind, those in named.items():
+        view.get_many(kind, {rid for _, rid, _, _ in those})
+    standing = _in_force(view, [*named["action"], *named["question"]])
     for cs in changesets:
         data = cs.data
-        by_person = bool(data.get("action")) or origins.get(data.get("request") or "") == "pm"
+        source = sources.get(read_from.get(data.get("request") or "") or "")
+        by_person = persons_own(data, origins.get(data.get("request") or ""), source)
         for outcome in data["ops"]:
             op = outcome.get("op") or {}
             closing = CLOSING_OPS.get(op.get("op", ""))
             if closing is None or outcome.get("status") != "applied":
                 continue
             kind, how = closing
+            if (cs.id, op["id"]) not in standing:
+                continue  # taken back since: it is no close any more
             released = any(p.get("severity") == "hold" for p in outcome.get("problems") or [])
             found.append(
                 Close(
@@ -213,8 +290,10 @@ def _assistant_closes(view: Any, since: datetime | None = None, leaving: frozens
                     run=data.get("run"),
                     request=data.get("request"),
                     changeset=cs.id,
+                    source=source.id if source is not None else None,
+                    source_title=str(source.data.get("title") or "") if source is not None else None,
                     by_person=by_person,
-                    approved=bool(data.get("reviewed")) or released,
+                    approved=(bool(data.get("reviewed")) and data.get("reviewed_by") != "app") or released,
                 )
             )
     return found
@@ -294,36 +373,47 @@ def mark_seen(store: Any, ref: str, now: datetime | None = None) -> None:
         raise NotAClose("That isn't a close.")
 
 
-def take_back_closer_look(store: Any, request_id: str) -> None:
-    """Undo Take a closer look on a change a rule closed, while the assistant hasn't started on it: the request is
-    closed by the same rule with the same reason again, read from the ledger's earlier value, and the item is left out
-    of Today's list again. Raises `NotAClose` when nothing was handed in this way and `StoreError` once the assistant
-    has started."""
-    view = store.read()
-    request = view.get("request", request_id)
-    if request is None or request.data.get("auto_closed"):
-        raise NotAClose("That isn't a change that was brought back.")
-    earlier = [
-        e
-        for e in view.ledger(kind="request", record_id=request_id)
-        if e["field"] == "auto_closed" and e["before"] and e["after"] is None
-    ]
-    if not earlier:
-        raise NotAClose("That isn't a change that was brought back.")
-    if request.data["state"] != "queued":
-        raise StoreError("The assistant has started reading it, so it can't be put back.")
-    mark = earlier[-1]["before"]
-    source = view.get("source", request.data["source"]) if request.data.get("source") else None
-    watched = (source.data.get("watched") if source else None) or {}
+def take_closer_look(
+    store: Any, cfg: Any, request_id: str, read_version: int, note: str | None = None, now: datetime | None = None
+) -> None:
+    """Hand in a change a rule closed after all, and the correction it records, in one step: the request is queued and
+    its mail shows in Today's list of what came in again. The note names the rule (unless the caller says what the
+    person did in `note`), so the learning run knows which one the person doubted; the packet marks it as the app's own
+    words, never a source to quote. Raises `NotAClose` when no rule closed it."""
+    from engine.dispatcher import signal_in
+
     with store.transaction() as tx:
+        start = tx.ledger_position()
         current = tx.get("request", request_id)
+        if current is None or not current.data.get("auto_closed"):
+            raise NotAClose("That isn't something a rule closed.")
+        rule = current.data["auto_closed"]["rule"]
         tx.update(
             "request",
             request_id,
-            {"state": "done", "waiting": f"Closed by {mark['rule']}: {mark['reason']}", "auto_closed": mark},
-            _SEEN_UNDO,
-            read_version=current.version,
+            {"state": "queued", "waiting": "With the assistant, starting now", "auto_closed": None},
+            _LOOK,
+            read_version=read_version,
         )
+        source = tx.get("source", current.data["source"]) if current.data.get("source") else None
+        watched = (source.data.get("watched") if source else None) or {}
         for snap in tx.find("snapshot", {"source": watched.get("source", ""), "key": watched.get("key", "")}):
-            if not snap.data.get("closed_by"):
-                tx.update("snapshot", snap.id, {"closed_by": mark["rule"]}, _SEEN_UNDO, read_version=snap.version)
+            if snap.data.get("closed_by"):
+                tx.update("snapshot", snap.id, {"closed_by": None}, _LOOK, read_version=snap.version)
+        said = note or f'The person asked for a closer look at what the rule "{rule}" closed.'
+        signal_in(tx, cfg, "pulled_back", [request_id], said, now, from_entry=start)
+
+
+def take_back_closer_look(store: Any, request_id: str) -> None:
+    """Undo Take a closer look on a change a rule closed, while the assistant hasn't started on it: the request is
+    closed by the same rule with the same reason again, the item is left out of Today's list again and the correction
+    is taken back. Raises `NotAClose` when nothing was handed in this way and `StoreError` once the assistant has
+    started."""
+    with store.transaction() as tx:
+        request = tx.get("request", request_id)
+        found = reversal.signal_of(tx, ("pulled_back",), "request", request_id) if request is not None else None
+        if found is None or request.data.get("auto_closed"):
+            raise NotAClose("That isn't a change that was brought back.")
+        started = "The assistant has started reading it, so it can't be put back."
+        after = reversal.take_back_in(store, tx, found, _SEEN_UNDO, started)
+    after()

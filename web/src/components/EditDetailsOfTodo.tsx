@@ -10,7 +10,7 @@ import type { MenuAction } from "./RowMenu";
 type Open = S["OpenActionView"];
 
 /** What the editor reads while the to-do hasn't loaded: nothing, and it is never opened then. */
-const NONE: Pick<Open, "id" | "version" | "text" | "due" | "repeat" | "effort_minutes" | "owners" | "project"> = {
+const NONE: Pick<Open, "id" | "version" | "text" | "due" | "repeat" | "effort_minutes" | "owners" | "project" | "project_name"> = {
   id: "",
   version: 0,
   text: "",
@@ -19,6 +19,7 @@ const NONE: Pick<Open, "id" | "version" | "text" | "due" | "repeat" | "effort_mi
   effort_minutes: null,
   owners: [],
   project: null,
+  project_name: "",
 };
 
 /** The editor of one to-do for its page: `entry` opens it (none while the to-do is not an open one) and `form` is where it

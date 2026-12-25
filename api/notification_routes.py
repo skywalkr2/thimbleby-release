@@ -23,7 +23,7 @@ from api.schemas import (
     NotifyWaiting,
     NotifyWebhookView,
 )
-from api.scoped import read_scoped
+from api.scoped import read_scoped, waits_outside
 from engine import (
     act_accounts,
     notice_apps,
@@ -38,7 +38,7 @@ from engine.applier import apply_as_person
 from engine.config import Config, ConfigError, load_config
 from engine.names import People
 from engine.notice_acts import NoticeActs
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -95,6 +95,7 @@ def build_notification_router(ws: Workspace, cfg: Config, store: Store, events: 
         )
 
     @r.post("/notifications/test")
+    @waits_outside
     def notifications_test(body: NotifyTestIn) -> NotifyTestResult:
         """ "Send me a test": the webhook gets the test note now (even with notices off, so it can be checked first);
         for the browser the answer carries the words, which the open screen shows itself."""
@@ -109,7 +110,7 @@ def build_notification_router(ws: Workspace, cfg: Config, store: Store, events: 
         try:
             return fn()
         except (StoreError, ValueError, KeyError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
 
     @r.get("/notifications/mail")
     def mail_card() -> NoticeMailView:

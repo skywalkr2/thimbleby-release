@@ -231,7 +231,7 @@ def finish(
     }
     if client_secret:
         form["client_secret"] = client_secret
-    tokens = _tokens(web.post(pending.sign_in.token_url, data=form), now)
+    tokens = {**_tokens(web.post(pending.sign_in.token_url, data=form), now), "client_id": client_id}
     return pending.sign_in, {**tokens, "acting": True} if pending.acting else tokens
 
 
@@ -365,6 +365,11 @@ def _find(keys: Path, sign_in: SignIn, account: str | None) -> Account | None:
     return next((a for a in accounts if a.address and account_key(a.address) == wanted), None)
 
 
+def _same_grant(one: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two sets of tokens are the same grant: they share a renewal credential or an access token."""
+    return any(one.get(k) and one.get(k) == other.get(k) for k in ("refresh_token", "access_token"))
+
+
 def keep(keys: Path, sign_in: SignIn, tokens: dict[str, Any], account: str | None = None) -> None:
     """Keep the tokens of one account: the address in `account` or in the tokens' own `account`; with neither, the
     account that has no address. Keeping an address again replaces its tokens (one address is one account)."""
@@ -374,11 +379,34 @@ def keep(keys: Path, sign_in: SignIn, tokens: dict[str, Any], account: str | Non
     if isinstance(address, str) and address.strip():
         tokens = {**tokens, "account": address}
         path = _path(keys, sign_in, account_key(address))
-        # An account kept before its address could be read is this sign-in's earlier account, not a second one.
-        _path(keys, sign_in).unlink(missing_ok=True)
+        # An account kept before its address could be read is this sign-in's earlier account, not a second one, only
+        # when its tokens are shown to be the same grant; any other unnamed account is a different one and stays.
+        earlier = _read(_path(keys, sign_in))
+        if earlier is not None and _same_grant(earlier, tokens):
+            _path(keys, sign_in).unlink(missing_ok=True)
     else:
         path = _path(keys, sign_in)
     write_whole(path, json.dumps(tokens), mode=0o600)
+
+
+def carry_renewal(keys: Path, sign_in: SignIn, tokens: dict[str, Any], address: str | None) -> dict[str, Any]:
+    """The tokens of a sign-in, with the renewal credential (and the day it ends) of the same account's earlier tokens
+    when the service gave none this time and the earlier ones were made by the same app registration."""
+    if tokens.get("refresh_token") or not tokens.get("client_id"):
+        return tokens
+    earlier = kept(keys, sign_in, address) if address else None
+    if (
+        earlier is None
+        or earlier.get("refused")
+        or not earlier.get("refresh_token")
+        or earlier.get("client_id") != tokens["client_id"]
+    ):
+        return tokens
+    return {
+        **tokens,
+        "refresh_token": earlier["refresh_token"],
+        "refresh_expires_at": earlier.get("refresh_expires_at"),
+    }
 
 
 def kept(keys: Path, sign_in: SignIn, account: str | None = None) -> dict[str, Any] | None:
@@ -450,12 +478,13 @@ def access_token(
             "grant_type": "refresh_token",
             "refresh_token": tokens["refresh_token"],
             "client_id": client_id,
-            "scope": " ".join(sign_in.scopes),
+            "scope": " ".join(renewal_scopes(sign_in, tokens)),
         }
         if client_secret:
             form["client_secret"] = client_secret
         from engine.connectors import ConnectorError
 
+        response = None
         try:
             response = web.post(sign_in.token_url, data=form)
             renewed = _tokens(
@@ -464,6 +493,23 @@ def access_token(
         except (ConnectorError, SignInError) as err:
             if isinstance(err, ConnectorError) and err.kind not in ("auth", "no_access"):
                 raise  # the service is failing or out of reach: try again later, the sign-in still stands
+            if isinstance(err, ConnectorError):
+                answer, status = err.body, err.status
+            else:
+                answer = None if response is None else response.text
+                status = None if response is None else response.status
+            code = _error_code(answer)
+            refusals = _refusals(tokens, code, status, now)
+            counted = refusals != tokens.get("renewal_refused")
+            if code not in GRANT_GONE and not (counted and _given_up(refusals, now)):
+                # Any other refusal or an answer that can't be read is the service's moment, not the end of the grant:
+                # the sign-in stands, and the next read tries again. A refusal the service names is counted, so one it
+                # repeats for long is put to the person instead of being tried for ever.
+                if counted:
+                    keep(keys, sign_in, {**tokens, "renewal_refused": refusals}, address)
+                raise ConnectorError(
+                    "outage", "the service's answer to renewing a sign-in couldn't be used", status=status
+                ) from None
             keep(keys, sign_in, {**tokens, "refused": True}, address)
             raise SignInError(
                 f"The sign-in to {_named(sign_in, address)} was withdrawn. Sign in again.",
@@ -472,11 +518,80 @@ def access_token(
             ) from None
         renewed["signed_in_at"] = tokens.get("signed_in_at")
         renewed["account"] = tokens.get("account")
+        # The app registration that made the grant stays with it, so signing in again can carry its renewal credential.
+        renewed["client_id"] = tokens.get("client_id") or client_id
         if tokens.get("acting"):
             renewed["acting"] = True
         renewed["scope"] = renewed.get("scope") or tokens.get("scope")
         keep(keys, sign_in, renewed, address)
         return renewed["access_token"]
+
+
+#: The token endpoint's error codes that end a sign-in at once: those that say the grant itself is gone (RFC 6749
+#: section 5.2), and those that say the person has to be there (OpenID Connect Core section 3.1.2.6), such as after a
+#: new sign-in rule of their organization.
+GRANT_GONE = frozenset(
+    {
+        "invalid_grant",
+        "invalid_client",
+        "unauthorized_client",
+        "interaction_required",
+        "consent_required",
+        "login_required",
+        "account_selection_required",
+    }
+)
+
+#: Error codes that say the service itself is busy or failing (RFC 6749 section 4.1.2.1, RFC 8628 section 3.5): never a
+#: reason to ask the person, however often they come.
+SERVICE_FAILING = frozenset({"temporarily_unavailable", "server_error", "slow_down"})
+
+#: A renewal the service refuses by name this often in a row, over at least this long, is one only the person can mend.
+REFUSALS_BEFORE_ASKING, REFUSED_FOR_SECONDS = 4, 45 * 60
+
+
+def _refusals(tokens: dict[str, Any], code: str | None, status: int | None, now: float) -> dict[str, Any] | None:
+    """How often in a row, and since when, the service has refused to renew this grant with a named reason. An answer
+    that names none, or that says the service is failing, leaves the count as it was."""
+    before = tokens.get("renewal_refused")
+    if code is None or code in SERVICE_FAILING or status is None or not 400 <= status < 500:
+        return before
+    if not isinstance(before, dict):
+        return {"times": 1, "since": now}
+    return {"times": int(before["times"]) + 1, "since": float(before["since"])}
+
+
+def _given_up(refusals: dict[str, Any] | None, now: float) -> bool:
+    """Whether refusals have come often enough, for long enough, to ask the person to sign in again."""
+    return (
+        refusals is not None
+        and refusals["times"] >= REFUSALS_BEFORE_ASKING
+        and now - refusals["since"] >= REFUSED_FOR_SECONDS
+    )
+
+
+def _error_code(text: str | None) -> str | None:
+    """The `error` code of a token endpoint's answer, or None when the answer isn't JSON or names none."""
+    try:
+        body = json.loads(text or "")
+    except ValueError:
+        return None
+    code = body.get("error") if isinstance(body, dict) else None
+    return code if isinstance(code, str) else None
+
+
+def renewal_scopes(sign_in: SignIn, tokens: dict[str, Any]) -> list[str]:
+    """The scopes a renewal asks: the reading ones, and the acting ones only where the grant kept shows them granted.
+    A renewal never asks wider than the grant (RFC 6749 section 6), so a service that granted reading only keeps
+    renewing reading; the account's row says sending needs a new sign-in (`missing_acting`)."""
+    if not tokens.get("acting"):
+        return list(sign_in.scopes)
+    allowed = allowed_scopes(sign_in, tokens)
+    if sign_in.scopes and len(missing(sign_in, allowed)) == len(sign_in.scopes):
+        # Names that match nothing the add-on declares say nothing about what was granted: ask what was agreed.
+        return [*sign_in.scopes, *sign_in.acting_scopes]
+    not_granted = set(missing_acting(sign_in, allowed))
+    return [*sign_in.scopes, *(s for s in sign_in.acting_scopes if s not in not_granted)]
 
 
 def account_status(account: Account, now: float | None = None) -> str:
@@ -503,26 +618,40 @@ def granted(keys: Path, sign_in: SignIn, account: str | None = None) -> set[str]
     """The scopes the person allowed: what the service said it granted, or everything asked when it didn't say. For
     one account; with none named, the first."""
     tokens = kept(keys, sign_in, account)
-    return set() if tokens is None else allowed_scopes(sign_in, tokens)
+    if tokens is None:
+        return set()
+    allowed = allowed_scopes(sign_in, tokens)
+    # Each granted scope is also given as the add-on declares it, which is the name the add-on looks for.
+    return allowed | {s for s in (*sign_in.scopes, *sign_in.acting_scopes) if _is_granted(s, allowed)}
 
 
 def allowed_scopes(sign_in: SignIn, tokens: dict[str, Any]) -> set[str]:
     """The scopes one account's tokens carry: what the service said, or everything asked when it didn't say."""
     scope = tokens.get("scope")
-    if scope:
-        return set(str(scope).split())
+    names = scope if isinstance(scope, list) else [scope or ""]
+    if found := {name for part in names for name in re.split(r"[\s,]+", str(part)) if name}:
+        return found
     return {*sign_in.scopes, *(sign_in.acting_scopes if tokens.get("acting") else ())}
 
 
+def _is_granted(scope: str, allowed: set[str]) -> bool:
+    """Whether a declared scope is among those the service named. Services write them in other letter case, and with or
+    without the address of their resource in front (".../Mail.Read" and "Mail.Read"); two full addresses are the same
+    only when they are equal."""
+    wanted = scope.casefold()
+    return any(
+        g == wanted or g.endswith("/" + wanted) or wanted.endswith("/" + g) for g in (a.casefold() for a in allowed)
+    )
+
+
 def missing(sign_in: SignIn, allowed: set[str]) -> list[str]:
-    """Scopes asked for and not granted. A granted scope written with the service's resource in front of it
-    (".../Mail.Read") counts for the plain name."""
-    return [s for s in sign_in.scopes if not any(g == s or g.endswith("/" + s) for g in allowed)]
+    """Scopes asked for and not granted."""
+    return [s for s in sign_in.scopes if not _is_granted(s, allowed)]
 
 
 def missing_acting(sign_in: SignIn, allowed: set[str]) -> list[str]:
     """Acting scopes asked for and not granted, by the same reading as `missing`."""
-    return [s for s in sign_in.acting_scopes if not any(g == s or g.endswith("/" + s) for g in allowed)]
+    return [s for s in sign_in.acting_scopes if not _is_granted(s, allowed)]
 
 
 def revoke(web: Any, sign_in: SignIn, tokens: dict[str, Any] | None, client_id: str | None) -> bool:

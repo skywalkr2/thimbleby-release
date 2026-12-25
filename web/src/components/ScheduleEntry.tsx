@@ -3,11 +3,12 @@
 // name for a screen reader), with the calendar's color as a small mark beside it when one is set (with several sides, the side's color
 // on the entry's edge instead, and its name in the button's name), so nothing is told apart by color alone; the app's own entries have a dashed edge as well as their words.
 import { plainTitle } from "../lib/title-dates";
+import { useNoted } from "./NoteBox";
 import { useAct } from "../lib/act";
 import { api, type S } from "../lib/api";
 import { day, wallTime } from "../lib/dates";
 import { deliveryStatusWord } from "../lib/deliveries";
-import { eventPageView, recordView, viewHref } from "../lib/views";
+import { entryOnDate, eventPageView, recordView, viewHref } from "../lib/views";
 import type { useWords } from "../lib/wording";
 import { Button as AriaButton } from "react-aria-components";
 import { Icon } from "../ui/Icon";
@@ -16,6 +17,7 @@ import { SideMark } from "../ui/SideMark";
 import { RoundCheck, useCheckNow } from "../ui/RoundCheck";
 import { Tooltip } from "../ui/Tooltip";
 import styles from "./Schedule.module.css";
+import { undone } from "../lib/undo-outcome";
 
 export type Entry = S["ScheduleEntryView"];
 export type T = ReturnType<typeof useWords>["t"];
@@ -26,6 +28,10 @@ export interface Calendars {
   color: (id: string) => string | undefined;
   /** Whether a calendar can't be read until the person signs in again, so what it shows is from its last read. */
   stale?: (id: string) => boolean;
+  /** When a calendar was last read (a date-time), by the id of its source; none when it never was. */
+  readAt?: (id: string) => string | undefined;
+  /** What kind of place a calendar is kept in, in words ("Google Calendar"), by the id of its source; none for one that names none. */
+  service?: (id: string) => string | undefined;
   /** The calendars the person reads, each with its name and mark, for the legend; left out where there is no legend. */
   list?: Array<{ id: string; name: string; color: string | null }>;
   /** The side an entry is on, as its color slot and name, worked out once by the screen; none for an entry on no known side, or when the person has one side. */
@@ -51,7 +57,7 @@ export function entryKey(entry: Entry, date: string | null): string {
  * the app keeps no entry for, a read-only page of what its calendar says. */
 export function entryHref(entry: Entry): string {
   if (entry.kind === "due" && entry.action) return viewHref(recordView("action", entry.action));
-  if (entry.own) return viewHref(recordView("event", entry.snapshot));
+  if (entry.own) return viewHref(recordView("event", entryOnDate(entry.snapshot, entry.occurrence)));
   if (entry.entry) return viewHref(recordView("event", entry.entry));
   return viewHref(eventPageView(entry.snapshot, entry.start));
 }
@@ -93,18 +99,17 @@ export function fullWhen(entry: Entry, date: string | null, t: T): string {
   return entry.ends ? t("schedule.event.day_and_time", { date: day(date), time: t("today.agenda.until", { time: wallTime(entry.ends) }) }) : t("schedule.event.all_day", { date: day(date) });
 }
 
-/** Where an entry is, for its second line: the calendar it is in by name, "In 2 calendars" for one held in several, "Added by you"
- * for the app's own (or "Added by" the assistant, for one it found), nothing for a due date (its title says it). */
+/** Where an entry is, for its second line: the calendar it is in by name, "Added by you" for the app's own (or "Added by" the
+ * assistant, for one it found), nothing for a due date (its title says it). The other calendars that hold the same entry are named in
+ * its details ("Also in"), not on the row, where a count of calendars read as a double booking. */
 export function calendarWords(entry: Entry, calendars: Calendars, t: T): string {
   if (entry.kind === "due") return "";
   if (entry.own) return ownWords(entry, t);
-  const also = (entry.also_in ?? []).length;
-  if (also > 0) return t("schedule.in_calendars", { n: also + 1 });
   return calendars.name(entry.source) ?? "";
 }
 
-/** The second line of an entry's block: when it begins, and that it is held in several calendars when it is. The calendar's own name is
- * the block's color and its name for a screen reader and its tooltip, so the line stays short enough for a narrow column. */
+/** The second line of an entry's block: when it begins, and where. The calendar's own name is the block's color and its name for a
+ * screen reader and its tooltip, so the line stays short enough for a narrow column; the other calendars that hold it are in its details. */
 export function blockLine(entry: Entry, calendars: Calendars, t: T): string {
   const { time, rest } = blockLineParts(entry, calendars, t);
   return [time, rest].filter(Boolean).join(" · ");
@@ -113,8 +118,16 @@ export function blockLine(entry: Entry, calendars: Calendars, t: T): string {
 /** The same line in its two parts: the time, which is never cut or broken across lines, and the rest (the place, the calendars), which
  * is the part that shortens when the box is narrow. */
 export function blockLineParts(entry: Entry, _calendars: Calendars, t: T): { time: string; rest: string } {
-  const also = entry.kind === "due" || entry.own ? 0 : (entry.also_in ?? []).length;
-  return { time: shortWhen(entry, t), rest: [entry.where?.trim() ?? "", also > 0 ? t("schedule.in_calendars", { n: also + 1 }) : ""].filter(Boolean).join(" · ") };
+  return { time: shortWhen(entry, t), rest: entry.where?.trim() ?? "" };
+}
+
+/** How many calendars the identical entries folded into one row are held in: each calendar once (the app's own counts as one). */
+export const calendarsOf = (items: readonly Entry[]): number => new Set(items.map((e) => (e.own ? "own" : e.kind === "due" ? `due:${e.action ?? e.snapshot}` : e.source))).size;
+
+/** The words beside a row that stands for several identical entries: "in 3 calendars" when each is held in a calendar of its own (a public
+ * holiday every calendar carries), else "3 copies" (one to-do made from a message several mailboxes hold). */
+export function copiesWords(count: number, calendars: number, t: T): string {
+  return calendars === count ? t("schedule.copies.calendars", { n: count }) : t("schedule.copies.same", { n: count });
 }
 
 /** The entry as a button. `time` puts its start before its title (a list of titles), left off where the grid's position says it.
@@ -135,6 +148,8 @@ export function EntryButton(props: {
   tag?: boolean;
   /** How many identical entries this one stands for, when more than one. */
   count?: number;
+  /** How many calendars those identical entries are held in (`calendarsOf`), so the count says "in 3 calendars" or "3 copies". */
+  heldIn?: number;
   /** A to-do's due date is written with its title alone (the to-do's own mark says what it is), where a day's width is short: the whole
    * title, "Due:" included, shows on hover and focus. */
   bare?: boolean;
@@ -146,10 +161,11 @@ export function EntryButton(props: {
 }) {
   const { entry, t } = props;
   const act = useAct();
+  const noted = useNoted();
   const done = () =>
     act(
       () => api.actionStatus(entry.action as string, "done"),
-      () => ({ message: t("toast.action_done_named", { text: entry.title }), undo: () => api.actionStatus(entry.action as string, "open") }),
+      (result) => ({ message: noted(t("toast.action_done_named", { text: entry.title }), result.request, result.questions_closed), undo: () => undone(api.actionStatus(entry.action as string, "open")) }),
       undefined,
       { once: `entry-done:${entry.action}` },
     );
@@ -195,10 +211,10 @@ export function EntryButton(props: {
       <span className={entry.cancelled ? `${styles.name} ${styles.struck}` : styles.name}>{props.bare && entry.kind === "due" ? plainTitle(entry.title, props.date) : entryTitle(entry, t)}</span>
       {props.count && props.count > 1 && (
         <>
-          <span className={styles.times} aria-hidden="true">
-            {t("schedule.times", { n: props.count })}
+          <span className={styles.times}>
+            <span className={styles.sep}>{" · "}</span>
+            {copiesWords(props.count, props.heldIn ?? props.count, t)}
           </span>
-          <span className="sr">, {t("schedule.times_sr", { n: props.count })}</span>
         </>
       )}
       {props.clash && <SideMark side={entry.side} />}

@@ -62,6 +62,8 @@ class Paused:
     account: str
     until: datetime
     subscription: bool = False
+    #: Why the account is held when it isn't a usage limit (`HOLD_KINDS` in engine.ai.pauses); None for a limit.
+    hold_cause: str | None = None
 
 
 @dataclass(frozen=True)
@@ -213,7 +215,10 @@ def assistant_state(
         queued=len(queued),
         oldest_queued_since=oldest.astimezone(here) if oldest else None,
         chains=chains(cfg),
-        paused=[Paused(account, until.astimezone(here), is_flat(cfg, account)) for account, until in paused],
+        paused=[
+            Paused(account, until.astimezone(here), is_flat(cfg, account), _held(store, account))
+            for account, until in paused
+        ],
         loop_restarted_at=(
             loop_restarted_at.astimezone(here)
             if loop_restarted_at and now - loop_restarted_at <= RESTARTED_WINDOW
@@ -227,3 +232,12 @@ def assistant_state(
         new_waiting=found.new_mail.waiting,
         reading=asdict(found.standing),
     )
+
+
+def _held(store: Store, account: str) -> str | None:
+    """Why an account is held when it isn't a usage limit: a refused key or sign-in, a key not found, a program the
+    service no longer lets run, or a lock-down check that hasn't passed; None otherwise."""
+    from engine.ai.pauses import hold_cause
+    from engine.legacy_names import private_dir
+
+    return hold_cause(private_dir(store.path.parent), account)

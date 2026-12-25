@@ -105,6 +105,15 @@ def run_look(ws, cfg, store, at: datetime, answer: str) -> str:
     return request
 
 
+def added_people(store) -> dict[str, str]:
+    """The people the look added to the people on file: the address each offer was made for, and the name saved."""
+    view = store.read()
+    kept = [o for o in view.list("person_offer") if o.data["status"] == "kept"]
+    people = {o.data["address"]: view.get("person", o.data["person"]).data for o in kept}
+    assert all(address in p["how_to_reach"]["email"] for address, p in people.items())
+    return {address: p["full_name"] for address, p in people.items()}
+
+
 def sweep(ws, cfg, store, at: datetime, to_the_end: bool = False) -> None:
     for _ in range(60):
         _read, more = reading_lane.run_slices(ws, store, cfg, at)
@@ -173,12 +182,12 @@ def test_while_the_year_is_still_coming_in_a_look_that_offered_no_one_is_not_the
         later + timedelta(seconds=1),
         json.dumps({"summary": "x", "ops": [{"op": "person.offer", "people": [offer]}]}),
     )
-    assert [o.data["address"] for o in person_look.waiting_offers(store)] == [PEOPLE[0]]
+    assert added_people(store) == {PEOPLE[0]: people_year.PEOPLE[0][0]} and not person_look.waiting_offers(store)
     after = later + timedelta(minutes=5)
     sweep(ws, cfg, store, after)
     assert person_look.more_mail_coming(store, cfg)
     assert not person_look.due(store, cfg, after + timedelta(seconds=1), ws), (
-        "once someone is offered, the next look waits for the year to end: a page is no longer a reason to spend"
+        "once someone is found, the next look waits for the year to end: a page is no longer a reason to spend"
     )
 
 
@@ -233,7 +242,7 @@ def test_an_answer_that_is_one_op_by_itself_is_read_as_that_op_never_as_nothing(
 
 
 @pytest.mark.parametrize(("n", "point"), REAL)
-def test_a_real_models_answer_becomes_the_offers_the_people_step_shows(year, monkeypatch, n, point):
+def test_a_real_models_answer_adds_the_people_it_names_and_asks_about_none_of_them(year, monkeypatch, n, point):
     from fastapi.testclient import TestClient
 
     from api.app import create_app
@@ -249,17 +258,16 @@ def test_a_real_models_answer_becomes_the_offers_the_people_step_shows(year, mon
     assert set(offered) <= set(PEOPLE) and len(offered) >= 3, "the model offered people, and no shop or notice"
     request = run_look(ws, cfg, store, at, answer(n))
     assert store.read().get("request", request).data["state"] == "done"
-    waiting = person_look.waiting_offers(store)
-    assert {o.data["address"] for o in waiting} == set(offered), "every person the model offered waits for the person"
-    assert all(o.data["why"] and o.data["from_them"] + o.data["to_them"] >= 2 for o in waiting)
-    shown_first = [o.data["address"] for o in waiting]
+    names = {address: name for name, address, *_ in people_year.PEOPLE}
+    assert added_people(store) == {address: names[address] for address in offered}, "each is saved, under their name"
+    assert person_look.waiting_offers(store) == [], "and nobody is left waiting for a yes"
+    for offer in store.read().list("person_offer"):
+        assert offer.data["why"] and offer.data["to_them"] >= 1, "only people the person writes to"
     store.close()
     app = create_app(ws, cfg, "people-year-token", ui_dist=ws.root / "no-ui", start_worker=False)
     with TestClient(app, headers={"Authorization": "Bearer people-year-token"}) as client:
         body = client.get("/api/setup/people-suggestions").json()
-    assert body["people"], "the step shows offers, not an empty look"
-    assert [p["address"] for p in body["people"]] == shown_first[: len(body["people"])]
-    assert {p["name"] for p in body["people"]} <= {name for name, *_ in people_year.PEOPLE}
+    assert (body["people"], body["added"]) == ([], len(offered)), "the step says how many were added"
 
 
 def test_a_real_models_offers_after_the_packet_shows_side_names_name_no_id_and_never_the_tally_or_the_list(year):
@@ -273,9 +281,9 @@ def test_a_real_models_offers_after_the_packet_shows_side_names_name_no_id_and_n
     at = datetime.now(UTC) + timedelta(minutes=1)
     sweep(ws, cfg, store, at, to_the_end=True)
     run_look(ws, cfg, store, at, answer(7))
-    waiting = person_look.waiting_offers(store)
-    assert len(waiting) >= 3
-    for offer in waiting:
+    offers = store.read().list("person_offer")
+    assert len(offers) >= 3
+    for offer in offers:
         why = offer.data["why"]
         assert not re.search(r"\b[A-Z]{2,4}-\d+\b", why), why
         assert "tally" not in why.lower() and "the list" not in why.lower(), why

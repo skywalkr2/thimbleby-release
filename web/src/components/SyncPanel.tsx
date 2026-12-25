@@ -28,7 +28,7 @@ const SYNC_SHARED = "storage.sync.shared";
 
 /** The synced folder isn't set up yet: what it is for, and a way to choose one that is saved like any other setting.
  * Once a folder is chosen it asks whether anyone else can change the files in it, and saves both answers together. */
-function SyncUnset() {
+export function SyncUnset(props: { hint?: string }) {
   const { t } = useWords();
   const client = useQueryClient();
   const afterSave = useAfterSave();
@@ -115,7 +115,8 @@ function SyncUnset() {
 
   return (
     <div className="sync-body">
-      <p className="hint">{t("setup.sync_unset")}</p>
+      <p className="hint">{props.hint ?? t("setup.sync_unset")}</p>
+      <p className="hint" data-sync-what="">{t("setup.sync_what")}</p>
       {canList ? (
         <Actions align="start">
           <Button ref={chooser} disabled={busy} onClick={() => setPicking(true)}>
@@ -166,22 +167,32 @@ function SharedSwitch(props: { shared: boolean }) {
   const afterSave = useAfterSave();
   const fresh = useFreshFingerprint();
   const [problem, setProblem] = useState("");
+  // What the person just chose, shown at once and until the folder's own status says a new value (the save, or its Undo), or the save was refused.
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const [seen, setSeen] = useState(props.shared);
+  if (seen !== props.shared) {
+    setSeen(props.shared);
+    setChosen(null);
+  }
+  const shared = chosen ?? props.shared;
   const change = async (next: boolean) => {
     setProblem("");
+    setChosen(next);
     try {
       const saved = await inOrder(async () => api.saveSettings({ changes: { [SYNC_SHARED]: next }, reset: [], fingerprint: await fresh() }));
       await afterSave(saved);
     } catch (err) {
+      setChosen(null);
       setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
     }
   };
   return (
     <FormBlock>
       <label className="check-line">
-        <input type="checkbox" checked={props.shared} onChange={(e) => void change(e.target.checked)} />
+        <input type="checkbox" checked={shared} onChange={(e) => void change(e.target.checked)} />
         <span>{t("setup.sync_shared_switch")}</span>
       </label>
-      {props.shared && <p className="hint">{t("setup.sync_shared_on")}</p>}
+      {shared && <p className="hint">{t("setup.sync_shared_on")}</p>}
       {problem && (
         <p className="problem-note" role="alert">
           {problem}
@@ -191,7 +202,7 @@ function SharedSwitch(props: { shared: boolean }) {
   );
 }
 
-export function SyncPanel() {
+export function SyncPanel(props: { bare?: boolean }) {
   const { t, tn } = useWords();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const saved = settings.data?.items.find((i) => i.key === SYNC_FOLDER)?.value;
@@ -210,10 +221,12 @@ export function SyncPanel() {
   const restart = useRestart();
   const data = sync.data;
   return (
-    <section className="panel-section backups-block" aria-labelledby="sync-title">
-      <div className="heading">
-        <h3 id="sync-title">{t("setup.sync")}</h3>
-      </div>
+    <section className="panel-section backups-block" aria-labelledby={props.bare ? undefined : "sync-title"} aria-label={props.bare ? t("setup.sync") : undefined}>
+      {!props.bare && (
+        <div className="heading">
+          <h3 id="sync-title">{t("setup.sync")}</h3>
+        </div>
+      )}
       {!settingsFailure.failed && !syncFailure.failed && (settings.isPending || (folderSet && sync.isPending)) ? (
         <Skeleton />
       ) : settingsFailure.failed ? (
@@ -235,11 +248,12 @@ export function SyncPanel() {
       ) : (
         <div className="sync-body">
           <p>{t("setup.sync_in", { folder: data.folder })}</p>
+          <p className="hint" data-sync-what="">{t("setup.sync_what")}</p>
           <SharedSwitch shared={data.shared} />
           {data.handover && (
             <p>
               <ButtonLink variant="primary" href={viewHref("handover")}>
-                {t("setup.sync_handover")}
+                {t(data.handover === "unreadable" ? "setup.sync_handover_unreadable" : "setup.sync_handover")}
               </ButtonLink>
             </p>
           )}
@@ -283,10 +297,50 @@ export function SyncPanel() {
               <p className="hint">{t("setup.sync_copies_note")}</p>
             </section>
           )}
+          <SyncStop />
         </div>
       )}
       {dialog}
     </section>
+  );
+}
+
+/** Stop using the synced folder: the folder setting is emptied like any other setting (with its Undo), it applies after a
+ * restart, and the folder's files are left as they are. */
+function SyncStop() {
+  const { t } = useWords();
+  const client = useQueryClient();
+  const afterSave = useAfterSave();
+  const fresh = useFreshFingerprint();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const stop = async () => {
+    setBusy(true);
+    setProblem("");
+    try {
+      const saved = await inOrder(async () => api.saveSettings({ changes: { [SYNC_FOLDER]: "" }, reset: [], fingerprint: await fresh() }));
+      await afterSave(saved);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) void client.invalidateQueries({ queryKey: ["settings"] });
+      setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div data-sync-stop="">
+      <Actions align="start">
+        <Button disabled={busy} onClick={() => void stop()}>
+          {t("setup.sync_stop")}
+        </Button>
+      </Actions>
+      <p className="hint">{t("setup.sync_stop_what")}</p>
+      {problem && (
+        <p className="problem-note" role="alert">
+          {problem}
+        </p>
+      )}
+    </div>
   );
 }
 

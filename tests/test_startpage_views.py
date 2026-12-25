@@ -50,3 +50,39 @@ def test_the_dot_sits_in_the_top_right_corner_and_leaves_the_rest_of_the_mark_al
     flat = brandmark.render(brandmark.mark_svg(), 44, template=True)
     marked = brandmark.with_dot(flat, template=True)
     assert marked.getpixel((38, 6))[3] > 200  # a solid dot in the template
+
+
+def test_the_couldnt_start_page_says_where_to_send_the_details_when_the_build_has_an_address():
+    address = "help@example.com"
+    html = startpage.page(WORDS, "0.1.0", facts={"feedback_to": address})
+    said = WORDS["desktop.details_to"].format(address=address)
+    # The page that says it couldn't start and the one that says it couldn't update both offer to copy the details.
+    for section in ("problem", "failed"):
+        inside = html.split(f'<section id="{section}"')[1].split("</section>")[0]
+        assert said in inside
+
+
+def test_a_build_with_no_address_to_write_to_names_none():
+    # The address the app posts reports to is not one a person can write to, so it is never offered as one.
+    for facts in ({}, {"feedback_to": None}, {"feedback_to": " "}, {"report_to": "reports.example.com/api"}):
+        html = startpage.page(WORDS, "0.1.0", facts=facts)
+        assert 'class="msg to"' not in html and "{{" not in html and "example.com" not in html
+
+
+def test_a_build_with_no_address_to_write_to_names_the_makers_site_its_reports_go_to():
+    """S-1993: with no address, the person is sent to the form on the makers' site, never to the app's own posting
+    address, which a person can't open."""
+    facts = {"feedback_to": None, "report_to": "https" + "://makers.example.com/api/report"}
+    html = startpage.page(WORDS, "0.1.0", facts=facts)
+    said = WORDS["desktop.details_to_site"].format(site="https" + "://makers.example.com")
+    for section in ("problem", "failed"):
+        inside = html.split(f'<section id="{section}"')[1].split("</section>")[0]
+        assert said in inside
+    assert "api/report" not in html
+    # An address to write to comes first, and an address on this computer is no site.
+    both = startpage.page(WORDS, "0.1.0", facts={**facts, "feedback_to": "help@example.com"})
+    assert "help@example.com" in both and "makers.example.com" not in both
+    local = startpage.page(WORDS, "0.1.0", facts={"report_to": "http" + "://127.0.0.1:9/api/report"})
+    assert 'class="msg to"' not in local
+    # The build as shipped names one or the other.
+    assert 'class="msg to"' in startpage.page(WORDS, "0.1.0")

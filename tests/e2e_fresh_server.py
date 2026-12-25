@@ -22,6 +22,8 @@ standard way, through `SSL_CERT_FILE` in its environment; nothing in the app cha
 - The app is always served through `tests.e2e_serve`, the same serve command with its one test-only route beside the app
   (moving the watcher's reads back in time), and with the token above as its install token and as a session value, so
   the browser tests' helpers can send it as the bearer. `--test-routes` is kept for the callers that pass it.
+- `--stand-in-mailbox` answers every sign-in to a mail server with an in-memory mailbox, so a mailbox added with an app
+  password is really added and no mail service is ever reached.
 - `--log` keeps what the app prints in `app.log` in the state folder (named in `info.json`) and names the app's own log
   file (`app_log`), so a test can count the restarts the app made from the second.
 
@@ -46,6 +48,7 @@ from engine.cli import add_plugin
 from engine.cli import main as cockpit
 from engine.config.yaml_edit import set_key
 from engine.workspace import Workspace
+from tests.e2e_home import use_home
 
 # The browser tests run with the wording check on, so a message that names a file, a key or a command fails there too.
 os.environ["COCKPIT_CHECK_WORDING"] = "1"
@@ -61,6 +64,8 @@ def prepare(state: Path) -> Workspace:
     # `home` is the app's home folder, where the folder chooser starts: it holds the backup folder, not the workspace.
     (state / "home" / "offsite").mkdir(parents=True)
     (state / "source").mkdir()
+    # From here on the app and all it starts see that home and never this computer's, on every system.
+    use_home(state / "home")
     path = state / "workspace"
     if cockpit(["init", str(path)]) != 0:
         raise SystemExit("cockpit init failed")
@@ -147,6 +152,9 @@ def main() -> None:
     parser.add_argument(
         "--no-sent-mail", action="store_true", help="the mail add-on names no sent mail (it does by default)"
     )
+    parser.add_argument(
+        "--stand-in-mailbox", action="store_true", help="every mail server the app signs in to is an in-memory one"
+    )
     args = parser.parse_args()
     state = args.state.resolve()
     # Add-ons this test app installs go to its own folder, never the computer's real add-ons folder.
@@ -164,6 +172,8 @@ def main() -> None:
     python = Path(sys.executable)
     if args.no_sent_mail:
         os.environ["JOURNEY_SENT_MAIL"] = "0"
+    if args.stand_in_mailbox:
+        os.environ["E2E_STAND_IN_MAILBOX"] = "1"
     if args.small_pages:
         os.environ["COCKPIT__WATCH__FULL_READ_PAGE_ITEMS"] = "40"
     if args.https_port:
@@ -176,7 +186,7 @@ def main() -> None:
         python, project_site = throwaway_python(state)
         info["project_site"] = str(project_site)
         info["install_target"] = str(state / "addons" / SITE)
-        # The computer's own add-ons folder, which the journeys check stays untouched.
+        # The app's own data place in its home folder, which the journeys check stays untouched.
         info["real_install_target"] = str(default_folder() / SITE)
     if args.agent:
         # A program the person names by its path: it starts the stand-in agent with the interpreter the tests run on.
@@ -200,7 +210,6 @@ def main() -> None:
             os.dup2(log.fileno(), 2)
     # Always through the test serve command: it pins this token as the app's install token and as a session value.
     os.environ["E2E_INSTALL_TOKEN"] = info["token"]
-    os.environ["HOME"] = info["home"]
     module = "tests.e2e_serve"
     command = [str(python), "-m", module, "serve", "-w", str(ws.root), "--port", str(args.port), "--no-open"]
     sys.stdout.flush()

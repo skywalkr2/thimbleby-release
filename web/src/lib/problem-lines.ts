@@ -50,6 +50,7 @@ export function problemBlock(p: S["FeedbackProblem"], t: Words): string[] {
   if (p.status != null) lines.push(t("feedback.problem.status", { status: p.status }));
   if (p.error_kind) lines.push(t("feedback.problem.kind", { kind: p.error_kind }));
   if (p.text) lines.push(t("feedback.problem.text", { text: p.text }));
+  if ((p.count ?? 1) > 1) lines.push(t("feedback.problem.repeated", { count: p.count ?? 1, first: p.first ? problemTime(p.first) : "" }));
   return lines;
 }
 
@@ -83,7 +84,10 @@ export function problemSummary(problems: S["FeedbackProblem"][], t: Words, tn: C
     tn("feedback.summary.problems", problems.length),
     ...problems.map((p) => {
       const kind = p.error_kind && has(`feedback.summary.kind.${p.error_kind}`) ? `feedback.summary.kind.${p.error_kind}` : "feedback.summary.kind.other";
-      return t("feedback.summary.problem", { when: dayAndTime(p.at), doing: doingInWords(p, t), went: t(kind) });
+      const repeated = (p.count ?? 1) > 1 && p.first;
+      return repeated
+        ? t("feedback.summary.problem_repeated", { when: dayAndTime(p.at), doing: doingInWords(p, t), went: t(kind), count: p.count ?? 1, first: dayAndTime(p.first!) })
+        : t("feedback.summary.problem", { when: dayAndTime(p.at), doing: doingInWords(p, t), went: t(kind) });
     }),
   ];
 }

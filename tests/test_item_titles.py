@@ -115,10 +115,10 @@ def test_what_work_the_app_started_is_about_comes_from_the_record_it_names_or_it
 
 
 class _Known:
-    """Knows one person by name, whose record can no longer be shown."""
+    """Knows one person by name, saved with no address, whose record can no longer be shown."""
 
     def resolve(self, name: str) -> Resolved:
-        return Resolved("ok", person="P-1") if name == "Corner Shop" else Resolved("unknown")
+        return Resolved("ok", person="P-1") if name.split(" <")[0] == "Corner Shop" else Resolved("unknown")
 
 
 def test_mail_from_a_known_name_keeps_the_sender_so_the_title_never_says_someone():
@@ -160,3 +160,29 @@ def test_words_with_digits_are_still_a_subject():
         topic({"origin": "input"}, {"trust": "untrusted"}, None, "Subject: Q3 plan v2 review\n\nx")
         == "Q3 plan v2 review"
     )
+
+
+def test_a_title_gives_the_address_of_a_sender_nobody_known_has_and_never_takes_their_name_for_the_person(tmp_path):
+    """Whoever writes chooses the name on it, so a colleague's name at another address isn't the colleague."""
+    from engine.names import People
+    from engine.storage import Store
+    from engine.workspace import init_workspace
+
+    ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
+    cfg = ws.config(env={})
+    store = Store(ws.db_path, cfg=cfg)
+    known = next(p for p in fixture_records(DEMO_B, "person") if (p.get("how_to_reach") or {}).get("email"))
+    held = known["how_to_reach"]["email"]
+    people = People(store, cfg)
+
+    def titled(sender: str):
+        source = {"trust": "untrusted", "title": "Paperback", "watched": {"author": sender, "source": "s", "key": "k"}}
+        found = title_for({"origin": "input"}, source, None, people=people, skip=SKIP, watched_kind="email")
+        return found.person, found.sender, found.address
+
+    stranger = "someone.else@example.net"
+    assert titled(f"{known['full_name']} <{stranger}>") == (None, known["full_name"], stranger)
+    assert titled(f"A Stranger <{stranger}>") == (None, "A Stranger", stranger)
+    assert titled(f"{known['full_name']} <{held}>") == (known["id"], known["full_name"], None)
+    assert titled(f"Any Name At All <{held}>") == (known["id"], "Any Name At All", None)
+    store.close()

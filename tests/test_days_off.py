@@ -44,6 +44,15 @@ def member(team: dict) -> dict:
     return people[team["members"][0]]
 
 
+def someone_else(team: dict, cfg) -> dict:
+    """A member of the team who isn't the person using the workspace: days away read from a mail about a contact
+    apply at once, while a mail setting the person's own days waits for their Keep."""
+    people = {p["id"]: p for p in fixture_records(DEMO_B, "person")}
+    me = cfg.workspace.user.person
+    others = [m for m in team["members"] if m != me] or [m for other in teams() for m in other["members"] if m != me]
+    return people[others[0]]
+
+
 def edit(store, kind: str, record_id: str, **fields) -> None:
     with store.transaction() as tx:
         found = tx.get(kind, record_id)
@@ -179,7 +188,7 @@ def away_op(person: str, quote: str, **more) -> dict:
 
 def test_an_input_that_says_someone_is_away_is_a_data_op_with_its_words_and_undo_takes_it_back(env):
     ws, cfg, store = env
-    who = member(teams()[0])
+    who = someone_else(teams()[0], cfg)
     said = f"{who['full_name']} is out Nov 20-24."
     answer(away_op(who["id"], said))
     (outcome,), cs_id = run(env, pasted=f"From: someone\n\n{said}")
@@ -199,7 +208,7 @@ def test_a_list_pasted_as_a_note_proposes_one_period_for_each_line_through_perso
     """A way in for absence beside an absence calendar (S-0110): a typed or pasted list is read by the assistant into
     `person.away` ops, each with its own words, and one Undo takes them all back."""
     ws, cfg, store = env
-    first, second = member(teams()[0]), member(teams()[1])
+    first, second = someone_else(teams()[0], cfg), someone_else(teams()[1], cfg)
     lines = [f"{first['full_name']}: Nov 20-24, vacation", f"{second['full_name']}: Nov 27, leave"]
     pasted = "Who is away\n" + "\n".join(lines)
     answer(away_op(first["id"], lines[0]), away_op(second["id"], lines[1], start="2026-11-27", end=None, label="leave"))
@@ -218,7 +227,7 @@ def test_a_list_pasted_as_a_note_proposes_one_period_for_each_line_through_perso
 
 def test_an_out_of_office_reply_the_person_hands_in_is_a_period_through_person_away(env):
     ws, cfg, store = env
-    who = member(teams()[0])
+    who = someone_else(teams()[0], cfg)
     reply = f"Automatic reply: I'm out of the office from Nov 20 to Nov 24 and will answer when I'm back. {who['id']}"
     answer(away_op(who["id"], "out of the office from Nov 20 to Nov 24"))
     (outcome,), _ = run(env, pasted=f"From: {who['full_name']}\nSubject: Automatic reply\n\n{reply}")
@@ -288,7 +297,7 @@ def test_the_notes_prompt_says_every_to_do_gets_a_date_and_one_question_asks_for
     ws, cfg, store = env
     handed = hand_in(ws, store, pasted="Notes.", now=NOW, cfg=cfg)
     said = " ".join(packets.build(ws, store, cfg, handed.request, TODAY).task.instructions.split())
-    assert "Every to-do gets a due date" in said and 'leave "due" out and ask the user once' in said
+    assert "A to-do gets a due date when the input gives anything" in said and "ask about that to-do alone" in said
     assert '"person.away"' in said
     stable = packets.build(ws, store, cfg, handed.request, TODAY).task.stable
     assert "person.away" in stable  # the op reference offers it
@@ -313,7 +322,7 @@ def test_someone_out_with_no_return_date_is_away_until_one_comes_and_asked_nothi
     """S-1058: "out from Monday, back date unknown" counts from Monday on, not for one day: on Wednesday the person is
     still away, so nothing falls due for them (the chase asks `back_on`), and the words say there is no return date."""
     ws, cfg, store = env
-    who = member(teams()[0])
+    who = someone_else(teams()[0], cfg)
     said = f"{who['full_name']} is out from Monday, back date unknown."
     answer(open_away(who["id"], said))
     (outcome,), cs_id = run(env, pasted=f"From: someone\n\n{said}")
@@ -331,7 +340,7 @@ def test_someone_out_with_no_return_date_is_away_until_one_comes_and_asked_nothi
 
 def test_a_one_day_absence_still_ends_the_same_day(env):
     ws, cfg, store = env
-    who = member(teams()[0])
+    who = someone_else(teams()[0], cfg)
     said = f"{who['full_name']} is out on Monday."
     answer({"op": "person.away", "person": who["id"], "start": MONDAY.isoformat(), "evidence": {"quote": said}})
     run(env, pasted=f"From: someone\n\n{said}")
@@ -342,7 +351,7 @@ def test_a_one_day_absence_still_ends_the_same_day(env):
 
 def test_a_return_date_that_comes_later_ends_the_open_period_and_undo_brings_it_back(env):
     ws, cfg, store = env
-    who = member(teams()[0])
+    who = someone_else(teams()[0], cfg)
     said = f"{who['full_name']} is out from Monday, back date unknown."
     answer({**open_away(who["id"], said), "label": "leave"})
     run(env, pasted=f"From: someone\n\n{said}")
@@ -374,3 +383,18 @@ def test_away_with_no_return_date_and_a_last_day_is_refused():
 
     with pytest.raises(ValueError):
         PersonAwayOp(person="p", start=MONDAY, end=FRIDAY, open=True, evidence={"quote": "x"})
+
+
+def test_days_away_a_mail_gives_a_contact_the_person_made_wait_for_their_yes(env):
+    """The owner's "Hold both": a contact the person added is something they made, so days away read from someone's
+    mail wait for their Yes, as any change from outside to what they made."""
+    ws, cfg, store = env
+    name = "Rowan Example"
+    typed = apply_as_person(store, cfg, [{"op": "person.add", "full_name": name}], "Added a person")
+    (outcome,) = store.read().get("changeset", typed).data["ops"]
+    contact = next(r["id"] for r in outcome["records"] if r["kind"] == "person")
+    said = f"{name} is out Nov 20-24."
+    answer(away_op(contact, said))
+    (held,), _ = run(env, pasted=f"From: someone\n\n{said}")
+    assert held["status"] == "held"
+    assert store.read().get("person", contact).data.get("away") in (None, [])

@@ -1,12 +1,14 @@
 import { render, screen } from "@testing-library/react";
+import words from "../wording/en.json";
 import { WordingProvider, format, useWords } from "./wording";
 
 function Said(props: { id: string }) {
   const { t } = useWords();
-  return <p data-testid={props.id}>{t("schedule.view.work_week")}</p>;
+  return <p data-testid={props.id}>{t("files.empty")}</p>;
 }
 
 test("a person with only their own life reads the variant of an entry, and everyone else the entry itself (X44)", () => {
+  expect(words["files.empty.just_me"]).not.toBe(words["files.empty"]);
   render(
     <>
       <WordingProvider justMe>
@@ -17,17 +19,17 @@ test("a person with only their own life reads the variant of an entry, and every
       </WordingProvider>
     </>,
   );
-  expect(screen.getByTestId("mine")).toHaveTextContent("Weekdays");
-  expect(screen.getByTestId("shared")).toHaveTextContent("Work week");
+  expect(screen.getByTestId("mine")).toHaveTextContent(words["files.empty.just_me"]);
+  expect(screen.getByTestId("shared")).toHaveTextContent(words["files.empty"]);
 });
 
 test("a workspace's own wording for an entry wins over the variant", () => {
   render(
-    <WordingProvider justMe overrides={{ "schedule.view.work_week": "Mon to Fri" }}>
+    <WordingProvider justMe overrides={{ "files.empty": "Nothing in steps yet" }}>
       <Said id="own" />
     </WordingProvider>,
   );
-  expect(screen.getByTestId("own")).toHaveTextContent("Mon to Fri");
+  expect(screen.getByTestId("own")).toHaveTextContent("Nothing in steps yet");
 });
 
 test("a title that ends with a full stop never doubles the punctuation the sentence puts after it (S-0348)", () => {

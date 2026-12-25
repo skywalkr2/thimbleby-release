@@ -83,11 +83,10 @@ const open = (drawer: Partial<NonNullable<React.ComponentProps<typeof WelcomeAi>
   return handlers;
 };
 
-/** Choose the service, paste its key and check it, which lists its models. */
+/** Choose the service, type its key and press Enter, which checks it by listing its models. */
 async function keyed(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("radio", { name: /Service A/ }));
-  await user.type(screen.getByLabelText("Access key"), "secret-value");
-  await user.click(screen.getByRole("button", { name: "Check" }));
+  await user.type(screen.getByLabelText("Access key"), "secret-value{Enter}");
   await screen.findByLabelText("AI model for everyday work");
 }
 const body = (calls: ReturnType<typeof fakeApi>) => calls.find((c) => c.route === "POST ai/accounts")?.body as S["AiAccountAdd"];
@@ -334,12 +333,10 @@ test("the button that adds says why it can't be pressed yet, and the reason foll
   expect(screen.getByText("Paste your key to go on.")).toBeInTheDocument();
   expect(add).toHaveAccessibleDescription(/Paste your key to go on\./);
   await user.type(screen.getByLabelText("Access key"), "secret-value");
-  // With a key typed but its models not listed, it says to press Check, and the reason goes once they are.
-  expect(await screen.findByText(/Press Check to list its models/)).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Check" }));
-  await screen.findByLabelText("AI model for everyday work");
-  expect(screen.queryByText(/Press Check to list its models/)).toBeNull();
-  expect(screen.getByRole("button", { name: /^Add and check/ })).toBeEnabled();
+  // With a key typed the button can be pressed: it checks the key itself, so nothing asks for another button first.
+  await waitFor(() => expect(screen.getByRole("button", { name: /^Add and check/ })).toBeEnabled());
+  expect(screen.queryByText("Paste your key to go on.")).toBeNull();
+  expect(screen.queryByText(/Press Check/)).toBeNull();
 });
 
 test("the levels use the app's words, Open, Confidential and Private, and ticking more than Open says what that lets the account read", async () => {
@@ -349,9 +346,118 @@ test("the levels use the app's words, Open, Confidential and Private, and tickin
   await keyed(user);
   const levels = screen.getByRole("group", { name: "What it may see" });
   expect(within(levels).getAllByRole("checkbox").map((c) => c.closest("label")?.textContent)).toEqual(["Open", "Confidential", "Private"]);
+  // It starts at Open and Confidential, so the line says what that lets the account read; with Open alone it is gone.
+  expect(within(levels).getByRole("status")).toHaveTextContent("An account ticked for Confidential or Private can read that material.");
+  await user.click(within(levels).getByLabelText("Confidential"));
   expect(document.querySelector("[data-level-warning]")).toBeNull();
   await user.click(within(levels).getByLabelText("Private"));
   expect(within(levels).getByRole("status")).toHaveTextContent("An account ticked for Confidential or Private can read that material.");
+});
+
+test("with setup's question not answered Allow, the form starts at Open and Confidential, with Private left to the person, and adds the account with them (S-1692)", async () => {
+  const user = userEvent.setup();
+  const calls = api([MAIN]);
+  const handlers = open();
+  await keyed(user);
+  const levels = screen.getByRole("group", { name: "What it may see" });
+  expect(within(levels).getByLabelText("Open")).toBeChecked();
+  expect(within(levels).getByLabelText("Confidential")).toBeChecked();
+  expect(within(levels).getByLabelText("Private")).not.toBeChecked();
+  await user.click(screen.getByRole("radio", { name: /Nothing yet/ }));
+  await user.click(screen.getByRole("button", { name: "Add account" }));
+  await waitFor(() => expect(handlers.onAdded).toHaveBeenCalledTimes(1));
+  expect(body(calls).allowed_data).toEqual(["open", "internal"]);
+});
+
+test("with setup answered Allow, the form starts with what setup allowed, Private too, and adds the account with all three (S-1692)", async () => {
+  const user = userEvent.setup();
+  const items = [LIMIT, { key: "ai.providers.main.allowed_data", value: ["open", "internal", "restricted"] }];
+  const calls = api([MAIN], { "GET settings": () => ({ fingerprint: "fp-1", items }) });
+  const handlers = open();
+  await keyed(user);
+  const levels = screen.getByRole("group", { name: "What it may see" });
+  expect(within(levels).getByLabelText("Open")).toBeChecked();
+  expect(within(levels).getByLabelText("Confidential")).toBeChecked();
+  expect(within(levels).getByLabelText("Private")).toBeChecked();
+  await user.click(screen.getByRole("radio", { name: /Nothing yet/ }));
+  await user.click(screen.getByRole("button", { name: "Add account" }));
+  await waitFor(() => expect(handlers.onAdded).toHaveBeenCalledTimes(1));
+  expect(body(calls).allowed_data).toEqual(["open", "internal", "restricted"]);
+});
+
+test("with setup answered Not now, the form leaves Private unticked (S-1692)", async () => {
+  const user = userEvent.setup();
+  const items = [LIMIT, { key: "ai.providers.main.allowed_data", value: ["open"] }, { key: "ai.providers.main.work_data", value: "not_now" }];
+  api([MAIN], { "GET settings": () => ({ fingerprint: "fp-1", items }) });
+  open();
+  await keyed(user);
+  const levels = screen.getByRole("group", { name: "What it may see" });
+  expect(within(levels).getByLabelText("Confidential")).toBeChecked();
+  expect(within(levels).getByLabelText("Private")).not.toBeChecked();
+});
+
+test("one main button at the drawer's foot checks a typed key and adds the account with the models the app suggests; there is no separate Check (S-1692)", async () => {
+  const user = userEvent.setup();
+  const calls = api([MAIN]);
+  const handlers = open();
+  await user.click(await screen.findByRole("radio", { name: /Service A/ }));
+  await user.type(screen.getByLabelText("Access key"), "secret-value");
+  expect(screen.queryByRole("button", { name: "Check" })).toBeNull();
+  // The button is the last thing in the form, in the footer that stays in view at the drawer's foot, after the choices.
+  const foot = document.querySelector("[data-add-foot]") as HTMLElement;
+  expect(within(foot).getByRole("button", { name: /^Add and check/ })).toBeEnabled();
+  const choices = screen.getByRole("group", { name: "What is it for?" });
+  expect(choices.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await user.click(screen.getByRole("radio", { name: /Nothing yet/ }));
+  await user.click(within(foot).getByRole("button", { name: "Add account" }));
+  await waitFor(() => expect(handlers.onAdded).toHaveBeenCalledTimes(1));
+  expect(calls.filter((c) => c.route === "POST ai/models")).toHaveLength(1);
+  expect(calls.filter((c) => c.route === "POST ai/accounts")).toHaveLength(1);
+  expect(body(calls).models).toEqual({ everyday: MODELS[0].id });
+});
+
+test("a key the service refuses stops at the one button's check: it says why under the key and adds nothing (S-1692)", async () => {
+  const user = userEvent.setup();
+  const calls = api([MAIN], { "POST ai/models": () => ({ models: [], suggested: null, problem: "The service didn't accept that key.", problem_kind: "auth" }) });
+  const handlers = open();
+  await user.click(await screen.findByRole("radio", { name: /Service A/ }));
+  await user.type(screen.getByLabelText("Access key"), "wrong-value");
+  await user.click(screen.getByRole("button", { name: /^Add and check/ }));
+  expect(await screen.findByText("The service didn't accept that key.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Access key")).toHaveAttribute("aria-invalid", "true");
+  expect(calls.some((c) => c.route === "POST ai/accounts")).toBe(false);
+  expect(handlers.onAdded).not.toHaveBeenCalled();
+  // The button stays, to check again once the key is fixed.
+  expect(screen.getByRole("button", { name: /^Add and check/ })).toBeEnabled();
+});
+
+test("a check above the person's limit, found by the one button, waits for a second press with its cost on screen (S-1692)", async () => {
+  const user = userEvent.setup();
+  const calls = api([MAIN], {
+    "GET ai/check-size": () => ({ calls: 10, input_tokens: 1_000_000, output_tokens: 200_000 }),
+    "POST ai/accounts/service-a-account/test?tier=routine&model=everyday": answered("service-a-account"),
+    "POST ai/accounts/service-a-account/test?tier=deep&model=everyday": answered("service-a-account"),
+  });
+  const handlers = open();
+  await user.click(await screen.findByRole("radio", { name: /Service A/ }));
+  await user.type(screen.getByLabelText("Access key"), "secret-value");
+  await user.click(screen.getByRole("button", { name: /^Add and check/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("This check costs about $6.00, above your $0.10 approval limit.");
+  expect(calls.some((c) => c.route === "POST ai/accounts")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Go ahead and check (about $6.00)" }));
+  await waitFor(() => expect(handlers.onAdded).toHaveBeenCalledTimes(1));
+});
+
+test("the list of services says in one plain line how to choose, naming no service; setup's step does not (S-1692)", async () => {
+  api([MAIN]);
+  open();
+  const group = await screen.findByRole("group", { name: /^Which AI should/ });
+  expect(group).toHaveTextContent("Not sure? Pick the company whose AI you already pay for.");
+  document.body.innerHTML = "";
+  api([]);
+  renderApp(<WelcomeAi local done={false} />);
+  await screen.findByRole("group", { name: /^Which AI should/ });
+  expect(screen.queryByText(/Not sure\? Pick the company/)).toBeNull();
 });
 
 /** The line that opens the choice of models, opened. */
@@ -384,8 +490,9 @@ test("a long list of models can be narrowed by typing, and when nothing matches 
   const everyday = within(details).getByLabelText("AI model for everyday work");
   expect(everyday).toHaveValue("model-00");
   await user.type(within(details).getByLabelText("Find a model"), "model-1");
-  expect(within(await snapshotOf(everyday)).getAllByRole("option").map((o) => o.textContent)).toEqual(Array.from({ length: 10 }, (_, i) => `model-${10 + i}`));
-  expect(everyday).toHaveValue("model-10");
+  expect(within(await snapshotOf(everyday)).getAllByRole("option").map((o) => o.textContent)).toEqual([...Array.from({ length: 10 }, (_, i) => `model-${10 + i}`), "model-00"]);
+  // The search only narrows the list: the model already chosen stays chosen, and stays listed (S-2401).
+  expect(everyday).toHaveValue("model-00");
   await user.clear(within(details).getByLabelText("Find a model"));
   await user.type(within(details).getByLabelText("Find a model"), "zzz");
   expect(screen.getAllByText("No model matches.").length).toBeGreaterThan(0);
@@ -452,7 +559,7 @@ test("a model with a listed price, or one the app's own table prices, doesn't as
     "POST ai/models": () => ({ models: NO_PRICE, suggested: "model-x" }),
     "POST ai/prices/missing": () => ({ unpriced: [] }),
   });
-  await user.click(screen.getByRole("button", { name: "Check" }));
+  await user.type(screen.getByLabelText("Access key"), "{Enter}");
   await waitFor(() => expect(calls.some((c) => c.route === "POST ai/prices/missing")).toBe(true));
   expect(screen.queryByRole("group", { name: /costs$/ })).toBeNull();
   await user.click(screen.getByRole("radio", { name: /Nothing yet/ }));

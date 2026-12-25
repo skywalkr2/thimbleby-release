@@ -73,7 +73,8 @@ test("real clipboard text pasted into a to-do's own field lands in that field, a
   });
   await page.keyboard.press("ControlOrMeta+V");
   await expect(field).toHaveValue(text);
-  expect(await page.evaluate(() => (window as unknown as { __pasteTaken: boolean | null }).__pasteTaken)).toBe(false);
+  // The listener answers just after the event, so its answer is waited for.
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __pasteTaken: boolean | null }).__pasteTaken)).toBe(false);
   await expect(page.getByRole("dialog", { name: "Hand something in" })).toHaveCount(0);
   await expect(field).toBeFocused();
   expect(problems).toEqual([]);
@@ -94,7 +95,7 @@ test("a quick Ask that asks back continues in a conversation and the reply goes 
   // Before it is sent, the line says where it goes and what it may cost, and reading it asked nobody.
   const line = ask.getByRole("region", { name: "Before you send" });
   await expect(line).toBeVisible(LOADED);
-  await expect(line).toContainText("spending limits count only money charged"); // the stand-in is a flat plan
+  await expect(line).toContainText("this waits until you add one"); // no account of the person's own is set up here
   await ask.getByRole("button", { name: "Ask", exact: true }).click();
   const row = ask.getByRole("listitem", { name: "Please ask me back which printer to use" });
   // What the assistant asks is apart from its answer, and Continue is offered because it asks.

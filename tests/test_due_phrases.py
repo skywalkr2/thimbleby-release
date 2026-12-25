@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from engine.due_phrases import resolve
+from engine.due_phrases import date_phrases, resolve
 
 ZONE = ZoneInfo("America/New_York")
 RECEIVED = datetime(2026, 11, 4, 14, 30, tzinfo=ZONE)
@@ -216,8 +216,9 @@ def test_calendar_days_across_dst(day):
 @pytest.mark.parametrize(
     ("phrase", "day", "at", "exact"),
     [
-        ("at noon", 4, time(12), True),
-        ("midday", 4, time(12), True),
+        ("at noon", 5, time(12), False),  # noon had passed when the words came, so it is the next day's
+        ("midday", 5, time(12), False),
+        ("at 15:00", 4, time(15), True),
         ("at 3pm", 4, time(15), True),
         ("by 5pm", 4, time(17), True),
         ("by 5:30 p.m.", 4, time(17, 30), True),
@@ -349,7 +350,7 @@ def test_custom_eod_combined_with_day():
         "by 0am",
         "at 5:99pm",
         "at 3",
-        "at 15:00",
+        "at 25:00",
         "November 31",
         "31 Nov.",
         "after the workshop at noon",
@@ -370,10 +371,113 @@ def test_yearless_date_uses_local_received_date():
     assert result.start == date(2026, 11, 4)
 
 
-def test_time_only_does_not_roll_when_time_has_passed():
-    result = resolve("by 5pm", RECEIVED.replace(hour=23), ZONE)
-    assert result.start == date(2026, 11, 4)
-    assert result.time == time(17)
+@pytest.mark.parametrize("phrase, at", [("by 5pm", time(17)), ("by 9am", time(9)), ("14:00", time(14))])
+def test_a_clock_time_already_past_when_the_words_came_is_the_next_days_and_is_checked(phrase, at):
+    result = resolve(phrase, RECEIVED.replace(hour=23), ZONE)
+    assert (result.start, result.end, result.time, result.exact) == (date(2026, 11, 5), date(2026, 11, 5), at, False)
+    morning = resolve(phrase, RECEIVED.replace(hour=8, minute=0), ZONE)
+    assert (morning.start, morning.time, morning.exact) == (date(2026, 11, 4), at, True)
+
+
+def test_a_day_that_was_said_and_the_end_of_the_day_never_move_to_the_next_one():
+    late = RECEIVED.replace(hour=23)
+    for phrase in ("today at 9am", "by end of day", "tonight at 9pm", "by midnight", "later today"):
+        assert resolve(phrase, late, ZONE).start == date(2026, 11, 4), phrase
+    # The minute the words came is not past yet.
+    now = resolve("by 2:30pm", RECEIVED.replace(second=40), ZONE)
+    assert (now.start, now.exact) == (date(2026, 11, 4), True)
+
+
+@pytest.mark.parametrize(
+    ("phrase", "day", "at"),
+    [
+        ("tomorrow at 5", 5, time(17)),
+        ("tomorrow at 3", 5, time(15)),  # a bare 3 is the afternoon on a 12-hour clock
+        ("Friday by 9", 6, time(9)),
+        ("Friday around 11", 6, time(11)),
+        ("at 5 on Friday", 6, time(17)),
+        ("on Monday at 14:00", 9, time(14)),
+        ("by Monday 14:00", 9, time(14)),
+        ("Monday, 14:00", 9, time(14)),
+        ("14:00 on Monday", 9, time(14)),
+        ("Friday before 5pm", 6, time(17)),
+        ("tomorrow at 5 ET", 5, time(17)),
+        ("tomorrow at 14:00 ET", 5, time(14)),
+        ("tonight at 20:30", 4, time(20, 30)),
+    ],
+)
+def test_a_24_hour_time_and_a_bare_hour_after_a_day_are_read_with_the_day(phrase, day, at):
+    result = resolve(phrase, RECEIVED, ZONE)
+    assert (result.start, result.end, result.time, result.exact) == (
+        date(2026, 11, day),
+        date(2026, 11, day),
+        at,
+        True,
+    )
+    assert not result.time_unread
+
+
+def test_a_bare_hour_is_read_as_written_on_a_24_hour_clock():
+    assert resolve("tomorrow at 5", RECEIVED, ZONE, clock_12=False).time == time(5)
+    assert resolve("tomorrow at 14", RECEIVED, ZONE, clock_12=False).time == time(14)
+
+
+@pytest.mark.parametrize(
+    ("phrase", "day"),
+    [
+        ("in a week", date(2026, 11, 11)),
+        ("in one week", date(2026, 11, 11)),
+        ("in 3 weeks", date(2026, 11, 25)),
+        ("in three weeks", date(2026, 11, 25)),
+        ("by end of year", date(2026, 12, 31)),
+        ("by the end of the year", date(2026, 12, 31)),
+        ("Monday next week", date(2026, 11, 9)),
+        ("on Friday next week", date(2026, 11, 13)),
+        ("Friday of next week", date(2026, 11, 13)),
+        ("next week Friday", date(2026, 11, 13)),
+        ("next week on Friday", date(2026, 11, 13)),
+        ("Friday this week", date(2026, 11, 6)),
+        ("Friday next week at 14:00", date(2026, 11, 13)),
+    ],
+)
+def test_weeks_ahead_the_end_of_the_year_and_a_weekday_of_a_week_are_one_day(phrase, day):
+    result = resolve(phrase, RECEIVED, ZONE)
+    assert (result.start, result.end, result.exact) == (day, day, True)
+
+
+def test_a_day_of_this_week_that_has_passed_is_read_forward_and_checked():
+    result = resolve("Monday this week", RECEIVED, ZONE)
+    assert (result.start, result.exact) == (date(2026, 11, 9), False)
+
+
+@pytest.mark.parametrize(
+    ("phrase", "day", "exact"),
+    [
+        ("tomorrow at lunchtime", date(2026, 11, 5), True),
+        ("Friday around teatime", date(2026, 11, 6), True),
+        ("tomorrow by close of play", date(2026, 11, 5), True),
+        ("Friday at 25:00", date(2026, 11, 6), True),
+        ("next Friday at lunch", date(2026, 11, 13), False),  # as much in doubt as the day alone
+        ("November 20 at the latest", date(2026, 11, 20), True),
+    ],
+)
+def test_a_day_with_a_time_that_cant_be_read_keeps_the_day_and_says_the_time_is_unread(phrase, day, exact):
+    result = resolve(phrase, RECEIVED, ZONE)
+    assert (result.start, result.end, result.time, result.exact) == (day, day, None, exact)
+    assert result.time_unread
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    ["Monday or Tuesday at lunch", "Friday at Monday's meeting", "next week at lunch", "tomorrow at the November fair"],
+)
+def test_words_that_name_another_day_beside_the_first_are_never_read_as_the_first_alone(phrase):
+    assert resolve(phrase, RECEIVED, ZONE).start is None
+
+
+def test_a_weekday_of_next_week_is_one_phrase_of_a_text():
+    text = "Can we meet Friday next week, or Tuesday? The week after is full."
+    assert date_phrases(text) == ["Friday next week", "Tuesday"]
 
 
 @pytest.mark.parametrize(
@@ -584,6 +688,34 @@ def test_a_two_digit_year_or_a_broken_numeric_date_is_refused(phrase):
     assert result.start is result.end is result.time is None and not result.exact
 
 
+@pytest.mark.parametrize(
+    ("phrase", "day", "at", "exact"),
+    [
+        ("by Jun 1", date(2027, 6, 1), None, False),  # half a year ahead may mean one already past
+        ("by Jul 4, 2027", date(2027, 7, 4), None, True),
+        ("4 Jul 2027", date(2027, 7, 4), None, True),
+        ("by the end of January", date(2027, 1, 31), None, True),
+        ("end of Nov", date(2026, 11, 30), None, True),
+        ("end of October", date(2027, 10, 31), None, False),
+        ("by end of Feb 2028", date(2028, 2, 29), None, True),
+        ("before the end of January", date(2027, 1, 31), None, True),
+        ("by the end of Friday", date(2026, 11, 6), time(17), True),
+        ("by the end of today", date(2026, 11, 4), time(17), True),
+        ("in a week", date(2026, 11, 11), None, True),
+        ("by end of year", date(2026, 12, 31), None, True),
+    ],
+)
+def test_the_short_summer_months_and_the_end_of_a_month_or_a_day_are_read(phrase, day, at, exact):
+    result = resolve(phrase, RECEIVED, ZONE)
+    assert (result.start, result.end, result.time, result.exact) == (day, day, at, exact)
+
+
+def test_the_short_summer_months_are_found_in_running_text():
+    from engine.due_phrases import date_phrases
+
+    assert date_phrases("The pool opens Jun 1 and shuts on 4 Jul 2027.") == ["Jun 1", "4 Jul 2027"]
+
+
 # ---- day-and-time words ----------------------------------------------------------------------------------------------
 
 
@@ -718,7 +850,7 @@ def test_within_days_counts_calendar_days_unless_it_says_working_days():
         "within days",
         "within 0 days",
         "within 1001 days",
-        "within 2 weeks",
+        "within a couple of weeks",
         "within a couple of days",
         "within 2 days of receiving the files",
         "within two",
@@ -739,12 +871,13 @@ NOW_IN_NEW_YORK = datetime(2026, 11, 4, 14, 30, tzinfo=ZONE)
     [
         ("by 5pm ET", "America/Los_Angeles", date(2026, 11, 4), time(14)),
         ("5pm EST", "America/Chicago", date(2026, 11, 4), time(16)),
-        ("noon ET", "America/Los_Angeles", date(2026, 11, 4), time(9)),
+        ("3pm ET", "America/Los_Angeles", date(2026, 11, 4), time(12)),
         ("tomorrow at 9am PT", "America/New_York", date(2026, 11, 5), time(12)),
         ("tomorrow 11pm PT", "America/New_York", date(2026, 11, 6), time(2)),  # the date moves with the zone
         ("5pm ET", "America/New_York", date(2026, 11, 4), time(17)),
         ("5:30pm et", "America/New_York", date(2026, 11, 4), time(17, 30)),
-        ("noon UTC", "Europe/London", date(2026, 11, 4), time(12)),
+        ("8pm UTC", "Europe/London", date(2026, 11, 4), time(20)),
+        ("9:30pm PT", "America/New_York", date(2026, 11, 5), time(0, 30)),
     ],
 )
 def test_a_time_with_a_zone_abbreviation_is_given_in_the_persons_zone(phrase, zone, day, at):
@@ -775,7 +908,8 @@ def test_a_zone_without_a_clock_time_or_an_unknown_abbreviation_gives_no_date(ph
 def test_the_zone_abbreviations_are_a_setting_of_the_language():
     assert resolve("5pm ET", NOW_IN_NEW_YORK, ZONE, time_zones={"PT": "America/Los_Angeles"}).start is None
     got = resolve("5pm CET", NOW_IN_NEW_YORK, ZONE, time_zones={"cet": "Europe/Paris"})
-    assert (got.start, got.time) == (date(2026, 11, 4), time(11))
+    # It was already 8:30 in the evening there, so 5pm there is the next day's.
+    assert (got.start, got.time, got.exact) == (date(2026, 11, 5), time(11), False)
     assert resolve("5pm ET", NOW_IN_NEW_YORK, ZONE, time_zones={"ET": "Not/AZone"}).start is None
 
 
@@ -791,8 +925,8 @@ JULY_IN_NEW_YORK = datetime(2026, 7, 6, 10, tzinfo=ZONE)
         (NOW_IN_NEW_YORK, "5pm central time", time(18)),
         (NOW_IN_NEW_YORK, "by 5pm CENTRAL TIME", time(18)),
         (NOW_IN_NEW_YORK, "noon Pacific", time(15)),
-        (NOW_IN_NEW_YORK, "noon Mountain time", time(14)),
-        (NOW_IN_NEW_YORK, "9am Eastern", time(9)),
+        (NOW_IN_NEW_YORK, "3pm Mountain time", time(17)),
+        (NOW_IN_NEW_YORK, "6pm Eastern", time(18)),
     ],
 )
 def test_the_plain_names_and_an_abbreviation_read_as_their_zone_on_that_date(received, phrase, at):
@@ -811,8 +945,9 @@ def test_an_ambiguous_abbreviation_is_read_in_the_senders_zone_only_when_that_zo
         got = resolve("5pm IST", NOW_IN_NEW_YORK, ZONE, sender_zone=sender)
         assert got.start is None  # left to check, as before
     got = resolve("5pm IST", NOW_IN_NEW_YORK, ZONE, sender_zone=india)
-    # It is already the next day in India, so a bare "5pm" is doubtful, as with any zone across the date line.
-    assert (got.start, got.time, got.exact) == (date(2026, 11, 4), time(6, 30), False)
+    # It is one in the morning of the 5th in India, so 5pm there is still ahead, on the 5th; a bare "5pm" across the
+    # date line is doubtful, as with any zone.
+    assert (got.start, got.time, got.exact) == (date(2026, 11, 5), time(6, 30), False)
     assert resolve("tomorrow 5pm IST", NOW_IN_NEW_YORK, ZONE, sender_zone="Asia/Kolkata").time == time(6, 30)
     # A zone that has another name on that date doesn't read it: Chicago is on CDT in July and CST in winter.
     assert resolve("5pm CDT", NOW_IN_NEW_YORK, ZONE, time_zones={}, sender_zone="America/Chicago").start is None

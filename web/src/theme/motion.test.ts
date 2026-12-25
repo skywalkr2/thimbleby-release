@@ -24,8 +24,8 @@ test("the mark's entrance is the one long motion, it is off under reduced motion
   expect(uses(".").sort()).toEqual(
     ["components/SetupBrand.module.css", "components/SetupBrand.tsx", "components/Walkthrough.tsx", "theme/tokens.css"].sort(),
   );
-  // The walkthrough shows the brand on Welcome and Done only.
-  expect(read("components/Walkthrough.tsx")).toMatch(/const brand = current === "welcome" \|\| current === "done"/);
+  // The walkthrough shows the brand on the first screen and Done only.
+  expect(read("components/Walkthrough.tsx")).toMatch(/const brand = current === "you" \|\| current === "done"/);
 });
 
 // The shared controls a person presses. Focus is one rule for every control (the global :focus-visible ring).

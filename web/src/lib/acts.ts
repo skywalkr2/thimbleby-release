@@ -3,14 +3,15 @@
 // The words for them are the sheet's; the person never sees the word "act".
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { ApiError, api, type S } from "./api";
-import { useAct } from "./act";
+import { api, type S } from "./api";
+import { useAct, type ActWrites } from "./act";
 import { copyMessage, type CopyResult } from "./copy";
 import { revealOrKeep } from "./reveal";
 import { useToasts } from "./toasts";
 import { toHash } from "./views";
 import { useWords } from "./wording";
 import { runWrite } from "./write";
+import { settled, undone, type UndoOutcome } from "./undo-outcome";
 
 export type Act = S["ActView"];
 export type ActState = Act["status"];
@@ -84,19 +85,21 @@ export function useSendOptions(enabled = true) {
 }
 
 /** The person drafts an act and it opens in Waiting to go out for their yes, with Undo taking the draft back. A refusal says
- * why (the account can't do it, the message has no one to reply to). Returns the act, or nothing when it was refused. */
+ * why (the account can't do it, the message has no one to reply to). `writes` names the press, for one that must never be sent twice. Returns the act, or nothing when it was refused. */
 export function useDraftAct() {
   const { t } = useWords();
   const run = useAct();
   return useCallback(
-    async (body: S["ActDraftIn"]): Promise<Act | undefined> => {
+    async (body: S["ActDraftIn"], writes?: ActWrites): Promise<Act | undefined> => {
       const made = await run(
         () => api.draftAct(body),
         (a) => ({
           key: `act:${a.id}`,
           message: t(a.copied_because ? "acts.drafted_copy" : "acts.drafted", { what: actPhrase(a, t) }),
-          undo: () => api.withdrawAct(a.id),
+          undo: () => undone(api.withdrawAct(a.id)),
         }),
+        undefined,
+        writes,
       );
       if (made) showInOutgoing(made.id);
       return made;
@@ -169,7 +172,7 @@ export function messageLine(about: S["ActAboutView"], t: T): string {
 
 /** What about it is different now, in words ("who it goes to and what will be sent"), from what the yes covered. */
 export function changedWords(a: Act, t: T): string {
-  const known = (a.why ?? []).filter((code) => ["channel", "target", "about", "account", "content", "template", "sides"].includes(code));
+  const known = (a.why ?? []).filter((code) => ["channel", "target", "about", "account", "content", "template", "sides", "code"].includes(code));
   return known.length > 0 ? list(known.map((code) => t(`outgoing.changed.${code}`))) : t("outgoing.changed.unknown");
 }
 
@@ -218,6 +221,16 @@ export function sidesNamed(a: Act, t: T): string {
   const names = (a.uses_sides ?? []).map((s) => s.name);
   if (a.uses_unknown_side) names.push(t("outgoing.sides.unknown_name"));
   return list(names);
+}
+
+/** Who reads what an act holds, for the line that gives a password or a code away: everyone a message goes to by name (an
+ * address for someone who isn't on file), or who sees an entry, an answer or a file. */
+export function readersOf(a: Act, t: T): string {
+  const names = (a.recipients ?? []).map((r) => r.name);
+  if (names.length > 0) return list(names);
+  if (a.kind === "file") return t("outgoing.code.file", { folder: a.folder_name ?? a.folder ?? "" });
+  if (a.kind === "calendar") return t(a.action === "answer" ? "outgoing.code.answer" : "outgoing.code.calendar");
+  return t("outgoing.code.anyone");
 }
 
 /** The person's yes on exactly what the screen shows. An act that uses other sides gets the person's tick first, which the
@@ -295,21 +308,42 @@ export function useOutgoing() {
     [t],
   );
 
-  /** Take back a sent act where its channel can: the toast says it is done, or why it is not. */
+  /** Ask the channel to take a sent act back, and say what came of it: the server's own state of the act decides, never that it answered. */
+  const takenBack = useCallback(
+    (a: Act): Promise<UndoOutcome> =>
+      runWrite(client, () =>
+        settled(async () => {
+          const r = await api.takeBackAct(a.id);
+          if (r.status === "undone") push({ message: t("outgoing.take_back.done", { what: actPhrase(a, t) }) });
+          return r.status === "undone" ? { undo: "done" } : { undo: "refused", reason: r.reason ?? t("outgoing.toast.no_reason"), unclear: r.unclear };
+        }),
+      ),
+    [t, client, push],
+  );
+
+  /** Take back a sent act from its own menu: the toast says it is done, or why it is not, and then it can be tried again. */
   const takeBack = useCallback(
     async (a: Act) => {
-      const what = actPhrase(a, t);
+      const came = await takenBack(a);
+      if (came.undo === "done") return;
+      if (came.undo === "refused" && came.unsure) push({ message: t("toast.undo_unsure"), tone: "warn" });
+      else push({ message: t(came.undo === "refused" && came.unclear ? "outgoing.take_back.unclear" : "outgoing.take_back.failed", { reason: came.reason || t("outgoing.toast.no_reason") }), tone: "warn", action: { label: t("action.try_again"), run: () => takeBack(a) } });
+    },
+    [t, push, takenBack],
+  );
+
+  /** The yes, with the act read again when it is refused: what stands in its way, as a code stored since the screen was drawn, is
+   * then there to be ticked. */
+  const yes = useCallback(
+    async (a: Act, acknowledged: string[]): Promise<Act> => {
       try {
-        const r = await runWrite(client, () => api.takeBackAct(a.id));
-        push({
-          message: r.status === "undone" ? t("outgoing.take_back.done", { what }) : t("outgoing.take_back.failed", { reason: r.reason ?? t("outgoing.toast.no_reason") }),
-          ...(r.status === "undone" ? {} : { tone: "warn" as const }),
-        });
+        return await say(a, acknowledged);
       } catch (err) {
-        push({ message: t("outgoing.take_back.failed", { reason: err instanceof ApiError && err.detail ? err.detail : t("outgoing.toast.no_reason") }), tone: "warn" });
+        void client.invalidateQueries({ queryKey: ["acts"] });
+        throw err;
       }
     },
-    [t, push, client],
+    [client],
   );
 
   /** Approve and send: the yes on the fingerprint the screen showed with the recipients acknowledged, then the send. An act
@@ -318,14 +352,37 @@ export function useOutgoing() {
     (a: Act, acknowledged: string[]) =>
       run(
         async () => {
-          const at = await say(a, acknowledged);
+          const at = await yes(a, acknowledged);
           const result = await api.sendAct(a.id, { fingerprint: at.fingerprint, acknowledged });
           const fresh = result.status === "sent" ? await api.readAct(a.id).catch(() => null) : null;
           return { result, undoable: !!fresh?.undoable };
         },
-        ({ result, undoable }) => ({ key: `act:${a.id}`, message: said(a, result), undo: undoable ? () => takeBack(a) : undefined }),
+        ({ result, undoable }) => ({ key: `act:${a.id}`, message: said(a, result), undo: undoable ? () => takenBack(a) : undefined }),
+        undefined,
+        { also: ["acts"] },
       ),
-    [run, said, takeBack],
+    [run, said, takenBack, yes],
+  );
+
+  /** An Archive its mailbox had no folder for, filed in the folder the person picked, which the mailbox keeps for the next one.
+   * What went wrong with the pick is told to `failed`, beside the list it was picked from. */
+  const archiveTo = useCallback(
+    (a: Act, folder: string, failed: (err: unknown) => void) =>
+      run(
+        async () => {
+          const result = await api.archiveActTo(a.id, { folder, fingerprint: a.fingerprint });
+          const fresh = result.status === "sent" ? await api.readAct(a.id).catch(() => null) : null;
+          return { result, undoable: !!fresh?.undoable };
+        },
+        ({ result, undoable }) => ({
+          key: `act:${a.id}`,
+          message: result.status === "sent" ? t("outgoing.archive_pick.done", { folder }) : said(a, result),
+          undo: undoable ? () => takenBack(a) : undefined,
+        }),
+        failed,
+        { once: `act-archive:${a.id}`, also: ["acts", "watch", "settings"] },
+      ),
+    [run, said, t, takenBack],
   );
 
   /** Copy: the yes (when not given yet), then the yes read back as it stands now, then the exact content on the clipboard, for
@@ -335,23 +392,29 @@ export function useOutgoing() {
    * named, not the one drawn. */
   const copy = useCallback(
     async (a: Act, acknowledged: string[]): Promise<CopyResult | undefined> => {
-      const read = await run(async () => {
-        const at = await say(a, acknowledged);
-        return { at, now: await api.readAct(a.id) };
-      });
-      if (!read) return undefined;
-      const { at, now } = read;
-      if (now.status !== "approved" || now.fingerprint !== at.fingerprint) {
-        await client.invalidateQueries({ queryKey: ["acts"] });
-        push({ message: t("outgoing.toast.copy_stale", { what: actPhrase(a, t) }), tone: "warn" });
-        return undefined;
-      }
-      // The yes still covers the act as the screen shows it: the words on screen are the ones copied.
-      const result = await copyMessage(copyText(a, t));
+      // The clipboard write starts inside the click and waits for the yes and the read back (S-1423): a browser that allows a
+      // copy only during the click refuses one made after them.
+      const words = (async () => {
+        const read = await run(async () => {
+          const at = await yes(a, acknowledged);
+          return { at, now: await api.readAct(a.id) };
+        });
+        if (!read) return null;
+        const { at, now } = read;
+        if (now.status !== "approved" || now.fingerprint !== at.fingerprint) {
+          await client.invalidateQueries({ queryKey: ["acts"] });
+          push({ message: t("outgoing.toast.copy_stale", { what: actPhrase(a, t) }), tone: "warn" });
+          return null;
+        }
+        // The yes still covers the act as the screen shows it: the words on screen are the ones copied.
+        return copyText(a, t);
+      })();
+      const result = await copyMessage(words);
+      if (result === "withdrawn") return undefined;
       push({ message: t(result === "blocked" ? "outgoing.toast.copy_blocked" : "outgoing.toast.copied"), tone: result === "blocked" ? "warn" : undefined });
       return result;
     },
-    [run, push, t, client],
+    [run, push, t, client, yes],
   );
 
   /** "It was sent" (and Mark sent for one the person carried out): Undo takes it back. */
@@ -373,6 +436,8 @@ export function useOutgoing() {
       run(
         () => api.settleAct(a.id, "again"),
         (r) => ({ message: said(a, r) }),
+        undefined,
+        { also: ["acts"] },
       ),
     [run, said],
   );
@@ -390,5 +455,5 @@ export function useOutgoing() {
     [run, t],
   );
 
-  return { send, copy, markSent, sendAgain, withdraw, takeBack };
+  return { send, archiveTo, copy, markSent, sendAgain, withdraw, takeBack };
 }

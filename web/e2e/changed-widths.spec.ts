@@ -1,6 +1,6 @@
 // What changed at the laptop widths (design 7.13): the side menu is the icon rail from 1024px to 1279px, a change's detail is
-// chosen on arrival only where it stands beside the list and does not cover it, a change not yet checked has Looks good on its
-// own line, and a long title is cut by its row's width (two lines, then an ellipsis), never by a count of characters.
+// chosen on arrival only where it stands beside the list and does not cover it, no change asks to be
+// approved, and a long title is cut by its row's width (two lines, then an ellipsis), never by a count of characters.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 
@@ -56,14 +56,14 @@ async function open(page: Page, width: number) {
     window.location.hash = "work/changed";
   });
   await expect(
-    page.getByRole("heading", { level: 1, name: "What changed" }),
+    page.getByRole("heading", { level: 2, name: "What changed" }),
   ).toBeVisible(LOADED);
   await expect(
     page.locator("[data-row-list]:not([data-detail]) > li[data-row]"),
   ).toHaveCount(3, LOADED);
 }
 
-test("What changed at 1440, 1280 and 1024px: the menu, the detail on arrival, Looks good on the row, titles cut by the row's width", async ({
+test("What changed at 1440, 1280 and 1024px: the menu, the detail on arrival, nothing to approve on a row, titles cut by the row's width", async ({
   page,
 }) => {
   for (const width of [1440, 1280, 1024]) {
@@ -94,19 +94,13 @@ test("What changed at 1440, 1280 and 1024px: the menu, the detail on arrival, Lo
       // Beside the list, never over it.
       expect(box.x).toBeGreaterThanOrEqual(list!.x + list!.width - 1);
     }
-    // Looks good is on each row not yet checked, and on the filed one it is not.
+    // What was done asks for no approval, new or not.
     const rows = page.locator(
       "[data-row-list]:not([data-detail]) > li[data-row]",
     );
     await expect(
-      rows.nth(0).getByRole("button", { name: "Looks good" }),
-    ).toBeVisible();
-    await expect(
-      rows.nth(1).getByRole("button", { name: "Looks good" }),
+      page.getByRole("main").getByRole("button", { name: /^(Looks good|Keep)/ }),
     ).toHaveCount(0);
-    await expect(
-      rows.nth(2).getByRole("button", { name: "Looks good" }),
-    ).toBeVisible();
     // The title is whole in the page (the row cuts it by its width), and the row does not scroll sideways.
     const title = rows.nth(0).locator("[id^='t-']").first();
     expect(await title.textContent()).toContain(

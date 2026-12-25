@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from api.app import create_app
@@ -51,3 +54,10 @@ def test_the_list_is_read_at_the_moment_of_use_from_the_workspaces_files(tmp_pat
     assert language_words(cfg.language, "settings_search_words") == shipped("settings_search_words")
     cfg.language.settings_search_words = {"x": ["y"]}
     assert language_words(cfg.language, "settings_search_words") == {"x": ["y"]}
+
+
+def test_a_search_for_workspace_finds_the_place_that_deletes_everything():
+    # The place says "your data"; the screens call the same thing the workspace, so a person searches by that word too.
+    wording = json.loads((Path(__file__).parents[1] / "web/src/wording/en.json").read_text("utf-8"))
+    about = wording["settings.place.delete_workspace_about"].lower()
+    assert any(word in about for word in shipped("settings_search_words")["workspace"])

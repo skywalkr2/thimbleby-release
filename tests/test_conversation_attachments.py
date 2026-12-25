@@ -236,3 +236,34 @@ def test_a_picture_kept_for_another_sides_conversation_is_refused_and_nothing_is
         for queued in [r for r in store.read().list("request") if r.data["state"] == "queued"]:
             process(ws, store, cfg, Router(cfg, store, env={}), queued.id, now=NOW)
         assert opened == [] and seen == [], "the picture's bytes were never read and the model was never called"
+
+
+def test_a_file_sent_on_the_page_of_someone_on_two_sides_is_read_with_the_message(tmp_path):
+    """It is saved on neither side, and the message it came with still reads it; another message on that page that only
+    names it as carried on doesn't."""
+    from engine import pointed_parts, provenance, sides
+    from engine.storage import WriteContext
+    from tests.conftest import DEMO_A
+
+    ws = init_workspace(tmp_path / "two", template=DEMO_A, git=False)
+    cfg = ws.config(env={}, flags={"server.base_path": "/"})
+    application = create_app(ws, cfg, "t", ui_dist=tmp_path / "no-ui", start_worker=False)
+    store = application.state.store
+    both = sides.side_ids(store.read(), cfg)[:2]
+    with store.transaction() as tx:
+        pat = tx.create(
+            "person", {"full_name": "Pat Twosides", "sides": both}, WriteContext(actor="pm", trust="trusted", op="test")
+        ).id
+    with TestClient(application, headers={"Authorization": "Bearer t"}) as client:
+        page = f"/api/records/person/{pat}/conversation"
+        made = client.post(
+            f"{page}/attach?name=route.docx",
+            content=fixtures.document(body=DOCUMENT_WORDS),
+            headers={"Content-Type": DOCUMENT},
+        ).json()["source"]
+        assert provenance.sides_of_source(store.read(), cfg, made) is None
+        sent = client.post(page, json={"message": SAID, "attached": [made]})
+        assert sent.status_code == 200, sent.text
+        request = store.read().get("request", sent.json()["id"]).data
+        assert [r.source for r in pointed_parts.carried(ws, store, cfg, request, [made]).read] == [made]
+        assert not pointed_parts.carried(ws, store, cfg, {**request, "attached": []}, [made]).read

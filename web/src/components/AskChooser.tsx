@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
+import { answerBody, type Said } from "../lib/own-words";
+import { undone } from "../lib/undo-outcome";
 import { useWords } from "../lib/wording";
 import { NoteBox, useNoted } from "./NoteBox";
 import { NewPersonForm } from "./NextSteps";
@@ -17,11 +19,32 @@ export interface FoldAt {
   index: number;
 }
 
+/** How many of the messages an answer settles are named; the rest are counted. */
+const NAMED = 5;
+
+/** The other messages an answer settles, by name, so the person knows how far it reaches before they give it. */
+function AlsoSettles(props: { heading: string; messages: string[] }) {
+  const { tn } = useWords();
+  if (!props.messages.length) return null;
+  const rest = props.messages.length - NAMED;
+  return (
+    <div className="hint">
+      {props.heading}
+      <ul className="also-settles">
+        {props.messages.slice(0, NAMED).map((title, i) => (
+          <li key={i}>{title}</li>
+        ))}
+        {rest > 0 && <li>{tn("ask.also.more", rest)}</li>}
+      </ul>
+    </div>
+  );
+}
+
 export function AskChooser(props: {
   ask: S["Ask"] | { id: string; about: string; name?: string | null; options: S["Option"][]; suggestion?: S["OwnerSuggestionView"] | null };
   fold?: FoldAt;
 }) {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const act = useAct();
   const people = useQuery({ queryKey: ["people"], queryFn: api.people });
   const [person, setPerson] = useState("");
@@ -36,6 +59,9 @@ export function AskChooser(props: {
   const me = ask.about === "held-op" ? people.data?.find((p) => p.is_pm) : undefined;
   const near = ask.about === "owner" && props.fold ? ask.suggestion : null;
   const foldInto = near?.fold_into && near.fold_version != null ? { id: near.fold_into, version: near.fold_version, text: near.fold_into_text ?? "" } : null;
+  // Who the workspace's own words say does this kind of work is offered first, with the words; the person still picks.
+  const routed = ask.about === "owner" && ask.suggestion?.person ? { id: ask.suggestion.person, name: ask.suggestion.person_name ?? "" } : null;
+  const offered = routed ? [routed, ...ask.options.filter((o) => o.id !== routed.id)] : ask.options;
   const fold = () => {
     if (!foldInto || !props.fold) return;
     void act(
@@ -43,17 +69,26 @@ export function AskChooser(props: {
       (done) => ({ message: t("toast.folded", { action: foldInto.text }), undo: () => api.undo(done.changeset) }),
     );
   };
+  // Who a name is, or that it is a business, is one change in every message it settles, with one Undo.
+  const whoIs = ask.about === "held-op";
+  const back = whoIs ? { undo: () => undone(api.answerUndo(ask.id)) } : {};
+  const also = "also_person" in ask ? { person: ask.also_person ?? [], business: ask.also_business ?? [] } : { person: [], business: [] };
+  const same = also.person.length === also.business.length;
   // The note goes with the choice, on the same route; with no note the body is only the person.
-  const choose = (note?: string, who = person, name = chosen) =>
+  const choose = (note?: Said, who = person, name = chosen) =>
     act(
-      () => api.answer(ask.id, note ? { person: who, text: note } : { person: who }),
-      (done) => ({ message: noted(t(ask.about === "owner" ? "toast.owner_set" : ask.about === "away" ? "toast.away_set" : "toast.person_set", { name }), done.request) }),
+      () => api.answer(ask.id, { person: who, ...(note ? answerBody(note) : {}) }),
+      (done) => ({ message: noted(t(ask.about === "owner" ? "toast.owner_set" : ask.about === "away" ? "toast.away_set" : "toast.person_set", { name }), done.request), ...back }),
+      undefined,
+      { once: `answer:${ask.id}`, settle: true },
     );
   // A name that is a shop or a company, not a person: it is kept as a business and the item goes ahead without it.
   const business = () =>
     act(
       () => api.answer(ask.id, { business: true }),
-      (done) => ({ message: noted(t("toast.business_set", { name: ask.name ?? "" }), done.request) }),
+      (done) => ({ message: noted(t("toast.business_set", { name: ask.name ?? "" }), done.request), ...back }),
+      undefined,
+      { once: `answer:${ask.id}`, settle: true },
     );
   return (
     <div className="ask-chooser">
@@ -61,13 +96,16 @@ export function AskChooser(props: {
         label={label}
         value={person}
         onChange={setPerson}
-        suggested={ask.options}
+        suggested={offered}
         people={people.data ?? []}
         // A name nobody could place is answered by adding who it is, from the input's own details; any other question just
         // picks the person who was added.
         onAdd={ask.about === "held-op" ? () => setAdding(true) : undefined}
       />
+      {routed && ask.suggestion?.why && <span className="hint">{t("ask.owner_why", { name: routed.name, why: ask.suggestion.why })}</span>}
       {foldInto && <span className="hint">{t("ask.fold_hint")}</span>}
+      <AlsoSettles heading={tn("ask.also", also.person.length)} messages={also.person} />
+      {!same && <AlsoSettles heading={tn("ask.also_business", also.business.length)} messages={also.business} />}
       <Actions align="end">
         {me && (
           <Button variant="primary" data-key="primary" onClick={() => void choose(undefined, me.id, me.name)}>
@@ -96,7 +134,14 @@ export function AskChooser(props: {
       </Actions>
       {adding && (
         <Drawer open title={t("newperson.title")} onClose={() => setAdding(false)}>
-          <NewPersonForm question={ask.id} onClose={() => setAdding(false)} />
+          <NewPersonForm
+            question={ask.id}
+            onClose={() => setAdding(false)}
+            onThem={(them) => {
+              setAdding(false);
+              void choose(undefined, them.id, them.name);
+            }}
+          />
         </Drawer>
       )}
       {noting && person && <NoteBox sends={[{ label: word, run: choose }]} onClose={() => setNoting(false)} />}

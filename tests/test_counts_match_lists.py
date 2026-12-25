@@ -3,10 +3,11 @@ own screen's API lists, counted the way that screen counts them, for the whole a
 that holds every state a row can be in, and again once nothing waits.
 
 The badges (each opens the screen named):
-- the menu's To-dos badge (`/api/waiting` `open`) and Open items' tabs: every open to-do plus every open
-  question, paused and waiting on others included (S-1242);
+- the menu's To-dos badge (`/api/waiting` `open`) and Open items' counted tabs: every open to-do, paused and waiting
+  on others included (S-1242), plus every open question put to the person; a question the person sent is under Asked
+  by you, which has no count (S-1663);
 - the menu's Follow-ups badge (`followups`): the questions and to-dos ready to send, in To send;
-- the menu's What changed badge (`changed`): the changes whose row carries Looks good (the `unchecked` view);
+- the menu's What changed badge (`changed`): the changes that came since the list was last shown (the `new` view);
 - the menu's Handled badge (`handled`): the rows of the Handled screen's two lists that came after the screen was last
   opened, compared below under all sides and each side, never opened, opened part way and opened last, and for a list
   longer than one page (the API lists every row; the screen pages them);
@@ -101,7 +102,9 @@ def test_the_to_dos_badge_is_the_length_of_the_list_it_opens_for_all_and_for_eac
     ws, cfg, store, client = app
     fill(store, cfg)
     shown = client.get("/api/open-items").json()
-    rows = [{"side": a["side"]} for a in shown["actions"]] + [{"side": q["side"]} for q in shown["questions"]]
+    rows = [{"side": a["side"]} for a in shown["actions"]] + [
+        {"side": q["side"]} for q in shown["questions"] if q["yours"]
+    ]
     total, by_side = waiting(client, "open")
     assert total == len(rows) > 0
     assert set(by_side) and all(count == under(rows, side) for side, count in by_side.items())
@@ -109,6 +112,10 @@ def test_the_to_dos_badge_is_the_length_of_the_list_it_opens_for_all_and_for_eac
     texts = {a["text"] for a in shown["actions"]}
     assert {"Mine and on hold", "Theirs on the first side"} <= texts
     assert texts.isdisjoint({"Mine and done", "Mine and dropped"})
+    # A question put to someone else is listed (Asked by you) and not counted.
+    asked = [q for q in shown["questions"] if not q["yours"]]
+    assert "Put to someone else" in {q["title"] for q in asked}
+    assert not {"Put to me on the first side", "Put to me on the second side"} & {q["title"] for q in asked}
 
 
 def test_the_follow_ups_badge_is_the_length_of_the_to_send_list(app):
@@ -126,7 +133,7 @@ def test_the_follow_ups_badge_is_the_length_of_the_to_send_list(app):
     assert all(count == under(rows, side) for side, count in by_side.items())
 
 
-def test_the_what_changed_badge_is_the_length_of_the_list_that_carries_looks_good(app):
+def test_the_what_changed_badge_is_the_length_of_the_list_that_is_new(app):
     ws, cfg, store, client = app
     with store.transaction() as tx:
         for i, reviewed in enumerate((False, True, False)):
@@ -157,7 +164,7 @@ def test_the_what_changed_badge_is_the_length_of_the_list_that_carries_looks_goo
                 _TEST,
             )
             tx.update("request", req.id, {"changeset": cs.id}, _TEST, read_version=req.version)
-    rows = [c for c in client.get("/api/changes").json() if "unchecked" in c["views"]]
+    rows = [c for c in client.get("/api/changes").json() if "new" in c["views"]]
     total, _ = waiting(client, "changed")
     assert total == len(rows)
 

@@ -1,0 +1,3 @@
+/* The choices under Options sit side by side where there is room, and stack where there is not. */
+.options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 0 var(--space-4); align-items: start; }
+.options > * { min-width: 0; }

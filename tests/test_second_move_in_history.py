@@ -121,10 +121,10 @@ def test_the_persons_own_record_page_says_moved_again_with_its_count_and_first_d
     client, base, store, cfg = api
     move(store, 0, 3)
     quiet = client.get(f"{base}/record-pages/{ACTION}", params={"kind": "action"}).json()["activity"]
-    assert all(e["field"] != "due" for e in quiet)
+    assert all("due" not in e["fields"] for e in quiet)
     move(store, 6, 2)
     loud = client.get(f"{base}/record-pages/{ACTION}", params={"kind": "action"}).json()["activity"]
-    (again,) = [e for e in loud if e["field"] == "due"]
+    (again,) = [e for e in loud if "due" in e["fields"]]
     assert (again["moved_again"], again["moved_since"]) == (2, START.isoformat())
 
 

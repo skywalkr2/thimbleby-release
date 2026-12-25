@@ -7,7 +7,7 @@ stale line acts at once with Undo and records its own signal."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -28,7 +28,7 @@ from api.scoped import read_scoped
 from engine import day_capacity, patterns, quiet_follow_up, suggestions
 from engine.config import Config
 from engine.names import People
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.today import local_day, zone
 from engine.today_queue import queue_split
@@ -61,7 +61,8 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
 
     @r.post("/suggestions/not-now")
     def not_now(body: NotNowIn) -> NotNowDone:
-        """Put a suggestion line off until something about it changes. It records a signal and changes nothing else."""
+        """Put a suggestion line off until something about it changes, or a question off Today for the days in
+        `steward.attention.question_again_days`. It records a signal and changes nothing else."""
         now = worker.now()
         split = queue_split(ws, store, cfg, now, handover=worker.handover_state(), stuck=worker.stuck_since_text())
         line = next((x for x in [*split.shown, *split.digest] if x.key == body.key), None)
@@ -69,10 +70,15 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         # copy can't be.
         asked = line is not None and line.kind == "backup" and line.state in ("unset", "unlocked")
         nudge = line is not None and line.kind == "backup" and line.state == "unset"
-        if line is None or (line.kind not in (*suggestions.KINDS, "clash") and not asked):
+        if line is None or (line.kind not in (*suggestions.KINDS, *suggestions.QUESTIONS, "clash") and not asked):
             raise HTTPException(status_code=404, detail=said("routes.that_suggestion_isnt_on_today_now"))
+        if line.kind in suggestions.QUESTIONS:
+            day = now.astimezone(zone(cfg)).date() + timedelta(days=cfg.steward.attention.question_again_days)
+            made = suggestions.snooze(store, cfg, line.key, [], day, now)
+            events.wrote()
+            return NotNowDone(signal=made, until=datetime.combine(day, time(), zone(cfg)).isoformat())
         made = suggestions.put_off(store, cfg, line, now)
-        events.changed()
+        events.wrote()
         back = now + timedelta(days=cfg.storage.backups.nudge_again_days) if nudge else None
         return NotNowDone(signal=made, until=back.isoformat() if back else None)
 
@@ -81,7 +87,7 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         """Undo "Not now": the suggestion shows again at once."""
         if not suggestions.take_back(store, signal_id):
             raise HTTPException(status_code=404, detail=said("routes.there_is_no_not_now_to_take"))
-        events.changed()
+        events.wrote()
         return Ok(ok=signal_id)
 
     @r.post("/suggestions/choose")
@@ -97,7 +103,7 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         try:
             done = patterns.choose(store, cfg, line, body.choice, words, now, suggestions.change_key(line))
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         events.changed()
         return ChooseDone(signal=done.signal, changeset=done.changeset)
 
@@ -107,7 +113,7 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         try:
             taken = patterns.undo(store, signal_id)
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         if not taken:
             raise HTTPException(status_code=404, detail=said("routes.there_is_no_choice_to_take_back"))
         events.changed()
@@ -130,7 +136,7 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         if body.until.isoformat() not in {x["on"] for x in line.snooze_days}:
             raise HTTPException(status_code=422, detail=said("routes.that_isnt_one_of_the_days_the"))
         made = suggestions.snooze(store, cfg, line.key, line.actions, body.until, now)
-        events.changed()
+        events.wrote()
         return SnoozeDone(signal=made, until=body.until)
 
     @r.get("/quiet-promises/{action_id}/follow-up")
@@ -146,6 +152,7 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             person=found.person,
             person_name=People(store, cfg).name(found.person),
             parts={"subject": found.subject, "body": found.body},
+            secret_left_out=found.secret_left_out or None,
         )
 
     return r

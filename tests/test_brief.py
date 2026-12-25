@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from engine import brief
+from engine import brief, open_items
 from engine.brief_cases import LEFT, load_cases, score
 from engine.brief_cases import run as run_case
 from engine.followups import put_on_hold
@@ -393,6 +393,7 @@ def test_no_line_of_any_form_reports_status_or_progress(env):
         "yes",
         "done",
         "carried",
+        "carried_late",
         "waiting",
         "waiting_answer",
         "week_promise",
@@ -738,11 +739,48 @@ def test_the_moved_section_lists_only_what_was_moved_to_a_later_day_and_what_is_
     moved = {x.link[1]: x for x in lines_of(found, "moved")}
     assert set(moved) == {shifted}, "only what was put off to a later day is under Moved"
     assert moved[shifted].kind == "moved_ahead" and moved[shifted].day == day(1)
-    carried = {x.link[1]: x for x in lines_of(found, "carried")}
+    carried = {x.link[1]: x for x in lines_of(found, "carried") if x.kind != "carried_late"}
     assert set(carried) == {still}, "what is due today and still open is its own section"
     assert carried[still].kind == "carried" and carried[still].day == day(0)
     assert later not in moved and later not in carried
     assert not found.quiet
+
+
+def test_the_persons_own_overdue_todos_are_one_counted_line_and_never_nothing_carries_over(tmp_path):
+    ws = init_workspace(tmp_path / "ws", git=False, you="Sam Fictional")
+    cfg = ws.config(env=ZONE_UTC)
+    clock = Clock()
+    store = Store(ws.db_path, cfg=cfg, clock=clock)
+    try:
+        other = someone(store, "Dev Fictional")
+        own(store, cfg, "Send the invoice", due=day(-1))
+        own(store, cfg, "Book the van", due=day(-9))
+        own(store, cfg, "Plan the review", due=day(3))
+        make(store, "action", text="Tidy their files", owners=[{"person": other}], due=day(-4))
+        held = own(store, cfg, "Order the frames", due=day(-2))
+        update(store, "action", held, on_hold={"waiting_for": "the framer's price", "since": day(-1)})
+        found = brief.build(ws, store, cfg, EVENING, "evening")
+        (line,) = lines_of(found, "carried")
+        assert (line.kind, line.count, line.person, line.link) == ("carried_late", 2, me(cfg), None)
+        assert not found.quiet
+        # The count is the to-dos list's own: the rows of the person's it marks overdue.
+        rows = open_items.open_actions(store, cfg, EVENING.date(), now=EVENING)
+        assert line.count == len([r for r in rows if r.state == "overdue" and me(cfg) in {o.person for o in r.owners}])
+    finally:
+        store.close()
+
+
+def test_the_overdue_count_is_shown_whatever_the_most_a_section_lists_and_follows_the_side(env):
+    ws, cfg, store, clock = env
+    for n in range(cfg.steward.brief.max_lines + 2):
+        own(store, cfg, f"Print estimate {n}", due=day(0))
+    own(store, cfg, "Send the invoice", due=day(-1))
+    lines = lines_of(built(env, "evening", EVENING), "carried")
+    assert lines[-1].kind == "carried_late" and lines[-1].count >= 1
+    # A side that none of them is on has nothing to count.
+    named = store.read().list("project")[0].id
+    scoped = brief.build(ws, store, cfg, EVENING, "evening", named)
+    assert not [x for x in lines_of(scoped, "carried") if x.kind == "carried_late"]
 
 
 def test_who_still_owes_the_person_and_which_answers_are_awaited_are_waited_on(env):

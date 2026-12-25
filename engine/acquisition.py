@@ -36,6 +36,9 @@ CHOICE, GO, LIMIT, PAUSE, RETRY, RESTART, BLOCKED, CARRY_ON, GAVE_UP = (
     "gave_up",
 )
 _PRIORITY = (CHOICE, GO, LIMIT, PAUSE, RETRY, RESTART, BLOCKED)
+#: The holds of the first window that are told as a hold on the reading: a wait that carries on by itself or at the
+#: person's change of a setting. A hold on the person's choice, go or an item is told by its own line.
+_AUTOMATIC = (LIMIT, PAUSE, RETRY, RESTART)
 
 #: Request states that count as finished work.
 _DONE = ("done", "review")
@@ -130,6 +133,9 @@ class SourceProgress:
     first_hold: str | None = None
     first_hold_until: str | None = None
     first_hold_item: str | None = None
+    #: How many requests of the first window are held by a wait that carries on by itself (a spending limit, a paused
+    #: account, a retry, a restart), counted with the older mail still to read.
+    first_held_auto: int = 0
 
 
 @dataclass
@@ -139,6 +145,9 @@ class History:
     finding: bool = False
     active: bool = False
     complete: bool = False
+    #: Messages of the days now and of older mail still to read: waiting, running, or held by a wait that carries on
+    #: by itself. "Done" is told only when this is none.
+    left: int = 0
     #: Why nothing is moving (the reason of the first held source) and until when; none while something moves.
     stopped_reason: str | None = None
     stopped_until: str | None = None
@@ -153,6 +162,9 @@ class NewMail:
     waiting: int = 0
     running: int = 0
     held: int = 0
+    #: The labels of the sources whose last read left new messages for the next: the newest are in, and the rest is
+    #: being read, so what is on screen is not all that came in.
+    more: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -319,7 +331,7 @@ class _Reads:
             if (source := req.data.get("intake")) is not None:
                 found.unfinished.setdefault(source, []).append(req)
         found.tallies = view.tally_each("request", "intake", ("state", "scope", "intake_older"), among=source_ids)
-        found.latest = view.latest_by("watch_run", "source", "id")
+        found.latest = watch.latest_runs(view)
         found.read = watch.worked_latest(view)
         found.failing = watch.failing_runs(view)
         for run in view.marked("watch_run", "looked_back_to"):
@@ -329,12 +341,14 @@ class _Reads:
 
     @classmethod
     def of_one(cls, view: Any, source_id: str) -> _Reads:
+        from engine import watch
+
         found = cls(view)
         found.unfinished[source_id] = [
             r for r in view.find("request", {"intake": source_id}) if r.data["state"] != "done"
         ]
         found.tallies[source_id] = view.tally("request", {"intake": source_id}, ("state", "scope", "intake_older"))
-        runs = view.find("watch_run", {"source": source_id})
+        runs = watch.runs_of(view, source_id)
         if runs:
             found.latest[source_id] = runs[-1]
         worked = [r for r in runs if r.data["outcome"] in ("ok", "baseline")]
@@ -380,6 +394,8 @@ def _source_progress(store: Any, cfg: Any, source: Any, now: datetime, reads: _R
                 counts.held += 1
                 if scope == "first_window":
                     first_held.setdefault(why[0], why[1])
+                    if why[0] in _AUTOMATIC:
+                        progress.first_held_auto += 1
                     if why[0] == BLOCKED and first_blocker is None:
                         first_blocker = req.id
                     if why[0] == PAUSE and first_paused is None:
@@ -424,9 +440,10 @@ def _source_progress(store: Any, cfg: Any, source: Any, now: datetime, reads: _R
         progress.discovery = "finding"
         if older.get("gave_up"):
             held.setdefault(GAVE_UP, None)
-        elif older.get("kind") in intake.CONTINUES:
+        elif older.get("kind") in (*intake.CONTINUES, intake.SLICE_FAILED):
             until = datetime.fromisoformat(str(older["at"])) if older.get("at") else None
-            held.setdefault(CARRY_ON, until)
+            # A page that couldn't be worked through here is tried again; it isn't the mail service that is waited for.
+            held.setdefault(RETRY if older["kind"] == intake.SLICE_FAILED else CARRY_ON, until)
     elif progress.reading in ("reach", "look_back"):
         cap = int(reach_entry["max_items"]) if reach_entry and progress.reading == "reach" else None
         progress.discovery = "capped" if cap is not None and history.found >= cap else "finished"
@@ -434,6 +451,11 @@ def _source_progress(store: Any, cfg: Any, source: Any, now: datetime, reads: _R
         progress.discovery = "finished"
 
     reason = next((r for r in (*_PRIORITY, CARRY_ON, GAVE_UP) if r in held), None) if history.held or older else None
+    if reason is None and progress.first_held_auto:
+        # The days now are held by a limit, a pause or a retry: told as the source's hold, as one on older mail is.
+        reason = next(r for r in _AUTOMATIC if r in first_held)
+        held[reason] = first_held[reason]
+        paused = paused or first_paused
     if reason is not None:
         progress.held_reason = reason
         progress.held_until = held[reason].isoformat() if held[reason] else None
@@ -521,6 +543,17 @@ def _tell_phase(
         progress.phase = COMPLETE
 
 
+def touched_families(store: Any, after: int, kinds: list[str]) -> list[str]:
+    """The screen families the writes after ledger position `after` touch beyond what their kinds name: the sources,
+    when a request that reads what a source brought in was written (the source says how far its reading is). A request
+    of any other origin leaves them as they were."""
+    if "request" not in kinds:
+        return []
+    view = store.read()
+    changed = view.get_many("request", view.changed_ids(after, "request")).values()
+    return ["watch"] if any(request.data.get("intake") for request in changed) else []
+
+
 def source_progress(store: Any, cfg: Any, source: Any, now: datetime) -> SourceProgress:
     """One source's progress, worked out as `snapshot` works out each of its sources (for the account card)."""
     return _source_progress(store, cfg, source, now, _Reads.of_one(store.read(), source.id))
@@ -532,6 +565,8 @@ def snapshot(
     """Where the reading stands now, from the records alone (read through the store, which also says which connectors
     exist). `last_check` is the kept result of the last check. With `skip_off` a source that is off is listed as off
     without its records being read, for a reader that leaves such a source out."""
+    from engine import watch
+
     view = store.read()
     found = Acquisition(last_check=last_check)
     history = found.history
@@ -545,6 +580,8 @@ def snapshot(
             continue
         progress = _source_progress(store, cfg, source, now, reads)
         found.sources.append(progress)
+        if source.enabled and source.connector == watch.MAILBOX and watch.more_waits(reads.read.get(source.id)):
+            found.new_mail.more.append(progress.label)
         found.first_window.add(progress.first_window)
         history.counts.add(progress.history)
         if progress.discovery == "finding":
@@ -553,7 +590,10 @@ def snapshot(
         if run is not None and run.data.get("older_finished_at"):
             finished.append(str(run.data["older_finished_at"]))
     c = history.counts
-    history.active = history.finding or (c.waiting + c.running + c.held) > 0
+    f = found.first_window
+    first_left = f.waiting + f.running + sum(p.first_held_auto for p in found.sources)
+    history.left = c.waiting + c.running + c.held + first_left
+    history.active = history.finding or history.left > 0
     history.complete = not history.active and any(
         p.reading in ("reach", "look_back") and p.history.found > 0 for p in found.sources
     )
@@ -564,7 +604,7 @@ def snapshot(
     between_slices = any(
         p.discovery == "finding" and p.held_reason is None and p.phase != QUEUED for p in found.sources
     )
-    if history.active and c.running == 0 and c.waiting == 0 and not between_slices:
+    if history.active and c.running + f.running == 0 and c.waiting + f.waiting == 0 and not between_slices:
         stopped = next((p for p in found.sources if p.held_reason), None)
         if stopped is not None:
             history.stopped_reason, history.stopped_until = stopped.held_reason, stopped.held_until

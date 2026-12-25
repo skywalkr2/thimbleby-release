@@ -120,10 +120,13 @@ def test_a_refused_read_never_replaces_the_good_copy_kept_earlier(tmp_path, monk
     private, key = make_key()
     trust = packs.Trust((key,))
     assert read(tmp_path, monkeypatch, FEED_TEXT, sign(private, FEED_TEXT), trust).entries
+    good = (tmp_path / packs.CACHE_FILE).read_text()
     tampered = read(
         tmp_path, monkeypatch, FEED_TEXT + "\n# changed", sign(private, FEED_TEXT), trust, refresh=True, now=5000.0
     )
-    assert tampered.entries == [] and tampered.error
+    # The kept copy, which verified, is shown with a note; what is on disk is still that copy's text.
+    assert tampered.entries and not tampered.error and tampered.notes[0] == packs.REFUSED_NOTE
+    assert "# changed" not in (tmp_path / packs.CACHE_FILE).read_text() and FEED_TEXT[:40] in good
     # The signature file can't be reached: the copy kept earlier shows, with the reason.
     monkeypatch.setattr(engine.net, "TRANSPORT", httpx.MockTransport(lambda r: httpx.Response(503)))
     (offline,) = packs.read_feeds([FEED], tmp_path, 24, refresh=True, now=9000.0, trust=lambda _u: trust)
@@ -150,6 +153,27 @@ def test_the_products_own_feed_is_checked_with_the_key_its_build_ships(tmp_path)
     # A build that ships no key (a source checkout) reads the product's catalog as an unsigned one, with the warning;
     # one that ships a key never does.
     assert packs.trust_for(cfg, {"pack_catalog": FEED, "pack_catalog_key": ""})(FEED) == packs.Trust((), True)
+
+
+def test_a_built_app_with_no_key_refuses_the_products_catalog_and_a_source_copy_reads_it_with_the_warning(
+    tmp_path, monkeypatch
+):
+    """S-1486: a release whose key was left out must not trust whatever the catalog's address serves."""
+    from engine import build_info
+    from engine.config import load_config as load
+    from engine.workspace import init_workspace
+
+    cfg = load(init_workspace(tmp_path / "ws", template=DEMO_B, git=False).config_dir, env={})
+    product = {"pack_catalog": FEED, "pack_catalog_key": ""}
+    source = read(tmp_path, monkeypatch, FEED_TEXT, None, packs.trust_for(cfg, product)(FEED), refresh=True)
+    assert source.entries and source.unsigned_own and not source.error
+    monkeypatch.setattr(build_info, "stamp", lambda *_: (57, "abc"))
+    built = packs.trust_for(cfg, product)
+    refused = read(tmp_path / "ws", monkeypatch, FEED_TEXT, None, built(FEED), refresh=True)
+    assert refused.error and not refused.entries
+    # The person's own say over a feed of theirs never reaches the product's.
+    cfg.workspace.plugins.catalog.own_feeds = [FEED]
+    assert packs.trust_for(cfg, product)(FEED).own is False
 
 
 def test_a_catalog_key_that_is_not_a_key_is_refused_when_saved(tmp_path):
@@ -224,3 +248,33 @@ def test_adding_a_catalog_as_ones_own_lists_it_and_marks_it_and_removing_takes_b
     gone = c.post(f"{api}/packs/catalogs/remove", json={"address": FEED, "fingerprint": added.json()["fingerprint"]})
     assert gone.status_code == 200, gone.text
     assert catalog()["feeds"] == [] and catalog()["own_feeds"] == []
+
+
+def test_a_catalog_caught_mid_release_shows_the_kept_copy_and_waits_before_reading_again(tmp_path, monkeypatch):
+    """The publisher puts out a new list: for a few minutes the new list can arrive with the old signature. The
+    Add-ons list keeps the verified copy kept earlier, with a note, and reads don't fetch both files every time; once
+    the wait is over the new list, now signed, is read and used."""
+    private, key = make_key()
+    trust = packs.Trust((key,))
+    calls: list = []
+    monkeypatch.setattr(engine.net, "TRANSPORT", serve(FEED_TEXT, sign(private, FEED_TEXT), calls))
+    (first,) = packs.read_feeds([FEED], tmp_path, 1, now=1000.0, trust=lambda _u: trust)
+    assert first.entries and len(calls) == 2
+    newer = FEED_TEXT + "\n# the next release\n"
+    monkeypatch.setattr(engine.net, "TRANSPORT", serve(newer, sign(private, FEED_TEXT), calls))
+    later = 1000.0 + 2 * 3600  # the kept copy is older than the refresh time
+    (caught,) = packs.read_feeds([FEED], tmp_path, 1, now=later, trust=lambda _u: trust, refused_retry_minutes=10)
+    assert caught.entries == first.entries and not caught.error and caught.notes[0] == packs.REFUSED_NOTE
+    assert len(calls) == 4
+    for minutes in (1, 5, 9):
+        (again,) = packs.read_feeds(
+            [FEED], tmp_path, 1, now=later + minutes * 60, trust=lambda _u: trust, refused_retry_minutes=10
+        )
+        assert again.entries == first.entries and again.notes[0] == packs.REFUSED_NOTE
+    assert len(calls) == 4, "read again inside the wait"
+    monkeypatch.setattr(engine.net, "TRANSPORT", serve(newer, sign(private, newer), calls))
+    (settled,) = packs.read_feeds(
+        [FEED], tmp_path, 1, now=later + 11 * 60, trust=lambda _u: trust, refused_retry_minutes=10
+    )
+    assert settled.entries and packs.REFUSED_NOTE not in settled.notes and len(calls) == 6
+    assert "the next release" in (tmp_path / packs.CACHE_FILE).read_text()

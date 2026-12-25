@@ -45,7 +45,7 @@ def from_input(view: Any, data: dict[str, Any]) -> bool:
 
 def unfiled(view: Any) -> list[Unfiled]:
     """Every open item the assistant filed that names no project that still exists, newest first. A note kept from a
-    watched input is left out: it needs no project."""
+    watched input is left out, and so is a question whose answer goes into something else: neither needs a project."""
     live = {p.id for p in view.list("project")}
     replaced = {f.data["supersedes"] for f in view.shared_having("fact", ("supersedes",)) if f.data.get("supersedes")}
     found: list[Unfiled] = []
@@ -59,6 +59,8 @@ def unfiled(view: Any) -> list[Unfiled]:
                 continue
             if (kind == "fact" and record.id in replaced) or (kind == "note" and from_input(view, data)):
                 continue
+            if kind == "question" and data.get("resolves"):
+                continue  # it asks for an open part of something else, and its answer goes there
             if any(p in live for p in _projects(kind, data)):
                 continue
             found.append(

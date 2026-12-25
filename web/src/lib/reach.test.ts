@@ -5,7 +5,7 @@ const narrow: S["Scope"] = { task_kinds: ["notes"], projects: ["PRJ-1"], scope: 
 
 test("the narrowest reach comes first and each wider one is a pick, never a duplicate", () => {
   const found = reachChoices({ ...narrow });
-  expect(found.map((c) => c.id)).toEqual(["proposed", "all-projects", "all-work", "everywhere"]);
+  expect(found.map((c) => c.id)).toEqual(["current", "all-projects", "all-work", "everywhere"]);
   expect(found[0].scope).toEqual(narrow);
   expect(found[1].scope).toMatchObject({ task_kinds: ["notes"], scope: "workspace", projects: [] });
   expect(found[2].scope).toMatchObject({ task_kinds: [], scope: "projects", projects: ["PRJ-1"] });
@@ -13,8 +13,8 @@ test("the narrowest reach comes first and each wider one is a pick, never a dupl
 });
 
 test("a target that is already everywhere has nothing wider to offer", () => {
-  expect(reachChoices({ scope: "workspace" }).map((c) => c.id)).toEqual(["proposed"]);
-  expect(reachChoices({ scope: "workspace", task_kinds: ["notes"] }).map((c) => c.id)).toEqual(["proposed", "all-work"]);
+  expect(reachChoices({ scope: "workspace" }).map((c) => c.id)).toEqual(["current"]);
+  expect(reachChoices({ scope: "workspace", task_kinds: ["notes"] }).map((c) => c.id)).toEqual(["current", "all-work"]);
 });
 
 test("widening keeps the people a target is about", () => {
@@ -33,8 +33,8 @@ test("a leave-out that changes nothing or leaves no project is refused", () => {
   expect(narrowedWithout({ scope: "workspace", except: ["PRJ-1"] }, "PRJ-1")).toBeNull();
 });
 
-test("a proposal learned on one side offers that side only first and every side as the person's own pick", () => {
+test("what was learned on one side offers that side only first and every side as the person's own pick", () => {
   const found = sideChoices({ scope: "workspace" }, "Day Job");
-  expect(found.map((c) => c.id)).toEqual(["proposed", "every-side"]);
+  expect(found.map((c) => c.id)).toEqual(["current", "every-side"]);
   expect(found[0].side).toBe("Day Job");
 });

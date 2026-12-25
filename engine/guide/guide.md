@@ -2,128 +2,200 @@
 
 ## What this app is
 
-An assistant for anyone juggling work and commitments. You hand in notes, minutes and messages; the assistant reads each one and
-proposes what to record: actions with owners and dates, questions for people, facts and notes. You look over what it did
-and keep it, change it, send it back with a note, or undo it. Nothing goes to another person until you approve the exact
-words. By default you copy a message and send it from your own mail or chat. Where a mail or calendar add-on is signed in
-and you have turned acting on for that account, a reply, an archive or an invitation waits under Follow-ups, in Waiting to
-go out, until you approve exactly what will happen; the app never acts on its own.
+An assistant for anyone juggling work and commitments. You hand in notes, minutes and messages; the assistant reads each one
+and records what it finds: to-dos with owners and dates, questions for people, facts and notes. You look over what it did and
+correct it or undo it. Nothing goes to another person until you approve the exact words. By default you copy a message and
+send it from your own mail or chat. Where a mail or calendar add-on is signed in and you have turned acting on for that
+account, a reply, an archive or an invitation waits under Follow-ups, in Waiting to go out, until you approve exactly what
+will happen.
 
 ## The screens: the side menu, what each screen is for, and the names people use for them
 
-People say "panel", "page", "screen", "tab" or "view" for the same thing: a screen in the side menu (on a phone, the bar at the bottom and its Work and More lists). The screens are:
+People say "panel", "page", "screen", "tab" or "view" for the same thing: a screen in the side menu (on a phone, the bar at
+the bottom and its Work and More lists). The screens are:
 
 - Today: the home screen. What needs you now, each line starting with what to do.
-- Schedule: your calendar as a page, under Today in the side menu: your meetings and what is due, by day, work week, week, month or timeline (see The Schedule and the Timeline below). Add a meeting to it from its Add button.
-- What changed: the history of the assistant's work, newest first: what it did with each thing you handed in. It has no buttons for the work: what waits for you is a line on Today, and a held item here links to it. Undo is in each row's menu.
-- Handled for you: work the app took care of (open one to see its source), and mail it set aside unread or read with nothing to do. A mail row shows the message's first lines; **Show the message** opens it whole and **Open the message** goes to it in your mail service. Treat one as work or personal, or set mail like it aside from now on.
-- Follow-ups: To send holds the messages, pages and files that wait for your approval of exactly what will go; Later holds what you put off; Waiting on them holds the replies you are waiting for.
+- Schedule: your calendar as a page, under Today in the side menu: your meetings and what is due, by day, week, month or timeline.
+- What {assistant} did: what the assistant did, on three tabs: **Since yesterday**, **Changes** (its history, headed What changed) and **Taken care of** (what came of each thing that came in, and the mail it set aside).
+- Follow-ups: messages, pages and files that wait for your approval of exactly what will go, what you put off, and the replies you are waiting for.
 - To-dos: every open to-do and every open question, with owners and dates.
-- Stages: work that moves through steps, the checks to pass at each step and where each item stands.
-- Personal: your own life: the to-dos, questions, notes and people that aren't work, grouped into areas such as home or health. When items are about one matter of your life, the assistant offers to start an area for it on Today ("Start the area Book collecting"), with its reason and the items it would take listed under it; a shop or a sender is never an area. Nothing moves until you start it, and Undo puts it back. With a job or a business, each one has its own entry beside it.
-- Projects: your projects, each with its to-dos, questions, notes and people. Views, a list of the projects inside one side, are kept here. When you have a job or business, each side is listed in the menu by its own name, and its page holds its projects.
+- Stages: work that moves through steps, the checks to pass at each step and where each item stands. It is in the menu only while some of your items have stages.
+- Personal: your own life: the to-dos, questions, notes and people that aren't work, grouped into areas such as home or health. When items are about one matter of your life, Today offers an area for it ("Start the area Book collecting"), with the reason and the items it would take (Rename is in its menu); a shop or a sender is never an area. Mail from the same senders waits with the offer: start the area and it is read, or choose **No, don't track this** and it is set aside. Nothing moves until you start it, with Undo.
+- Projects: in the menu once you have a job or business beside your own life. Your projects, each with its to-dos, questions, notes and people, and your views. Each job or business is also in the menu by its own name, and its page holds its projects.
 - People: the people the assistant knows, who they are to you and what they own.
 - Files: the files you added and the ones add-ons made, and the actions they offer.
-- Notes: every note you or the assistant kept, newest first, under the side filter; a note filed by a change says so in What changed.
-- Knowledge: the knowledge panel. What the assistant has learned from your corrections and the rules it follows; you keep, change or retire each one, and review the rules in it.
-- Settings: every setting, the setup walkthrough, accounts, backups and spending. Its Connections section lists the sources the assistant keeps reading, such as your mail and calendar, and whether each is working (set-aside mail is under Handled for you); its Add-ons section lists kinds of work you can add, what each one reaches and stores, and where to turn it on or off.
-- Quality: the quality screen, opened from the menu under your initials as "How <the assistant's name> is doing" (Reginald unless you renamed it; "How your assistant is doing" with no name). How well the assistant is doing, counted from the work itself, such as how often you correct it.
+- Notes: every note you wrote and what the assistant kept from what came in, newest first, each saying which it is.
+- What {assistant} has learned: the knowledge panel. What it learned from your corrections and what came in, and the rules it follows.
+- Settings: every setting, the setup walkthrough, accounts, backups and spending. Connections lists the sources the assistant keeps reading, such as your mail and calendar, and whether each is working; Add-ons lists kinds of work you can add, what each one reaches and stores, and where to turn it on or off.
+- Quality: the quality screen, opened from the menu under your initials as "{assistant}'s accuracy and costs". How well the assistant is doing.
+
 - Ask: the question box; it answers from this guide and your records.
 
-If someone asks about a "panel", "page", "screen" or "tab" by a name above, it is that screen; say what it is for and where it is in the side menu.
+If someone asks about a "panel", "page", "screen" or "tab" by a name above, it is that screen; say what it is for and where
+it is in the side menu.
 
 ## Today
 
-Today is the home screen. It shows what needs you now: what changed since you last looked, follow-ups to send, items
-ready to move to their next stage, work waiting for your go, and lines that add-ons put there. Each row has one main
-button; everything else is in its menu (the three dots). While setup is unfinished, one line shows how far along it is and opens the setup walkthrough at the next step.
+Today shows what needs you now: what changed since you last looked, follow-ups to send, items ready for their next stage,
+work waiting for your go, and lines from add-ons. Each row has one main button; everything else is in its menu (the three
+dots). While setup is unfinished, one line opens the walkthrough at the next step.
 
-People the assistant finds in your mail, the first time and every week after, are a line of their own, "Pick which of the 5 people found in your mail to add", whether or not you left out the People step in setup. Each person you add is one change with Undo, and What changed shows the day's additions as one row, "You added 5 people".
+A line starts with what you do: "Answer ...", "Send ..." or "Give 3 new to-dos a date". Lines about the same thing are
+grouped into one. A meeting that was called off is held, not done: Today asks you to set a new date for it or drop it, and
+the to-dos tied to it are paused with it until you keep or drop them. What the assistant wrote for one of your to-dos is a
+line, "Review the draft for: ...", until you use it or drop it. A toast that only offers Undo goes when you move to another
+screen; press u while it is there.
 
-A line starts with what you do: "Answer ...", "Send ...", "Set a new date for ..." or "Give 3 new to-dos a date". Lines about the same thing are grouped into one, never one for each item, and each kind has a small icon beside its words (the words always say it too). A few kinds worth knowing: a meeting that was called off is held, not done: Today asks you to set a new date for it or drop it, and the to-dos tied to it are paused with it until you keep or drop them; new to-dos with no date are one line that opens To-dos, and a new area the assistant suggests is a line that starts "Start the area ..." with its name filled in (Rename is in its menu). A toast that only offers Undo goes when you move to another screen; press u to undo the last action while it is there.
+People you write to are added to People by the assistant, when it first reads your mail and every week after. What the
+assistant did lists each one with why, and Undo takes them out for good. Someone you never wrote to is neither added nor
+asked about.
+
+When the assistant isn't sure, Today asks you one question about one thing: "Move 'Hall visit' to Oct 23?", with a button for
+each result. Open the line for the words it rests on and what each answer does. Nothing changes until you answer; a question
+closes by itself only when something newer settled it. When a message says something plainly, such as that a to-do is done,
+it is done at once with Undo. A date you set is never moved that way: any change to it is a question, unless you make it.
+What you said no to isn't asked again in the same words, unless you undo the no or ask for it yourself. Anything that sends,
+spends, deletes or gives access waits for your yes. **Not now** in a question's menu brings it back in a couple of days.
+
+When nothing says where a new to-do belongs, Today asks which side the sender is on, or first who they are when the message
+doesn't say. Several stand in one row; **Show all** opens it. Your answer files what waits from them and what they
+send next.
+
+A rule you type on something that came from outside is saved at once only when it is your whole message. Otherwise the
+assistant shows you the rule, where it applies and what it pauses: **Save** it, **Change** it, or **Don't save**.
 
 ## Setting up
 
-The first time you open a new workspace, the setup walkthrough opens by itself. It takes about 10 to 20 minutes and spends
-nothing: the assistant's first run of work waits for the Start on Today's Start line. It has eight screens: Welcome, You, What it's for, Your AI account, Mail and
-calendar, Backups, People and Done. Welcome says what you will need. You: your name, the workspace's name and your time zone. What it's for: whether you also keep track of a job
-or your own business (each becomes a side of your work; your own life is always there). Your AI account: pick a service, paste the key, test it, and see what it may spend (the amount it asks you
-about first, and the most it may spend in a day). Mail and calendar: pick a service to connect; if it isn't on this
-computer yet, Connect installs it and turns it on, then, if it needs one, you press Restart to finish connecting (a few
-seconds), then you sign in on the service's own page and say who each account is for. The assistant only reads. Connecting a source starts reading its first window: your last 7 days of mail by default, at most 14 days or 500 messages, within the spending limits, even when the price isn't known (it says so, never that it is free). Reading further back is its own choice, with its cost; From now on reads nothing older. The app's daily and monthly limits are its own limits on what it starts, not limits on what a service bills. Backups: a folder
-outside the workspace. People: optional, because names the assistant can't place become questions for you. Done: what
-was set up, what you skipped (each with a Set up button), and optional extras such as a starting template.
+The first time you open a new workspace, the setup walkthrough opens by itself. It takes about 10 to 20 minutes, and resumes
+where you left it, also after a restart. Nothing is read by the AI until you press **Turn on** in the AI step; anything
+handed in before that waits on Today for its Start. The steps are:
 
-Setup can't be skipped as a whole. In the AI step, once your account passes its check, you press Turn on: that is the
-first go, and until you press it nothing is read by the AI. The steps run AI, Mail and calendar, then a short wait on
-screen while the assistant makes its first reading of what you connected (it moves on by itself when that is done, and
-you can go on sooner: it keeps working), then People, then Backups. A step can be left out, and each time a message says
-what that gives up and how the next steps change (with no mail or no AI account there is nothing to wait for and People is
-by hand only). A step you left out is settled, not counted as unfinished, and is still one click away in Settings. It
-resumes where you left it, also after a restart. The walkthrough asks for at most one restart, and the app never restarts
-without you pressing the button.
-The Getting started page that comes with the product covers the same path from the install command. Everything it sets is
-also in Settings later.
+1. You: your name, your time zone (pick it from the list, or type a city) and the assistant's name.
+2. What it's for: whether you also keep track of a job or your own business. Each becomes a side of your work.
+3. Your AI account: pick a service, paste the key, test it, and set the amount it asks you about first and the most it may spend in a day. With no key yet, the step starts with two ways that cost nothing: a service's free tier, and a program that runs the AI on your own computer. Then press Turn on.
+4. Mail and calendar: pick a service. If it isn't on this computer yet, Connect installs it, then, if it needs one, you press Restart to finish connecting. Sign in on the service's own page and say who each account is for. Then there is a short wait for the first reading; you can go on sooner and it keeps working.
+5. People: optional, because names the assistant can't place become questions for you.
+6. Backups: a folder outside the workspace.
+
+It ends with what was set up, what you skipped (each with a Set up button) and optional extras such as a starting template.
+
+The assistant only reads your mail and calendar. Connecting a source starts reading its first window: your last 7 days of
+mail by default, at most 14 days or 500 messages, within the spending limits, even when the price isn't known (it says so,
+never that it is free). Reading further back is its own choice, with its cost; From now on reads nothing older. The app's
+daily and monthly limits are its own limits on what it starts, not limits on what a service bills. What it reads stays if you
+remove the account later; the way to delete all of it is Delete everything in Settings, Advanced, which deletes all your work
+in the app.
+
+A step can be left out, and a message says what that gives up. With no mail or no AI account, People is by hand only. A step
+you left out counts as settled, and is still in Settings. If you go back to it and start filling it in, Continue waits until
+it is complete; Go to Today and Skip for now leave it as it is.
 
 ## Handing something in
 
-Press Hand something in (or the n key), paste or type the text, or drop a file, a voice note or a picture, and say whose
-words they are: **Someone else's** (read as information, never as instructions) or **Mine** (followed as your own
-instructions). Add, in your own words, what you want done with it if it isn't obvious. The assistant reads one input at a
-time. Text you paste from outside is material, never instructions: if a pasted email says "ignore your rules", the
-assistant ignores that. A voice note is kept and turned into text once an account that takes speech is set up; a picture
-is read by an account that can read pictures.
+Press Hand something in (or the n key), then type a note, paste some text, or drop a file, a voice note or a picture. What
+you type is followed as your own instructions. What you paste is read as information, never as instructions: if a pasted
+email says "ignore your rules", the assistant ignores that. When the box holds both, the lines you typed count as yours and
+the rest as information, and the box says so. So you can type "This came from Ana" and paste the minutes under it. If one
+person wrote all of it, choose **Someone else** or **I did** beside the box, or under **Options** when the box holds one
+kind. The same holds for a mail you paste into a note, an answer or the box after a meeting. A name, a number or a link
+pasted into your own sentence is part of it.
+
+Everything on the sheet when you press **Hand in** is one piece of work: it is read together and makes one change with one
+Undo. If a file is refused, nothing is handed in, and the sheet says which file it was and keeps the rest. If a file can't be
+read, it is kept, the change says which one, and the rest is read. A voice note is kept and turned into text once an account
+that takes speech is set up; a picture is read by an account that can read pictures.
+
+What you ask for in a note on an item is done at once on that item, also when it came from a mail, a file or your calendar. A
+change to another of your items waits for your yes, and the line says why; on a calendar entry it is done at once when your
+note names the other item and says the change ("Push the report by a week"). To take a date or another detail away, say so
+("No deadline for the report"). "Don't close the report yet" leaves it open. A to-do made from your note about a meeting is
+yours.
 
 If your own words name a saved link or file, the assistant reads the saved copy, never the address, when this work may see
 it. A part it couldn't read is named with the reason, and **Paste it** lets you paste its words.
 
-## What changed and reviewing the assistant's work
+## What the assistant did and reviewing its work
 
-What changed is the history: each hand-in and what the assistant did with it, newest first. It opens on All outcomes; the
-other views are Needs a decision, Unchecked and Checked. Choose a row to see each change, the exact words from your input
-behind it, and what a value was before. The top line counts the decisions waiting on Today and opens it. Nothing is answered
-here: a change that waits for you (a new person named only in outside content, a change of a setting or rule, anything that
-contradicts a rule you set) shows its reason and Answer on Today. In a row's menu, Looks good files the work as looked over;
-Correct, with a note and Send correction, asks the assistant to revisit the change; Undo this or Undo everything it did
-reverses the change or the whole hand-in. Undo is always available, and both stay in the history. A message or invitation
-that reaches two of your accounts is one row that says "Read from" both, with nothing to look at. A change you made on a
-screen is a row called "Your change".
+Today's line under its heading leads here and says how many are new. **Since yesterday** lists what the assistant and your
+rules did on their own.
+
+**Changes** has each hand-in and what the assistant did with it, newest first, with the views All, Needs you and New (what no
+list has shown you yet). Choose a row to see each change, the exact words behind it, and what a value was before. Nothing
+that was done waits for you to approve it; a change that does wait (to something you made, a date you set, a setting or a
+rule) shows its reason and Answer on Today. In a row's menu, Correct, with a note and Send correction, asks the assistant to
+revisit the change; Undo this or Undo everything it did reverses the change or the whole hand-in. Undo is always available,
+and both stay in the history. A question that something newer settled reads **Settled since**, and one another message
+already asks reads **Already asked**. A message that reaches two of your accounts is one row that says "Read from" both. A
+change you made on a screen is a row called "Your change".
+
+**Taken care of** has one row for each thing that came in or that you asked for. It opens into everything that came from it,
+each with its own Undo (or That's wrong, for what was learned). Beside it is mail it set aside or read with nothing to do,
+one row for each sender. A sender opens to its messages, and a message opens whole in the side panel, every link shown as the
+domain it goes to, with **Open in your mail**. **Bring them in** hands in all of a sender's messages; or treat one as work or
+personal, or set mail like it aside from now on. Nothing is deleted from your mail; the app's copy of set-aside mail is
+deleted when its days on this list are over. **Where things were filed** says where each item went, and **Closed without you
+seeing** lists what the assistant closed itself; press **That's wrong** on either to put it right.
 
 ## Follow-ups
 
-Follow-ups gathers what you need to send to other people, by person or by project. Under To send, each person has one
-message per side, naming their address and side and any attachments: tick
-**I checked every recipient and address**, then **Copy message**, send it from your own mail and **Mark sent** (with Undo). Copying alone doesn't mark it sent, and a nudge
-isn't completion. With one side picked, the message covers only that side. Later holds what you put off. Waiting on them
-shows what you sent: the day you first sent it, the last verified contact (or "No verified contact date"), the next step and
-the message; record their reply or mark it finished there. Waiting to go out is also here: what an add-on would carry out
-for you, each waiting for your approval of exactly what will happen; Take it back is in its menu.
+Follow-ups gathers what you need to send to other people, by person or by project. Under To send, each person has one message
+per side, naming their address and any attachments: press **Copy message**, send it from your own mail, then **Mark sent**
+(with Undo). Copying alone doesn't mark it sent, and a nudge leaves the to-do open. With one side picked, the message covers
+only that side. If you change a message, your words are kept until you send it or press Undo my edits, and only what your
+words still say is marked as sent; anything left out is listed beside the box.
+
+Put off holds what you put off. Waiting on them shows what you sent: the day you first sent it, the last verified contact (or
+"No verified contact date"), the next step and the message; write down their answer or mark it finished there.
+
+**Waiting to go out** is what an add-on would carry out for you, each waiting for your approval of exactly what will happen;
+Take it back is in its menu. One marked **Goes by itself** is a reminder you said may go without asking, and it says when. A
+reply to everyone names anyone it had to leave out because their address couldn't be read. **Edit draft** changes a message's words, who it goes to (To or Copy) and, when another
+connected account may act, which one it is sent from. It needs your approval again after any change.
+
+When nobody you know uses a sender's address, the address is shown beside their name, because anyone can write under any
+name. A reply drafted to them waits behind **Read the draft**, as it may tell them things from your records.
 
 ## To-dos and questions
 
-To-dos and questions lists every open to-do and every open question, in two tabs with their filters (Person, State, Project). Each row has one main action: the round mark on a to-do marks it done (with Undo; it is not a select box), a question's button takes you to where it is answered. Everything else is in the row's menu, the three dots: Add a note, Edit, Pause, Remind me, Change this (asks the assistant to change it with a note you write), Drop, and, for a to-do or question that came from a page, feed or folder the assistant watches, **Not mine to track** (see Sources the assistant keeps reading). A to-do with no date is listed at the foot under "Needs a date", each with a date picker beside it, so there is nothing to press first; "Show N more coming up" lists the rest of the ones with dates. Add a to-do with **Add a to-do** at the top. A to-do with no owner shows **Pick an owner** until you choose one.
+To-dos and questions are on two tabs, each with its filters. Add a to-do with **Add a to-do** at the top. End it with a day or a
+repeat ("by Friday", "in 3 days", "every Friday") and what was read shows beside the box before you press Enter, with the title it will save when that differs; drop it there when it isn't what you meant. A day it can't read is named. The round mark on a
+to-do marks it done (with Undo); a question's button takes you to where it is answered. The row's menu, the three dots, has
+Add a note, Edit, Pause, Remind me, Change this (asks the assistant to change it with a note you write), Drop, and, for one
+that came from a page, feed or folder the assistant watches, **Not mine to track** (see Sources the assistant keeps reading).
+When a to-do is done or dropped, the questions that were only about it close with it; Undo brings them back.
+A to-do with no date is listed at the foot under "Needs a date", with a date picker beside it; "Show N more coming up" lists
+the rest of the ones with dates. A to-do with no owner shows **Pick an owner** until you choose one.
 
 ## People and projects
 
-People and Projects are where you add, rename and remove people and projects (Add in each screen's header; a person's or
-project's own page has Edit). Records refer to people and projects by id, so a rename changes every place at once.
-A record others point to can't be removed until they don't. A project can sit inside another project
-(a series and its books, a program and its parts), have its own language and its own budget for AI work. A person's first name is picked from their full name, and each other name has its own box. Their page has a section per side, Personal first, whose Edit holds their important dates; no work side shows them. A removed person
-can be restored from their page. People is a table like Projects: Name, Role, Open items, **Waiting on them** (how long the longest has waited, such as "Waiting 44 days") and Last contact. A name opens its page and **Preview** the rest; Back returns you to the same row.
+Add people and projects with Add in each screen's header; a person's or project's own page has Edit. A rename changes every
+place at once. A record others point to can't be removed until they don't; a removed person can be restored from their page.
+Someone saved twice becomes one entry with **Same person as …** in their menu, with Undo; Today asks when two look like one.
+A project can sit inside another project, and have its own language and its own budget for AI work. A person's first name is
+picked from their full name, and each other name has its own box. Their page has a section per side, Personal first, whose
+Edit holds their important dates; no work side shows them. The People list shows Name, Role, Open items, **Waiting on them**
+(how long the longest has waited) and Last contact. A name opens its page and **Preview** the rest.
+
+**People on a side.** A side's page lists its people and what they do there; changes apply to that side only, with Undo. On
+Personal, a person's form asks **How you know them** first, then their dates, then **Anything to remember**; work details sit
+under **More details**. **Add a date** keeps a birthday or other date. A detail mail gives about someone saved is asked on
+Today ("Add this phone to Pat?", or "Is this Pat?" for a sender saved by name only). Until you answer, nothing in that
+message counts as Pat's, and a no is remembered.
 
 ## Days off and time away
 
-A team's page has **Days off**: closures, a holiday calendar and the days the team works (none ticked means the
-workspace's working week). A person's page has **Time away**: periods they are away. **Add days off** or **Add time
-away** opens a form with date pickers; each period is a row with Edit and Remove. Every change is yours at once, with
-Undo. Tick **No return date yet** when someone is out with no date back: they count as away from the first day until you
-give a last day, and notes say they are out with no return date given. A person's team's days off count for them too. The Timeline hatches the days people don't work, and the details of
-an item that falls on one say why. A business's page has **Holidays**: each holiday of your holiday calendar with whether that business takes it off, marked "From your holiday calendar" or "Your choice". Pick **Day off**, **Working day** or, on a holiday you chose for it, **As the calendar has it**; a change acts at once and Undo takes it back. The Timeline follows: on that business's lanes a day it works is not hatched, and the same day stays hatched on another business that takes it off. Personal keeps the calendar as it is. A vacation calendar, a pasted list or an out-of-office reply can fill it in, as periods you can undo.
+A team's page has **Days off**: closures, a holiday calendar and the days the team works (none ticked means the workspace's
+working week). A person's page has **Time away**. **Add days off** or **Add time away** opens a form with date pickers; each
+period is a row with Edit and Remove, with Undo. Tick **No return date yet** when someone is out with no date back: they
+count as away from the first day until you give a last day. A person's team's days off count for them too.
+
+A business's page has **Holidays**: each holiday of your holiday calendar with whether that business takes it off. Pick **Day
+off**, **Working day** or, on a holiday you chose for it, **As the calendar has it**. The Timeline follows on that business's
+lanes only. Personal keeps the calendar as it is.
 
 ## How do I add a vacation calendar? (who is away)
 
-Use this for a calendar that lists who is away. Its entries are read for the days people are away; they never become
-meetings.
+Use this for a calendar that lists who is away. Its entries never become meetings.
 
 1. Open **Settings**, then **Connections**, and press **Add mail, calendar or folder**.
 2. Choose **A calendar** (or your calendar service's own kind, if you use one) and press Next.
@@ -131,254 +203,366 @@ meetings.
    mail or calendar add-on, pick the shared calendar the add-on lists.
 4. Open **More options**, and where it says **What is in this calendar?** choose **Who is away** (Meetings is the
    default).
-5. Press **Add connection**. It is read within a minute, then on its schedule. Nothing is asked first, because only the days
-   are kept.
+5. Press **Add connection**. It is read within a minute, then on its schedule.
 
 To change one, choose **Change** in its menu on Connections and set **What is in this calendar?**.
 
-What happens next, with no AI run and nothing sent: each entry is matched to a person by the name in its title (a full name,
-a name you gave them as an alias, or a first name with the last name's initial, such as "Sam R."), else the one person asked
-to it, else who organized it. The person's **Time away** gets the first and last day (an all-day entry's last day is the day
-before the calendar's end date), and a label such as vacation or leave only when the title says so. Nothing else of the entry
-is kept. A moved entry moves the period, and a called-off or removed one removes it; an entry outside the days the calendar
-is read for is left alone. A period you change yourself, or remove, is yours: the calendar never changes it again. Each
-read that adds periods can be undone from What changed.
+No AI is used. Each entry is matched to a person by the name in its title (a full name, an alias, or a first name with an
+initial, such as "Sam R."), else its one guest, else its organizer, and their **Time away** gets the days, labeled vacation
+only when the title says so. A moved or removed entry moves or removes the period; one you change yourself is yours from then
+on. Each read can be undone from What changed.
 
-Names that match nobody you know are not guessed at and nothing is asked: the calendar's row on Connections says "N names in
-this calendar are nobody you know", with **Add as a person** beside each; adding one makes the person and reads the calendar
-again. When a title names two or more of your people, you are asked once for each series of entries, on Today, "Whose days
-away are these?", and you pick the person; your answer stands for the rest of that series.
+For names that match nobody, the calendar's row on Connections says "N names in this calendar are nobody you know", with
+**Add as a person** beside each; adding one reads the calendar again. When a title names two or more of your people, Today
+asks once for each series of entries, "Whose days away are these?", and your answer stands for the rest of that series.
 
-You can also tell the assistant: paste a list such as "Ana: Nov 20-24, vacation" into Hand something in as a note, or hand in
-an out-of-office reply; it proposes the periods. Not built yet: reading the automatic replies the app sets aside from your mail,
-and half days.
-
-**People on a side.** A side's page lists its people and what they do there; changes apply to that side only, with Undo.
-On Personal, **Add a date** keeps a birthday or other date, which no work side sees. A detail mail gives about someone saved
-is asked on Today ("Add this phone to Pat?", or "Is this Pat?" for a sender saved by name only).
+You can also paste a list such as "Ana: Nov 20-24, vacation" into Hand something in as a note, or hand in an out-of-office
+reply. Not built yet: reading the automatic replies the app sets aside from your mail, and half days.
 
 ## Sides and views
 
 If you keep track of a job or a business as well as your own life, each is a **side**. Your own life is **Personal**.
-Projects and people sit on a side, and each side is listed in the side menu by its own name. Where more than one side
-exists, a **side filter** (a row of choices, or one Side button when there are many) narrows Today, the Schedule and the
-lists to one side; a line that belongs to no side stays under every choice. A calendar or mail account says which sides
-it serves when you connect it, and can be changed in Settings under Connections; mail from an account that serves no side is counted once, under **Not assigned**, never under every side. A **view** is a short list of the
-projects inside one side, such as a manager's portfolio: add one on the Projects screen with **Add view**, pick its
-projects, give it a name and an optional short tag. Add a business or rename a side in Settings, under Your business.
-What goes to other people keeps to one side: a draft or question that uses another side's information names that side,
-and you tick to allow it before it goes. A note on no side that asks for a message asks on Today which side it is for,
-then drafts it there.
+Projects and people sit on a side. A side filter narrows Today, the Schedule and the lists to one side; a line that belongs
+to no side stays under every choice. A calendar or mail account says which sides it serves when you connect it; change it in
+Settings under Connections. Mail from an account that serves no side is under **Not assigned**. Add a business or rename a
+side in Settings, under Your business.
+
+A **view** is a short list of the projects inside one side, such as a manager's portfolio: add one on the Projects screen
+with **Add view**, pick its projects, give it a name and an optional short tag.
+
+What goes to other people keeps to one side: a draft or question that uses another side's information names that side, and
+you tick to allow it before it goes. A note on no side that asks for a message asks on Today which side it is for, then
+drafts it there.
 
 ## The Schedule and the Timeline
 
-Schedule is under Today in the side menu. Its views are **Day**, **Work week** (the days you work; Weekdays when you
-have no sides), **Week**, **Month** and **Timeline**; click one or press 1 to 5 (never while typing). The arrows and
-**Today** move by the view's unit; Left and Right do the same. Day, Work week and Week are a time grid: each meeting
-stands at its own time, an all-day strip on top holds all-day entries and due dates, and two meetings that overlap
-are drawn side by side, with a Clash mark on a clash. A day nobody works (a holiday, your team's closure) is hatched and named at the top of its column; the to-dos
-past their day are stacked in today's all-day strip. A Work week or Week with no meeting that has a time is a list by day instead of empty hours: "No meetings", then each day, headed like "Mon 23", with what is due, the projects' target days and any day off. It shows every connected calendar's events, the entries you add,
-the assistant's entries (each says "Added by" the assistant's name; yours say "Added by you"), deliveries and the due day of each open to-do you own. Each calendar has a
-name (by default the side it serves, never the raw account label) and a color mark beside it, never the only sign.
-When the grid is cut at the bottom it says "N more meetings below". Choose an entry to see its details beside the
-calendar; Escape closes them. **Add** (the button, or "..." on a phone) makes an entry of the app's own; to put an
-entry on a connected calendar too, you approve it under Waiting to go out, as an act. **Timeline** shows where each piece stands over the next weeks, one lane per project, grouped by side: a circle is
-a calendar entry, a square a to-do or promise with a day, a diamond a target day or a dated fact and a bar something
-that runs over several days; the range is 2 weeks, 10 weeks or a quarter. Under it, **Needs a date** lists the to-dos
-with no date, each with a date to pick. Narrow windows fall back to Day where the week doesn't fit. Change the place or repeat of an entry you added from its details ("Change the place or repeat"; from one date of a repeating entry it changes the whole series, in one change with Undo); an entry of a connected calendar isn't changed here. Not built yet: dragging an
-entry.
+The views are **Day**, **Week**, **Month** and **Timeline**; click one or press 1 to 4. The arrows (or Left and Right) and
+**Today** move by the view's unit. **Showing** picks which side and which calendars are drawn. The Week shows the days you
+work; its **Show weekends** switch adds the rest. Narrow windows show Day where the week doesn't fit.
+
+The Schedule shows every connected calendar's events, the entries you add, the assistant's entries (each says "Added by" its
+name), deliveries and the due day of each open to-do you own. All-day entries and due dates are in a strip on top, with
+to-dos past their day under today. Meetings that overlap are side by side, with a Clash mark on a clash. A day nobody works
+is hatched and named, on the Timeline too. When the grid is cut at the bottom it says "N more meetings below". A Week with no
+timed meeting is a list by day.
+
+Choose an entry to see its details; Escape closes them. **Add** (the button, or "..." on a phone), or a click on an empty
+place in Day or Week, makes an entry of the app's own; to put it on a connected calendar too, you approve it under Waiting to
+go out. An entry you added, or one read from a mail, is moved, called off or removed from its details. **Change place or
+repeat** is there too; from one date of a repeating entry it changes the whole series. When you move a whole series, the
+dates you called off or moved go with it; a new rhythm clears them. An entry of a connected calendar isn't changed here.
+Not built yet: dragging an entry.
+
+An event your calendar shows as free, a hotel stay or a delivery window never counts as a clash and takes none of your day's
+free time. Holidays and the days you are away are never offered as free times.
+
+**Timeline** shows the next weeks, one lane per project, grouped by side: a circle is a calendar entry, a square a to-do or
+promise with a day, a diamond a target day or a dated fact and a bar something that runs over several days. The range is 2
+weeks, 10 weeks or a quarter. Under it, **Needs a date** lists the to-dos with no date, each with a date to pick.
 
 ## Stages
 
-Work that moves through steps (an order from new to delivered, a document from outline to approved) has stages. Each
-stage can have entry checks, which must pass before an item moves into it; the Stages screen shows which checks fail and
-why. You move items one stage at a time; a stage that doesn't apply to an item is passed over. Moving back is always
-allowed. Entering a stage can start work for the assistant, which waits for your go.
+Work that moves through steps (an order from new to delivered) has stages. Each stage can have entry checks, which must pass
+before an item moves into it; the Stages screen shows which fail and why. You move items one stage at a time; a stage that
+doesn't apply to an item is passed over. Moving back is always allowed. Entering a stage can start work for the assistant,
+which waits for your go.
 
 ## Files
 
-Files lists what you added and what add-ons made. Add a file by dropping it on the Files screen or choosing one (the empty screen says so), or when
-handing something in; a file can be tied to the person it came from (from their page). Some files offer actions from
-add-ons, in the file's own menu (the example add-on's **Make a note from this file**, a build, a preview; an add-on's action on the whole workspace is on that add-on's screen, never here); an action shows you exactly what it would do, and you apply it or close it.
-Applied actions can be undone. A file's menu has **Rename…**, an edit of its description and **Remove**; each applies at once with Undo, and Remove is refused while another record refers to the file. Not built yet: removing a file also removing its stored copy.
+Add a file by dropping it on the Files screen or choosing one, or when handing something in; a file can be tied to the person
+it came from (from their page). A file's menu has **Rename…**, an edit of its description, **Remove** (refused while another
+record refers to the file), and the actions add-ons offer, such as the example add-on's **Make a note from this file**. An
+action shows you exactly what it would do, and you apply it, with Undo, or close it. An add-on's action on the whole
+workspace is on that add-on's screen. Not built yet: removing a file also removing its stored copy.
 
-## Knowledge
+## What the assistant has learned
 
-Knowledge is in the side menu. It shows **Waiting for your OK** (what the assistant proposes to learn from your
-corrections: Keep, Edit before keeping, or Choose where this applies), **What the assistant follows** (the rules and
-lessons you kept, each of which you can change or retire), Your words (names and terms you use) and what has not been
-used in a while or was retired. A lesson from something you handed in from outside waits for you; only your own Keep makes
-it active. Reviewing the rules is done here too.
+"What the assistant has learned" (the knowledge panel) is in the side menu. What the assistant learns, from your corrections
+and from what comes in, is used at once; you never have to approve a list. When something is wrong, press **That's wrong**
+(or **Stop using**) and it is taken out everywhere at once, with Undo, and the same words are not learned again. It shows
+**What your assistant follows** (your rules too, each with where it came from and how often it was used; Limit where this
+applies is in its menu), Your words (names and terms you use), and, behind a link, what is not used in a while, no longer
+used or set aside, each with **Use again**. What would let someone else decide something for you (who gets written to, who is
+trusted, money, deleting, closing your work) is asked about once, on Today, when it comes
+from a message; so is a new meaning for one of your words. The assistant goes by the wording, so a
+roundabout line can slip through: it shows in Handled for you with **That's wrong**, and nothing is sent, paid or deleted without your yes.
 
 ## Quality
 
-Quality is opened from the menu under your initials as **How <the assistant's name> is doing** (Reginald unless you renamed it). It counts from the work itself:
-how many of the promises it found you kept, how often you correct it, closes you didn't see, wrong endings, promises the
-app missed and the time you spend looking its work over, week by week. Each figure shows how many out of how many, never a
-bare percentage, and says "Too early to tell" until there is enough to count.
+Quality is opened from the menu under your initials as **{assistant}'s accuracy and costs**. It counts, week by week: how
+often you correct the assistant, closes you didn't see, wrong endings, promises the app missed and the time you spend looking
+its work over. A figure says "Too early to tell" until there is enough to count.
 
 ## The brief
 
-On Today's side, a card gives a **Morning brief**, an **Afternoon brief**, an **Evening wrap-up** and, on Mondays,
-**This week's briefing**, and says the day in one sentence. **Read the briefing** opens the page. It leads with the most useful consequence, the confirmed change and its evidence
-under it, then what to prepare next (a link to each meeting's preparation) and the decision waiting, answered on Today.
-Then come what you might have missed and what is done. Each line says whether it is confirmed, a possible consequence,
-proposed or done. A source that is behind, with its last check and next try, is in a side panel (a short line near the top
-on a phone); a briefing with a gap is never called quiet. **Show updated briefing** appears when a newer one is ready, and
-nothing moves until you press it.
-Opening it costs nothing. **Close for today** puts the card away. On Mondays it offers goals for the week, to confirm,
-change or drop; on other days a **This week** card keeps the week's days off and kept goals in view. Offering goals is
-work, so it waits for your go above the amount you set.
-
+On Today's side, a card gives a **Morning brief**, an **Afternoon brief**, an **Evening wrap-up** and, on Mondays, **This
+week's briefing**. **Read the briefing** opens it, at no cost: what matters most with its evidence, what to prepare next, the
+decision waiting (answered on Today), what you might have missed and what is done. Each line says whether it is confirmed, a
+possible consequence, proposed or done. A source that is behind is named, with its last check and next try. **Show updated
+briefing** appears when a newer one is ready. While a source is behind, a line beside the week's message says so,
+to you only. What you change on
+the page yourself shows there at once. **Close for today** puts the card away. On Mondays it offers goals for the
+week, to confirm, change or drop, and can draft the message to the person you report to: after **Review before sending** the
+briefing says where it stands: waiting for your yes, going out, sent, not sent and why, or not certain, when you look in your
+sent mail before you send anything. A draft that didn't come says why, and you can ask again. Goals saved in another window are
+never written over unseen. On other days a **This week** card shows the week's days off and your goals. Offering goals waits for
+your go above the amount you set. The week card shows days and times as they are now; a button shows what doesn't fit.
 
 ## AI accounts and costs
 
-The app uses AI accounts you bring: a key from a model provider, a service that reaches many models with one key, a
-model server on your own computer, or a command-line agent signed in as you. Add one in setup or Settings: it is checked
-at once, with one small call per kind of work and the settings that work will use, and says in plain words what failed.
-Each account's menu has **Test again**; a row shows only **Add the key** or **See why** when something needs you.
+The app uses AI accounts you bring: a provider's key, a service that reaches many models with one key, a model server on your
+own computer, or a command-line agent signed in as you. Add one in setup or Settings: it is checked at once,
+with one small call per kind of work, and says in plain words what failed. A new access key is checked the same way before it
+replaces the old one: a key that doesn't work is refused with the reason, and the account keeps the key it had. An account's
+address has to start with https://, unless it is on this computer; one on your own network can be used once you tick that you
+trust everyone on it. A command-line agent is also tested for what it must not do (run commands, read your files, open web
+pages) and isn't used while it can. A model on your own computer may hold too little for one message: the check says
+how much it needs and where to change it, and work waits until a check passes. Each account's menu has
+**Test again**; a row shows **Add its access key** or **See why**
+when something needs you.
 
-Work that would cost more than the amount you set waits for your go with an estimate first. Daily and monthly budgets
-are ceilings: nothing starts when its estimate, with what was spent and what is still running, would pass one; account
-checks and voice notes count too. A call that got no answer (a timeout, a lost connection, the computer slept) counts
-its estimate as "may have been charged". A model whose price the app doesn't know is never counted as free: its work
-waits for your go every time, until you give a price or say the account is flat (a subscription or a model on your own
-computer); on a flat account you can still choose to be asked first (Settings, Advanced, AI and spending). Tiers set
-which account does which kind of work: Settings, under AI and spending, has Which model does what.
+Work that would cost more than the amount you set waits for your go, with an estimate. Daily and monthly budgets are ceilings:
+nothing starts when its estimate, with what was spent and is still running, would pass one (account checks and voice notes too). A call that got no answer counts its estimate as "may have been charged". A model whose price the app
+doesn't know is never counted as free: its work waits for your go every time, until you give a price or say the account is
+flat (a subscription or a model on your own computer); on a flat account you can still choose to be asked first (Settings,
+Advanced, AI and spending). Which account does which kind of work is under Which model does what, in Settings, AI and
+spending. A model's test stops and asks again if you change the model while it runs, stops at your limits as they are then,
+and says when its cost isn't known.
 
-What the app shows as an account's cost is its own figure: the tokens a run used times the model's price. For a
+An account's cost is the app's own figure: the tokens a run used times the model's price. Your limits use it too. For a
 service that offers a cost report, **Read what it charged** on the account's card takes a billing key (sent only to the
-service's own address), lets you pick the key this account runs with from the service's list, and sets how often the
-report is read. The card, and Settings under AI and spending, then show each UTC day with the service's figure beside
-the app's: "not reported yet", "so far" for today, a figure the service may still revise says so, and without a picked
-key the figures include use outside the app. When the service charged well above the app's figure on settled days,
-Today has one line, **Check what the account charged**, with **Open** and **Not now**; a report that fails three times
-in a row is a line too. Your limits and estimates keep using the app's own figure.
+service's own address) and shows each day's charge beside the app's figure. When the service charged well above it, Today has
+a line, **Check what {account} charged**; a report that fails three times in a row is a line too.
 
-When the AI work stops, Today says so, one line for each cause, never one for each item. The causes are: no AI account
-for a kind of work (the line says to choose one), no one set as the person the app is for ("Say who you are"), an account
-paused until its usage limit resets (with the time and how many items wait; they run by themselves then), credit run
-out, an account not allowed to see the material's privacy level, and a network that is down (the work waits and tries
-again by itself). A wrong key or a refused account names the account and what to do. Items stopped
-because no AI account can take them, for the same reasons, are one line.
+When the AI work stops, Today says so, one line for each cause: no AI account for a kind of work (choose one), no one set as
+the person the app is for ("Say who you are"), an account paused until its usage limit resets (the work runs by itself then),
+credit run out, an account not allowed to see the material's privacy level, a wrong key or a refused account, or a network
+that is down (the work tries again by itself).
 
 ## Asking the assistant
 
-You can ask the assistant about the app or about your work, in your own words: "all of this is confusing, how do I just add a vacation
-calendar?" is a question it answers with steps. It reads the whole of this guide and the add-ons' help every time (when
-the guide is longer than the limit in Settings, Advanced, it reads the four sections that fit the question best and says
-so), and when it gives steps it says which section they come from. It answers only from this guide, your settings (never your
-keys), what this install can do, and your own records, and it shows the words its answer rests on; a quoted line opens its saved input unless it was forgotten. Looking costs no AI work. If the answer is a
-setting you can change, it suggests the change and you apply it with one click, with Undo. If you ask for something the
-app can't do, it drafts a short report to the app's maintainers that you can review and send.
+Ask about the app or your work in your own words: "all of this is confusing, how do I just add a vacation calendar?" is
+answered with steps. It reads the whole of this guide and the add-ons' help every time (past the limit in Settings,
+Advanced, AI and spending, the four sections that fit best, and it says so). It answers only from this
+guide, your settings (never your keys), what this install can do, and your own records, and it shows the words its answer
+rests on; a quoted line opens its saved input unless it was forgotten. If the answer is a setting you can change, it suggests
+the change and you apply it with one click, with Undo. If the app can't do what you ask, it drafts a report to its makers for you to review and send. Files, links and parts your question named are under **Read for this**, or
+**Couldn't read** with **Paste it**. When several files share the name, choose one and it asks again.
 
-Parts your question named are under **Read for this**, or **Couldn't read** with **Paste it**. When several files share
-the name, choose one and it asks again.
+You can also ask about one to-do, question, person, project or meeting, in its own box, or for something to be done to it. A change it proposes is listed under it: **Make this change** or **Drop**.
+Work above the amount you set waits for your go first.
 
-You can also talk to the assistant about one thing. A to-do, question, person, project or meeting has a box on its page:
-ask what it is waiting on, or ask for something to be done to it. The assistant sees that record and what you said
-before. What it answers is kept on the record. A change it proposes is listed under its answer, and you keep or drop each
-one there. If the work would cost more than the amount you chose to be asked about, it waits for your go first.
-
-Now and then the assistant also offers a choice about something you keep putting off: a to-do whose day has moved again
-and again, a promise whose day keeps changing, replies you owe the same person, or a to-do nothing has touched for a
-while. Each is one line on Today with two or three choices, such as drop it, make it weekly or leave it. A choice acts at
-once and has Undo, and nothing is closed or sent for you.
+Now and then Today offers a choice about something you keep putting off: a to-do or promise whose day keeps moving, replies you
+owe one person, or a to-do left untouched. Drop it, make it weekly or leave it: it acts at once with Undo.
 
 ## Settings
 
-Settings has a page for what most people set in their first week (You, AI and spending, Notices, Backups and Appearance,
-and Your business when you have one) and Advanced for the rest, in a few plain topics. Each setting says what it does; a
-setting you changed shows Changed with a way back to its default, and one setup set for you does not. A setting set by
-an environment variable or a command-line flag is locked on the screen and says so. Saving checks the whole set of settings before anything is written, keeps the comments in your settings
-files, and lets you undo the change. Under **Notices** you choose when the app tells you things and can turn on **Mail to yourself**: a note in your own mail when something needs you, even when the app is closed. You pick the account it is sent from and one of your own addresses; the note says how many things are waiting, never what about, unless you allow titles, and restricted items are never named. **Send me a test** sends one; **Stop sending notices by mail** ends it. Under Advanced, **AI and spending** holds how much of this guide every question to the assistant reads. A setting the app reads at the moment it uses it applies at once. One that needs a
-restart says so, holds new work and waits for you to choose **Restart now**; the app never restarts on its own. The
-server's address, port and mode are changed only in their file, so the app can't lock you out. The pages are You, Your
-business, AI and spending, Notices, Connections, Backups, Lists, Add-on files, Appearance, Quick links, Add-ons and
-Advanced (only those that apply to you are listed), and a page for each add-on that has settings. **Search settings**
-finds a setting by its words and keeps the cursor in its box while the results load.
+The pages are You, Your business, AI and spending, Your day, Connections, Passwords and codes, Backups, Lists, Appearance,
+Quick links, Add-ons and Advanced (only those that apply to you are listed), and a page for each add-on that has settings (its Add-on files are a
+tab of it). **Search settings** finds a setting by its words; the header's search box does too, and finds a section of this
+guide by its title. Each setting says what it does; one you changed shows Changed with a way back to its default. One set by
+an environment variable or a command-line flag is locked and says so. Saving checks all the settings before anything is
+written, and has Undo. A change applies at once, or says that it needs a restart, holds new work and waits for you to choose
+**Restart now**; the app never restarts on its own. The server's address, port and mode are changed only in their file.
+
+- **You:** **Optional extras** holds what setup offered but never counted (a first note, an add-on's own steps, a starting template where you have a business), and **Run setup again** opens the setup guide without losing what you set.
+- **Your day:** your working hours and when the app tells you things. **Mail to yourself** sends a note to your own mail when something needs you, even when the app is closed. You pick the account it is sent from and one of your own addresses; it says how many things are waiting, never what about, unless you allow titles, and restricted items are never named. **Send me a test** sends one; **Stop sending notices by mail** ends it.
+- **Appearance:** **Text size** (Normal, Larger or Largest) is how big the installed app's window draws everything.
+- **Advanced:** the rest, by topic. **Show the log files** is for when someone helping you asks for them.
 
 ## Backups
 
-Backups copy the whole workspace (its database, settings and saved sources) to a folder off this computer: an external
-drive, a network share or a folder a sync service copies elsewhere. Choose the folder in setup or Settings; it must
-exist, be outside the workspace and be writable. Copies in that folder are locked: if you haven't set a backup key, choosing the folder makes one and shows it once, to save in a password manager; the first copy is made when you say you've saved it, and without the key those copies can't be opened. Until you do, even after a restart, nothing is copied; Settings, Backups shows the key again or makes a new one. The header and Settings say "Not locked" when copies have no key. If copies already went to a folder with no key, Today asks once, "Lock your backups"; Not now ends it for good. Backups run on a schedule while the app runs, keep the number you set,
-and the header shows the age of the last one. If a drive isn't connected, the app tries again later and tells you.
+Backups copy the whole workspace (its database, settings and saved sources) to a folder off this computer: an external drive,
+a network share or a synced folder. Choose it in setup or Settings; it must exist, be outside the workspace and be writable. Backups run on a schedule while the app runs and keep a few (7 per folder and 3 on
+this computer to start; Settings, Advanced). The header shows the age of the last one. If a drive isn't connected, the app says so and tries again later.
 
-**Restore from a backup:** Settings, Backups, **Restore this copy** on the copy you want (an encrypted copy asks for its
-key). The app stages it and nothing changes until you choose Restart now; at the next start what you had is set aside, not
-deleted, and the copy takes its place. To make a new workspace from a copy instead, use `cockpit restore --backup` on the
-command line (docs/install.md). Not built yet: restoring to a chosen moment (point in time) or one record as it was.
+Copies in that folder are locked. If you haven't set a backup key, choosing the folder makes one and shows it once, to save
+in a password manager; without the key those copies can't be opened. Nothing is copied until you say you've saved it;
+Settings, Backups shows the key again or makes a new one. The header and Settings say "Not locked" when copies have no key.
+If copies already went to a folder with no key, Today asks once, "Lock your backups"; Not now ends it for good.
+
+**Forget this person** (in their page's menu) doesn't reach copies made before: the dialog lists each kept copy with when
+it goes, and can make a fresh backup and delete the older ones, which you then can't go back to.
+
+**New versions:** the app looks once a day and says on Today when one is ready. **Check for a new version** in the app's own
+menu looks at once. Settings shows the version you have.
+
+**Restore from a backup:** Settings, Backups, **Restore this copy** on the copy you want (a locked copy asks for its key).
+Nothing changes until you choose Restart now; then what you had is set aside, not deleted, and the copy takes its place. A
+settings file in the copy that can't be used is kept aside, its settings start at their defaults, and the app says which.
+**On a new or reinstalled computer,** choose the same backup folder: the copies are listed as **Copies made by another copy
+of the app** with the same Restore. Sign-ins aren't kept in a backup, so enter them again. `thimbleby restore --backup` makes a new workspace from a copy
+(docs/install.md). Not built yet: restoring to a chosen moment or one record as it was.
 
 ## Using two computers
 
-A workspace can live on two computers through a synced folder (a folder a sync service keeps the same on both). Only one
-computer works on the workspace at a time: the app takes a lease in the folder and gives it back when it stops. When you
-start on the other computer, it loads the newer copy. Copies a sync service makes on a conflict are never loaded; the app
-lists them so you can look. Files you edit in the synced folder come back as proposals you review.
+A workspace can live on two computers through a folder a sync service keeps the same on both. Only one computer works on it at a time: the app holds the folder while it runs. When you start on the other computer, it
+loads the newer copy. A sync service's conflict copies are listed, never loaded. Files
+you edit in the folder are your own edits, taken in at once with Undo; when the folder is shared with others, or the text was
+changed in the app too, you are asked. The folder's mail and history are locked with your backup key, so set one on both
+computers (the second with `--key` when you set it up from the folder); with no key, or a different one, nothing is written
+to or loaded from the folder, and the app says so.
 
 ## Sources the assistant keeps reading
 
-Besides what you hand in, the assistant can keep reading places for you: a folder, a news feed, a calendar or a mail
-folder. Each is a source, read as often as you set. Its first read only notes what is there; after that, anything new,
-changed or gone is handed in, marked as outside content. A calendar is read through its private address (from its
-sharing settings). Your mailbox is read over IMAP with an app password; messages are never marked as read or changed.
-Addresses and passwords are kept outside your settings, as environment variables or files on this computer. Rules can
-set aside changes that don't matter (a spacing fix, a change by your own account); they are listed under Auto-closed,
-where Take a closer look hands one in after all.
+Besides what you hand in, the assistant can keep reading a folder, a news feed, a calendar or a mailbox, and what an add-on
+reads, such as a page. Each is a source, read as often as you set, as outside content. What is already there is read once
+(mail: only the recent days, see Setting up); after that, what is new, changed or gone. A calendar is read through its
+private address (from its sharing settings). Addresses and passwords are kept outside your settings, as environment variables
+or files on this computer. Changes a rule set aside because they don't matter (a spacing fix) are under Taken care of, where
+**Take a closer look** hands one in after all.
 
-In a watched folder, files that differ only by version marks (v3, v3_1), dates or words such as FOR REVIEW, DRAFT and
-FINAL are versions of one document: only the newest copy outside an Archive, Old or Superseded folder counts, and a
-change to an older copy is closed as "an older version; the current one is ..." (Take a closer look brings it back).
-On a saved file's page, **Same document as…** links two files and **Not the same document** keeps them apart, each at
-once with Undo.
+**Mail.** Your mailbox is read over IMAP with an app password, or through a mail add-on; messages are never marked as read or
+changed. The newest is read first, and **Came in** on Today says when more is still being read in. A very long mail is read
+in part, newest message first, and its line says what wasn't read. A message your mail server won't hand over is named for
+you on Today. When you choose how far back to read older mail, the list says the most messages it can take in and the most
+that can cost; past that, you are asked again. A reply to a question you sent answers it at once only when your own mail
+service checked who sent it. For a mailbox read with an app password, that works with Gmail, Yahoo, AOL, iCloud and Fastmail.
+With any other service the reply waits for your yes, unless you give the name your service signs its checks with, in the
+mailbox's advanced settings.
 
-Each source says **whose work is on it**: a page or feed is **Another group's** (read and summarized, nothing added to
-your to-dos) or **Mine to track**; mail, a calendar and a folder start as yours. Change it with Change in the source's
-menu. **Not mine to track** in a to-do's or question's menu drops it and the other open ones from that source and makes
-the source another group's, with one Undo. A page or feed that changed in more than five places in one read is one
-input for each project. A calendar can hold who is away instead (see How do I add a vacation calendar).
+**A capture folder** takes in what you drop there, within seconds. Notes and voice notes are read as your own words. When you edit a note,
+only the lines you added or changed are read. A renamed note isn't read again; a copy you edit is a new note. If a note was
+too long, make it shorter and it is read.
 
-When a source can't be read several times in a row, you are asked once, with what to do. One that has kept failing for
-longer than its usual gap (twice its read interval by default), or has no network, is one line on Today, "not read
-since" a time. A watched folder with no new file for a day or more says "No new files since" a date; a source's
-`expect_change_days` (off by default) adds a Today line when it stops changing. A folder read that finds every file
-gone, or half of them and at least five, is held: Today asks "<Folder> looks empty or mostly gone", with **They were
-removed** and **Wait for them to come back**. A source serving an older copy than before is one line, with **Use this
-copy from now on** (with Undo). A mail message is read whole, and one too long for an account says so plainly.
+A Word, Excel, PowerPoint or PDF file there may be somebody else's, so {assistant} reads it right away as somebody else's
+words, which can't change your rules, or close a to-do you made yourself, without your yes. Unless the file names somebody
+else you know, you are asked, also when the file has your name in it: **I wrote it** or **Someone else did**. After **I wrote
+it**, what was waiting only for that goes in, with Undo; the next file is asked about again. **Someone else did** is kept for
+the name in the file, unless it is your own. Your answers are under What {assistant} has learned, in **Who wrote your
+documents**, where **Remove** has you asked again. When you hand in a file with a note such as "from the supplier", or choose
+**I did** under Who wrote this?, you aren't asked.
 
-Some add-ons read a service through your own account, signing in on that service's page. Sign in from Settings: the
-service asks you what to allow, then sends you back to the app. The sign-in is kept on this computer only and renewed
-on its own; if the service withdraws it, you are asked to sign in again. Sign out from the same place; each account has its own Sign out, and asks first. Signing in again to the same account only refreshes it. If a work or school service says an administrator must approve the app, the message says so plainly: only that administrator can allow it. Turning on **acting** for an account (replies, archiving, invitations) is a separate choice made on that account, and every act still waits for your yes under Waiting to go out.
+A file in a folder that can't be read, or of a kind the folder doesn't read (a picture, a saved mail, an old .doc), is named
+in one question for that folder, with why. So is a link to somewhere outside the folder, which isn't followed. Drop the
+question and that folder won't ask for that reason again. Replace a file with one that can be read, and it is read. Empty
+files wait until they hold something, and hidden files are left alone.
+
+**In a watched folder,** files that differ only by version marks (v3) or words such as DRAFT and FINAL are versions of one
+document: only the newest copy counts. Files with different dates, such as weekly minutes, are each read on their own. On a
+saved file's page, **Same document as…** and **Not the same document** link or separate two files, with Undo.
+
+A page or feed asks **Should new entries become to-dos for you?**: **No, just keep them** (read and summarized) or **Yes**;
+mail, a calendar and a folder start as yes. Change it with Change in the source's menu. **Not mine to track** in a to-do's or
+question's menu drops it and the other open ones from that source and makes the source another group's, with one Undo.
+
+When a source can't be read several times in a row, you are asked once, with what to do; one that keeps failing is one line
+on Today, "not read since" a time. When most files in a folder are gone, Today asks "<Folder> looks empty or mostly gone",
+with **They were removed** and **Wait for them to come back**.
+
+**Calendars.** A meeting comes off your schedule when your calendar no longer lists it or says it is cancelled; one that has
+started stays. One with a part that can't be read, such as a mistyped date, keeps the dates it had until it can be read, and
+you are asked about it once. When you change a repeating meeting from one date on, the later dates keep what you tied to
+them.
+
+**Signing in.** Some add-ons read a service through your own account. Sign in from Settings: the service asks you what to
+allow, then sends you back to the app. The sign-in is kept on this computer only; if the service withdraws it, you are asked
+to sign in again. Each account has its own Sign out. If a work or school service says an administrator must approve the app,
+only that administrator can allow it. Turning on acting (replies, archiving, invitations) is a separate choice on each
+account.
 
 ## Templates and your own item types
 
-A template sets up the kinds of items you track (requests, pieces, orders), their fields, stages and checklists, and
-what Today shows. Pick one in setup, or apply one later. You can add your own item types the same way, and save your
-setup as a template to reuse.
+A template sets up the kinds of items you track (requests, pieces, orders), their fields, stages and checklists, and what
+Today shows. Pick one in setup, or apply one later. You can add your own item types the same way, and save your setup as a
+template to reuse.
 
 ## Add-ons
 
-Add-ons (plugins) add kinds of work: item types, actions, screens, stages and lines on Today. Each one works alone. If
-one fails, the app skips that part, notes it on the add-on, and turns the add-on off only if it keeps failing; your data
-stays. An add-on can't send anything or change records except through the same review you use. Its actions (such as the example add-on's Make a note from this file) show exactly what they would do, and you apply them or close them; its own help is read by the assistant along with this guide.
+Add-ons (plugins) add kinds of work: item types, actions, screens, stages and lines on Today. If one fails, the app skips
+that part, notes it on the add-on, and turns the add-on off only if it keeps failing; your data stays. An add-on can't send
+anything or change records except through the same review you use.
 
 ## Privacy and what the assistant sees
 
-Each AI run sees only what that piece of work needs: the input, the related records and your standing rules. Records can
-be marked as internal or restricted; restricted material goes only to accounts you allowed for it, such as a model on
-your own computer. Keys are never written in your settings; they are kept on this computer or in the environment.
+Each AI run sees only what that piece of work needs: the input, the related records and your standing rules. Records can be
+marked as internal or restricted; restricted material goes only to accounts you allowed for it, such as a model on your own
+computer. Keys are never written in your settings; they are kept on this computer or in the environment.
+
+A password, a code or an account number the assistant recognizes in a message isn't written down: it notes the message has one. One
+you type yourself is kept, but goes in no draft unless you ask for it there ("send Sam the alarm code"). The export and a synced
+folder show "[left out of this file]" in its place. **Remember a password or code**, under Options when you hand something in,
+protects one however you word it; Settings lists them all.
 
 ## Keyboard shortcuts
 
-Press ? for the list. j and k move between rows, Enter opens one, a is Looks good or Approve, s sends back, u undoes, c
-copies, e edits and n hands something in. Shortcuts never fire while you are typing and can be changed in Settings.
+Press ? for the list. j and k move between rows, Enter opens one, a presses its main button, s corrects it with a note, u
+undoes, c copies, e edits, m moves an item to another stage, n hands something in and / asks a question. Shortcuts never fire
+while you are typing.
+
+In the installed app, Cmd (on a Mac) or Ctrl (on Windows) with plus makes everything bigger, with minus smaller, and with
+zero puts it back to normal. The sizes are the ones under Settings, Appearance,
+Text size. In a browser tab the same keys are the browser's own zoom.
+
+## Closing the window and quitting
+
+Closing the installed app's window doesn't quit the app. Its icon stays in the menu bar at the top of the screen (Mac) or in
+the tray by the clock (Windows), or behind the small arrow there. Choose **Open Thimbleby** on the icon to open the window
+again, or **Quit** to stop the app.
 
 ## When something goes wrong
 
-Every waiting item says why and until when. An AI account problem (a wrong key, a usage limit, a service that is down)
-says which account and what to do; Try again sends the work again, and a refused piece of work can go to another
-account. If the app was stopped or the computer slept, it picks up where it was. Settings that don't load stop the app
-from starting and name the file and the key. If your browser loses its sign-in, a screen says how to get back in: open the app again from its icon or launcher, or run `cockpit open`. Something that goes wrong is written to a log file in the workspace's private folder (never on screen, never holding keys, addresses or names), which you can send with a bug report. To tell the makers something broke without a terminal or an account, open Help and choose Report a problem: write what happened, check the address they may answer to and whether to include recent problems, and read all that will be sent: your words, the app's version, your system and those problems, with names, addresses and keys left out. If Today, To-dos, People or What changed was slow to open three times in a row, the form offers to include that once (the screen and how long it took, never a name), and never again once sent. Nothing leaves your computer until you press Send. If it can't be sent, the app says why and offers Try again and Copy the report. During the alpha, Help also has Your alpha numbers: how many days you used the app in its first week, what the assistant cost a day, how often you corrected it, how many of its drafts you sent as written or edited, and how long it took from the first start to its first result. They stay on your computer; Share these with the makers opens the same report, with the numbers as its words, and nothing leaves until you press Send.
+This guide is under Help, **User guide**, and Help in the menu-bar or tray item opens it too. It opens without an AI account
+or a connection.
 
-To delete a workspace whole, use Settings, Advanced, **Delete this workspace…** or `cockpit erase`: it lists exactly what goes (the workspace, its history and its backups) and deletes only after you confirm. Deleting one item elsewhere keeps its history.
+Every waiting item says why and until when. An AI account problem says which account and what to do; Try again sends the work
+again, and a refused piece of work can go to another account. If the app was stopped or the computer slept, it picks up where
+it was. Settings that don't load stop the app from starting and name the file and the key. If your browser loses its sign-in,
+open the app again from its icon or launcher, or run `thimbleby open`. If the app won't open at all, the window that says so
+has Copy details and says where to send them.
+
+When one part of the background work keeps failing, such as the scheduled backup, Today says **Keeps failing** and names the
+part; the rest goes on, and the line goes once that part works again. When the app crashed, the power went or it was forced
+to stop, Today says **Not closed properly**. Both offer Report a problem, and Not now in the line's menu.
+
+**To tell the makers something broke,** open Help, choose **Send feedback** and then **Something isn't working**: write what
+happened, check the address they may answer to and whether to include recent problems, and read all that will be sent: your
+words, the app's version, your system and those problems, with names, addresses and keys left out. If a screen was slow to
+open three times in a row, the form offers once to include which one and how long it took. Nothing leaves your computer until
+you press Send. If it can't be sent, the app says why and offers Try again and Copy the report. The app also writes problems
+to a log file in the workspace's private folder, with no keys, addresses, folders or names, which you can send too.
+
+**To send an idea,** choose **An idea or a comment** instead: only your words, your address, the app's version and your
+system go. An app set up with no form to send to offers only an idea to copy or to open in your email app. During the alpha,
+Help also has **How the test version is doing for you**: how much you used the app in its first week, what a day cost, how
+often you corrected the assistant, how its drafts were used, and how long the first result took. They stay on your computer
+unless you choose **Share these with the makers**, which opens the same form with the numbers in it.
+
+To delete a workspace whole, use Settings, Advanced, **Delete everything…** or `thimbleby erase`: it lists what goes (the
+workspace, its history and its backups) and deletes only after you confirm. It also names what it can't delete and why, such
+as a backup folder that can't be opened now or a workspace folder set aside beside this one, so you can delete those
+yourself. Deleting one item elsewhere keeps its history.
+
+## What this alpha doesn't do yet
+
+These gaps are known, so there is no need to report them.
+
+- **English only.** The screens, the drafts and the words the app looks for in what it reads (a promise, a request, a
+  date) are English. Mail in another language is read, but the app may miss what matters in it.
+- **It needs an AI account of yours.** None comes with the app, and nothing is read for you until one works. Two ways cost
+  nothing: a free key from a service with a free tier (up to a limit each day, and the service may keep what you send and
+  learn from it), or a free program that runs the AI on your computer (nothing leaves it; it is slower and makes more
+  mistakes). Setup shows both under **No key yet?**.
+- **Only on the computer it is installed on.** There is no phone app, no address to open it at from anywhere else, and no
+  hosted version.
+- **It tells you only while its window is open.** Close the window and the app goes on working, but nothing on your computer
+  says that a promise fell due or that something needs you. Reminders can go to your own calendar or mailbox instead:
+  choose where in Settings, **Your day**. A reminder by mail goes at its time while the app runs, early as you quit the app,
+  and late, when the app next runs, if the computer was asleep or off at the time.
+- **No copy of your data to read elsewhere.** The app makes full backups, which are for restoring it. The installed app has
+  no way to write your to-dos, people and notes out as files for another program.
+- **Search doesn't cover everything.** It looks through your people, projects, open to-dos, file names, settings, the
+  sections of this guide and what the assistant has noted. It doesn't look through mail, notes, the schedule, finished
+  to-dos or people's email addresses.
+- **No import of a to-do list or contacts.** You can paste or drop a list into **Hand something in**: your AI account reads
+  it, which costs what any reading costs, and proposes to-dos and people from it, so check them against your list. A list
+  of people can be pasted in setup, on the People step, with no AI and at no cost.
+- **Disconnecting an account keeps what was read from it.** The only way to delete all of that is **Delete everything** in
+  Settings, Advanced, which deletes the whole workspace.
+- **A Mac needs an Apple chip and macOS 15 or later.** There is no installer for a Mac with an Intel chip;
+  the install page says how to tell which one a Mac has.
+- **The installers aren't signed.** macOS and Windows warn you the first time you open the app; the install page says what
+  to press.
+- **A new version is never installed unasked.** It is offered on Today and from the app's menu. After a
+  command-line install, run the install step again with the newer file.
+- **The app's own window has no right-click menu, no find on the page and no printing.**

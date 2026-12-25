@@ -19,6 +19,7 @@ import { useActionReview } from "./ActionReview";
 import { emptyReason } from "./Addons";
 import { PackTiers } from "./PackTiers";
 import { SignInRow } from "./SignIns";
+import { SignInWaiting } from "./SignInWaiting";
 import { WelcomeAi } from "./WelcomeAi";
 import { TemplateList } from "./Templates";
 import { TimeZoneSelect } from "./TimeZoneSelect";
@@ -29,11 +30,12 @@ import { Skeleton } from "../ui/Skeleton";
 import { Icon } from "../ui/Icon";
 import { Pill } from "../ui/Pill";
 import { Button } from "../ui/Button";
-import { EmptyState } from "../ui/EmptyState";
+import { LoadFailed } from "../ui/LoadFailed";
 import { FormField } from "../ui/FormField";
 import { FormBlock } from "../ui/FormBlock";
 import { Actions } from "../ui/Actions";
 import { RowList } from "../ui/RowList";
+import { undone } from "../lib/undo-outcome";
 type Step = S["SetupStepView"];
 
 /** The id of a step's section, so Today can open the guide at one step. */
@@ -72,7 +74,7 @@ export function StepList(props: {
   }, [props.focusStep, loaded]);
 
   if (setup.isPending) return <Skeleton />;
-  if (setup.isError) return <EmptyState text={t("welcome.failed")} />;
+  if (setup.isError) return <LoadFailed menu={false} message={t("welcome.failed")} onRetry={() => void setup.refetch()} />;
   // A step with nothing for the person to do (no add-on installed to turn on) isn't offered, so it never reads as done.
   const shown = setup.data.steps.filter((step) => step.applies !== false && (!props.include || props.include(step)));
   return (
@@ -151,7 +153,8 @@ export function StepList(props: {
  * the actions it has there (choose what to read, sign out, sign in again). */
 function SignInStep(props: { name: string; label: string; done: boolean; onChooseSource: (plugin: string | null) => void }) {
   const { t } = useWords();
-  const { start, busy, problem } = useSignInWindow(props.name);
+  const flow = useSignInWindow(props.name);
+  const { start, busy } = flow;
   const signIns = useQuery({ queryKey: ["sign-ins"], queryFn: api.signIns, enabled: props.done });
   if (props.done) {
     const row = signIns.data?.find((item) => item.name === props.name);
@@ -163,11 +166,7 @@ function SignInStep(props: { name: string; label: string; done: boolean; onChoos
   }
   return (
     <>
-      {problem && (
-        <p className="problem-note" role="alert">
-          {problem}
-        </p>
-      )}
+      <SignInWaiting flow={flow} label={props.label} problem />
       <Actions align="end">
         <Button
           disabled={busy}
@@ -307,11 +306,11 @@ function StepSection(props: { step: Step; label: string; explanation: string; ch
     step.skipped
       ? void act(
           () => api.reopenStep(step.id),
-          () => ({ message: t("welcome.reopened", { label }), undo: () => api.skipStep(step.id) }),
+          () => ({ message: t("welcome.reopened", { label }), undo: () => undone(api.skipStep(step.id)) }),
         )
       : void act(
           () => api.skipStep(step.id),
-          () => ({ message: t("welcome.skipped_toast", { label }), undo: () => api.reopenStep(step.id) }),
+          () => ({ message: t("welcome.skipped_toast", { label }), undo: () => undone(api.reopenStep(step.id)) }),
         );
   return (
     <li id={slug} className="panel guide-step" data-step={step.id} data-state={state} aria-labelledby={`${slug}-title`}>
@@ -361,7 +360,7 @@ export function WorkspaceStep(props: { onContinue?: () => void; done?: boolean }
   // The person's name lives on their person record only; the settings hold the time zone.
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   if (!settings.data || !me.data) {
-    return settings.isError || me.isError ? <EmptyState text={t("welcome.failed")} /> : <Skeleton rows={2} />;
+    return settings.isError || me.isError ? <LoadFailed menu={false} message={t("welcome.failed")} onRetry={() => { void settings.refetch(); void me.refetch(); }} /> : <Skeleton rows={2} />;
   }
   return <WorkspaceForm {...props} settings={settings.data} me={me.data} />;
 }
@@ -434,8 +433,9 @@ function WorkspaceForm(props: { onContinue?: () => void; done?: boolean; setting
   // Inside the walkthrough the screen's one Continue saves this form (when it has something to save) and moves on.
   // No name is always missing, whatever else there is to save (a time zone offered from this computer is no name).
   const noName = !fullName.trim();
-  const missing = !props.done && (empty || noName || !pending) ? t(empty ? "welcome.workspace.why_blank" : "welcome.workspace.why") : "";
-  useContinue(hasSlot ? { run: async () => (pending ? save() : true), disabled: !!missing, why: missing } : null);
+  // A name emptied can't be saved on any visit; a step passed before asks for nothing else.
+  const missing = empty ? t("welcome.workspace.why_blank") : !props.done && (noName || !pending) ? t("welcome.workspace.why") : "";
+  useContinue(hasSlot ? { run: async () => (pending ? save() : true), disabled: !!missing, why: missing, untouched: nameEdit === null && zoneEdit === null } : null);
 
   const zoneId = "workspace-workspace-user-timezone";
   return (

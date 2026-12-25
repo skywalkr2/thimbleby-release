@@ -11,6 +11,8 @@ export interface AccountCheck {
   /** The check that didn't pass: what the account said, the kinds of work it was being checked for, and the check's own
    * answer (which says, for a model the service no longer offers, what to use instead). */
   failed: { detail: string; tiers: string[]; result?: S["AiTestResult"] } | null;
+  /** The person chose to use the account all the same: the failure isn't shown while that stands, and is again once it is undone. */
+  accepted?: boolean;
 }
 
 const checks = new Map<string, AccountCheck>();

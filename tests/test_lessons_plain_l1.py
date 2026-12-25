@@ -1,6 +1,6 @@
 """What Reginald learned reads right and goes the right way (S-0580, S-0581): a correction's lesson rests on the
 person's words or the message's, never on the app's own reason; a value from one item is never a lesson; a note the
-person typed is theirs; near-identical proposals are one. Names and ids come from the fixtures; the AI is the stub."""
+person typed is theirs; near-identical lessons are one. Names and ids come from the fixtures; the AI is the stub."""
 
 from __future__ import annotations
 
@@ -133,7 +133,7 @@ def test_the_apps_words_are_its_note_for_a_pulled_back_correction_and_its_reason
     assert learn.app_words(store.read(), store.read().get("signal", own).data)[0] == REASON, "their note is theirs"
 
 
-# ---- S-0581 (1): a value from one item is never a lesson and never offered -------------------------------------------
+# ---- S-0581 (1): a value from one item is never a lesson -------------------------------------------
 
 
 def test_a_value_from_one_item_is_not_a_lesson_while_dates_and_plain_words_are():
@@ -143,7 +143,7 @@ def test_a_value_from_one_item_is_not_a_lesson_while_dates_and_plain_words_are()
     assert not proposals.single_value("Alerts like this about the website are work for this project.")
 
 
-def test_a_lesson_that_is_a_tracking_number_is_sent_back_and_one_already_waiting_is_never_offered(env):
+def test_a_lesson_that_is_a_tracking_number_is_sent_back_and_never_kept(env):
     ws, cfg, store = env
     handed = hand_in(ws, store, pasted=ALERT, now=NOW)
     answers({"summary": "Noted.", "ops": []})
@@ -154,24 +154,9 @@ def test_a_lesson_that_is_a_tracking_number_is_sent_back_and_one_already_waiting
     process(ws, store, cfg, Router(cfg, store, env={}), queued.id, now=NOW)
     assert store.read().list("lesson") == [] and len(asked) >= 2
     assert "not a lesson" in asked[1].request
-    # One that is already waiting (made before this rule) is not offered.
-    with store.transaction() as tx:
-        tx.create(
-            "lesson",
-            {
-                "text": TRACKING,
-                "origin": "input",
-                "trust": "untrusted",
-                "status": "proposed",
-                "learned_at": NOW.isoformat(),
-                "applies_to": {},
-            },
-            _TEST,
-        )
-    assert proposals.proposals(store.read()) == []
 
 
-# ---- S-0581 (2): a note the person typed is theirs and offered for Keep ----------------------------------------------
+# ---- S-0581 (2): a note the person typed is theirs and in use ----------------------------------------------
 
 
 def term(quote: str) -> dict:
@@ -190,16 +175,21 @@ def term(quote: str) -> dict:
     }
 
 
-def test_a_note_the_person_typed_beside_outside_content_is_marked_theirs_and_offered_for_keep(env):
+def test_a_note_the_person_typed_beside_outside_content_is_marked_theirs_and_in_use(env):
     ws, cfg, store = env
     note = "Any email coming in about the website should be created as to-dos for fixes."
     handed = hand_in(ws, store, note=note, pasted=ALERT, now=NOW)
-    answers(term("should be created as to-dos for fixes"))
+    said = term("should be created as to-dos for fixes")
+    said["ops"][0] |= {  # worded from the note, so the words are the person's
+        "text": note,
+        "term": "email about the website",
+        "meaning": "should be created as to-dos for fixes",
+    }
+    answers(said)
     process(ws, store, cfg, Router(cfg, store, env={}), handed.request, now=NOW)
     (made,) = store.read().list("glossary_entry")
     assert (made.data["origin"], made.data["trust"], made.data["status"]) == ("person", "trusted", "active")
     assert made.data["activated"] == "person_note", "the person's own typed words apply at once, with no Keep"
-    assert proposals.proposals(store.read()) == [] and proposals.tentative(store.read()) == []
 
 
 def test_the_same_words_quoted_from_the_outside_content_stay_outside(env):
@@ -211,27 +201,19 @@ def test_the_same_words_quoted_from_the_outside_content_stay_outside(env):
     assert (made.data["origin"], made.data["trust"]) == ("input", "untrusted")
 
 
-# ---- S-0581 (5): near-identical proposals are one --------------------------------------------------------------------
+# ---- S-0581 (5): near-identical lessons are one --------------------------------------------------------------------
 
 
-def test_two_near_identical_proposals_are_one_card_and_a_third_that_differs_is_another(env):
+def test_two_near_identical_lessons_are_one_entry_and_a_third_that_differs_is_another(env):
     _, _, store = env
-    standing = knowledge.Standing(False, None, "input", "untrusted", None, None, NOW.isoformat(), alike=1.0)
     scope = Scope(scope="projects", projects=[PROJECT["id"]])
     texts = [
-        "Website alerts about pages returning errors must be work: make each one a to-do for a fix.",
-        "Website alerts about pages returning errors must be work: make each one a to-do.",
-        "Questions about the printer go to the production lead.",
+        "Website alerts about pages returning errors are work for this project, one to-do for each page.",
+        "Website alerts about pages returning errors are work for this project, one to-do each page.",
+        "The printer works from the production lead's list.",
     ]
+    standing = knowledge.Standing(False, None, "input", "untrusted", None, None, NOW.isoformat(), alike=0.8)
     with store.transaction() as tx:
-        for text in texts:
-            knowledge.apply(tx, LessonAddOp(text=text, applies_to=scope), _TEST, standing)
-    view = store.read()
-    assert len(view.list("lesson")) == 3
-    one = proposals.proposals(view, alike=0.8)
-    assert [p.stored.data["text"] for p in one] == [texts[0], texts[2]]
-    assert len(proposals.proposals(view)) == 3, "exactly the same words are the only ones joined without a threshold"
-    narrow = knowledge.Standing(False, None, "input", "untrusted", None, None, NOW.isoformat(), alike=0.8)
-    with store.transaction() as tx:
-        merged = knowledge.apply(tx, LessonAddOp(text=texts[1], applies_to=scope), _TEST, narrow)
-    assert merged[0]["id"] == view.list("lesson")[0].id, "a near-identical one merges when it is made"
+        made = [knowledge.apply(tx, LessonAddOp(text=t, applies_to=scope), _TEST, standing)[0]["id"] for t in texts]
+    assert made[0] == made[1] != made[2], "a near-identical one merges when it is made"
+    assert [x.data["text"] for x in store.read().list("lesson")] == [texts[0], texts[2]]

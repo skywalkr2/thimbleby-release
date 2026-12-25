@@ -51,7 +51,10 @@ def fit(tier: str, needed: Sequence[str], held: Sequence[Standing]) -> Fit:
     stale = [s for s in done if s.stale]
     below = [s for s in done if s.below_min]
     passes = sum(s.passes for s in done)
-    spent = sum((s.cost_per_pass_usd or 0.0) * s.passes for s in done)
+    passed = [s for s in done if s.passes]
+    # A cost that isn't known for one of the skills is not known for the kind of work: it never reads as free.
+    known = bool(passed) and all(s.cost_per_pass_usd is not None for s in passed)
+    spent = sum((s.cost_per_pass_usd or 0.0) * s.passes for s in passed)
     if not mine or len(done) < len(mine):
         status: Status = "not_measured"
     elif stale:
@@ -68,7 +71,7 @@ def fit(tier: str, needed: Sequence[str], held: Sequence[Standing]) -> Fit:
         below=len(below),
         runs=sum(s.runs for s in done),
         passes=passes,
-        cost_per_pass_usd=spent / passes if passes else None,
+        cost_per_pass_usd=spent / passes if known else None,
         status=status,
     )
 

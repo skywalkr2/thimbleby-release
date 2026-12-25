@@ -162,7 +162,9 @@ test("a task waiting for the go shows under its item, and Go sends the version r
 test("with nothing in stages, it says so", async () => {
   fakeApi({ "GET stages/records": () => [], "GET stages/requests": () => [] });
   renderApp(<Stages />);
-  expect(await screen.findByText("Nothing is moving through steps yet")).toBeInTheDocument();
+  expect(await screen.findByText("Nothing is moving through stages yet")).toBeInTheDocument();
+  expect(screen.getByText("This page is used by add-ons. Nothing to do here until you install one.")).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/\bsteps\b/);
   expect(screen.getByRole("link", { name: "Find an add-on for it" })).toHaveAttribute("href", expect.stringContaining("settings/addons"));
   // One sentence, not a definition.
   expect(screen.queryByText(/A stage is where/)).toBeNull();
@@ -300,4 +302,17 @@ test("an item with no name is called a plain word, never its id", async () => {
   expect(screen.queryByText("REM-2")).toBeNull();
   await user.click(within(item).getByRole("button", { name: "Move to Third step" }));
   expect(await screen.findByText("Moved An item with no name to Third step.")).toBeInTheDocument();
+});
+
+test("what blocks an item links to the item's own page, and a lone group with no name of its own shows no heading", async () => {
+  const loose = { ...blocked, record: { kind: "demo/item", id: "A-2" } };
+  fakeApi({ "GET stages/records": () => [loose], "GET stages/requests": () => [], "GET plugin-actions": () => [] });
+  renderApp(<Stages />);
+  const row = await screen.findByRole("listitem", { name: "Beta item" });
+  const link = within(row).getByRole("link", { name: "Open it to fix this" });
+  expect(link).toHaveAttribute("href", expect.stringContaining("records/demo%2Fitem/A-2"));
+  // "Other items" is said to a screen reader only, since it is the only group and tells nothing.
+  const heading = screen.getByRole("heading", { level: 2 });
+  expect(heading.parentElement).toHaveClass("sr");
+  expect(heading.parentElement).not.toHaveClass("heading");
 });

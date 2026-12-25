@@ -49,6 +49,41 @@ def guide_sections(path: Path = GUIDE) -> list[Section]:
     return found
 
 
+#: A line that starts a list item: "- " or "1. ".
+_ITEM = re.compile(r"^(- |\d+\. )")
+#: The marks the guide's source uses for emphasis and for a typed command, left out of the words a screen shows.
+_MARKS = re.compile(r"\*\*|`")
+
+
+def section_id(title: str) -> str:
+    """A section's lasting id: its title in lower case, words joined by hyphens."""
+    return "-".join(_WORD.findall(title.lower())) or "section"
+
+
+def readable_text(text: str) -> str:
+    """A section's words as a screen shows them: one line per paragraph and per list item (an item keeps its "- " or
+    number), the lines the source wraps at joined again, and the emphasis and command marks left out."""
+    blocks: list[str] = []
+    current: list[str] = []
+
+    def end() -> None:
+        if current:
+            blocks.append(_MARKS.sub("", " ".join(current)))
+            current.clear()
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            end()
+        elif _ITEM.match(line) or line.startswith("#"):
+            end()
+            current.append(line.lstrip("#").strip() if line.startswith("#") else line)
+        else:
+            current.append(line)
+    end()
+    return "\n".join(blocks)
+
+
 def _stem(word: str) -> str:
     """A word without a common ending, so "closing", "closed" and "closes" match "close"."""
     for ending in ("ing", "ed", "es", "s", "e"):

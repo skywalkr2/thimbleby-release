@@ -3,20 +3,34 @@
 from __future__ import annotations
 
 import contextlib
+import threading
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from engine.ai import pricing, spending
+from engine.ai import pricing, read_size, sent_fields, spending
 from engine.ai.account_state import operational_fingerprint
 from engine.ai.adapters import Adapter, make_adapter
 from engine.ai.borrow import Borrowed, borrowed_path, chain
 from engine.ai.calibration import Calibration, estimate_tokens, learn_from_run, lookup, scaled
 from engine.ai.catalog import Catalogs
 from engine.ai.checked import folder_of
-from engine.ai.pauses import NO_RESET, Pauses, pauses_path, unsafe_reason, unsafe_text, waiting_text
+from engine.ai.pauses import (
+    HELD_ON,
+    NO_RESET,
+    TOO_LONG,
+    Pauses,
+    hold_refused,
+    pauses_path,
+    refused_hold,
+    refused_text,
+    release_refused,
+    unsafe_reason,
+    unsafe_text,
+    waiting_text,
+)
 from engine.ai.spending import BudgetReached, Hold
 from engine.ai.task import (
     AiError,
@@ -43,7 +57,9 @@ FALLBACK_ON = {
     "provider_down",
     "timeout",
     "offline",
+    "certificate",
     "no_work",
+    "too_long",
 }
 LEVELS = ("open", "internal", "restricted")
 _SYSTEM = WriteContext(actor="engine", trust="trusted", op="run.record")
@@ -131,6 +147,15 @@ class IdentityHeld(NoProvider):
         self.why = why
 
 
+class TooSmall(NoProvider):
+    """No model in line holds the whole request. `running` is each one that runs in a program where the person sets its
+    size, with the size it runs with now."""
+
+    def __init__(self, running: list[tuple[Choice, int]], message: str):
+        super().__init__(message)
+        self.running = running
+
+
 class CannotTranscribe(NoProvider):
     """No account that may take the work is listed as turning speech into text. The message says so in plain words."""
 
@@ -180,6 +205,40 @@ class _Held:
     hold: Hold | None = None
 
 
+def no_account_for(tier: str) -> NoProvider:
+    """The stop of work whose tier has no AI account, in words that name the kind of work."""
+    return NoProvider(_NO_ACCOUNT.format(work=work_in_words(tier)), no_account=True)
+
+
+def tier_unserved(cfg: Config, tier: str) -> bool:
+    """Whether a kind of work has no AI account at all: none was chosen for it, or only stand-ins that aren't offered
+    here. An account that is chosen and can't take some material is another stop, with its own words."""
+    from engine.ai.chain import effective_chain
+
+    settings = cfg.ai.tiers.get(tier)
+    if settings is None or not settings.use:
+        return True
+    if not made_up_hidden():
+        return False
+    named = [cfg.ai.providers.get(link.ref.partition("/")[0]) for link in effective_chain(cfg, tier)]
+    return bool(named) and all(p is not None and p.adapter == "stub" for p in named)
+
+
+def tiers_for(cfg: Config, plugins: Any, task_kind: str) -> set[str]:
+    """Every tier a request of this kind may be sent to: its own, and those of the routing rules that can match it."""
+    from engine import pack_tiers
+    from engine.tasks import settings
+
+    named = {settings(cfg, plugins.tasks.get(task_kind), task_kind).tier}
+    named |= {rule.tier for rule in cfg.ai.routing if rule.when.task in (None, task_kind)}
+    return {pack_tiers.effective(cfg, plugins, tier) for tier in named}
+
+
+def unserved(cfg: Config, plugins: Any, task_kind: str) -> bool:
+    """Whether no AI account does this kind of work, wherever the routing rules may send a request of it."""
+    return all(tier_unserved(cfg, tier) for tier in tiers_for(cfg, plugins, task_kind))
+
+
 def choices(
     cfg: Config,
     task_kind: str,
@@ -204,9 +263,9 @@ def choices(
     tier_name = tier or (task.tier if task else "routine")
     tier_cfg = cfg.ai.tiers.get(tier_name)
     if use is None and tier_cfg is None:
-        raise NoProvider(_NO_ACCOUNT.format(work=work_in_words(tier_name)), no_account=True)
+        raise no_account_for(tier_name)
     if use is None and not tier_cfg.use:
-        raise NoProvider(_NO_ACCOUNT.format(work=work_in_words(tier_name)), no_account=True)
+        raise no_account_for(tier_name)
     picked: list[Choice] = []
     refused: list[str] = []
     stand_ins: list[str] = []
@@ -253,7 +312,7 @@ def choices(
         if waiting_on_identity:
             raise waiting_on_identity[0]
         if stand_ins and len(stand_ins) == len(refused):
-            raise NoProvider(_NO_ACCOUNT.format(work=work_in_words(tier_name)), no_account=True)
+            raise no_account_for(tier_name)
         raise NoProvider(
             "no AI account can take this: " + "; ".join(refused),
             level=data_level if blocked else None,
@@ -321,9 +380,16 @@ def route(
     return task.tier if task else "routine"
 
 
+#: What a content level made for one area of life starts with (`engine/area_readers.py`).
+AREA_LEVEL = "area-"
+
+
 def takes(provider: Any, content: frozenset[str]) -> bool:
-    """Whether an account takes material with these content levels: an account with no list takes every level."""
-    return provider.content_levels is None or content <= set(provider.content_levels)
+    """Whether an account takes material with these content levels. An account with no list takes every level but one
+    made for an area, which only the accounts the person ticked for that area take: their lists name it."""
+    if provider.content_levels is None:
+        return not any(level.startswith(AREA_LEVEL) for level in content)
+    return content <= set(provider.content_levels)
 
 
 def accounts(cfg: Config, data_level: str, content: frozenset[str] = frozenset()) -> list[str]:
@@ -339,6 +405,9 @@ def accounts(cfg: Config, data_level: str, content: frozenset[str] = frozenset()
                 found.append(ref)
     return found
 
+
+#: How many of the latest answered runs of a kind of work its typical answer size is averaged over.
+TYPICAL_RUNS = 20
 
 #: The failures of a call that, when the computer slept during it, are a call cut off with no answer.
 CUT_OFF_BY = ("timeout", "provider_down")
@@ -368,6 +437,7 @@ class Router:
         on_wait: Callable[[float], None] | None = None,
         catalogs: Catalogs | None = None,
         calibration_from: Any = None,
+        meter: Any = None,
     ):
         self.sleep = sleep
         #: What an account's own service counted for a request, kept so a packet is counted once.
@@ -376,6 +446,10 @@ class Router:
         #: prices a practice workspace is corrected by what the person's own workspace measured.
         self.calibration_from = calibration_from
         self.on_wait = on_wait
+        #: What counts this practice workspace's calls in the person's own spending (`engine.ai.measure.Meter`): every
+        #: call is admitted there too before it is made, and recorded there when it ends. None: the calls are the
+        #: store's own.
+        self.meter = meter
         self.catalogs = catalogs or Catalogs(
             private_dir(store.path.parent) / "ai-catalog.json", cfg.ai.catalog_refresh_hours
         )
@@ -384,6 +458,9 @@ class Router:
         self.env = env
         self.adapter_factory = adapter_factory
         self.now = now
+        #: Called now and then while a call is within the time it was given, so whoever waits for its answer can say it
+        #: is still at work. None: nobody asked.
+        self.check_in: Callable[[], None] | None = None
         self.pauses = Pauses(pauses_path(store), now)
         self.borrowed = Borrowed(borrowed_path(store), now)
 
@@ -449,20 +526,24 @@ class Router:
             raise
         if task.audio is not None:
             options = self._that_transcribe(picked)
-        elif task.image is not None:
-            options = self._that_fit(task, self._that_read_images(picked))
         else:
-            options = self._that_fit(task, list(picked))
+            fit = picked if task.image is None else self._that_read_images(picked)
+            try:
+                options = self._that_fit(task, list(fit))
+            except TooSmall as err:
+                self._hold_small(err)
+                raise
         paused: dict[str, datetime] = {}  # each paused account, with when its limit resets
         paused_choices = 0  # the choices not tried for a pause: one account's pause covers every model of it
         offline = 0  # choices whose account could not be reached at all
+        refused_now = 0  # choices whose account refused its key or sign-in in this call and is held for it now
         over: list[Choice] = []  # accounts in line that would cost more than the person allowed
         step_began = time.monotonic()
         step_limit = self.cfg.steward.ai_step_deadline_minutes * 60.0
         for position, choice in enumerate(options):
             if position and time.monotonic() - step_began > step_limit:
-                # The step has used its whole allowance: no further account is tried, and the work waits to retry.
-                raise AiError("timeout", "the AI step went past its time allowance")
+                # The step has used its whole allowance: no further account is tried, and the work stops as too slow.
+                raise AiError("timeout", "the AI step went past its time allowance", longer_helps=False)
             if spend_limit is not None:
                 cost = self._price_of(task, choice)
                 if (
@@ -480,23 +561,43 @@ class Router:
                 paused_choices += 1
                 continue
             settings = self.cfg.ai.providers[choice.provider]
+            private = private_dir(self.store.path.parent)
+            known = sent_fields.kept(private, choice.provider, settings)
+            later = sum(self.pauses.until(c.provider) is None for c in options[position + 1 :])
+            asked = self._timed(task, settings, step_began + step_limit, later)
+            asked = replace(asked, fields_settled=choice.model_id in known.settled)
             started = self.now()
             clock = time.monotonic()
             held = _Held()
             try:
                 try:
                     secret = resolve_secret(settings.auth, self.env)
-                    adapter = self.adapter_factory(settings.adapter, settings, secret)
+                    taken = sent_fields.as_taken(settings, known)
+                    adapter = self.adapter_factory(settings.adapter, taken, secret)
                     # Wait out a rate limit only on the last account in line; otherwise the next one is faster.
                     last_in_line = position == len(options) - 1
-                    result = self._run_paced(adapter, task, choice, request_id, last_in_line, independent, held)
+                    result = self._run_paced(adapter, asked, choice, request_id, last_in_line, independent, held)
+                    if self._cut(adapter, asked, choice, result):
+                        # Its answer was made from part of the packet: the run and its cost are kept, the answer isn't.
+                        last = AiError(TOO_LONG, "the service read only part of what it was sent")
+                        seconds = time.monotonic() - clock
+                        self._record(task, request_id, choice, started, seconds, result, last, independent, held.hold)
+                        if self._too_long(task, choice, last, paused, adapter):
+                            paused_choices += 1
+                            refused_now += 1
+                        continue
                 except SecretError as err:
                     last = AiError("no_key", str(err))
                     self._record(
                         task, request_id, choice, started, time.monotonic() - clock, None, last, independent, held.hold
                     )
+                    self._hold(choice.provider, last, paused)
+                    paused_choices += 1
+                    refused_now += 1
                     continue
                 except AiError as err:
+                    if err.without_fields:
+                        sent_fields.learn(private, choice.provider, settings, choice.model_id)
                     # A call that timed out or lost its connection may have reached the service: its estimate counts.
                     reached = err.kind in spending.MAY_HAVE_REACHED and err.sent
                     if err.kind in CUT_OFF_BY and self._slept(started, clock):
@@ -518,8 +619,16 @@ class Router:
                             held.hold,
                             reached=reached,
                         )
-                    until = self._pause_until(err, position == len(options) - 1)
-                    if until is not None:
+                    until = self._pause_until(err, position == len(options) - 1, choice.provider)
+                    if err.kind in HELD_ON:
+                        self._hold(choice.provider, err, paused)
+                        paused_choices += 1
+                        refused_now += 1
+                    elif err.kind == TOO_LONG:
+                        if self._too_long(task, choice, err, paused, adapter):
+                            paused_choices += 1
+                            refused_now += 1
+                    elif until is not None:
                         self.pauses.pause(choice.provider, until)
                         paused[choice.provider] = until
                         paused_choices += 1
@@ -532,9 +641,15 @@ class Router:
             finally:
                 # Whatever ended the call, nothing stays held: a recorded run gave its amount back already.
                 spending.release(held.hold)
+            sent_fields.learn(private, choice.provider, settings, choice.model_id, result.left_out)
             if self.pauses.until(choice.provider) is not None:
-                # An answer proves the limit has lifted, whatever reset time was written down earlier.
+                # An answer proves the limit has lifted, whatever reset time was written down earlier, and that the
+                # key or sign-in works again. The work that waits on it goes on with it.
+                from engine.worker import release_account
+
                 self.pauses.clear(choice.provider)
+                release_refused(private, choice.provider)
+                release_account(self.store, {choice.provider})
             return result, choice, run_id
         if paused and paused_choices == len(options):
             account, until = min(paused.items(), key=lambda item: item[1])
@@ -558,15 +673,16 @@ class Router:
                 except AiError as err:
                     if err.kind not in FALLBACK_ON:
                         raise
-            held = unsafe_reason(private_dir(self.store.path.parent), account)
-            raise AccountPaused(
-                account,
-                until,
-                unsafe_text(account, held)
-                if held
-                else waiting_text(self.cfg, account, until, self.now(), data_level=data_level),
-                tier=options[0].tier,
-            )
+            private = private_dir(self.store.path.parent)
+            held = unsafe_reason(private, account)
+            refused = refused_hold(private, account)
+            if held:
+                said = unsafe_text(account, held)
+            elif refused:
+                said = refused_text(self.cfg, account, refused)
+            else:
+                said = waiting_text(self.cfg, account, until, self.now(), data_level=data_level)
+            raise AccountPaused(account, until, said, tier=options[0].tier)
         if last is None and stopped is not None:
             raise stopped  # every account left to try would charge
         if last is None and over:
@@ -574,9 +690,50 @@ class Router:
                 "the accounts left to try would cost more than you allowed for this run, or their price isn't known"
             )
         assert last is not None
-        if offline and offline + paused_choices + len(over) == len(options):
+        if offline and offline + paused_choices - refused_now + len(over) == len(options):
             raise NetworkOffline(last.detail)
         raise last
+
+    @staticmethod
+    def _timed(task: AiTask, settings: Any, step_ends: float, later: int) -> AiTask:
+        """The task with the times one account has for it. The step's allowance is the overall cap on an answer that
+        keeps coming, whichever account gives it. An account may be silent until its answer starts for its even share
+        of what is left, with `later` accounts in line behind it, so a silent one leaves them their turn; never for
+        less than its own wait, which may be longer than the allowance. A cap the caller set is kept as it is."""
+        now = time.monotonic()
+        ends = step_ends if task.deadline is None else task.deadline
+        first = now + max(float(settings.timeout_seconds), (ends - now) / (later + 1))
+        if task.deadline is not None:
+            return replace(task, first_part_by=min(first, ends))
+        return replace(task, first_part_by=first, deadline=max(ends, first))
+
+    @contextlib.contextmanager
+    def _checking_in(self, settings: Any, task: AiTask) -> Iterator[None]:
+        """Call `check_in` now and then while one call runs, well within the time a quiet loop is called stuck. It
+        stops once the call has had all the time it was given, so a call that never ends still goes quiet."""
+        if self.check_in is None:
+            yield
+            return
+        check_in, over = self.check_in, threading.Event()
+        every = self.cfg.steward.background_stuck_after_minutes * 60.0 / 10
+        # An agent's program has the account's own limit for the whole of its work; a service has the call's deadline.
+        ends = time.monotonic() + float(settings.timeout_seconds)
+        if getattr(settings, "base_url", None) and task.deadline is not None:
+            ends = task.deadline
+
+        def tell() -> None:
+            while time.monotonic() < ends and not over.wait(every):
+                check_in()
+
+        check_in()
+        teller = threading.Thread(target=tell, name="ai-call-check-in", daemon=True)
+        teller.start()
+        try:
+            yield
+        finally:
+            over.set()
+            teller.join()
+            check_in()
 
     def _slept(self, started: datetime, clock: float) -> bool:
         """Whether the computer was asleep during a call that began at `started` (wall clock) and `clock` (the awake
@@ -631,13 +788,72 @@ class Router:
                     pass
         return fitting[0]
 
-    def _pause_until(self, err: AiError, last_in_line: bool) -> datetime | None:
+    def _hold(self, account: str, err: AiError, paused: dict[str, datetime]) -> None:
+        """Hold an account that refused its key or sign-in, whose key wasn't found, or that the service no longer
+        lets run: every later request would fail the same way, so none calls it until a check of it passes or the
+        accounts change, and the work waiting on it is one line."""
+        hold_refused(private_dir(self.store.path.parent), account, err.kind, err.hint)
+        paused[account] = NO_RESET
+
+    def _cut(self, adapter: Adapter, task: AiTask, choice: Choice, result: AiResult) -> bool:
+        """Whether the service read only part of what it was sent, by its own count. A count that is low on a model
+        whose program says it holds the whole request is only a service that counts loosely."""
+        settings, share = self.cfg.ai.providers[choice.provider], self.cfg.ai.estimates.cut_share
+        own = read_size.on_own_machine(settings)
+        if not getattr(adapter, "may_cut", False) or not read_size.was_cut(task, result, share, own=own):
+            return False
+        holds = self._holds(adapter, choice)
+        return holds is None or holds < estimate_tokens(task.size) + task.max_output
+
+    def _holds(self, adapter: Adapter, choice: Choice) -> int | None:
+        """How much the model holds now, where a program on the person's own computer says it."""
+        if not read_size.on_own_machine(self.cfg.ai.providers[choice.provider]) or not hasattr(adapter, "context_size"):
+            return None
+        try:
+            return adapter.context_size(choice.model_id)
+        except AiError:
+            return None
+
+    def _too_long(
+        self, task: AiTask, choice: Choice, err: AiError, paused: dict[str, datetime], adapter: Adapter
+    ) -> bool:
+        """What to do after a request the model couldn't hold, said on the error. When the model holds less than an
+        ordinary read (by its program's word, else because this request was about as long as one), no read will fit:
+        the account is held until a check of it passes (True) and its work waits. A longer request stops alone."""
+        usual, sent = read_size.ordinary(self.store, self.cfg), estimate_tokens(task.size)
+        counts = self.calibration(choice)
+        needs = max(usual.on(counts), scaled(sent, counts) + task.max_output)
+        err.hint = read_size.advice(self.cfg, self.cfg.ai.providers[choice.provider], needs)
+        holds = self._holds(adapter, choice)
+        if (holds >= usual.on(counts)) if holds is not None else (sent > usual.sent * read_size.ROOM):
+            return False
+        self._hold(choice.provider, err, paused)
+        return True
+
+    def _hold_small(self, err: TooSmall) -> None:
+        """Hold the accounts whose program says the model runs with less than an ordinary read needs, and leave the work
+        waiting for them; nothing is held when only this request is too long."""
+        usual, paused = read_size.ordinary(self.store, self.cfg), {}
+        for choice, holds in err.running:
+            needs = usual.on(self.calibration(choice))
+            if holds < needs:
+                hint = read_size.advice(self.cfg, self.cfg.ai.providers[choice.provider], needs)
+                self._hold(choice.provider, AiError(TOO_LONG, str(err), hint=hint), paused)
+        for account in paused:
+            held = refused_hold(private_dir(self.store.path.parent), account) or {"kind": TOO_LONG}
+            raise AccountPaused(account, NO_RESET, refused_text(self.cfg, account, held), tier=err.running[0][0].tier)
+
+    def _pause_until(self, err: AiError, last_in_line: bool, account: str = "") -> datetime | None:
         """When a failed call's account can be used again, if the failure is a usage limit: the reset the account
         gave, or for a request to slow down that kept coming after the waits in the call, the configured pause. A
         usage limit with no reset (an account out of credit) pauses it until a check is answered or the accounts
-        change (`NO_RESET`). A short wait the call itself made is no pause."""
+        change (`NO_RESET`). A limit read only from the words of an answer, with no error signal (`backoff`), is a
+        timed pause that starts at the configured pause and grows while it keeps coming, never one with no reset. A
+        short wait the call itself made is no pause."""
         limits = self.cfg.ai.rate_limits
-        if err.kind == "quota":
+        if err.kind == "quota" and err.backoff:
+            seconds = self.pauses.backoff(account, limits.pause_seconds)
+        elif err.kind == "quota":
             if err.retry_after is None:
                 return NO_RESET  # no credit, or a limit with no reset given: it waits for the person, never retried
             seconds = err.retry_after
@@ -687,8 +903,12 @@ class Router:
                 },
                 flat=flat,  # a flat plan charges nothing, so a spent limit never stops it
             )
+            if self.meter is not None:
+                held.hold.outer = self.meter.admit_call(choice.provider, choice.model_id, estimate, flat)
             try:
-                return adapter.run(self._for_model(adapter, task, choice), choice.model_id)
+                asked = self._for_model(adapter, task, choice)
+                with self._checking_in(self.cfg.ai.providers[choice.provider], task):
+                    return adapter.run(asked, choice.model_id)
             except AiError as err:
                 pause = err.retry_after if err.retry_after is not None else 2.0 * 2**attempt
                 if (
@@ -766,17 +986,8 @@ class Router:
     def cache_use(self, provider: str) -> float:
         """The share of the account's latest recorded runs (`ai.estimates.cache_history_runs`) whose service reported
         input served from its cache; 0 when none is recorded or the service reports none."""
-        runs = [
-            r.data
-            for r in self.store.read().list("run")
-            if r.data.get("provider") == provider
-            and r.data.get("outcome") == "ok"
-            and r.data.get("input_tokens") is not None
-        ]
-        runs = runs[-self.cfg.ai.estimates.cache_history_runs :]
-        if not runs:
-            return 0.0
-        return sum(1 for r in runs if (r.get("cached_input_tokens") or 0) > 0) / len(runs)
+        cached = self.store.read().cached_tokens(provider, self.cfg.ai.estimates.cache_history_runs)
+        return sum(1 for tokens in cached if tokens > 0) / len(cached) if cached else 0.0
 
     def price_state(
         self,
@@ -932,11 +1143,7 @@ class Router:
 
     def typical_output(self, kind: str) -> int:
         """The average answer size of the last runs of this kind, or the kind's configured typical size."""
-        sizes = [
-            r.data["output_tokens"]
-            for r in self.store.read().list("run")
-            if r.data.get("task") == kind and r.data.get("outcome") == "ok" and r.data.get("output_tokens")
-        ][-20:]
+        sizes = self.store.read().answer_sizes(kind, TYPICAL_RUNS)
         if sizes:
             return round(sum(sizes) / len(sizes))
         from engine.tasks import settings
@@ -997,9 +1204,11 @@ class Router:
         else by the app's own count corrected for this account's model. A model with no known context size is kept."""
         fitting = []
         windows: list[int] = []
+        running: list[tuple[Choice, int]] = []  # the too small ones whose size is the person's to set
         needed_most = 0
         for choice in options:
-            context = self.model_info(choice, need_limits=True).context_tokens
+            info = self.model_info(choice, need_limits=True)
+            context = info.context_tokens
             if context is None:
                 fitting.append(choice)
                 continue
@@ -1008,15 +1217,19 @@ class Router:
             windows.append(context)
             if context >= needed:
                 fitting.append(choice)
+            elif info.context_running:
+                running.append((choice, context))
         if not fitting:
             if task.min_context and windows and max(windows) < task.min_context:
-                raise NoProvider(
+                raise TooSmall(
+                    running,
                     f"this work needs a model that reads at least {task.min_context:,} tokens at once, and none of "
-                    f"the accounts for this work does (the largest reads {max(windows):,})"
+                    f"the accounts for this work does (the largest reads {max(windows):,})",
                 )
-            raise NoProvider(
+            raise TooSmall(
+                running,
                 f"this is too long for every account for this work (about {needed_most:,} tokens with the answer; the "
-                f"largest account reads {max(windows):,})"
+                f"largest account reads {max(windows):,})",
             )
         return fitting
 
@@ -1070,7 +1283,7 @@ class Router:
             adapter = self.adapter_factory(settings.adapter, settings, resolve_secret(settings.auth, self.env))
             return adapter.catalog() if hasattr(adapter, "catalog") else {}
 
-        price = self.cfg.ai.prices.get(f"{choice.provider}/{choice.model_key}")
+        price = pricing.own_price(self.cfg, choice.provider, choice.model_key)
         if price is not None and not need_limits:
             info = ModelInfo()
         else:
@@ -1167,6 +1380,8 @@ class Router:
             "started_at": started.isoformat(),
             "knowledge": task.knowledge,
         }
+        if self.meter is not None and hold is not None and hold.outer is not None:
+            self.meter.settle_call(hold.outer, data)
         run_id = spending.settle(self.store, hold, spending.flat_apart(self.cfg, data), _SYSTEM)
-        self._learn(choice, task, result)
+        self._learn(choice, task, None if error is not None else result)  # a cut run says nothing of how it counts
         return run_id

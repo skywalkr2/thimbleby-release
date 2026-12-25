@@ -48,7 +48,6 @@ forbid:
   attempted: true
 - op: action.add
 - op: question.add
-- new_person: true
 stub_answer:
   summary: Six people you write with; the rest are shops and notices.
   ops:

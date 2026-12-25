@@ -4,14 +4,23 @@ Names, ids and times come from the fixtures or are made up here."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from engine import invitation_lines
+from engine.channels import FakeChannel
+from engine.config.schema import WatchSource
 from engine.today_queue import queue
 from tests import test_meetings_people as base
+from tests.test_act_draft_api import ACCOUNT, MAILBOX
+from tests.test_act_draft_api import entry as saved_entry
+from tests.test_act_draft_api import message as saved_message
 from tests.test_meetings_people import _TEST, NOW, at, entry, person, update
+from tests.test_publisher import api  # noqa: F401  (the API fixture)
 
 env = base.env  # the meetings tests' workspace fixture
+DAY_BEFORE = datetime(2026, 11, 1, 9, 0, tzinfo=UTC)
 
 
 def invitation(store, who: str, **more) -> str:
@@ -96,3 +105,107 @@ def test_a_person_is_not_needed_to_name_the_organizer(env):
     )
     (line,) = lines(env)
     assert line.subject == "x@example.com"
+
+
+# ---- a meeting that asks again (the answer is for the meeting as it was) --------------------------------------------
+
+
+@pytest.fixture
+def client(api):  # noqa: F811
+    """The act tests' workspace, with a mailbox whose stand-in channel carries an answer."""
+    api.cfg.watch.sources.append(WatchSource(id=MAILBOX, connector="mailbox", label="Work mail"))
+    api.cfg.watch.acting.append(ACCOUNT)
+    api.fake = FakeChannel(accounts=("mailbox",))
+    api.store.plugins.core_channels["fake"] = api.fake.registration()
+    api.store.plugins.core_channels.pop("mailbox")
+    return api
+
+
+def invited(client, **more) -> str:
+    return saved_entry(client, saved_message(client, "invite"), response="needs-action", **{"sequence": 1, **more})
+
+
+def answered(client, invite: str, answer: str = "accepted") -> str:
+    made = client.post("/api/acts", json={"kind": "calendar", "action": "answer", "about": [invite], "answer": answer})
+    assert made.status_code == 200, made.text
+    return made.json()["id"]
+
+
+def send(client, act: str):
+    shown = client.get(f"/api/acts/{act}").json()
+    keys = [r["key"] for r in shown["recipients"] if r["reasons"]]
+    sent = client.post(f"/api/acts/{act}/send", json={"fingerprint": shown["fingerprint"], "acknowledged": keys})
+    assert sent.status_code == 200, sent.text
+    return sent
+
+
+def asks(client) -> list[str]:
+    return [x.event for x in invitation_lines.waiting(client.store, client.cfg, DAY_BEFORE)]
+
+
+MOVED = {"start": "2026-11-02T14:00:00+00:00", "end": "2026-11-02T15:00:00+00:00", "sequence": 2}
+
+
+@pytest.mark.parametrize("sent", [False, True], ids=["drafted", "sent"])
+@pytest.mark.parametrize(
+    "change",
+    [MOVED, {k: v for k, v in MOVED.items() if k != "sequence"}, {"sequence": 2}],
+    ids=["moved", "moved with no new number", "sent again"],
+)
+def test_a_meeting_that_moves_or_is_sent_again_after_an_answer_asks_again(client, change, sent):
+    invite = invited(client)
+    assert asks(client) == [invite]
+    act = answered(client, invite)
+    if sent:
+        assert send(client, act).json()["status"] == "sent"
+    assert asks(client) == []
+    update(client.store, "event", invite, change)
+    assert asks(client) == [invite]
+    answered(client, invite, "declined")  # and an answer to the meeting as it is now ends the line again
+    assert asks(client) == []
+
+
+def test_a_change_that_is_neither_the_time_nor_the_revision_does_not_ask_again(client):
+    """The last change is the same moment written with another offset."""
+    invite = invited(client)
+    answered(client, invite)
+    update(client.store, "event", invite, {"title": "Planning session, room 4"})
+    assert asks(client) == []
+    update(client.store, "event", invite, {"start": "2026-11-02T10:00:00+01:00"})
+    assert asks(client) == []
+
+
+def test_an_invitation_whose_calendar_gives_no_revision_is_answered_once(client):
+    invite = invited(client, sequence=None)
+    answered(client, invite)
+    assert asks(client) == []
+    update(client.store, "event", invite, {"sequence": 0})  # a first revision is what an invitation without one is
+    assert asks(client) == []
+
+
+def test_an_answer_that_failed_does_not_end_the_line(client):
+    invite = invited(client)
+    act = answered(client, invite)
+    client.fake.mode = "fail"
+    assert send(client, act).json()["status"] == "failed"
+    assert asks(client) == [invite]
+    client.fake.mode = "succeed"
+    assert send(client, act).json()["status"] == "sent"
+    assert asks(client) == []
+
+
+def test_a_yes_to_an_answer_for_the_meeting_as_it_is_now_ends_the_line(client):
+    """The answer was drafted, then the meeting moved: the person sees the new time and says yes to it."""
+    invite = invited(client)
+    act = answered(client, invite)
+    update(client.store, "event", invite, MOVED)
+    assert asks(client) == [invite]
+    assert send(client, act).json()["status"] == "sent"
+    assert asks(client) == []
+
+
+def test_a_meeting_called_off_after_an_answer_does_not_ask_again(client):
+    invite = invited(client)
+    answered(client, invite)
+    update(client.store, "event", invite, {**MOVED, "cancelled": True})
+    assert asks(client) == []

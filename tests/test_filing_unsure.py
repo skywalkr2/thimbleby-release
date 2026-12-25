@@ -1,7 +1,8 @@
-"""Filing when unsure (design 6.32; the designer's answers F40 and F41): what the ranks can't place between Personal and
-a side waits under Personal, one grouped question a day for each side offers moving it, Move is the person's own change
-with Undo, Keep leaves it, and the same sender's items moved a second time propose a rule that states its reach. A note
-from mail needs no project. Names, ids and words come from the fixtures of `tests/test_sides.py`."""
+"""What an earlier version filed on a guess (design 6.32; the designer's answers F40 and F41): it stays under Personal,
+or beside a side, one grouped question a day for each side offers moving it, Move is the person's own change with Undo,
+Keep leaves it, and the same sender's items moved a second time add a rule, in use at once, that states its reach.
+Nothing is filed on a guess any more (`tests/test_ask_first.py`). A note from mail needs no project. Names, ids and
+words come from the fixtures of `tests/test_sides.py`."""
 
 from __future__ import annotations
 
@@ -11,17 +12,18 @@ import pytest
 
 from engine import filing, sides
 from engine.applier import undo
+from engine.names import People
 from engine.records import Scope
 from engine.unfiled import unfiled
 from tests import test_sides as shared
 from tests.conftest import DEMO_B
+from tests.earlier_guesses import guessed_week
 from tests.test_sides import (
     _PM,
     BUSINESS_ID,
     NOW,
     PERSONAL_ID,
     new_op,
-    run_week,
 )
 
 # The workspace fixtures the sides tests build: each test here works on its own copy.
@@ -36,28 +38,26 @@ def personal_questions(view, cfg, now):
 
 def sides_of(env, ops):
     _, cfg, store = env
-    from engine.names import People
 
     return sides.file_by_people(ops, store.read(), cfg, People(store, cfg), None)
 
 
-def test_what_no_signal_places_waits_under_personal_with_no_reason_kept(env):
+def test_what_nothing_places_is_left_on_no_project_and_is_never_guessed(env):
     (got,) = sides_of(env, [new_op(text="Call about it")])
-    assert got.project == PERSONAL_ID and got.filed_by is None
+    assert got.project is None and got.filed_by is None
 
 
 def test_without_a_personal_project_an_unplaced_item_stays_unfiled(env):
     ws, _, store = env
     cfg = shared.without(ws, "personal")
-    from engine.names import People
 
     (got,) = sides.file_by_people([new_op(text="Call about it")], store.read(), cfg, People(store, cfg), None)
     assert got.project is None
 
 
-def test_a_first_read_for_one_mailbox_serving_both_sides_ends_with_one_question_and_nothing_unfiled(env):
+def test_what_a_first_read_filed_on_a_guess_is_one_question_and_nothing_is_unfiled(env):
     _, cfg, store = env
-    projects, _, _ = run_week(env)
+    projects = guessed_week(env)
     view = store.read()
     asked = personal_questions(view, cfg, NOW + timedelta(days=0))
     # one question, for the one other side, naming its items; the rest was placed by people or words
@@ -72,7 +72,7 @@ def test_a_first_read_for_one_mailbox_serving_both_sides_ends_with_one_question_
 
 def test_move_is_the_persons_own_change_with_undo_and_the_step_is_one_correction(env):
     _, cfg, store = env
-    run_week(env)
+    guessed_week(env)
     first = personal_questions(store.read(), cfg, NOW)[0]
     items = [(i.kind, i.id, i.version) for i in first.items[:2]]
     done = filing.move(store, cfg, first.side, items, NOW)
@@ -120,7 +120,7 @@ def test_a_move_of_some_items_keeps_the_rest_each_with_its_own_signal_and_one_un
 
 def test_a_side_is_asked_once_a_day(env):
     _, cfg, store = env
-    run_week(env)
+    guessed_week(env)
     first = personal_questions(store.read(), cfg, NOW)[0]
     filing.move(store, cfg, first.side, [(i.kind, i.id, i.version) for i in first.items[:1]], NOW)
     assert personal_questions(store.read(), cfg, NOW) == []  # answered today: the rest wait
@@ -129,7 +129,7 @@ def test_a_side_is_asked_once_a_day(env):
 
 def test_keep_leaves_the_items_under_personal_and_they_are_never_asked_again(env):
     _, cfg, store = env
-    run_week(env)
+    guessed_week(env)
     first = personal_questions(store.read(), cfg, NOW)[0]
     kept = [(i.kind, i.id, i.version) for i in first.items]
     filing.keep(store, cfg, first.side, kept, NOW)
@@ -140,7 +140,7 @@ def test_keep_leaves_the_items_under_personal_and_they_are_never_asked_again(env
 
 def test_a_move_is_refused_for_an_item_no_longer_under_personal(env):
     _, cfg, store = env
-    run_week(env)
+    guessed_week(env)
     first = personal_questions(store.read(), cfg, NOW)[0]
     item = first.items[0]
     filing.move(store, cfg, first.side, [(item.kind, item.id, item.version)], NOW)
@@ -189,7 +189,7 @@ def mail_item(store, sender: str, key: str, text: str) -> str:
     return made.id
 
 
-def test_a_rule_is_proposed_only_after_the_same_sender_is_moved_a_second_time(env):
+def test_moving_the_same_sender_a_second_time_adds_a_rule_in_use_at_once_and_one_undo_takes_it_back(env):
     _, cfg, store = env
     sender = "pat.marsh@example.com"
     first = mail_item(store, sender, "m1", "Send the venue list")
@@ -200,9 +200,24 @@ def test_a_rule_is_proposed_only_after_the_same_sender_is_moved_a_second_time(en
     assert two.rule is not None
     rule = store.read().get("rule", two.rule)
     name = sides.side_list(store.read(), cfg)[0].name
-    assert rule.data["status"] == "proposed" and rule.data["origin"] == "assistant"  # held for Keep
+    assert rule.data["status"] == "active" and rule.data["kept_by"] == People(store, cfg).pm  # nothing waits for a Keep
+    assert rule.data["evidence"]["quote"]  # it says why it is there
     assert sender in rule.data["text"] and name in rule.data["text"]  # it states its reach
     assert Scope.model_validate(rule.data["applies_to"]).scope == "workspace"
+    undo(store, two.changeset)
+    assert store.read().get("rule", two.rule) is None
+    assert store.read().get("action", second).data["project"] == PERSONAL_ID
+
+
+def test_a_filing_rule_the_person_took_out_is_not_added_again(env):
+    from engine.applier import apply_as_person
+
+    _, cfg, store = env
+    ids = [mail_item(store, "pat.marsh@example.com", f"m{n}", f"Item {n}") for n in range(3)]
+    filing.move(store, cfg, BUSINESS_ID, [("action", ids[0], None)], NOW)
+    rule = filing.move(store, cfg, BUSINESS_ID, [("action", ids[1], None)], NOW).rule
+    apply_as_person(store, cfg, [{"op": "rule.retire", "id": rule}], "Stopped it")
+    assert filing.move(store, cfg, BUSINESS_ID, [("action", ids[2], None)], NOW).rule is None
 
 
 def test_a_move_that_was_undone_does_not_count_toward_the_rule(env):
@@ -217,7 +232,7 @@ def test_a_move_that_was_undone_does_not_count_toward_the_rule(env):
     assert three.rule is not None
 
 
-def test_a_rule_is_not_proposed_twice(env):
+def test_a_rule_is_not_added_twice(env):
     _, cfg, store = env
     ids = [mail_item(store, "pat.marsh@example.com", f"m{n}", f"Item {n}") for n in range(3)]
     filing.move(store, cfg, BUSINESS_ID, [("action", ids[0], None)], NOW)
@@ -312,7 +327,7 @@ def test_a_job_and_a_business_beside_personal_get_one_question_with_a_choice_and
 
     ws, cfg, store = env
     job = add_side(env, "Weekday job", kind="job")
-    run_week(env)
+    guessed_week(env)
     view = store.read()
     (asked,) = personal_questions(view, cfg, NOW)  # one question, not one for each side
     assert [c.project for c in asked.sides] == [BUSINESS_ID, job]  # a choice of the sides, in the person's order
@@ -374,7 +389,7 @@ def beside_questions(view, cfg, now):
 
 def test_what_the_rules_filed_beside_a_side_on_a_guess_is_asked_about_grouped_by_that_side(env):
     _, cfg, store = env
-    run_week(env)
+    guessed_week(env)
     guessed = {a.id for a in guessed_beside(store)}
     assert len(guessed) == 4
     (asked,) = beside_questions(store.read(), cfg, NOW)  # one question: they all sit on the business
@@ -391,7 +406,7 @@ def test_with_a_job_beside_the_business_the_question_offers_personal_and_the_oth
 
     _, cfg, store = env
     job = add_side(env, "Weekday job", kind="job")
-    run_week(env)
+    guessed_week(env)
     (asked,) = beside_questions(store.read(), cfg, NOW)
     assert asked.kept_under.project == BUSINESS_ID
     assert [c.project for c in asked.sides] == [PERSONAL_ID, job]  # Personal first, then the other side, never its own
@@ -399,7 +414,7 @@ def test_with_a_job_beside_the_business_the_question_offers_personal_and_the_oth
 
 def test_moving_a_guess_to_personal_is_the_persons_own_change_clears_the_rules_reason_and_undo_restores_it(env):
     _, cfg, store = env
-    run_week(env)
+    guessed_week(env)
     (asked,) = beside_questions(store.read(), cfg, NOW)
     first = asked.items[0]
     done = filing.move(store, cfg, PERSONAL_ID, [(first.kind, first.id, first.version)], NOW)
@@ -417,7 +432,7 @@ def test_moving_a_guess_to_personal_is_the_persons_own_change_clears_the_rules_r
 
 def test_keep_leaves_a_guess_where_it_is_and_it_is_never_asked_again(env):
     _, cfg, store = env
-    run_week(env)
+    guessed_week(env)
     (asked,) = beside_questions(store.read(), cfg, NOW)
     kept = [(i.kind, i.id, i.version) for i in asked.items]
     filing.keep(store, cfg, PERSONAL_ID, kept, NOW)
@@ -428,7 +443,7 @@ def test_keep_leaves_a_guess_where_it_is_and_it_is_never_asked_again(env):
 
 def test_a_guess_the_person_moved_by_hand_or_the_assistant_filed_itself_is_not_asked_about(env):
     _, cfg, store = env
-    run_week(env)
+    guessed_week(env)
     (asked,) = beside_questions(store.read(), cfg, NOW)
     edited = asked.items[0]
     with store.transaction() as tx:
@@ -445,7 +460,7 @@ def test_a_guess_the_person_moved_by_hand_or_the_assistant_filed_itself_is_not_a
 
 def test_a_move_is_refused_for_an_item_that_is_neither_under_personal_nor_a_guess(env):
     _, cfg, store = env
-    run_week(env)
+    guessed_week(env)
     own = next(
         a for a in store.read().list("action") if a.data.get("project") == BUSINESS_ID and not a.data.get("filed_by")
     )
@@ -455,7 +470,7 @@ def test_a_move_is_refused_for_an_item_that_is_neither_under_personal_nor_a_gues
 
 def test_the_line_names_no_single_side_when_the_items_sit_on_several_and_the_one_it_sits_on_when_they_share_one(env):
     _, cfg, store = env
-    run_week(env)
+    guessed_week(env)
     both = filing.summary(store.read(), cfg, NOW)
     assert both.side is None  # under Personal and under the business
     (asked,) = beside_questions(store.read(), cfg, NOW)
@@ -463,3 +478,82 @@ def test_the_line_names_no_single_side_when_the_items_sit_on_several_and_the_one
     for q in personal_questions(store.read(), cfg, NOW):
         filing.keep(store, cfg, q.side, [(i.kind, i.id, i.version) for i in q.items], NOW)
     assert filing.summary(store.read(), cfg, NOW + timedelta(days=2)) is None
+
+
+def test_the_which_side_question_waits_while_the_first_reading_of_older_mail_is_under_way(env):
+    """S-1258: what looks unsure while older mail is still being read often files itself, so the question is asked once
+    the
+    reading is done, never while it runs."""
+    from engine import today_queue
+    from engine.storage import WriteContext
+
+    ws, cfg, store = env
+    guessed_week(env)
+
+    def asked():
+        return [x for x in today_queue.queue(ws, store, cfg, NOW) if x.kind == "unfiled" and x.state == "which_side"]
+
+    assert len(asked()) == 1
+    with store.transaction() as tx:
+        running = tx.create(
+            "request",
+            {
+                "state": "running",
+                "intake": "inbox",
+                "task": "extract",
+                "origin": "input",
+                "created_at": NOW.isoformat(),
+            },
+            WriteContext(actor="assistant", trust="untrusted", op="test.filing"),
+        ).id
+    assert asked() == [], "the reading is under way"
+    with store.transaction() as tx:
+        cur = tx.get("request", running)
+        tx.update("request", running, {"state": "done"}, _PM, read_version=cur.version)
+    assert len(asked()) == 1, "asked again once the reading is done"
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        {"kind": "paused", "account": "main", "until": (NOW + timedelta(days=5)).isoformat()},
+        {"kind": "offline", "since": NOW.isoformat(), "until": NOW.isoformat()},
+        {"kind": "budget", "period": "month", "until": (NOW + timedelta(days=9)).isoformat()},
+    ],
+    ids=lambda cause: cause["kind"],
+)
+def test_the_which_side_question_never_waits_for_reading_that_is_held_up(env, cause):
+    """S-2271: an account that waits for its limit can hold the rest of the older mail for days."""
+    from engine import today_queue
+
+    ws, cfg, store = env
+    guessed_week(env)
+    older_mail(store, state="queued", cause=cause)
+    assert [x.state for x in today_queue.queue(ws, store, cfg, NOW) if x.kind == "unfiled"] == ["which_side"]
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_a_question_about_a_person_stays_while_older_mail_is_read(env, state):
+    """S-2271: a question once shown stays until it is answered; a second mailbox being read takes none away."""
+    from engine import today_queue
+    from tests.test_ask_first import mail, read
+
+    ws, cfg, store = env
+    read(env, mail("The spring booking"), mail("The stand", "Pim Sorrel <pim@quarryfold.example.com>"))
+
+    def asked():
+        return [x.key for x in today_queue.queue(ws, store, cfg, NOW) if x.kind == "whose"]
+
+    before = asked()
+    assert len(before) == 2
+    older_mail(store, state=state)
+    assert asked() == before
+
+
+def older_mail(store, **said) -> str:
+    """One message of a mailbox's older mail that the assistant hasn't read to the end."""
+    from engine.storage import WriteContext
+
+    data = {"intake": "inbox", "task": "extract", "origin": "input", "created_at": NOW.isoformat(), **said}
+    with store.transaction() as tx:
+        return tx.create("request", data, WriteContext(actor="assistant", trust="untrusted", op="test.filing")).id

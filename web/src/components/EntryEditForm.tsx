@@ -2,7 +2,7 @@
 // add form has, with the entry's own values to begin with. One change with Undo; what was not touched is left as it was.
 import { useId, useState } from "react";
 import { api } from "../lib/api";
-import { useAct } from "../lib/act";
+import { useFormSave } from "../lib/form-save";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { DateField } from "../ui/DateField";
@@ -19,33 +19,44 @@ export interface EntryFields {
   role?: Role | null;
   start?: string | null;
   title?: string | null;
+  /** The dates of a repeating entry that were moved or called off on their own. */
+  exceptions?: unknown[] | null;
 }
 
 export function EntryEditForm(props: { entry: string; version: number; fields: EntryFields; onClose: () => void }) {
   const { t } = useWords();
-  const act = useAct();
   const base = useId();
-  const [where, setWhere] = useState(props.fields.where ?? "");
-  const [repeat, setRepeat] = useState<Every>(props.fields.repeat?.every ?? "");
-  const [stops, setStops] = useState(props.fields.repeat?.until ?? "");
-  const [role, setRole] = useState<Role>(props.fields.role ?? "attend");
+  const live = { where: props.fields.where ?? "", repeat: props.fields.repeat?.every ?? ("" as Every), stops: props.fields.repeat?.until ?? "", role: props.fields.role ?? null };
+  const [where, setWhere] = useState(live.where);
+  const [repeat, setRepeat] = useState<Every>(live.repeat);
+  const [stops, setStops] = useState(live.stops);
   // An entry with no part stays so until the person picks one: the list shows "attend" as its first choice, not as a choice made.
-  const [roleTouched, setRoleTouched] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [role, setRole] = useState<Role | null>(live.role);
+  // The form saves against the version it opened on: a change made meanwhile is refused and said, never written over.
+  const form = useFormSave({
+    kind: "event",
+    id: props.entry,
+    version: props.version,
+    live,
+    typed: { where, repeat, stops, role },
+    take: (now) => {
+      if (now.where !== undefined) setWhere(now.where);
+      if (now.repeat !== undefined) setRepeat(now.repeat);
+      if (now.stops !== undefined) setStops(now.stops);
+      if (now.role !== undefined) setRole(now.role);
+    },
+    close: props.onClose,
+  });
   const first = writtenDay(props.fields.start ?? "");
   const stopsBad = repeat !== "" && stops !== "" && first !== "" && stops < first;
-  const submit = async () => {
-    if (busy || stopsBad) return;
-    setBusy(true);
-    const done = await act(
-      () => api.editEvent(props.entry, { read_version: props.version, where: where.trim() || null, repeat: repeat || null, repeat_until: repeat && stops ? stops : null, role: roleTouched ? role : (props.fields.role ?? null) }),
-      (result) =>
-        result.refused || (!result.changeset && result.refused !== undefined)
-          ? { message: t("calendar.own.refused.changed") }
-          : { message: t("meeting.edit.done", { title: props.fields.title ?? "" }), undo: result.changeset ? () => api.undo(result.changeset ?? "") : undefined },
+  // The dates moved or called off on their own belong to the repeat they were changed in: another one starts with none.
+  const forgets = (props.fields.exceptions?.length ?? 0) > 0 && repeat !== live.repeat;
+  const submit = () => {
+    if (stopsBad) return;
+    void form.save(
+      (version) => api.editEvent(props.entry, { read_version: version, where: where.trim() || null, repeat: repeat || null, repeat_until: repeat && stops ? stops : null, role }),
+      (result) => ({ message: t("meeting.edit.done", { title: props.fields.title ?? "" }), undo: result.changeset ? () => api.undo(result.changeset ?? "") : undefined }),
     );
-    if (done === undefined) setBusy(false);
-    else props.onClose();
   };
   return (
     <form
@@ -54,7 +65,7 @@ export function EntryEditForm(props: { entry: string; version: number; fields: E
       aria-labelledby={`${base}-title`}
       onSubmit={(e) => {
         e.preventDefault();
-        void submit();
+        submit();
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape") props.onClose();
@@ -74,6 +85,11 @@ export function EntryEditForm(props: { entry: string; version: number; fields: E
           ))}
         </Select>
       </FormField>
+      {forgets && (
+        <p className="muted" role="status" data-repeat-forgets="">
+          {t("meeting.repeat_forgets")}
+        </p>
+      )}
       {repeat !== "" && (
         <FormField id={`${base}-stops`} label={t("meeting.repeat_until")}>
           <DateField id={`${base}-stops`} value={stops} onChange={(e) => setStops(e.target.value)} />
@@ -85,10 +101,7 @@ export function EntryEditForm(props: { entry: string; version: number; fields: E
         </p>
       )}
       <FormField id={`${base}-role`} label={t("meeting.role")}>
-        <Select id={`${base}-role`} value={role} onChange={(e) => {
-            setRole(e.target.value as Role);
-            setRoleTouched(true);
-          }}>
+        <Select id={`${base}-role`} value={role ?? "attend"} onChange={(e) => setRole(e.target.value as Role)}>
           {(["attend", "run", "brief_only"] as const).map((r) => (
             <option key={r} value={r}>
               {t(`meeting.role.${r}`)}
@@ -96,11 +109,16 @@ export function EntryEditForm(props: { entry: string; version: number; fields: E
           ))}
         </Select>
       </FormField>
+      {form.problem && (
+        <p className="problem-note" role="alert">
+          {form.problem}
+        </p>
+      )}
       <Actions align="end">
         <Button variant="quiet" onClick={props.onClose}>
           {t("action.cancel")}
         </Button>
-        <Button variant="primary" type="submit" disabled={busy || stopsBad}>
+        <Button variant="primary" type="submit" disabled={form.saving || stopsBad} reason={form.saving ? t("text.saving") : undefined}>
           {t("meeting.edit.go")}
         </Button>
       </Actions>

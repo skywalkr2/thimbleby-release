@@ -166,12 +166,40 @@ def changed(data: dict[str, Any], side: str, fields: dict[str, Any]) -> dict[str
     return {"memberships": members}
 
 
+def clashes(before: Any, now: Any, side: str, fields: dict[str, Any]) -> list[str]:
+    """Which of `fields` changed on one side's membership between two states of a person's memberships: what someone
+    else set there meanwhile, which a change resting on `before` would write over."""
+    then = person_facts.membership_of({"memberships": before or []}, side) or {}
+    held = person_facts.membership_of({"memberships": now or []}, side) or {}
+    return sorted(f for f in fields if (then.get(f) or None) != (held.get(f) or None))
+
+
 def left(data: dict[str, Any], side: str) -> dict[str, Any]:
     """The changes that take a person off a side: its membership goes, and the side leaves their sides."""
     if side not in _sides(data):
         raise MembershipProblem("they aren't on that side")
     members = [dict(m) for m in person_facts.memberships(data) if m.get("side") != side]
     return {"memberships": members, "sides": [s for s in _sides(data) if s != side]}
+
+
+def let_go(data: dict[str, Any], side: str) -> dict[str, Any]:
+    """The changes that leave a person naming a side nowhere among their sides, memberships and the sides of their
+    names, for a side that is going (`left` is the person's own choice, and needs them on it). A name they were known by
+    on that side alone goes with it, or it would stand for them on every other side. `facts_side` stays: naming a side
+    they are no longer on keeps that side's flat values from every other side until the person places them
+    (`person_facts.stale`)."""
+    changes: dict[str, Any] = {}
+    if side in (data.get("sides") or []):
+        changes["sides"] = [s for s in data["sides"] if s != side]
+    if person_facts.membership_of(data, side):
+        changes["memberships"] = [dict(m) for m in person_facts.memberships(data) if m.get("side") != side]
+    said = [dict(n) for n in data.get("alias_sides") or []]
+    if any(n["side"] == side for n in said):
+        changes["alias_sides"] = stay = [n for n in said if n["side"] != side]
+        only_there = {n["name"].casefold() for n in said} - {n["name"].casefold() for n in stay}
+        if only_there and not [s for s in data.get("sides") or [] if s != side]:
+            changes["aliases"] = [a for a in data.get("aliases") or [] if a.casefold() not in only_there]
+    return changes
 
 
 def stance_target(data: dict[str, Any], side: str | None) -> str | None:
@@ -191,9 +219,13 @@ def stance_target(data: dict[str, Any], side: str | None) -> str | None:
 _SIDE_FIELDS = ("role", "org", "team", "stance", "why_they_matter", "track_only")
 
 
+#: What someone does on a side of work, and for whom.
+_PART_FIELDS = ("role", "org", "team")
+
+
 def routed(data: dict[str, Any], fields: dict[str, Any], side: str | None) -> dict[str, Any]:
     """A write of a person's fields as it lands once they have memberships: the side's fields go on the membership of
-    `side` (or of their only side, when none is named), a side taken out of `sides` takes its membership with it, and
+    `side` (or, when none is named, of their only side), a side taken out of `sides` takes its membership with it, and
     the rest is written as given. A person with no memberships is written as given. Raises when the side's fields name
     no side and the person is on several."""
     members = person_facts.memberships(data)
@@ -207,7 +239,7 @@ def routed(data: dict[str, Any], fields: dict[str, Any], side: str | None) -> di
     own = {f: out.pop(f) for f in _SIDE_FIELDS if f in out}
     if not own:
         return out
-    target = side or (str(members[0]["side"]) if len(members) == 1 else None)
+    target = side or _only_side(members, _sides(data))
     if target is None:
         raise MembershipProblem("they are on several sides: say which side this is for")
     if "role" in own:
@@ -215,3 +247,56 @@ def routed(data: dict[str, Any], fields: dict[str, Any], side: str | None) -> di
         own["roles"] = [{"name": str(role)}] if role else []
     out["memberships"] = changed(data, target, own)["memberships"]
     return out
+
+
+def _only_side(before: list[Any], after: list[str]) -> str | None:
+    """The one side a value with no side said is for: the only one they were on and still are, else the only one the
+    write leaves them on."""
+    if len(before) == 1 and str(before[0]["side"]) in after:
+        return str(before[0]["side"])
+    return after[0] if len(after) == 1 else None
+
+
+def part_side(on: list[str], personal: str | None) -> str | None:
+    """The side a role, an organization or a team is for when none is said: the one side of work among those a person is
+    on, or their only side. None when more than one fits, which is the person's to say."""
+    work = [s for s in on if s != personal]
+    return work[0] if len(work) == 1 else on[0] if len(on) == 1 else None
+
+
+def edited(data: dict[str, Any], fields: dict[str, Any], personal: str | None) -> dict[str, Any]:
+    """The person's own edit of someone as it lands (`routed`), with a role, an organization or a team on the side of
+    work the same edit adds or keeps, never on `personal` beside it. What someone who gets a second side had before
+    stays with the side it was for. Raises when more than one side fits."""
+    after = _sides({**data, **{k: v for k, v in fields.items() if k == "sides"}})
+    part = {f: v for f, v in fields.items() if f in _PART_FIELDS}
+    rest = {f: v for f, v in fields.items() if f not in _PART_FIELDS}
+    first: dict[str, Any] = {}
+    if not person_facts.memberships(data):
+        if not after or not (part or ("sides" in fields and len(after) > 1)):
+            return fields  # on no side, or on one with nothing here that is a side's to hold
+        first = moved(data) or moved({**data, "sides": after}) or {}
+    out = {**first, **routed({**data, **first}, rest, None)}
+    if not part:
+        return out
+    target = part_side(after, personal)
+    if target is None:
+        raise MembershipProblem("they are on several sides: say which side this is for")
+    if "role" in part:
+        role = part.pop("role")
+        part["roles"] = [{"name": str(role)}] if role else []
+    return {**out, "memberships": changed({**data, **out}, target, part)["memberships"]}
+
+
+def started(data: dict[str, Any], personal: str | None, side: str | None = None) -> dict[str, Any]:
+    """A new person's record as it is made: on several sides, their role and organization are on the side of work they
+    are for (`side` when said). Raises when more than one fits; written as given on one side or none."""
+    on = _sides(data)
+    part = {f: data[f] for f in _PART_FIELDS if data.get(f)}
+    if len(on) < 2 or not part:
+        return data
+    target = side or part_side(on, personal)
+    if target is None:
+        raise MembershipProblem("they are on several sides: say which side this is for")
+    bare = {**data, **dict.fromkeys(part), "memberships": [{"side": s} for s in on]}
+    return {**bare, **routed(bare, part, target)}

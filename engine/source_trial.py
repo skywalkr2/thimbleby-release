@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from engine import folder_rules, watch
 from engine.connectors import ConnectorError
+from engine.connectors.folder_names import spelled
 from engine.secrets import SecretError, resolve_secret
 
 #: A mail server's name: letters, digits, dots and hyphens, with no spaces.
@@ -56,12 +57,17 @@ def _from_error(shape: str, err: ConnectorError, where: str, field: str) -> Refu
         return _say("sources.refuse.unreachable", "host" if shape == "mailbox" else field, where=where)
     if kind == "throttled":
         return _say("sources.refuse.asked_to_wait", None, where=where)
+    if kind == "certificate":
+        return _say("sources.refuse.certificate", "host" if shape == "mailbox" else field, where=where)
     if shape == "mailbox":
         key = {
             "auth": "sources.refuse.mailbox_auth",
             "no_access": "sources.refuse.mailbox_no_access",
         }.get(kind, "sources.refuse.not_answering")
         return _say(key, "user" if kind == "auth" else None, where=where)
+    if shape in ("link", "file") and err.detail and err.advice_key and watch.advice_sentence(err.advice_key):
+        # A connector the app ships said what is wrong in its own words and named what to do: said as the read says it.
+        return Refusal(field, watch.problem_sentence(err.detail, watch.advice_sentence(err.advice_key)))
     if shape == "link":
         key = {
             "not_found": "sources.refuse.link_nothing_there",
@@ -89,7 +95,10 @@ def _host_of(address: str) -> str:
 
 
 def _address(ref: str) -> str:
-    """A link as it is once its secret reference is read; empty when the reference can't be read (the read says why)."""
+    """A link as it is once its secret reference is read; empty when the reference can't be read (the read says why).
+    A value that is no secret reference at all (a feed's address is typed in plainly) is the link itself."""
+    if ref.partition(":")[0] not in ("env", "file", "keychain"):
+        return ref.strip()
     try:
         return (resolve_secret(ref) or "").strip()
     except SecretError:
@@ -134,8 +143,8 @@ def _mailbox(settings: Any) -> Refusal | None:
         return _from_error("mailbox", err, host, "host")
     wanted = settings.folder
     have = {n.lower() for n in listed.names}
-    if wanted.lower() != "inbox" and wanted.lower() not in have:
-        return _say("sources.refuse.no_such_folder", "folder", folder=wanted)
+    if wanted.lower() != "inbox" and not {wanted.lower(), spelled(wanted).lower()} & have:
+        return _say("sources.refuse.no_such_folder", "folder", folder=spelled(wanted))
     return None
 
 
@@ -177,6 +186,17 @@ def _folder(settings: Any, ws: Any) -> Refusal | None:
     if folder_rules.is_system_folder(folder.resolve()):
         return _say("sources.refuse.folder_system", "path", where=folder.name or str(folder))
     return None
+
+
+def told_apart(name: str, taken: list[str]) -> str:
+    """A name the app gives a source, told apart from the ones already there: the second calendar at one host is
+    "Calendar at <host> (2)"."""
+    held = {label.strip().casefold() for label in taken}
+    said, n = name, 1
+    while said.casefold() in held:
+        n += 1
+        said = watch.advice_sentence("sources.name.numbered").format(name=name, n=n)
+    return said
 
 
 def default_label(connector: str, settings: dict[str, Any], kind_label: str) -> str:

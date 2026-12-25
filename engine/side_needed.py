@@ -1,9 +1,10 @@
 """Outward work asked on no side: asking which side it is for, then drafting it on that side (design 6.18).
 
 The same line asks for the side of the steps a run on no side proposed that would link to a record on a side (file a
-to-do under a project, tie it to a meeting, put it on an agenda): they are held (`engine/cross_side.py`), kept on the
-request, and each is checked again against the side the person picks: those that name only that side's records
-apply, the rest are dropped with a note.
+to-do under a project, tie it to a meeting, put it on an agenda; `engine/cross_side.py`). A to-do or a question is made
+at once with those links left off, and any other step is held. Both are kept on the request and checked again against
+the side the person picks: links that are only to that side's records are put on and such held steps apply, the rest is
+left off, or dropped with a note.
 
 A note the person hands in on no side, or an Ask that spans every side, reads the whole workspace for the person alone,
 so it is offered no op that makes content for another person. When the person asked for such work, the run says so with
@@ -47,6 +48,11 @@ def is_waiting(outcome: Mapping[str, Any]) -> bool:
     return outcome.get("status") == "held" and any(
         p.get("check") == cross_side.WAITING for p in outcome.get("problems") or []
     )
+
+
+def is_open(outcome: Mapping[str, Any]) -> bool:
+    """Whether an item was made with its side left open, and still stands."""
+    return outcome.get("status") == "applied" and bool(outcome.get("side_open"))
 
 
 def asks_for_side(request: Mapping[str, Any] | None) -> bool:
@@ -99,11 +105,11 @@ def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
 
 
 def keep_proposed(tx: Any, ctx: Any, changeset_id: str, outcomes: list[Any]) -> None:
-    """Keep the steps of a change that wait for a side (`is_waiting`) on the request that made them, so Today asks for
-    the side once and names what was proposed. A request whose side was already answered keeps nothing: its steps were
-    checked against that side and are not held."""
+    """Keep the steps of a change that wait for a side (`is_waiting`), and the items made with theirs left open
+    (`is_open`), on the request that made them, so Today asks for the side once and names what was proposed. A request
+    whose side was already answered keeps nothing: its steps were checked against that side and are not held."""
     request = tx.get("request", ctx.inputs.request) if ctx.inputs.request else None
-    waiting = [o for o in outcomes if is_waiting(asdict(o))]
+    waiting = [o for o in outcomes if is_waiting(asdict(o)) or is_open(asdict(o))]
     if request is None or not waiting:
         return
     held = request.data.get("needs_side") or {}
@@ -155,6 +161,33 @@ def _drop(store: Any, changeset_id: str, index: int, why: str) -> None:
         )
 
 
+def _put_on(store: Any, cfg: Any, outcome: Mapping[str, Any], side: str) -> str:
+    """Put on an item made with its side left open what was left off it, as the person's own change with Undo: each
+    project and calendar entry that is on the side they picked. One that is on another side stays off."""
+    from engine.applier import apply_as_person
+
+    view = store.read()
+    made = next((r for r in outcome.get("records") or [] if r["kind"] in ("action", "question")), None)
+    found = view.get(made["kind"], made["id"]) if made is not None else None
+    if found is None:
+        return "dropped"
+    fields = {
+        name: value
+        for name, value in outcome["side_open"].items()
+        if not _holds(found, name) and not cross_side.off_side(view, cfg, name, value, frozenset([side]))
+    }
+    if made["kind"] == "question" and "project" in fields:
+        # A question keeps a list of projects.
+        fields["projects"] = [fields.pop("project")]
+    if not fields:
+        return "dropped"
+    edit = {"op": "record.edit", "record": made, "fields": fields, "read_version": found.version}
+    apply_as_person(
+        store, cfg, [edit], f"Filed what waited for a side: {_one_line(found.data.get('text') or '')}"[:200]
+    )
+    return "applied"
+
+
 def settle(store: Any, cfg: Any, request_id: str) -> list[str]:
     """After the person's pick (or their leaving it with no side): each step held for the side is checked again against
     that side, as the checks do for a run on a side. A step that names only records on that side is applied as the
@@ -175,6 +208,9 @@ def settle(store: Any, cfg: Any, request_id: str) -> list[str]:
         if cs is None or ref["index"] >= len(cs.data["ops"]):
             continue
         outcome = cs.data["ops"][ref["index"]]
+        if is_open(outcome):
+            done.append(_put_on(store, cfg, outcome, side) if side else "left")
+            continue
         if not is_waiting(outcome):
             continue
         if not side:
@@ -193,7 +229,7 @@ def settle(store: Any, cfg: Any, request_id: str) -> list[str]:
             done.append("dropped")
             continue
         try:
-            release(store, cfg, ref["changeset"], ref["index"])
+            release(store, cfg, ref["changeset"], ref["index"], answered_a_part=True)
             done.append("applied")
         except StoreError as err:
             _drop(store, ref["changeset"], ref["index"], f"Not applied: {err}")
@@ -268,9 +304,26 @@ def _asked_text(view: Any, need: Mapping[str, Any]) -> str:
     still = []
     for each in need.get("proposed") or []:
         cs = view.get("changeset", each["changeset"])
-        if cs is not None and each["index"] < len(cs.data["ops"]) and is_waiting(cs.data["ops"][each["index"]]):
+        outcome = cs.data["ops"][each["index"]] if cs is not None and each["index"] < len(cs.data["ops"]) else {}
+        if is_waiting(outcome) or (is_open(outcome) and _still_open(view, outcome)):
             still.append(each["text"])
     return "; ".join(x for x in [str(need.get("wants") or ""), *still] if x)
+
+
+def _holds(found: Any, name: str) -> bool:
+    """Whether an item has what was left off it by now; a question's project is in its list of projects."""
+    return bool(found.data.get(name) or (name == "project" and found.data.get("projects")))
+
+
+def _still_open(view: Any, outcome: Mapping[str, Any]) -> bool:
+    """Whether an item made with its side left open is still there, unfinished and on nothing, so the side is asked."""
+    ended = ("done", "dropped", "answered")
+    return any(
+        (found := view.get(r["kind"], r["id"])) is not None
+        and found.data.get("status") not in ended
+        and not any(_holds(found, name) for name in outcome["side_open"])
+        for r in outcome.get("records") or []
+    )
 
 
 def waiting(view: Any, cfg: Any) -> list[Waiting]:

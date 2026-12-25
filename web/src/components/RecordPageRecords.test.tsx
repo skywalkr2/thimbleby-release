@@ -55,7 +55,7 @@ test("a project's page shows what is open with it, what was finished and by whom
       open_actions: [{ id: "ACT-1", text: "Send the proof", due: "2026-10-20", owners: ["Robin Sample"], project: "PRJ-1", project_name: "Harbor", origin: null }],
       open_questions: [{ id: "Q-1", title: "Which trim size?", to: "PER-1", to_name: "Robin Sample", status: "open", kind: "question", origin: null }],
       completed_actions: [{ id: "ACT-2", text: "Book the printer", project: "PRJ-1", project_name: "Harbor", done_by: ["Jordan Pike"], reported_by: "Robin Sample", done_on: "2026-10-12" }],
-      activity: [{ at: "2026-10-12T09:00:00Z", kind: "action", id: "ACT-2", name: "Book the printer", op: "action.close#0", field: "status", actor: "assistant", by_assistant: true }],
+      activity: [{ at: "2026-10-12T09:00:00Z", kind: "action", id: "ACT-2", name: "Book the printer", op: "action.close#0", fields: ["status"], actor: "assistant", by_assistant: true }],
     }),
   );
   renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
@@ -75,7 +75,7 @@ test("a project's page shows what is open with it, what was finished and by whom
 });
 
 test("activity says who changed which field of what, by the field's label and the assistant by its name", async () => {
-  const entry = (id: string, name: string, field: string, by_assistant: boolean): S["ActivityEntry"] => ({ at: "2026-10-12T09:00:00Z", kind: "action", id, name, op: "record.edit", field, actor: by_assistant ? "assistant" : "pm", by_assistant });
+  const entry = (id: string, name: string, field: string, by_assistant: boolean): S["ActivityEntry"] => ({ at: "2026-10-12T09:00:00Z", kind: "action", id, name, op: "record.edit", fields: [field], actor: by_assistant ? "assistant" : "pm", by_assistant });
   const shown = page({ activity: [entry("ACT-1", "Send two spine options", "due", true), entry("ACT-2", "Harbor", "why_they_matter", false), entry("ACT-3", "Harbor", "target", true)] });
   api("project", "PRJ-1", { name: "Harbor" }, shown);
   const first = renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
@@ -93,7 +93,7 @@ test("activity says who changed which field of what, by the field's label and th
 });
 
 test("the making of a record is one line that says added, or added in setup, and never a change of one of its fields", async () => {
-  const made = (id: string, name: string, op: string, how: "added" | "setup"): S["ActivityEntry"] => ({ at: "2026-10-12T09:00:00Z", kind: "project", id, name, op, field: null, made: how, actor: "pm", by_assistant: false });
+  const made = (id: string, name: string, op: string, how: "added" | "setup"): S["ActivityEntry"] => ({ at: "2026-10-12T09:00:00Z", kind: "project", id, name, op, fields: [], made: how, actor: "pm", by_assistant: false });
   api("project", "PRJ-1", { name: "Harbor" }, page({ activity: [made("PRJ-2", "First catalog", "project.add#0", "added"), made("PRJ-1", "Harbor", "init", "setup")] }));
   renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
   const rows = entriesOf(await screen.findByRole("region", { name: "Activity" }));
@@ -116,7 +116,7 @@ const FIELD_NAMES = [
 
 test("the sentence for a changed field reads as English for every field that can appear", async () => {
   const unique = Array.from(new Set(FIELD_NAMES));
-  const entry = (name: string): S["ActivityEntry"] => ({ at: "2026-10-12T09:00:00Z", kind: "project", id: "PRJ-1", name: "Harbor", op: "record.edit", field: name, actor: "pm", by_assistant: false });
+  const entry = (name: string): S["ActivityEntry"] => ({ at: "2026-10-12T09:00:00Z", kind: "project", id: "PRJ-1", name: "Harbor", op: "record.edit", fields: [name], actor: "pm", by_assistant: false });
   api("project", "PRJ-1", { name: "Harbor" }, page({ activity: unique.map(entry) }));
   renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
   const region = await screen.findByRole("region", { name: "Activity" });
@@ -134,7 +134,7 @@ test("the sentence for a changed field reads as English for every field that can
 });
 
 test("a second move of the same date says it moved again, neutrally, with how many times and since when", async () => {
-  const moved = (n: number): S["ActivityEntry"] => ({ at: "2026-10-12T09:00:00Z", kind: "action", id: "ACT-1", name: "Send two spine options", op: "record.edit", field: "due", actor: "pm", by_assistant: false, moved_again: n, moved_since: "2026-10-06" });
+  const moved = (n: number): S["ActivityEntry"] => ({ at: "2026-10-12T09:00:00Z", kind: "action", id: "ACT-1", name: "Send two spine options", op: "record.edit", fields: ["due"], actor: "pm", by_assistant: false, moved_again: n, moved_since: "2026-10-06" });
   api("project", "PRJ-1", { name: "Harbor" }, page({ activity: [moved(3), moved(2)] }));
   renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
   const rows = entriesOf(await screen.findByRole("region", { name: "Activity" }));
@@ -373,7 +373,8 @@ test("a delivery entry's page says its days, status, carrier, tracking number an
   const waiting = (await screen.findByRole("heading", { name: "Details" })).closest("section") as HTMLElement;
   expect(await within(waiting).findByText("On its way")).toBeInTheDocument();
   expect(waiting).toHaveTextContent("No date yet");
-  expect(waiting).toHaveTextContent("No tracking number yet");
+  expect(waiting).toHaveTextContent("No tracking number in the mail yet");
+  expect(within(waiting).getByRole("button", { name: "Add tracking number" })).toBeInTheDocument();
 });
 
 const FILED = {
@@ -383,9 +384,33 @@ const FILED = {
   project_name: "Business",
   move_to: "PRJ-2",
   move_to_name: "Personal",
+  same_message: 0,
   field: "project" as const,
   version: 3,
 };
+
+test("an item the assistant filed by its own judgment says so on its page, and Wrong side? moves it with its message, with Undo", async () => {
+  const user = userEvent.setup();
+  const judged = { ...FILED, by: "judgment" as const, word: null, side_name: "Business", move_to: null, move_to_name: null, move_options: [{ project: "PRJ-2", name: "Personal" }], same_message: 1 };
+  const calls = api(
+    "action",
+    "ACT-8",
+    { text: "Send the proof", project: "PRJ-1" },
+    page({ kind: "action", id: "ACT-8", name: "Send the proof", filed: judged }),
+    {
+      "POST filing/wrong-side": () => ({ changeset: "CS-40", count: 2, lesson: "LES-2" }),
+      "POST changesets/CS-40/undo": () => ({ restored: ["ACT-8"], skipped: [] }),
+    },
+  );
+  renderApp(<RecordPage kind="action" id="ACT-8" onBack={() => {}} />);
+  await screen.findByText(/Filed in Business by/);
+  const list = screen.getByRole("combobox", { name: "Wrong side?" });
+  await user.selectOptions(list, "All 2 from this message belong on Personal");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST filing/wrong-side")?.body).toEqual({ kind: "action", id: "ACT-8", side: "PRJ-2", read_version: 3, with_message: true }));
+  expect(await screen.findByText(/Moved 2 items to Personal/)).toBeInTheDocument();
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-40/undo")).toBe(true));
+});
 
 test("an item the assistant filed by words says why on its page, and Move to the other side edits its project with Undo", async () => {
   const user = userEvent.setup();
@@ -506,7 +531,7 @@ test("a page with no facts about it has no Facts section", async () => {
   expect(screen.queryByRole("region", { name: "Facts" })).toBeNull();
 });
 
-test("a page opens with what is open, then what finished, the facts and the history, and the box to talk about it last", async () => {
+test("a page opens with what is open, then what finished and the facts, then the box to talk about it, then the history", async () => {
   api(
     "project",
     "PRJ-1",
@@ -514,19 +539,19 @@ test("a page opens with what is open, then what finished, the facts and the hist
     page({
       open_actions: [{ id: "ACT-1", text: "Send the proof", due: null, owners: [], project: "PRJ-1", project_name: "Harbor", origin: null }],
       completed_actions: [{ id: "ACT-2", text: "Book the printer", project: "PRJ-1", project_name: "Harbor", done_by: [], done_on: "2026-10-12" }],
-      activity: [{ at: "2026-10-12T09:00:00Z", kind: "action", id: "ACT-2", name: "Book the printer", op: "action.add#0", field: null, actor: "assistant", by_assistant: true }],
+      activity: [{ at: "2026-10-12T09:00:00Z", kind: "action", id: "ACT-2", name: "Book the printer", op: "action.add#0", fields: [], actor: "assistant", by_assistant: true }],
     }),
     { "GET records/project/PRJ-1/conversation": () => ({ kind: "project", id: "PRJ-1", turns: [] }) },
   );
   renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
   const open = await screen.findByRole("region", { name: "Open to-dos and questions" });
-  const talk = await screen.findByRole("region", { name: /^Talk to/ });
+  const talk = await screen.findByRole("region", { name: /^Ask Helper about this/ });
   const done = await screen.findByRole("region", { name: "Completed" });
   const activity = await screen.findByRole("region", { name: "Activity" });
   const before = (a: Element, b: Element) => expect(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   before(open, done);
-  before(done, activity);
-  before(activity, talk);
+  before(done, talk);
+  before(talk, activity);
 });
 
 test("a fact that is one person's word keeps who said it, and a plain statement of the world is left as it is", async () => {
@@ -560,7 +585,7 @@ test("a date written as year-month-day in a title is shown as a day wherever the
     { name: "Harbor" },
     page({
       completed_actions: [{ id: "ACT-2", text: "Send the headcount by 2026-11-04.", project: "PRJ-1", project_name: "Harbor", done_by: [], done_on: "2026-10-12" }],
-      activity: [{ at: "2026-10-27T09:00:00Z", kind: "action", id: "ACT-3", name: "Send the headcount by 2026-11-04.", op: "action.add#0", field: null, actor: "assistant", by_assistant: true }],
+      activity: [{ at: "2026-10-27T09:00:00Z", kind: "action", id: "ACT-3", name: "Send the headcount by 2026-11-04.", op: "action.add#0", fields: [], actor: "assistant", by_assistant: true }],
     }),
     { "GET records/project/PRJ-1/conversation": () => ({ kind: "project", id: "PRJ-1", turns: [] }) },
   );
@@ -584,6 +609,7 @@ test("a meta line on a person's page never ends with a separator: the link to wh
     }),
   );
   renderApp(<RecordPage kind="person" id="PER-1" onBack={() => {}} />);
+  await userEvent.setup().click(await screen.findByRole("button", { name: /^Open items/ }));
   const open = await screen.findByRole("region", { name: "Open with Robin Sample" });
   for (const meta of open.querySelectorAll("p")) {
     expect(meta.textContent?.trim().endsWith("·")).toBe(false);
@@ -646,7 +672,7 @@ test("someone else's page keeps its own words, their details and who they are to
   });
   renderApp(<RecordPage kind="person" id="PER-2" onBack={() => {}} />);
   expect(await screen.findByRole("heading", { level: 1, name: "Sam Other" })).toBeInTheDocument();
-  expect(await screen.findByRole("heading", { level: 2, name: "Open with Sam Other" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /^1 thing open with Sam/ })).toBeInTheDocument();
   expect(screen.getByRole("heading", { level: 2, name: "Details" })).toBeInTheDocument();
   // A flag that is off (the name not confirmed, not only followed) says nothing, and the name is the heading's.
   expect(screen.queryByText("Name verified")).toBeNull();
@@ -670,15 +696,12 @@ test("a page for a record that isn't there says so with a title, and offers no T
     "GET organizations": () => [],
   });
   renderApp(<RecordPage kind="person" id="PER-9" onBack={() => {}} />);
-  expect(await screen.findByText("This person was removed, or the link is old.")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "People" })).toHaveAttribute("href", expect.stringMatching(/#records\/people$/));
-  // S-0361: a page that is not there has one filled way back, the same on every address.
-  expect(screen.getByRole("link", { name: "Back to People" })).toHaveAttribute("data-variant", "primary");
+  // S-1391: a page that is not there is the one not-found page, the same on every address, with the one way back above it.
+  expect(await screen.findByRole("heading", { level: 1, name: "This page isn't here any more: it was removed or its link is old." })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
   expect(screen.getByRole("link", { name: "Back to People" })).toHaveAttribute("href", expect.stringMatching(/#records\/people$/));
-  expect(screen.getByRole("heading", { name: "This page has gone missing" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-  expect(screen.queryByText("This page didn't load.")).toBeNull();
+  expect(screen.queryByText("This page couldn't be loaded.")).toBeNull();
 });
 
 test("a project page that is gone says so and offers the list it belongs to as its one next step, with no kind tag beside the title", async () => {
@@ -693,10 +716,9 @@ test("a project page that is gone says so and offers the list it belongs to as i
     "GET organizations": () => [],
   });
   renderApp(<RecordPage kind="project" id="PRJ-9" onBack={() => {}} />);
-  expect(await screen.findByText(/This page isn't here any more/)).toBeInTheDocument();
-  const heading = screen.getByRole("heading", { name: "This page has gone missing" });
+  const heading = await screen.findByRole("heading", { name: "This page isn't here any more: it was removed or its link is old." });
   expect(heading.closest("[data-page-header]")?.querySelector("[data-pill]")).toBeNull();
-  expect(screen.getByRole("link", { name: "Go to Projects" })).toHaveAttribute("href", expect.stringMatching(/#records\/projects$/));
+  expect(screen.getByRole("link", { name: "Back to Projects" })).toHaveAttribute("href", expect.stringMatching(/#records\/projects$/));
 });
 
 test("a page for a person who was removed says so and when, and Restore brings them back with Undo", async () => {
@@ -749,33 +771,105 @@ test("an organization nobody works for says so in its People section", async () 
   expect(document.querySelector("[data-page-header]")).toHaveTextContent("0 people · 0 open items");
 });
 
-// T3-08: an organization with no note, no people and nothing else to list still opens its edit form.
-test("Edit details on an organization with nothing to list opens the form, with the name in it", async () => {
+// T3-08, S-1660: an organization with no note, no people and nothing else to list still has its name to change, in place.
+test("an organization's name changes in place: Rename opens a box with the name, Enter sends the name alone, and Undo takes it back (S-1660)", async () => {
   const user = userEvent.setup();
-  api("organization", "ORG-5", { name: "Quiet Works" }, { ...page({ kind: "organization", id: "ORG-5" }), name: "Quiet Works" }, {
+  const calls = api("organization", "ORG-5", { name: "Quiet Works" }, { ...page({ kind: "organization", id: "ORG-5" }), name: "Quiet Works" }, {
     "GET kinds/organization": () => ({ kind: "organization", fields: [{ name: "name", description: "", type: "text", required: true, editable: true }] }),
+    "POST records/edit": () => ({ changeset: "CS-7" }),
+    "POST changesets/CS-7/undo": () => ({ restored: ["ORG-5"], skipped: [] }),
   });
   renderApp(<RecordPage kind="organization" id="ORG-5" onBack={() => {}} />);
-  await user.click(await screen.findByRole("button", { name: "Edit details" }));
-  const form = await screen.findByRole("form", { name: "Edit details" });
-  expect(within(form).getByLabelText("Name")).toHaveValue("Quiet Works");
+  const change = await screen.findByRole("button", { name: "Rename" });
+  // The facts it changes in place are not in an Edit form too.
+  expect(screen.queryByRole("button", { name: "Edit details" })).toBeNull();
+  await user.click(change);
+  const box = screen.getByRole("textbox", { name: "Name" });
+  expect(box).toHaveFocus();
+  expect(box).toHaveValue("Quiet Works");
+  await user.clear(box);
+  await user.type(box, "Loud Works{Enter}");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST records/edit")?.body).toEqual({ kind: "organization", id: "ORG-5", fields: { name: "Loud Works" }, read_version: 3 }));
+  expect(await screen.findByText("Name changed.")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Rename" })).toHaveFocus());
+  // The name is said by the heading alone, never again as a row.
+  expect(screen.queryByRole("button", { name: "Change Name" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-7/undo")).toBe(true));
 });
 
-// T3-05: a name with nothing in it but spaces is not saved, and the form says why.
-test("Save is off for a name that is only spaces, and says why", async () => {
+// T3-05: a name with nothing in it but spaces is not saved.
+test("a name that is only spaces can't be saved in place, and Escape puts the name back unsent (S-1660)", async () => {
   const user = userEvent.setup();
-  api("team", "TEAM-4", { name: "Empty team", members: [] }, { ...page({ kind: "team", id: "TEAM-4" }), name: "Empty team" }, {
+  const calls = api("team", "TEAM-4", { name: "Empty team", members: [] }, { ...page({ kind: "team", id: "TEAM-4" }), name: "Empty team" }, {
     "GET kinds/team": () => ({ kind: "team", fields: [{ name: "name", description: "", type: "text", required: true, editable: true }] }),
     "GET teams": () => [],
   });
   renderApp(<RecordPage kind="team" id="TEAM-4" onBack={() => {}} />);
-  await user.click(await screen.findByRole("button", { name: "Edit details" }));
-  const form = await screen.findByRole("form", { name: "Edit details" });
-  const name = within(form).getByLabelText("Name");
+  await user.click(await screen.findByRole("button", { name: "Rename" }));
+  const name = screen.getByRole("textbox", { name: "Name" });
   await user.clear(name);
-  await user.type(name, "     ");
-  expect(within(form).getByRole("button", { name: "Save" })).toBeDisabled();
-  expect(within(form).getByText("Name can't be empty.")).toBeInTheDocument();
+  await user.type(name, "     {Enter}");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
+  expect(calls.some((c) => c.route === "POST records/edit")).toBe(false);
+});
+
+test("an organization's note is changed under its title, and only the note is sent (S-1660)", async () => {
+  const user = userEvent.setup();
+  const calls = api("organization", "ORG-1", { name: "Printing Works", notes: "Prints and binds small runs." }, { ...page({ kind: "organization", id: "ORG-1" }), name: "Printing Works" }, {
+    "GET kinds/organization": () => ({
+      kind: "organization",
+      fields: [
+        { name: "name", description: "", type: "text", required: true, editable: true },
+        { name: "aliases", description: "", type: "list", required: false, editable: true },
+        { name: "notes", description: "", type: "text", required: false, editable: true },
+      ],
+    }),
+    "POST records/edit": () => ({ changeset: "CS-8" }),
+  });
+  renderApp(<RecordPage kind="organization" id="ORG-1" onBack={() => {}} />);
+  const head = await waitFor(() => {
+    const h = document.querySelector<HTMLElement>("[data-page-header]");
+    expect(h).toHaveTextContent("Prints and binds small runs.");
+    return h!;
+  });
+  await user.click(within(head).getByRole("button", { name: "Change Notes" }));
+  const box = within(head).getByRole("textbox", { name: "Notes" });
+  await user.clear(box);
+  await user.type(box, "Binds only.");
+  await user.click(within(head).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST records/edit")?.body).toEqual({ kind: "organization", id: "ORG-1", fields: { notes: "Binds only." }, read_version: 3 }));
+  // The other names stay in the Edit form, which no longer offers the name or the note.
+  await user.click(screen.getByRole("button", { name: "Edit details" }));
+  const form = await screen.findByRole("form", { name: "Edit details" });
+  expect(within(form).queryByLabelText("Name")).toBeNull();
+  expect(within(form).queryByLabelText("Notes")).toBeNull();
+  expect(within(form).getByRole("textbox", { name: /Aliases|Other names/ })).toBeInTheDocument();
+});
+
+test("a project's status and owner are lists picked in place, and a pick saves that fact alone (S-1660)", async () => {
+  const user = userEvent.setup();
+  const calls = api("project", "PRJ-1", { name: "Harbor", status: "active", owner: "PER-1" }, page({ id: "PRJ-1", name: "Harbor" }), {
+    "GET kinds/project": () => ({
+      kind: "project",
+      fields: [
+        { name: "name", description: "", type: "text", required: true, editable: true },
+        { name: "status", description: "", type: "choice", options: ["active", "paused", "done"], required: true, editable: true },
+        { name: "owner", description: "", type: "reference", refers_to: "person", required: false, editable: true },
+      ],
+    }),
+    "GET people": () => [person("PER-1", "Robin Sample"), person("PER-2", "Sam Sample")],
+    "POST records/edit": () => ({ changeset: "CS-9" }),
+  });
+  renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
+  await user.click(await screen.findByRole("button", { name: "Change Status" }));
+  await user.selectOptions(screen.getByRole("combobox", { name: "Status" }), "paused");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST records/edit")?.body).toEqual({ kind: "project", id: "PRJ-1", fields: { status: "paused" }, read_version: 3 }));
+  await user.click(await screen.findByRole("button", { name: "Change Owner" }));
+  await user.selectOptions(screen.getByRole("combobox", { name: "Owner" }), "PER-2");
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST records/edit").map((c) => (c.body as { fields: unknown }).fields)).toEqual([{ status: "paused" }, { owner: "PER-2" }]));
 });
 
 test("a side's page lists a to-do that is open in it once, never twice (the side page shows what is inside beside what is open)", async () => {
@@ -811,4 +905,42 @@ test("a project's Details mark a status the data disagrees with, beside the stat
   const details = await screen.findByRole("region", { name: "Details" });
   const status = within(details).getByText("On track").closest("dd") as HTMLElement;
   expect(status.querySelector("[data-status-disagrees]")).toHaveTextContent("6 overdue · no change in 6 weeks");
+});
+
+const ENTRY = { title: "Order shipped", start: "2030-03-01", delivery: { order: "ORD-1", tracking: null, carrier: null, status: "on_its_way", dated: false } };
+
+test("a delivery with no tracking number has its Add control beside the words, takes a pasted number with spaces around it on Enter, and saves it at once with Undo", async () => {
+  const user = userEvent.setup();
+  const sent: unknown[] = [];
+  api("event", "EVT-9", ENTRY, page({ kind: "event", id: "EVT-9", name: "Order shipped" }), {
+    "POST records/edit": (body) => {
+      sent.push(body);
+      return { changeset: "CS-4" };
+    },
+    "POST changesets/CS-4/undo": () => ({ restored: [0], skipped: [] }),
+  });
+  renderApp(<RecordPage kind="event" id="EVT-9" onBack={() => {}} />);
+  const details = (await screen.findByRole("heading", { name: "Details" })).closest("section") as HTMLElement;
+  const line = (await within(details).findByText("No tracking number in the mail yet")).parentElement as HTMLElement;
+  expect(within(line).getByRole("button", { name: "Add tracking number" })).toBeInTheDocument();
+  await user.click(within(line).getByRole("button", { name: "Add tracking number" }));
+  const field = within(details).getByRole("textbox", { name: "Tracking number" });
+  expect(field).toHaveFocus();
+  await user.click(within(details).getByRole("button", { name: "Save" }));
+  expect(sent).toHaveLength(0); // nothing pasted yet: nothing is sent
+  await user.type(field, "  1Z999AA10123456784 {Enter}");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).toEqual({ kind: "event", id: "EVT-9", fields: { delivery: { ...ENTRY.delivery, tracking: "1Z999AA10123456784" } }, read_version: 3 });
+  expect(await screen.findByText(/Tracking number saved/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Undo/ })).toBeInTheDocument();
+});
+
+test("a delivery's page has no Preparation block to write", async () => {
+  api("event", "EVT-9", ENTRY, page({ kind: "event", id: "EVT-9", name: "Order shipped" }), {
+    "GET record?kind=event&id=EVT-9": () => ({ kind: "event", id: "EVT-9", version: 3, fields: { id: "EVT-9", ...ENTRY }, long_text: ["prep"] }),
+  });
+  renderApp(<RecordPage kind="event" id="EVT-9" onBack={() => {}} />);
+  await screen.findByRole("heading", { name: "Details" });
+  expect(screen.queryByText("Preparation")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Write it" })).toBeNull();
 });

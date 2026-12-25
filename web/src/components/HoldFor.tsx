@@ -5,22 +5,24 @@ import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
-import { day, localDate, nextMonday } from "../lib/dates";
+import { day, nextMonday, tomorrowOn } from "../lib/dates";
 import { useWords } from "../lib/wording";
 import type { MenuAction } from "./RowMenu";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 import { DateField } from "../ui/DateField";
 import { Actions } from "../ui/Actions";
+import { undone } from "../lib/undo-outcome";
 const DAY = "day";
 const MONDAY = "monday";
 
 /** The menu entries for holding one of a person's questions that are ready to send, or all of them (the whole message),
  * and the small form they open: which question (for one, when there is more than one), and a meeting from the calendar
- * or a day. */
+ * or a day. The whole message is the one of the section it is opened from: `scope` names its side. */
 export function useHoldFor(
   questions: Array<{ id: string; title: string }>,
   person: string,
+  scope: S["SectionScope"] | null,
 ): { entry: MenuAction; messageEntry: MenuAction; form: ReactNode } {
   const { t } = useWords();
   const act = useAct();
@@ -41,11 +43,7 @@ export function useHoldFor(
   });
   const unique = meetings.filter((m, i) => meetings.findIndex((o) => o.value === m.value) === i);
   const ready = target === DAY ? !!date : true;
-  const tomorrow = (() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return localDate(d);
-  })();
+  const tomorrow = tomorrowOn(new Date());
   // The weekly note is held for the coming Monday: a day hold, so on that day the question is in that day's batch.
   const monday = nextMonday(new Date());
   const save = async () => {
@@ -56,17 +54,17 @@ export function useHoldFor(
     const until = target === DAY ? day(date) : target === MONDAY ? day(monday) : (unique.find((m) => m.value === target)?.until ?? "");
     const done = whole
       ? await act(
-          () => api.holdMessage(person, heldFor),
+          () => api.holdMessage(person, heldFor, scope),
           (result) => ({
             message: t("toast.held_for", { date: until }),
-            undo: () => api.restoreMessageHolds(person, result.previous),
+            undo: () => undone(api.restoreMessageHolds(person, result.previous)),
           }),
         )
       : await act(
           () => api.holdQuestion(question.id, heldFor),
           (result) => ({
             message: t("toast.held_for", { date: until }),
-            undo: () => api.holdQuestion(question.id, result.previous ?? null),
+            undo: () => undone(api.holdQuestion(question.id, result.previous ?? null)),
           }),
         );
     if (done) {
@@ -161,7 +159,7 @@ export function useSendNow(question: { id: string }): MenuAction {
         () => api.holdQuestion(question.id, null),
         (result) => ({
           message: t("toast.sent_now"),
-          undo: () => api.holdQuestion(question.id, result.previous ?? null),
+          undo: () => undone(api.holdQuestion(question.id, result.previous ?? null)),
         }),
       ),
   };

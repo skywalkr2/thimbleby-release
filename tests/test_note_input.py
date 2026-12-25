@@ -402,9 +402,10 @@ def test_a_mark_done_notes_system_op_applies_at_once_with_undo(api):
     client, base, worker = api
     store = client.app.state.store
     action = fixture_records(DEMO_B, "action")[0]["id"]
+    note = f"{LONG} Add a status: {NEW_VALUE}."
     answer = {"summary": "A new status", "ops": [{"op": "list.add", "list": "project-status", "value": NEW_VALUE}]}
     set_responder(lambda task: json.dumps(answer))
-    r = client.post(f"{base}/actions/{action}/status", json={"status": "done", "note": LONG})
+    r = client.post(f"{base}/actions/{action}/status", json={"status": "done", "note": note})
     assert worker.run_pending() == 1
     request = store.read().get("request", r.json()["request"]).data
     changeset = store.read().get("changeset", request["changeset"])

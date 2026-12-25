@@ -9,6 +9,8 @@
 .head strong { overflow-wrap: anywhere; min-width: 0; }
 .chevron { flex: none; display: inline-flex; transition: transform 120ms; }
 .chevron[data-open] { transform: rotate(90deg); }
+.bringNote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); flex: 1 1 100%; min-width: 0; }
+.bringNote input { flex: 1 1 16rem; min-width: 0; max-width: 100%; }
 .bring { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; padding: var(--space-2) var(--space-4) var(--space-3); }
 /* The group heading is one button: the chevron, the name and the count. */
 .toggle { display: block; width: 100%; height: auto; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; color: inherit; }
@@ -18,15 +20,25 @@
 .preview { min-width: 0; max-width: 100%; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
 .preview p { margin: 0; }
 .whole { min-width: 0; max-width: 100%; max-height: 24rem; overflow: auto; overflow-wrap: anywhere; padding: var(--space-3); border-radius: var(--radius-md); background: var(--surface-sunk); }
-/* Work taken care of: the batches waiting for a look, the items not read yet and the results under their day. */
+/* What the assistant did: the items not read yet, and a row for each thing under its day, opened into its steps. */
 .work { display: grid; gap: var(--space-4); min-width: 0; max-width: 56rem; }
 .workGroup { min-width: 0; }
 .workGroup h2 { margin: 0 0 var(--space-1); font-size: var(--text-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
 .workIntro { margin: 0 0 var(--space-1); }
 .result { display: grid; gap: var(--space-2); justify-items: start; min-width: 0; padding: 0 var(--space-4) var(--space-3); }
-.result h3, .result h4 { margin: 0; font-size: var(--text-md); line-height: var(--lh-md); }
+.steps { width: 100%; min-width: 0; }
+/* On a phone a step's ways back go under its words, so its words keep the whole width. */
+@media (max-width: 639.98px) {
+  .steps > :global([data-item]) { grid-template-columns: minmax(0, 1fr); }
+  .steps > :global([data-item]) > :global([data-actions]) { justify-content: flex-start; }
+}
 .result p { margin: 0; overflow-wrap: anywhere; }
-.result ul { margin: 0; padding-left: var(--space-4); min-width: 0; overflow-wrap: anywhere; }
-.resultActions { display: flex; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }
+.resultActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .resultSource { min-width: 0; max-width: 100%; max-height: 24rem; overflow: auto; overflow-wrap: anywhere; }
-.batchBody { min-width: 0; max-width: 100%; padding: 0 var(--space-4) var(--space-3); }
+/* A kind's heading says why its mail was set aside, once; the side panel holds a message whole. */
+.kindWhy { margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
+.panel { display: grid; gap: var(--space-3); min-width: 0; max-width: 100%; }
+.panel p { margin: 0; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0; min-width: 0; }
+.facts dt { color: var(--text-muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }

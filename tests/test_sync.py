@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 from engine.config import load_config
-from tests.conftest import DEMO_B
+from tests.conftest import DEMO_B, lock_with_a_key
 
 TEXT = "The ferry left at dawn.\n\nNobody on the pier waved.\n"
 
@@ -90,6 +90,7 @@ def workspace(tmp_path, name="ws", folder=None, fixture=FIXTURE):
     if folder is not None:
         storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text())
         storage["sync"] = {"folder": str(folder)}
+        lock_with_a_key(ws, storage)
         (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
@@ -269,13 +270,13 @@ def test_the_folder_loads_back_into_an_empty_workspace(env, tmp_path):
     from engine.storage import Store
     from engine.sync import load_folder, readable_files
 
-    _, _, store, folder = env
+    _, cfg, store, folder = env
     series_and_book(env)
     write(env)
     other_ws, other_cfg, _ = workspace(tmp_path, name="other")
     empty = Store(other_ws.root / "empty.db", cfg=other_cfg)
     try:
-        assert load_folder(empty, folder) == sum(len(store.read().list(k)) for k in store.read().kinds())
+        assert load_folder(empty, folder, cfg) == sum(len(store.read().list(k)) for k in store.read().kinds())
         assert readable_files(empty, empty.read()) == readable_files(store, store.read())
         assert empty.read().ledger() == store.read().ledger()
     finally:

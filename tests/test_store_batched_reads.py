@@ -109,13 +109,20 @@ def test_the_ledger_keeps_nulls_and_text_that_holds_json(conn):
     assert rows[0]["before"] is None and rows[1]["before"] == "[1,2]"
 
 
+def _writes_whole(conn, number):
+    """Whether this SQLite writes the number to 17 digits without rounding it; some round very large ones."""
+    return float(conn.execute("SELECT printf('%!.17g', ?)", (number,)).fetchone()[0]) == number
+
+
 def test_projected_json_values_keep_their_types(conn):
+    # Every number a screen could hold must come back exactly; only a version that rounds 1e300 itself is let off it.
+    assert all(_writes_whole(conn, number) for number in (2.5, 0.1, 1234567.89, 1e15))
     values = [
         {"v": {"a": [1, 2], "b": "x"}},
         {"v": [1, "two", None]},
         {"v": 2.5},
         {"v": 0.1},
-        {"v": 1e300},
+        {"v": 1e300 if _writes_whole(conn, 1e300) else 1e15},
         {"v": 9007199254740993},
         {"v": 9223372036854775807},
         {"v": 4611686018427387903},

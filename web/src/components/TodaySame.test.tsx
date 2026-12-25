@@ -12,7 +12,7 @@ type Line = S["QueueLineView"];
 
 const line = (kind: Line["kind"], over: Partial<Line> = {}): Line => ({
   key: kind,
-  group: kind === "stale" || kind === "learned" ? "review" : "risk",
+  group: kind === "stale" ? "review" : "risk",
   kind,
   count: 1,
   untrusted: false,
@@ -114,7 +114,7 @@ test("a clash of more than two says how many things overlap and gives the minute
       other_ends: "2026-10-27T10:30:00+00:00",
     }),
   ]);
-  expect(await screen.findByText(/^3 things overlap · /)).toBeInTheDocument();
+  expect(await screen.findByText(/^Clash: 3 things overlap · /)).toBeInTheDocument();
   expect(screen.queryByText(/meetings overlap/)).toBeNull();
   expect(await screen.findByText("Planning and Review overlap by 30 minutes")).toBeInTheDocument();
 });

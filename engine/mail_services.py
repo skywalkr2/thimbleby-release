@@ -38,9 +38,12 @@ def find(cfg: Any, service_id: str) -> Any | None:
 
 
 def settings_for(service: Any, given: dict[str, Any]) -> dict[str, Any]:
-    """A mailbox's settings with the service's server details filled in: the host and port, and the sent folder when
-    the service has a usual one and none was given. The person's own entries (user name, folder) are kept."""
+    """A mailbox's settings with the service's server details filled in: the host and port, the sent folder when the
+    service has a usual one and none was given, and Archive to the folder the server marks as all mail when the
+    service keeps all mail in one. The person's own entries (user name, folder) are kept."""
     filled = {**given, "host": service.imap_host, "port": service.imap_port}
     if service.sent_folder and "sent_folder" not in given:
         filled["sent_folder"] = service.sent_folder
+    if service.archive_to_all_mail and "archive_to_all_mail" not in given:
+        filled["archive_to_all_mail"] = True
     return filled

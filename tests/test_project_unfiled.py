@@ -1,14 +1,14 @@
 """The assistant files its own items (design 6.32, P110 J10). A project it gives is kept as it is. When it leaves the
-project empty and the rules' signals would file the item, the answer goes back once with the rules' best guess as a
-hint (`project-unfiled`); its second answer stands, and a project still empty gets the guess, marked unsure
-(`filed_by.unsure`) so the person's review of guessed items covers it. The person's own settled project is not a guess
-and files without the question. Names and ids come from the fixtures."""
+project empty and its people or words point to one place, the answer goes back once with that place as a hint
+(`project-unfiled`); its second answer stands, and a project still empty is filed there. What nothing points to is
+left open and asked about (`tests/test_ask_first.py`). The person's own settled project files without the question.
+Names and ids come from the fixtures."""
 
 from __future__ import annotations
 
 import json
 
-from engine import filing, packet, sides
+from engine import filing, packet, sides, whose
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.applier import JUDGMENT_LINTS
@@ -90,44 +90,46 @@ def test_a_project_the_assistant_gave_is_kept_and_nothing_goes_back(env):
     # The sender is on the business side; the assistant files it under Personal, and that stands.
     seen, made = run(env, mail_from(BUSINESS_PEOPLE[0]), to_do(project=PERSONAL_ID))
     assert len(seen) == 1 and returned(seen) == []
-    assert made.data["project"] == PERSONAL_ID and made.data["filed_by"] is None
+    assert made.data["project"] == PERSONAL_ID and made.data["filed_by"]["by"] == "given"
 
 
-def test_a_project_left_empty_goes_back_once_with_the_rules_guess_and_the_second_answer_stands(env):
+def test_a_project_left_empty_goes_back_once_with_what_the_signals_say_and_the_second_answer_stands(env):
     _, cfg, store = env
     seen, made = run(env, mail_from(BUSINESS_PEOPLE[0]), to_do(), to_do(project=PERSONAL_ID))
     assert len(seen) == 2 and len(returned(seen)) == 1
     said = returned(seen)[0]
     business = sides.side_names(store.read(), cfg)[BUSINESS_ID]
     assert "You left the project empty for 'Look at the request'" in said
-    assert f"The signals point to {business}" in said and "or leave it empty if you can't tell" in said
+    assert f"The signals point to {business}" in said and "Left empty, it is filed there" in said
     # Asked exactly twice, never by a stronger tier; the project it then gave stands and is nobody's guess.
     assert [r.data["tier"] for r in store.read().list("run")] == ["routine", "routine"]
-    assert made.data["project"] == PERSONAL_ID and made.data["filed_by"] is None
+    assert made.data["project"] == PERSONAL_ID and made.data["filed_by"]["by"] == "given"
 
 
-def test_a_project_still_empty_after_the_return_gets_the_guess_marked_unsure_and_joins_the_filing_review(env):
+def test_a_project_still_empty_after_the_return_is_filed_where_the_sender_is_and_nothing_is_asked(env):
     _, cfg, store = env
-    # A person on the personal side asks: the rules place it under Personal, where the filing review looks.
+    # A person on the personal side asks: that is the one place it points to.
     seen, made = run(env, mail_from(PERSONAL_PEOPLE[0]), to_do(), to_do())
     assert len(seen) == 2 and len(returned(seen)) == 1
     assert made.data["project"] == PERSONAL_ID
-    assert made.data["filed_by"] == {"by": "people", "word": None, "project": PERSONAL_ID, "unsure": True}
-    assert made.id in [w.id for w in filing.waiting(store.read(), cfg)]
+    person = PERSONAL_PEOPLE[0]["id"]
+    said = {"by": "people", "word": None, "person": person, "project": PERSONAL_ID, "unsure": False}
+    assert made.data["filed_by"] == said
+    assert filing.waiting(store.read(), cfg) == [] and whose.asks(store, cfg) == []
 
 
-def test_a_guess_onto_a_side_is_applied_and_marked_unsure(env):
+def test_where_the_sender_is_on_a_side_is_no_guess(env):
     _, _, store = env
     _, made = run(env, mail_from(BUSINESS_PEOPLE[0]), to_do(), to_do())
-    assert made.data["project"] == BUSINESS_ID and made.data["filed_by"]["unsure"] is True
+    assert made.data["project"] == BUSINESS_ID and made.data["filed_by"]["unsure"] is False
 
 
-def test_nothing_to_guess_from_sends_nothing_back_and_keeps_the_existing_unsure_place(env):
+def test_nothing_to_go_by_sends_nothing_back_and_leaves_the_place_open(env):
     _, _, store = env
     nobody = f"From: Someone <someone@example.org>\nTo: {WEEK_PERSON['address']}\nSubject: Hello\n\n{QUOTE}"
     seen, made = run(env, nobody, to_do())
     assert len(seen) == 1 and returned(seen) == []
-    assert made.data["project"] == PERSONAL_ID and made.data["filed_by"] is None
+    assert made.data["project"] is None and made.data["filed_by"] is None
 
 
 def test_the_project_the_person_settled_files_with_no_question_and_is_not_a_guess(env):

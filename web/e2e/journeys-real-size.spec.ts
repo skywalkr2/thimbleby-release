@@ -70,28 +70,38 @@ interface BigMailbox {
 
 const auth = (info: Info) => ({ Authorization: `Bearer ${info.token}` });
 
-/** What the four screens say while the older read is held, as a person sees them: setup's reading step (the walkthrough opened at
- * it), the account's card on Connections, Today's notice and the header's status menu. Read on a second page of the same browser, so
+/** What the four screens say while the older read is held, as a person sees them: setup's Mail and calendar step (the walkthrough
+ * opened at it), the account's card on Connections, Today's notice and the header's status menu. Read on a second page of the same browser, so
  * the first page keeps its place. Each is the words on screen, whitespace joined. */
-async function seeFourScreens(page: Page, info: Info, address: string, inboxId: string) {
+async function seeFourScreens(page: Page, info: Info, address: string, inboxId: string, newsSeen = false) {
   const hold = (body: object) => page.request.post("api/setup/walkthrough", { headers: auth(info), data: body });
   const screen = await page.context().newPage();
   const text = async (where: ReturnType<Page["locator"]>) => (await where.innerText()).replace(/\s+/g, " ").trim();
   try {
-    await hold({ step: "reading", closed: false });
+    // Mail and calendar, where a person sees the wait: First reading leaves setup once that reading is done.
+    await hold({ step: "mail", closed: false });
     await screen.goto(`?token=${info.token}`);
-    const reading = screen.locator("[data-reading]").first();
-    await expect(reading).toBeVisible(LOADED);
-    const setupWords = await text(reading);
+    const mail = screen.locator(`[data-account-row="${address}"]`);
+    await expect(mail.locator("[data-last-read]")).toBeVisible(LOADED);
+    const setupWords = await text(mail);
     await hold({ closed: true });
     await screen.goto(`?token=${info.token}#settings/connections`);
     const card = screen.getByRole("region", { name: address, exact: true });
     await expect(card).toBeVisible(LOADED);
     const cardWords = await text(card);
+    const answered = screen.waitForResponse((r) => r.url().includes("today/learning"), LOADED);
     await screen.evaluate(() => void (window.location.hash = "today"));
     const notice = screen.locator("[data-learning-notice]");
-    await expect(notice).toBeVisible(LOADED);
-    const noticeWords = await text(notice);
+    let noticeWords = "";
+    if (newsSeen) {
+      // The closing news is shown on the first visit that sees it and is gone on the next: a page that already showed it today
+      // (the one that was never reloaded) is that first visit, so this later one shows nothing.
+      await answered;
+      await expect(notice).toHaveCount(0);
+    } else {
+      await expect(notice).toBeVisible(LOADED);
+      noticeWords = await text(notice);
+    }
     await screen.getByRole("button", { name: /^App status/ }).click();
     const header = screen.locator("[data-state='reading'], [data-section='reading']").first();
     const headerWords = (await header.count()) ? await text(header) : "";
@@ -139,7 +149,7 @@ test.describe.serial("journey: real-sized mailbox", () => {
     expect(scripted.ok).toBe(true);
 
     await page.goto(`?token=${info.token}`);
-    await expect(page.getByRole("heading", { level: 2, name: "Welcome", exact: true })).toBeVisible(LOADED);
+    await expect(page.getByRole("heading", { level: 2, name: "You", exact: true })).toBeVisible(LOADED);
     await pressStart(page);
     const main = page.locator("main#main");
 
@@ -156,7 +166,7 @@ test.describe.serial("journey: real-sized mailbox", () => {
     await expect(main.getByRole("heading", { level: 2, name: "Your AI account" })).toBeVisible(LOADED);
     await main.getByRole("radio", { name: /Something else/ }).check();
     await main.getByRole("button", { name: /^Another service/ }).click();
-    await main.getByLabel(/^Another service/).check();
+    await main.getByLabel(/^Another service/).click();
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
@@ -278,9 +288,9 @@ test.describe.serial("journey: real-sized mailbox", () => {
       expect(words, `the ${where} says the hold with its time`).toMatch(SLOWED);
       expect(words, `the ${where} names no internal word`).not.toMatch(INTERNAL);
     }
-    for (const where of [heldScreens.setupWords, heldScreens.headerWords]) expect(where).toMatch(/Waiting its turn: Your sent mail\./);
-    expect(heldScreens.cardWords).toMatch(/Your sent mail waits its turn/);
-    expect(heldScreens.setupWords + heldScreens.headerWords).toMatch(/Last successful check/);
+    expect(heldScreens.headerWords).toMatch(/Waiting its turn: Your sent mail\./);
+    for (const where of [heldScreens.setupWords, heldScreens.cardWords]) expect(where).toMatch(/Your sent mail waits its turn/);
+    for (const where of [heldScreens.setupWords, heldScreens.headerWords]) expect(where).toMatch(/Last successful check/);
     const lastGood = (await acquisition()).standing.last_read_at;
 
     // 6. Signing out of the account, in the Mail step, while the rest of the read waits: the step is back at its start, and nothing
@@ -340,9 +350,9 @@ test.describe.serial("journey: real-sized mailbox", () => {
     await watcher.close();
     await holdWalkthrough({ step: "mail", closed: false });
     expect((await page.request.post(`api/watch/${first.id}/read`, { headers: auth(info) })).ok()).toBe(true);
-    const done = await seeFourScreens(page, info, address, first.id);
-    expect(done.noticeWords).toMatch(/Your older mail is read for the days you chose\./);
-    expect(done.setupWords).toMatch(/The first reading is done\./);
+    const done = await seeFourScreens(page, info, address, first.id, true);
+    expect(done.noticeWords).toBe("");
+    expect(done.setupWords).toMatch(/Last successful check/);
     for (const [where, words] of Object.entries({ setup: done.setupWords, card: done.cardWords, header: done.headerWords })) {
       expect(words, `the ${where} no longer says a hold`).not.toMatch(/slow down|waits its turn|Waiting its turn|isn't fully read/);
     }
@@ -381,23 +391,20 @@ test.describe.serial("journey: real-sized mailbox", () => {
     }
     expect((await inbox()).items).toBe(first.items + inWindow);
 
-    // 10. People: the step is never empty (S-0667): it shows offers, or says what it waits for, with its time when it waits for the
-    // mail service; then the assistant's offers are there, from the mail read.
+    // 10. People: the step is never empty (S-0667): it says what it waits for, with its time when it waits for the mail service, and
+    // then what the look did. This mailbox shows the person writing back to nobody, so of the people the model's answer names
+    // none is added and none is asked about (S-1975).
     const offers = main.locator("[data-people-suggestions]");
-    await expect(offers.getByRole("checkbox").or(offers.locator("[data-people-look-state]")).first()).toBeVisible(LOADED);
     const saying = offers.locator("[data-people-look-state]");
-    if (await saying.count()) {
-      const words = (await saying.first().innerText()).trim();
-      expect(words.length).toBeGreaterThan(0);
-      if (/waiting for the mail service/.test(words)) expect(words).toMatch(/\d{1,2}:\d{2}/);
-    }
-    await expect(offers.getByRole("checkbox").first()).toBeVisible({ timeout: 120_000 });
+    await expect(saying).toBeVisible(LOADED);
+    const words = (await saying.innerText()).trim();
+    expect(words.length).toBeGreaterThan(0);
+    if (/waiting for the mail service/.test(words)) expect(words).toMatch(/\d{1,2}:\d{2}/);
+    await expect(offers.locator('[data-people-look-state="looked"], [data-people-look-state="reading_more"]')).toBeVisible({ timeout: 120_000 });
     expect(await offers.innerText()).not.toMatch(INTERNAL);
-    // The people shown are the ones the model's answer offered, each by name, and nobody else.
-    const names = await offers.getByRole("checkbox").evaluateAll((boxes) => boxes.map((b) => b.closest("label")?.textContent ?? ""));
-    expect(names.length).toBeGreaterThan(0);
-    // Each is shown with the reason the model gave, in its words: the offers are its answer, not the stand-in's rule.
-    for (const name of names) expect(OFFERED.some((p) => name.includes(p.name) && name.includes(p.why))).toBe(true);
+    await expect(offers.getByRole("checkbox")).toHaveCount(0);
+    const onFile = ((await (await page.request.get("api/people", { headers: auth(info) })).json()) as { name: string }[]).map((p) => p.name);
+    for (const person of OFFERED) expect(onFile).not.toContain(person.name);
     await visit(page);
     // Nothing was refused, kept nothing, or stopped in setup on the way.
     expect(await main.innerText()).not.toMatch(NOTHING_KEPT);
@@ -410,13 +417,13 @@ test.describe.serial("journey: real-sized mailbox", () => {
     const goToday = main.getByRole("button", { name: "Go to Today" });
     const dialog = page.getByRole("dialog");
     for (let round = 0; round < 6 && !(await goToday.isVisible()); round++) {
-      // The optional steps are passed over as a person does: Skip for now or Continue where it is on, else I'll do this later.
+      // The optional steps are passed over as a person does: Skip for now or Continue where it is on.
       await expect(dialog).toHaveCount(0, LOADED);
-      const pass = main.getByRole("button", { name: /^(Skip for now|Continue|I'll do this later)$/ });
+      const pass = main.getByRole("button", { name: /^(Skip for now|Continue)$/ });
       await expect(pass.or(goToday).first()).toBeVisible(LOADED);
       if (await goToday.isVisible()) break;
       let pressed = false;
-      for (const name of ["Skip for now", "Continue", "I'll do this later"]) {
+      for (const name of ["Skip for now", "Continue"]) {
         const button = main.getByRole("button", { name, exact: true });
         if ((await button.count()) > 0 && (await button.first().isEnabled())) {
           await button.first().click();

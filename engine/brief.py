@@ -9,20 +9,23 @@ record or Today line it opens. No line reports status or progress.
 **The morning brief** summarises and never repeats Today. Its sections, in this order: *today* (counts that link to
 the lines Today already has: "2 things need you", "1 thing is late", "1 clash today", and a day off in the next two
 working days), *changed* overnight (what someone else did to the person's own things, and what changed in an
-invitation), *risk* (what Today has no line for: the person's own to-dos due today, the day's squeeze), and *yes* (a
+invitation, a meeting that repeats in one line whatever its dates), *risk* (what Today has no line for: the person's own
+to-dos due today, the day's squeeze), and *yes* (a
 reminder offered, and what the attention rules saved for the brief). An empty section is left out and a quiet day is
 one line.
 
 **The evening wrap-up** has *tomorrow* (a day off tomorrow), *done* today (credited to whoever did it), *moved* (a
-date moved ahead today), *carried* (what is due today and still open) and *waiting* (what others owe the person, and
-the questions sent that nobody has answered). It is quiet when no day off is tomorrow, nothing moved, nothing is
-carried and nobody is waited on.
+date moved ahead today), *carried* (what is due today and still open, and one line counting the person's own to-dos
+that were already late, as the to-dos list counts them) and *waiting* (what others owe the person, and the questions
+sent that nobody has answered). It is quiet when none of those but *done* has a line: nothing of the person's own is
+open from today or before.
 
 **The Monday briefing** is the weekly form: the person's promises through the end of the week (weekend days
 included), what others promised them, the questions held to send, the answers to chase and the decisions waiting,
 overdue first. A promise Today already has a line for stays in the list, marked `on_today_line`; questions Today holds
 are counted in `on_today`. It carries the goals for the week, proposed from what is
-due and open until the person confirms them, and the message to whoever the person reports to.
+due and open until the person confirms them, and the message to whoever the person reports to. It is never quiet: it
+has no sections, and its card shows the week ahead.
 
 **Evidence.** Every form carries the coverage it was built on (`engine/brief_coverage.py`, read from the verified
 acquisition state, never from the sources again), when it was put together (`prepared_at`, apart from each source's
@@ -38,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -50,15 +54,18 @@ from engine import (
     doubted_claims,
     invitation_changes,
     invitation_history,
+    meeting_dates,
     since_yesterday,
     suggestions,
+    todo_changes,
     week_goals,
     week_plan,
 )
-from engine.blocked import standing_hold
+from engine.blocked import overdue_day, standing_hold
 from engine.config.schema import WEEKDAYS
 from engine.day_calendar import OPEN_ENDED_MINUTES
 from engine.due_phrases import named_entry
+from engine.entry_state import takes_time
 from engine.firm_due import firm_due
 from engine.local_day import day_of
 from engine.meeting_guests import window
@@ -92,6 +99,7 @@ STATEMENT_OF = {
     "commitment": "confirmed",
     "moved_ahead": "confirmed",
     "carried": "confirmed",
+    "carried_late": "confirmed",
     "waiting": "confirmed",
     "waiting_answer": "confirmed",
     "clash": "consequence",
@@ -136,10 +144,11 @@ class Line:
     brief (`steward.attention.quieted_kinds`) that this line is one of, so the brief can offer to show the kind on Today
     again; none for a line that waits for the brief for another reason (quiet hours, the day's cap). A count of what
     needs the person (`on_today`, change `need`) names each of those things in `subjects`, so the brief says what they
-    are about and not only how many there are. `statement` is the kind of statement the line makes (`STATEMENTS`), and
-    `related` the lines that explain it: what follows from a change (kind `consequence`, with `change` saying which) or,
-    under a meeting to prepare for, what is open with its attendees (kind `commitment`, `state` `due_before` when it
-    falls due on or before the meeting's day)."""
+    are about and not only how many there are. `also` names, for a meeting that repeats on several days of the week, the
+    first date (`day` and `at`) on each of the others. `statement` is the kind of statement the line makes
+    (`STATEMENTS`), and `related` the lines that explain it: what follows from a change (kind `consequence`, with
+    `change` saying which) or, under a meeting to prepare for, what is open with its attendees (kind `commitment`,
+    `state` `due_before` when it falls due on or before the meeting's day)."""
 
     key: str
     kind: str
@@ -168,6 +177,7 @@ class Line:
     on_today_line: bool = False
     quieted: str | None = None
     subjects: list[str] = field(default_factory=list)
+    also: list[dict[str, str | None]] = field(default_factory=list)
     statement: str = "confirmed"
     related: list[Line] = field(default_factory=list)
 
@@ -467,20 +477,22 @@ def _span(start: Any, end: Any, here: Any) -> tuple[datetime, datetime] | None:
 
 
 def _overlapping(c: _Day, event_id: str, span: tuple[datetime, datetime]) -> list[Any]:
-    """The other timed entries (not called off, dropped or declined) that overlap `span`, earliest first."""
+    """The other timed entries that take the person's time (`engine.entry_state.takes_time`) and overlap `span`, each
+    date of a repeating one read, earliest first. Empty when the entry itself never took any."""
+    this = c.view.get("event", event_id)
+    if this is not None and not takes_time({**this.data, "cancelled": False, "dropped": None, "response": None}):
+        return []
     found = []
+    days = span[0].astimezone(c.here).date(), span[1].astimezone(c.here).date()
     for other in c.view.list("event"):
         data = other.data
-        if other.id == event_id or data.get("cancelled") or data.get("dropped") or data.get("response") == "declined":
+        if other.id == event_id or not takes_time(data) or len(str(data.get("start") or "")) <= 10:
             continue
-        try:
-            there = _span(
-                entry_time(str(data["start"])), entry_time(str(data["end"])) if data.get("end") else None, c.here
-            )
-        except (KeyError, ValueError):
-            continue
-        if there is not None and there[0] < span[1] and span[0] < there[1]:
-            found.append((there[0], other.id, other))
+        for start, end, _ in meeting_dates.occurrences(data, c.here, *days):
+            there = _span(start, end, c.here)
+            if there is not None and there[0] < span[1] and span[0] < there[1]:
+                found.append((there[0], other.id, other))
+                break
     return [e for _, _, e in sorted(found, key=lambda t: (t[0], t[1]))]
 
 
@@ -594,86 +606,381 @@ def _action_move_consequences(c: _Day, action_id: str) -> list[Line]:
     return _dependents(c, [action_id], old, firm_due(found.data))
 
 
+@dataclass
+class _DateNews:
+    """What one change to one date of an invitation says: when it was heard of, the kind of change, what makes two
+    dates' changes the same one (`same`), and the date as it is now and as it was."""
+
+    entry: Any
+    when: datetime
+    kind: str
+    same: tuple[Any, ...]
+    line: Line
+    old: Any = None
+    new: Any = None
+
+
+def _first_reads(view: Any) -> dict[str, int]:
+    """For each watched source, where in the ledger its first read that worked ends: what is kept before that was on
+    the calendar already when it was connected."""
+    runs: dict[str, dict[str, Any]] = {}
+    ended: dict[str, int] = {}
+    for row in view.ledger(kind="watch_run", op="watch.run", fields=("source", "outcome")):
+        if row["version"] == 1:
+            runs.setdefault(row["record_id"], {})[row["field"]] = row["after"]
+            ended[row["record_id"]] = row["seq"]
+    found: dict[str, int] = {}
+    for run, said in runs.items():
+        if said.get("outcome") in ("ok", "baseline") and said.get("source"):
+            source = said["source"]
+            found[source] = min(found.get(source, ended[run]), ended[run])
+    return found
+
+
+def _shift(old: Any, new: Any, here: Any) -> tuple[Any, ...]:
+    """How far a start or an end moved, on the person's clock, so the dates of a series that all moved alike say one
+    thing, on both sides of a clock change too."""
+
+    def local(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            return (value if value.tzinfo else value.replace(tzinfo=here)).astimezone(here).replace(tzinfo=None)
+        return datetime.combine(value, datetime.min.time()) if isinstance(value, date) else None
+
+    before, after = local(old), local(new)
+    return (after - before if before is not None and after is not None else None, isinstance(new, datetime))
+
+
 def _invitation_lines(c: _Day, since: datetime) -> list[tuple[datetime, Line]]:
     """What changed in the invitations the calendar entries came from, since `since`: a new invitation, and for one
-    that was already there the changes `describe_change` names that matter."""
-    rows: dict[str, list[dict[str, Any]]] = {}
-    for row in c.view.ledger(kind="event", op=since_yesterday.CALENDAR_RULE):
-        rows.setdefault(row["record_id"], []).append(row)
-    found: list[tuple[datetime, Line]] = []
-    for event in c.view.list("event"):
-        data = event.data
-        mine = rows.get(event.id)
-        if not mine or not data.get("invitation") or not data.get("start"):
+    that was already there the changes `describe_change` names that matter.
+
+    A series is one invitation, whatever number of its dates the calendar shows and on however many calendars: it is
+    new once, never again as later dates come into reach, and never when a source's first read brought it in (it was on
+    the calendar already). Dates it was given among the ones it had are told (`_added_dates`). A change that every date
+    of it had alike is one line too, and one that only a second calendar still had to follow is none (`_told_once`)."""
+    recent: dict[str, list[dict[str, Any]]] = {}
+    # A time is written with its offset, so a day of margin keeps the edge; nothing older is read.
+    from_day = (since.astimezone(UTC) - timedelta(days=1)).date().isoformat()
+    for row in c.view.ledger(kind="event", op=since_yesterday.CALENDAR_RULE, from_day=from_day):
+        if (_stamp(row["at"]) or since) > since:
+            recent.setdefault(row["record_id"], []).append(row)
+    if not recent:
+        return []
+    entries = {e.id: e for e in c.view.shared_list("event")}
+    family = meeting_dates.family_of_all(c.view)
+    made: dict[str, list[Any]] = {}  # the new dates of each meeting
+    changed: dict[str, list[_DateNews]] = {}
+    for event_id, mine in recent.items():
+        event = entries.get(event_id)
+        if event is None or not event.data.get("invitation") or not event.data.get("start"):
             continue
-        recent = [r for r in mine if (_stamp(r["at"]) or since) > since]
-        if not recent:
+        if not c.on_side(("event", event_id)):
             continue
-        when = max(_stamp(r["at"]) for r in recent)  # type: ignore[type-var]
-        organizer = (data.get("organizer") or {}).get("name")
         try:
-            new = _event_state(data, c.here)
-            first_day, first_at = _local_parts(
-                {"at": new.start.astimezone(c.here)} if isinstance(new.start, datetime) else {"date": new.start}
-            )
-            if first_day is not None and first_day < c.today.isoformat():
+            if _local_day(entry_time(str(event.data["start"])), c.here) < c.today:  # type: ignore[operator]
                 continue
-            if any(r["version"] == 1 for r in recent):
-                if not data.get("cancelled"):
-                    found.append(
-                        (
-                            when,
-                            Line(
-                                f"invitation:{event.id}:new",
-                                "invitation",
-                                change="new",
-                                text=data["title"],
-                                person_name=organizer,
-                                day=first_day,
-                                at=first_at,
-                                link=("event", event.id),
-                            ),
-                        )
-                    )
+            if any(x["version"] == 1 for x in mine):
+                if not event.data.get("cancelled"):
+                    made.setdefault(family[event_id], []).append(event)
                 continue
-            before = dict(data)
-            for row in sorted(recent, key=lambda r: r["seq"], reverse=True):
-                if row["field"] is not None:
-                    before[row["field"]] = row["before"]
-            old = _event_state(before, c.here)
-            changes = invitation_changes.describe_change(old, new, c.here)
-            moved_start = any(x.kind in ("moved", "now_timed", "now_all_day") for x in changes)
-            for change in changes:
-                if change.kind not in INVITATION_NEWS or (change.kind == "end_changed" and moved_start):
-                    continue
-                values = change.values
-                if change.kind in ("moved", "now_timed", "now_all_day"):
-                    day, at = _local_parts(values.get("after") or values.get("start"))
-                    from_day, from_at = _local_parts(values.get("before"))
-                elif change.kind == "end_changed":
-                    day, at = _local_parts(values.get("after"))
-                    from_day, from_at = _local_parts(values.get("before"))
-                else:
-                    day, at, from_day, from_at = first_day, first_at, None, None
-                line = Line(
-                    f"invitation:{event.id}:{change.kind}",
-                    "invitation",
-                    change=change.kind,
-                    text=data["title"],
-                    person_name=organizer,
-                    detail=values.get("location") or values.get("title") or values.get("name"),
-                    day=day,
-                    at=at,
-                    from_day=from_day,
-                    from_at=from_at,
-                    link=("event", event.id),
-                )
-                if change.kind in ("moved", "now_timed", "now_all_day") and not data.get("cancelled"):
-                    line.related = _event_move_consequences(c, event.id, data["title"], old, new)
-                found.append((when, line))
+            changed.setdefault(family[event_id], []).extend(_date_news(c, event, mine))
         except (ValueError, KeyError, TypeError, OverflowError):
             continue
+    found: list[tuple[datetime, Line]] = []
+    kept: dict[str, list[Any]] = {}
+    for event_id, name in family.items():
+        if name in made or name in changed:
+            kept.setdefault(name, []).append(entries[event_id])
+    in_place: dict[str, set[datetime]] = {}  # when each meeting's new dates told as the place it moved to start
+    for name, news in changed.items():
+        ids = {e.id for e in made.get(name, [])}
+        news = _told_once(c, news, kept[name], ids)
+        lines, placed = _changed_invitation(c, news, made.get(name, []), [e for e in kept[name] if e.id not in ids])
+        found += lines
+        in_place[name] = placed
+    told = [when for when, _ in found]
+    first_reads = _first_reads(c.view) if made else {}
+    for name, new in made.items():
+        births = {
+            e.id: min((x["seq"] for x in recent.get(e.id, []) if x["version"] == 1), default=None) for e in kept[name]
+        }
+        # It was there before when a date of it was kept before, or a calendar already had it when it was first read.
+        had = [
+            e
+            for e in kept[name]
+            if (seq := births[e.id]) is None or seq < first_reads.get(str(e.data.get("source")), -1)
+        ]
+        change = "new"
+        if had:
+            known, placed = {e.id for e in had}, in_place.get(name, set())
+            new = [e for e in new if e.id not in known and _start_of(e, c.here) not in placed]
+            change, new = _added_dates(c, new, had, changed.get(name, []), recent)
+            if not new:
+                continue
+        ahead = sorted(new, key=lambda e: (_start_of(e, c.here), _id_order(e.id)))
+        first = ahead[0]
+        when = max(_stamp(x["at"]) or since for e in new for x in recent[e.id])
+        dates = len({_start_of(e, c.here) for e in new})
+        day, at = _when_parts(first, c.here)
+        line = Line(
+            f"invitation:{first.id}:{change}",
+            "invitation",
+            change=change,
+            also=_other_days(c, ahead) if had else [],
+            state="series" if dates > 1 else None,
+            text=first.data["title"],
+            person_name=(first.data.get("organizer") or {}).get("name"),
+            day=day,
+            at=at,
+            link=("event", first.id),
+        )
+        # A new invitation comes after every change to one already there, so the most a section lists never leaves out
+        # a move or a cancellation for it.
+        found.append((min([when, *(t - timedelta(microseconds=1) for t in told)]), line))
     return found
+
+
+def _moment_of(value: Any, here: Any) -> datetime | None:
+    """A date's start as a moment: a day starts at midnight where the person is."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=here)
+    return datetime.combine(value, datetime.min.time(), tzinfo=here) if isinstance(value, date) else None
+
+
+def _listed_at(entry: Any, here: Any) -> datetime:
+    """When the rule of its series had a date, wherever it was moved to since: its key says so. Its own start for an
+    entry that is no date of a series."""
+    try:
+        found = _moment_of(entry_time(str(entry.data.get("key") or "").rpartition("#")[2]), here)
+    except ValueError:
+        found = None
+    return found or _start_of(entry, here)
+
+
+def _added_dates(
+    c: _Day, new: list[Any], had: list[Any], news: list[_DateNews], recent: dict[str, list[dict[str, Any]]]
+) -> tuple[str, list[Any]]:
+    """The dates a meeting the person knew was given, and what to call it: `repeats` for a single meeting that became a
+    series, `added` for more dates among the ones it had. `new` are the dates kept now and `had` those from before.
+    Not told: a date it had already on another calendar, or had until one of the changes told beside it (`news`), and
+    a date of a series later than all it had, which only came into reach as the days passed."""
+    stood = {_start_of(e, c.here) for e in had if not e.data.get("cancelled")}
+    stood |= {_start_of(n.entry, c.here) for n in news if n.kind == "cancelled"}
+    stood |= {at for n in news if n.old is not None and (at := _moment_of(n.old.start, c.here)) is not None}
+    new = [e for e in new if _start_of(e, c.here) not in stood]
+
+    def was_single(entry: Any) -> bool:
+        """Kept under the event's own key until it repeated, and under the key of one of its dates since."""
+        rows = [r for r in recent.get(entry.id, []) if r["field"] == "key" and r["version"] != 1]
+        return any(str(entry.data.get("key") or "").startswith(f"{r['before']}#") for r in rows)
+
+    turned = [was_single(e) for e in had]
+    if any(turned) and all(t or not e.data.get("series") for t, e in zip(turned, had, strict=True)):
+        return "repeats", new
+    reach = max(_listed_at(e, c.here) for e in had)
+    return "added", [e for e in new if _listed_at(e, c.here) <= reach]
+
+
+#: How many days of the week a line about a meeting names. One on more of them is told by its first date alone.
+MOST_DAYS = 3
+
+
+def _other_days(c: _Day, dates: list[Any]) -> list[dict[str, str | None]]:
+    """The first date on each other day of the week (or at each other time) a meeting now repeats on. `dates` are the
+    dates told, soonest first; only a day it comes back to counts."""
+    slots: dict[tuple[int, str | None], dict[datetime, Any]] = {}
+    for entry in dates:
+        start = _start_of(entry, c.here)
+        slots.setdefault((start.astimezone(c.here).weekday(), _when_parts(entry, c.here)[1]), {}).setdefault(
+            start, entry
+        )
+    if len(slots) > MOST_DAYS or any(len(found) < 2 for found in slots.values()):
+        return []
+    firsts = [_when_parts(next(iter(found.values())), c.here) for found in slots.values()]
+    return [{"day": day, "at": at} for day, at in firsts[1:]]
+
+
+def _told_once(c: _Day, news: list[_DateNews], entries: list[Any], new: set[str]) -> list[_DateNews]:
+    """The changes that are any for the person, whatever calendars the meeting sits on. A date called off on one
+    calendar isn't called off while another entry still has the meeting on at that moment. A change another calendar
+    showed before the span asked about was told then, so the calendar that follows it later says nothing. `entries` are
+    the meeting's, and `new` the ids of those kept for the first time."""
+    at: dict[datetime, list[Any]] = {}
+    for entry in entries:
+        if not entry.data.get("cancelled") and not entry.data.get("dropped"):
+            at.setdefault(_start_of(entry, c.here), []).append(entry)
+    changed = {(n.entry.id, n.kind) for n in news}
+
+    def said_before(one: _DateNews) -> bool:
+        others = [e for e in at.get(_start_of(one.entry, c.here), []) if e.id != one.entry.id]
+        if one.kind == "cancelled":
+            return bool(others)
+        now = _CHANGED_VALUE.get(one.kind)
+        return any(
+            other.id not in new
+            and (other.id, one.kind) not in changed
+            and other.data.get("source") != one.entry.data.get("source")
+            and (now is None or now(other.data) == now(one.entry.data))
+            for other in others
+        )
+
+    return [one for one in news if not said_before(one)]
+
+
+#: What of an entry each change that leaves its start alone is about.
+_CHANGED_VALUE: dict[str, Callable[[dict[str, Any]], Any]] = {
+    "end_changed": lambda data: data.get("end"),
+    "location_changed": lambda data: data.get("where"),
+    "location_removed": lambda data: data.get("where"),
+    "title_changed": lambda data: data.get("title"),
+    "organizer_changed": lambda data: (data.get("organizer") or {}).get("address"),
+}
+
+
+def _id_order(record_id: str) -> tuple[int, str]:
+    number = record_id.rpartition("-")[2]
+    return (int(number) if number.isdigit() else 0, record_id)
+
+
+def _start_of(entry: Any, here: Any) -> datetime:
+    spans = window(entry.data, here)
+    return spans[0] if spans is not None else datetime.max.replace(tzinfo=UTC)
+
+
+def _when_parts(entry: Any, here: Any) -> tuple[str | None, str | None]:
+    """The day and the clock time an entry starts, on the person's clock (no time for a whole day)."""
+    start = _event_state(entry.data, here).start
+    return _local_parts({"at": start.astimezone(here)} if isinstance(start, datetime) else {"date": start})
+
+
+def _date_news(c: _Day, event: Any, recent: list[dict[str, Any]]) -> list[_DateNews]:
+    """The changes to one kept date of an invitation, each with the line it would have alone."""
+    data = event.data
+    when = max(_stamp(r["at"]) for r in recent)  # type: ignore[type-var]
+    before = dict(data)
+    for row in sorted(recent, key=lambda r: r["seq"], reverse=True):
+        if row["field"] is not None:
+            before[row["field"]] = row["before"]
+    old, new = _event_state(before, c.here), _event_state(data, c.here)
+    changes = invitation_changes.describe_change(old, new, c.here)
+    moved_start = any(x.kind in MOVED for x in changes)
+    found = []
+    for change in changes:
+        if change.kind not in INVITATION_NEWS or (change.kind == "end_changed" and moved_start):
+            continue
+        values = change.values
+        if change.kind in MOVED:
+            day, at = _local_parts(values.get("after") or values.get("start"))
+            from_day, from_at = _local_parts(values.get("before"))
+            same = _shift(old.start, new.start, c.here)
+        elif change.kind == "end_changed":
+            day, at = _local_parts(values.get("after"))
+            from_day, from_at = _local_parts(values.get("before"))
+            same = _shift(old.end, new.end, c.here)
+        else:
+            (day, at), from_day, from_at = _when_parts(event, c.here), None, None
+            same = (values.get("location") or values.get("title") or values.get("name"),)
+        line = Line(
+            f"invitation:{event.id}:{change.kind}",
+            "invitation",
+            change=change.kind,
+            text=data["title"],
+            person_name=(data.get("organizer") or {}).get("name"),
+            detail=values.get("location") or values.get("title") or values.get("name"),
+            day=day,
+            at=at,
+            from_day=from_day,
+            from_at=from_at,
+            link=("event", event.id),
+        )
+        found.append(_DateNews(event, when, change.kind, same, line, old, new))
+    return found
+
+
+#: The changes to an invitation that put it at another time.
+MOVED = ("moved", "now_timed", "now_all_day")
+
+
+def _changed_invitation(
+    c: _Day, news: list[_DateNews], new: list[Any], earlier: list[Any]
+) -> tuple[list[tuple[datetime, Line]], set[datetime]]:
+    """The lines for the changes to one meeting: one for each change its dates had alike, and one saying it moved when
+    the dates it had were called off and others came in their place. `new` are the dates that came with the changes and
+    `earlier` the ones it had. Also when the new dates told as that place start: another calendar has a copy of each."""
+    found = []
+    off = sorted((n for n in news if n.kind == "cancelled"), key=lambda n: _start_of(n.entry, c.here))
+    placed = _in_their_place(c, off, new, earlier)
+    if placed:
+        first, last = off[0], placed[0]
+        day, at = _when_parts(last, c.here)
+        line = Line(
+            f"invitation:{last.id}:moved",
+            "invitation",
+            change="moved",
+            state="series" if len(placed) > 1 else None,
+            also=_other_days(c, placed),
+            text=last.data["title"],
+            person_name=(last.data.get("organizer") or {}).get("name"),
+            from_day=first.line.day,
+            from_at=first.line.at,
+            day=day,
+            at=at,
+            link=("event", last.id),
+        )
+        gone = {_start_of(n.entry, c.here): n for n in reversed(off)}  # one of the copies on several calendars
+        pairs = list(zip([gone[s] for s in sorted(gone)], placed, strict=False))
+        line.related = _each_once(
+            r
+            for n, e in pairs
+            for r in _event_move_consequences(c, e.id, e.data["title"], n.old, _event_state(e.data, c.here))
+        )
+        found.append((max(n.when for n in off), line))
+        news = [n for n in news if n.kind != "cancelled"]
+    alike: dict[tuple[Any, ...], list[_DateNews]] = {}
+    for one in news:
+        alike.setdefault((one.kind, *one.same), []).append(one)
+    for group in alike.values():
+        group.sort(key=lambda n: (_start_of(n.entry, c.here), _id_order(n.entry.id)))
+        first = group[0]
+        line = first.line
+        dates = len({_start_of(n.entry, c.here) for n in group})
+        if dates > 1:
+            line.state, line.count = "series", dates
+        if first.kind in MOVED:
+            line.related = _each_once(
+                r
+                for n in group
+                if not n.entry.data.get("cancelled")
+                for r in _event_move_consequences(c, n.entry.id, n.entry.data["title"], n.old, n.new)
+            )
+        found.append((max(n.when for n in group), line))
+    return found, {_start_of(e, c.here) for e in placed}
+
+
+def _each_once(lines: Any) -> list[Line]:
+    """Lines that say the same of the same things once: the dates of a series meet the dates of another alike."""
+    found: dict[tuple[Any, ...], Line] = {}
+    for line in lines:
+        same = (line.kind, line.change, line.state, line.text, line.other, line.at)
+        found.setdefault(same if line.kind == "consequence" else (line.key,), line)
+    return list(found.values())
+
+
+def _in_their_place(c: _Day, off: list[_DateNews], new: list[Any], earlier: list[Any]) -> list[Any]:
+    """The new dates of a meeting that stand in the place of the ones called off, soonest first: a series that moved to
+    another day. None when it still has a date it had at or after the first one called off (single dates were called
+    off), or when the new dates only came into reach as the days passed: those are later than all it had."""
+    if not off or not new:
+        return []
+    sources = {n.entry.data.get("source") for n in off}
+    earlier = [e for e in earlier if e.data.get("source") in sources]
+    first = _start_of(off[0].entry, c.here)
+    if any(not e.data.get("cancelled") and _start_of(e, c.here) >= first for e in earlier):
+        return []
+    had = sorted({_start_of(e, c.here) for e in earlier})
+    step = min((b - a for a, b in zip(had, had[1:], strict=False)), default=timedelta(days=14))
+    placed = {_start_of(e, c.here): e for e in sorted(new, key=lambda e: _id_order(e.id), reverse=True)}
+    return [placed[s] for s in sorted(placed)] if min(placed) < had[-1] + step else []
 
 
 def _fact_lines(c: _Day, since: datetime) -> list[tuple[datetime, Line]]:
@@ -760,6 +1067,8 @@ def _changed(c: _Day) -> list[Line]:
         when = _stamp(e.when)
         if when is None or when <= since or e.by_you or e.act not in CHANGED_ACTS:
             continue
+        if e.act == "moved" and e.changed_since:
+            continue  # the day it was moved to is not its day any more
         line = Line(
             f"since:{e.ref}",
             e.act,
@@ -903,69 +1212,77 @@ def _dated(c: _Day) -> list[Line]:
     return [line for _, _, line in sorted(found, key=lambda t: (t[0], t[1]))]
 
 
+def _meetings_today(c: _Day) -> list[Any]:
+    """The timed dates of meetings that start today and are not over, each once, soonest first."""
+    end = datetime.combine(c.today + timedelta(days=1), datetime.min.time(), tzinfo=c.here)
+    ours = None if c.side is None else lambda entry: c.on_side(("event", entry.id))
+    return [
+        one
+        for one in meeting_dates.between(c.view, c.here, c.now, end, ours=ours)
+        if one.start.astimezone(c.here).date() == c.today and one.end > c.now and not _all_day(one.entry.data)
+    ]
+
+
 def _prepare(c: _Day) -> list[Line]:
     """The day's timed meetings that are not over, with what is open between the person and the known people coming:
-    what they promised each other, each linking its own prep page. A meeting with nothing open has no line, and a
-    commitment falling due on or before the meeting's day is marked `due_before`."""
-    from engine import entry_rules, meeting_prep
+    what they promised each other, each linking its own prep page. A meeting is one line on however many calendars it
+    sits. One with nothing open has no line, and a commitment falling due on or before the meeting's day is marked
+    `due_before`."""
+    from engine import entry_rules
     from engine.meeting_guests import with_others
-    from engine.people_memory import open_with
+    from engine.people_memory import open_index, open_with
 
     mine = entry_rules.identity(c.view, c.cfg)
-    found: list[tuple[datetime, str, Line]] = []
-    for entry in c.view.list("event"):
-        data = entry.data
-        if data.get("dropped") or data.get("role") == "brief_only" or _all_day(data):
+    index = None
+    found: list[Line] = []
+    for one in _meetings_today(c):
+        entry, data = one.entry, one.entry.data
+        if data.get("dropped") or data.get("role") == "brief_only":
             continue
-        people = [g.person for g in with_others(c.view, c.cfg, entry, mine=mine) if g.person]
+        others = next((g for e in one.copies if (g := with_others(c.view, c.cfg, e, mine=mine))), [])
+        people = [g.person for g in others if g.person]
         if not people:
             continue
-        for begins, ends, _was in meeting_prep.occurrences(data, c.here, c.today, c.today):
-            local = begins.astimezone(c.here)
-            if local.date() != c.today or ends <= c.now:
-                continue
-            related: list[Line] = []
-            seen: set[str] = set()
-            for person in people:
-                items = open_with(c.view, c.pm, person, c.today, c.here)
-                for kind in ("promised_to", "promised_by"):
-                    for item in items[kind]:
-                        if item.id in seen:
-                            continue
-                        seen.add(item.id)
-                        related.append(
-                            Line(
-                                f"commitment:{entry.id}:{item.id}",
-                                "commitment",
-                                text=item.text,
-                                person=person,
-                                person_name=c.name(person),
-                                change=kind,
-                                state="due_before" if item.due is not None and item.due <= c.today else None,
-                                day=item.due.isoformat() if item.due else None,
-                                link=(item.record, item.id),
-                            )
+        index = index if index is not None else open_index(c.view, c.pm)
+        local = one.start.astimezone(c.here)
+        related: list[Line] = []
+        seen: set[str] = set()
+        for person in people:
+            items = open_with(c.view, c.pm, person, c.today, c.here, index=index)
+            for kind in ("promised_to", "promised_by"):
+                for item in items[kind]:
+                    if item.id in seen:
+                        continue
+                    seen.add(item.id)
+                    related.append(
+                        Line(
+                            f"commitment:{entry.id}:{item.id}",
+                            "commitment",
+                            text=item.text,
+                            person=person,
+                            person_name=c.name(person),
+                            change=kind,
+                            state="due_before" if item.due is not None and item.due <= c.today else None,
+                            day=item.due.isoformat() if item.due else None,
+                            link=(item.record, item.id),
                         )
-            if not related:
-                continue
-            found.append(
-                (
-                    begins,
-                    entry.id,
-                    Line(
-                        f"prepare:{entry.id}:{local.date().isoformat()}",
-                        "prepare",
-                        text=data["title"],
-                        day=local.date().isoformat(),
-                        at=local.strftime("%H:%M"),
-                        place=data.get("where"),
-                        count=len(related),
-                        link=("event", entry.id),
-                        related=related,
-                    ),
-                )
+                    )
+        if not related:
+            continue
+        found.append(
+            Line(
+                f"prepare:{entry.id}:{local.date().isoformat()}",
+                "prepare",
+                text=data["title"],
+                day=local.date().isoformat(),
+                at=local.strftime("%H:%M"),
+                place=data.get("where"),
+                count=len(related),
+                link=("event", entry.id),
+                related=related,
             )
-    return [line for _, _, line in sorted(found, key=lambda t: (t[0], t[1]))]
+        )
+    return found
 
 
 def _doubted(c: _Day) -> list[Line]:
@@ -997,31 +1314,21 @@ def _doubted(c: _Day) -> list[Line]:
     ]
 
 
-def _named_today(c: _Day, data: dict[str, Any]) -> Any | None:
-    """The one calendar entry today, timed, not called off and not over, that an open to-do's words name: its text, the
-    words its day was read from and the quoted words it came from. None when the words name none or several, or the
-    to-do is already due at an entry."""
-    if data.get("due_event"):
+def _named_today(c: _Day, data: dict[str, Any], today: list[Any]) -> Any | None:
+    """The one of `today`'s meetings (`_meetings_today`, called off ones left out) that an open to-do's words name: its
+    text, the words its day was read from and the quoted words it came from. None when the words name none or several,
+    or the to-do is already due at an entry."""
+    if data.get("due_event") or not today:
         return None
-    entries = []
-    for entry in c.view.list("event"):
-        spans = window(entry.data, c.here)
-        if (
-            spans is None
-            or entry.data.get("cancelled")
-            or not isinstance(entry_time(str(entry.data["start"])), datetime)
-            or spans[0].astimezone(c.here).date() != c.today
-            or spans[1] <= c.now
-        ):
-            continue
-        entries.append(entry)
     from engine.provenance import kept_to, sides_of_data
 
+    dates = {entry.id: one for one in today for entry in one.copies if not entry.data.get("cancelled")}
+    entries = [entry for one in today for entry in one.copies if entry.id in dates]
     own_side = kept_to(c.view, c.cfg, sides_of_data(c.view, c.cfg, data), "event")
     for phrase in (data.get("text"), data.get("due_words"), (data.get("evidence") or {}).get("quote")):
         found = named_entry(entries, str(phrase), "", c.here, own_side) if phrase else None
         if found is not None:
-            return found
+            return dates[found.id]
     return None
 
 
@@ -1029,16 +1336,16 @@ def _meeting_waits(c: _Day) -> list[Line]:
     """What someone else still owes the person and whose words name a meeting today that is not yet over: the thing
     is at risk at that meeting, soonest meeting first. The meeting is named only in words: the to-do isn't due at it."""
     found: list[tuple[datetime, str, Line]] = []
-    for a in c.open_actions():
+    today = _meetings_today(c)  # read once, for every to-do
+    for a in c.open_actions() if today else []:
         d = a.data
         if c.mine(d) or c.pm not in (d.get("promised_to") or []):
             continue
-        entry = _named_today(c, d)
-        spans = window(entry.data, c.here) if entry is not None else None
-        if entry is None or spans is None:
+        one = _named_today(c, d, today)
+        if one is None:
             continue
         who = next((o["person"] for o in d.get("owners") or [] if o.get("person")), None)
-        start = spans[0].astimezone(c.here)
+        start = one.start.astimezone(c.here)
         found.append(
             (
                 start,
@@ -1049,7 +1356,7 @@ def _meeting_waits(c: _Day) -> list[Line]:
                     text=d["text"],
                     person=who,
                     person_name=c.name(who),
-                    other=entry.data["title"],
+                    other=one.entry.data["title"],
                     day=start.date().isoformat(),
                     at=start.strftime("%H:%M"),
                     link=("action", a.id),
@@ -1336,16 +1643,9 @@ def _morning(c: _Day) -> Brief:
 
 
 def _done(c: _Day) -> list[Line]:
-    found: dict[str, tuple[datetime, Line]] = {}
-    for row in c.view.ledger(kind="action", fields=("status",)):
-        if row["after"] != "done" or row["version"] == 1:
-            continue
-        when = _stamp(row["at"])
-        if when is None or c.local_day(when) != c.today:
-            continue
-        action = c.view.get("action", row["record_id"])
-        if action is None or action.data.get("status") != "done":
-            continue
+    lines: list[Line] = []
+    for one in todo_changes.finished(c.view, lambda when: c.local_day(when) == c.today):
+        action = one.action
         d = action.data
         if not (c.mine(d) or c.pm in (d.get("promised_to") or [])):
             continue
@@ -1365,50 +1665,51 @@ def _done(c: _Day) -> list[Line]:
             you=you,
             link=("action", action.id),
         )
-        found[action.id] = (when, line)
-    return [line for _, line in sorted(found.values(), key=lambda pair: (pair[0], pair[1].key))]
-
-
-def _moved(c: _Day) -> list[Line]:
-    lines: list[Line] = []
-    seen: set[str] = set()
-    for row in c.view.ledger(kind="action", fields=("due",)):
-        if row["version"] == 1 or row["before"] is None:
-            continue
-        when = _stamp(row["at"])
-        if when is None or c.local_day(when) != c.today:
-            continue
-        action = c.view.get("action", row["record_id"])
-        if action is None or action.id in seen or action.data.get("status") != "open" or not c.mine(action.data):
-            continue
-        day = firm_due(action.data)
-        if day is None or day <= c.today:
-            continue
-        # Moved means put off: a date moved earlier, or one first set today, was not moved to a later day.
-        before = _day_of(row["before"])
-        if before is None or before >= day:
-            continue
-        seen.add(action.id)
-        lines.append(
-            Line(
-                f"moved:{action.id}",
-                "moved_ahead",
-                text=action.data["text"],
-                day=day.isoformat(),
-                link=("action", action.id),
-            )
-        )
+        lines.append(line)
     return lines
 
 
+def _moved(c: _Day) -> list[Line]:
+    """The person's own to-dos put off today: moved to a later day that is still ahead. One moved earlier was not put
+    off."""
+    return [
+        Line(
+            f"moved:{m.action.id}",
+            "moved_ahead",
+            text=m.action.data["text"],
+            day=m.day.isoformat(),
+            link=("action", m.action.id),
+        )
+        for m in todo_changes.moved(c.view, lambda when: c.local_day(when) == c.today)
+        if m.day is not None and m.day > c.today and m.before < m.day and c.mine(m.action.data)
+    ]
+
+
 def _carried(c: _Day, moved: list[Line]) -> list[Line]:
-    """What is due today and still open, with no date moved: it was not put off, so it is not in the moved section."""
+    """What is due today and still open, with no date moved: it was not put off, so it is not in the moved section. A
+    reply the person owes is theirs to carry too."""
     seen = {line.link[1] for line in moved if line.link}
     return [
         Line(f"carried:{a.id}", "carried", text=a.data["text"], day=c.today.isoformat(), link=("action", a.id))
-        for a in c.open_actions()
-        if a.id not in seen and c.mine(a.data) and firm_due(a.data) == c.today
+        for a in action_reads.open_only(c.view)
+        if a.id not in seen
+        and c.mine(a.data)
+        and firm_due(a.data) == c.today
+        and not standing_hold(c.view, a.data, c.people, now=c.now)
     ]
+
+
+def _carried_late(c: _Day) -> list[Line]:
+    """One line counting the person's own to-dos that were late before today, by the rule the to-dos list marks its
+    rows overdue with, so the list it opens holds as many. A side's brief counts the side's alone."""
+    late = [
+        a
+        for a in action_reads.open_only(c.view)
+        if c.mine(a.data)
+        and overdue_day(c.view, a.data, c.today, c.people, c.here) is not None
+        and c.on_side(("action", a.id))
+    ]
+    return [Line("carried_late", "carried_late", person=c.pm, you=True, count=len(late))] if late else []
 
 
 def _day_of(value: Any) -> date | None:
@@ -1471,18 +1772,20 @@ def _evening(c: _Day) -> Brief:
     moved, waiting = _moved(c), _waiting(c)
     carried = _carried(c, moved)
     tomorrow = [line for line in _days_off(c, 1) if line.state == "tomorrow"]
+    still_open = _cap(c, carried, "carried", rule)
+    still_open.lines += _carried_late(c)  # a count, so it is shown whatever the most a section lists
     sections = [
         _cap(c, tomorrow, "tomorrow", rule),
         _cap(c, _done(c), "done", rule),
         _cap(c, moved, "moved", rule),
-        _cap(c, carried, "carried", rule),
+        still_open,
         _cap(c, waiting, "waiting", rule),
     ]
     return Brief(
         "evening",
         c.today,
         sections=[s for s in sections if s.lines],
-        quiet=not tomorrow and not moved and not carried and not waiting,
+        quiet=not any(s.lines for s in sections if s.key != "done"),
     )
 
 
@@ -1559,8 +1862,10 @@ def build(ws: Any, store: Any, cfg: Any, now: datetime, form: str | None = None,
         made.coverage = brief_scope.coverage(c.view, cfg, made.coverage, side)
         made.goals = brief_scope.goals(c.view, cfg, c.pm, made.goals, side)
         made.message = None  # the message to whoever the person reports to is for every side
-        if not made.sections:
-            made.quiet = True  # what made it say something was on another side
+        if not made.sections and chosen != "monday":
+            # What made it say something was on another side. The Monday form has no sections on any side: it is the
+            # week's goals and the week ahead, so it is never quiet for that.
+            made.quiet = True
     made.prepared_at = now.isoformat()
     if made.coverage.state == "preparing":
         made.quiet = False  # never plainly quiet while a relevant source waits, fails, is partial or is still worked

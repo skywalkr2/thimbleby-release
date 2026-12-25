@@ -7,7 +7,7 @@ import { fakeApi, renderApp, type Routes } from "../test-utils";
 import { Schedule } from "./Schedule";
 
 // The Schedule's own cold-score fixes (batch SCH): a calendar the sign-in banner names has its entries marked in words and by a dashed edge;
-// the banner waits for the first read; an empty range with such a calendar does not claim "nothing"; "Show all hours" is a button on the
+// the banner waits for the first read; an empty range with such a calendar does not claim "nothing"; "Earlier" is a button on the
 // line above the grid, beside the key to the sides; the summary is plain words with a small link.
 
 const calendar = (id: string, over: Partial<S["WatchSourceView"]> = {}) =>
@@ -30,16 +30,19 @@ beforeEach(() => {
   window.localStorage.clear();
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 test("an entry of a calendar the sign-in line names says it may be out of date, in words and by a dashed edge, however the sign-in was lost", async () => {
   await open();
   const stale = await screen.findByRole("button", { name: /Fitting/ });
   expect(stale).toHaveAttribute("data-stale");
-  expect(within(stale).getByText("May be out of date")).toBeInTheDocument();
+  expect(within(stale).getByText("Sign in again to update")).toBeInTheDocument();
   const fine = screen.getByRole("button", { name: /Dentist/ });
   expect(fine).not.toHaveAttribute("data-stale");
-  expect(within(fine).queryByText("May be out of date")).toBeNull();
+  expect(within(fine).queryByText("Sign in again to update")).toBeNull();
   // The line above the calendar names the same calendar.
   expect(document.querySelector("[data-schedule-stale]")).not.toBeNull();
 });
@@ -61,7 +64,10 @@ test("an empty range with a calendar that can't be read shows the one quiet line
   expect(screen.queryByText(/in the calendars that can be read/)).toBeNull();
 });
 
-test("the line above the grid holds \"Show all hours\" as a button, on the line the key to the sides shares", async () => {
+test("the line above the grid holds \"Earlier\" as a button, which becomes \"Hide early and late hours\" once the whole day is drawn", async () => {
+  // The grid starts no later than the hour it is now, so just after midnight nothing earlier is hidden.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(`${TODAY}T09:00:00`));
   const user = userEvent.setup();
   await open("day");
   const line = await waitFor(() => {
@@ -69,10 +75,10 @@ test("the line above the grid holds \"Show all hours\" as a button, on the line 
     expect(found).not.toBeNull();
     return found as HTMLElement;
   });
-  const button = within(line).getByRole("button", { name: "Show all hours" });
-  expect(button).toHaveAttribute("aria-pressed", "false");
+  const button = within(line).getByRole("button", { name: "Earlier" });
+  expect(button).toHaveAttribute("data-all-hours", "earlier");
   await user.click(button);
-  expect(within(line).getByRole("button", { name: "Show fewer hours" })).toHaveAttribute("aria-pressed", "true");
+  expect(within(line).getByRole("button", { name: "Hide early and late hours" })).toHaveAttribute("data-all-hours", "fewer");
 });
 
 test("the line under the title is the clash count in plain words with a small link, then the counts; no dot ever leads a part", async () => {
@@ -100,7 +106,7 @@ test("on a phone an entry of a calendar that needs signing in says it may be out
       return found as HTMLElement;
     });
     expect(row).toHaveTextContent("Fitting");
-    expect(within(row).getByText("May be out of date")).toBeInTheDocument();
+    expect(within(row).getByText("Sign in again to update")).toBeInTheDocument();
     expect(document.querySelectorAll("[data-schedule-list] button[data-stale]")).toHaveLength(1);
   } finally {
     document.documentElement.removeAttribute("data-narrow");

@@ -39,10 +39,13 @@ def test_deck_versions_are_one_family_and_the_latest_is_current():
 
 
 def test_dates_and_version_words_are_marks():
-    f = families("Plan 2030-01-05.md", "Plan 20300110.md", "Plan DRAFT.md")
+    # One date is a mark; files of one name with different dates are each their own document (S-1769, S-2002).
+    f = families("Plan DRAFT 2030-01-05.md", "Plan FINAL 20300105.md", "Plan DRAFT.md")
     assert len({c.family for c in f.copies}) == 1
     assert current_of(f.copies) is None  # DRAFT carries no date: nothing to compare it by
-    assert current_of([c for c in f.copies if c.rank[1]]).key == "Plan 20300110.md"
+    f = families("Plan DRAFT 2030-01-05.md", "Plan FINAL 20300110.md", "Plan DRAFT.md")
+    assert len({c.family for c in f.copies}) == 3
+    assert not any(f.older_than_current(c.key) or f.unclear(c.key) for c in f.copies)
 
 
 def test_a_copy_in_an_archive_folder_is_the_same_family_and_never_current():
@@ -273,8 +276,8 @@ def test_a_newer_save_with_no_date_beside_a_dated_older_copy_is_not_filed_as_old
     assert len(got.new) == 1 and _closed(store, got.new) == [None]
     queued = [r for r in requests(store) if r.id in got.new]
     assert queued[0].data["state"] == "queued"
-    (asked,) = [q for q in store.read().list("question") if (q.data.get("resolves") or {}).get("kind") == "version"]
-    assert asked.data["resolves"]["why"] == "tie"
+    # A name whose only mark is a date is one of a series (S-1769): the two are separate documents, so nothing is asked.
+    assert not [q for q in store.read().list("question") if (q.data.get("resolves") or {}).get("kind") == "version"]
 
 
 def test_the_tie_between_two_unmarked_names_closes_neither_whatever_their_modified_times(folder):

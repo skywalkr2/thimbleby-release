@@ -78,6 +78,7 @@ const view = (tab: Tab, group: Grouping) => {
     item: null,
     kept_days: 30,
     page_rows: 25,
+    more_groups: 0,
     counts,
     kinds: [...new Set(rows.map((r) => r.item))].map((item) => ({ item, count: rows.filter((r) => r.item === item).length })),
     groups: [...found.values()],
@@ -107,9 +108,9 @@ test("Handled for you stays inside the window at every width, on both tabs and a
   for (const size of SIZES) {
     await page.setViewportSize(size);
     await page.goto("?token=e2e-token#work/handled");
-    await expect(page.getByRole("heading", { level: 1, name: "Handled for you", exact: true })).toBeVisible(LOADED);
+    await expect(page.getByRole("heading", { level: 2, name: "Taken care of", exact: true })).toBeVisible(LOADED);
     // The cursor starts on the heading, not in the search box.
-    await expect(page.getByRole("heading", { level: 1, name: "Handled for you", exact: true })).toBeFocused(LOADED);
+    await expect(page.getByRole("heading", { level: 2, name: "Taken care of", exact: true })).toBeFocused(LOADED);
     for (const tab of [/^Set aside/, /^Read/]) {
       for (const group of ["Kind", "Reason", "Sender"]) {
         await page.getByRole("button", { name: tab }).click();
@@ -134,4 +135,94 @@ test("Handled for you stays inside the window at every width, on both tabs and a
     }
   }
   expect(wide).toEqual([]);
+});
+
+// S-1265 and S-1266: the set-aside list is grouped by sender, fits on a screen, and a message opens readable in the side panel.
+const SHOPS = 30;
+const SALE_ROWS = Array.from({ length: SHOPS * 3 }, (_, n) => {
+  const shop = n % SHOPS;
+  return {
+    ...row("set_aside", "sales", n + 10),
+    id: `SNAP-sale-${n}`,
+    title: `Spring offer ${n} from shop ${shop}`,
+    sender: `Shop ${shop} <hello@news.shop-${shop}.example>`,
+    address: `hello@news.shop-${shop}.example`,
+    sender_group: `shop-${shop}.example`,
+    sender_name: `Shop ${shop}`,
+    domain: `news.shop-${shop}.example`,
+    reason: "the assistant sorted it as sales mail",
+    saved: `SRC-sale-${n}`,
+    received: `2026-10-11T${String(8 + (n % 10)).padStart(2, "0")}:30:00+00:00`,
+  };
+});
+const WEB = "https" + "://";
+const TRACKING = `${WEB}click.mailer.shop-0.example/f/a/hHQWabcdefghijklmnopqrstuvwxyz0123456789?epic_creator_id=585fabcdef`;
+const SENTENCES = ["Spring is here and the whole shop is half price.", "Pick up your order on Saturday morning.", "Thank you for shopping with us."];
+
+test("S-1265, S-1266: 90 sales messages from 30 senders fit in under two screens, no row holds an address or the reason, and a message opens readable in the side panel", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.route(/\/api\/handled\?/, async (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const tab = query.get("tab") === "read" ? "read" : "set_aside";
+    await route.fulfill({
+      json: {
+        tab,
+        group: "kind",
+        query: "",
+        item: null,
+        kept_days: 30,
+        page_rows: 25,
+        more_groups: 0,
+        counts: { work: 0, set_aside: tab === "set_aside" ? SALE_ROWS.length : 0, read: 0 },
+        kinds: [{ item: "mail", count: SALE_ROWS.length }],
+        groups: tab === "set_aside" ? [{ key: "kind:sales", label: null, count: SALE_ROWS.length, items: SALE_ROWS }] : [],
+      },
+    });
+  });
+  await page.route(/\/api\/handled\/[^/]+\/message$/, async (route) => {
+    await route.fulfill({
+      json: {
+        id: "SNAP-sale-0",
+        title: "Spring offer 0 from shop 0",
+        sender: "Shop 0 <hello@news.shop-0.example>",
+        received: "2026-10-11T08:30:00+00:00",
+        text: `${SENTENCES[0]}\n\nShop now [${TRACKING}]\n${TRACKING}\n(${TRACKING})\n${SENTENCES[1]}\n[${WEB}click.mailer.shop-0.example/f/a/hHQWabcdefghijklmnopqrstuvwxyz0123456789-\nabcdefghijklmnopqrstuvwxyz0123456789zzabcdef]\n${SENTENCES[2]}`,
+        empty: false,
+        link: `${WEB}mail.example.com/m/sale-0`,
+      },
+    });
+  });
+  await page.setViewportSize({ width: 1500, height: 1000 });
+  await page.goto("?token=e2e-token#work/handled");
+  await expect(page.getByRole("heading", { level: 2, name: "Taken care of", exact: true })).toBeVisible(LOADED);
+  await page.getByRole("group", { name: "Which list" }).getByRole("button", { name: /^Set aside/ }).click();
+  const group = page.locator("[data-group='kind:sales']");
+  await expect(group).toBeVisible(LOADED);
+  if ((await group.locator("> h2 button").getAttribute("aria-expanded")) === "false") await group.locator("> h2 button").click();
+  // Five senders at first, then all thirty with the groups shut.
+  const senders = group.locator("[data-senders] > li[data-sender]");
+  await expect(senders).toHaveCount(5);
+  await group.getByRole("button", { name: "Show 25 more senders" }).click();
+  await expect(senders).toHaveCount(SHOPS);
+  const height = await group.evaluate((el) => el.getBoundingClientRect().height);
+  const screen = 1000;
+  console.log(`set-aside list height with the groups shut: ${Math.round(height)}px (a screen is ${screen}px)`);
+  expect(height, "30 senders fit under two screens").toBeLessThan(2 * screen);
+  const text = await senders.evaluateAll((els) => els.map((e) => (e as HTMLElement).innerText));
+  for (const line of text) {
+    expect(line, "no row holds an address").not.toContain("@");
+    expect(line, "no row holds the reason").not.toMatch(/sorted it|Set aside because|never sent/i);
+  }
+  // A message opens in the side panel, with every sentence and no address.
+  await senders.first().getByRole("button", { name: /^Shop \d+$/ }).click();
+  const first = senders.first().locator("[data-sender-messages] li").first();
+  await first.getByRole("button", { name: /^Spring offer/ }).click();
+  const pane = page.locator("[data-detail-pane]");
+  await expect(pane).toContainText(SENTENCES[2], LOADED);
+  const shown = await pane.innerText();
+  for (const sentence of SENTENCES) expect(shown).toContain(sentence);
+  expect(shown, "no link address on the screen").not.toContain("http");
+  expect(shown).not.toContain("hHQW");
+  await expect(pane.getByRole("link", { name: "Open in your mail" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });

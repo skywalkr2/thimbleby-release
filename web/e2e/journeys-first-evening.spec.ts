@@ -64,7 +64,7 @@ test.describe.serial("journey: a first evening", () => {
     await expect(fullName).not.toBeFocused();
     await fullName.click();
     await page.keyboard.type(me);
-    await expect(main.getByLabel("Workspace name")).toHaveCount(0);
+    await expect(main.getByLabel("Name at the top of the menu")).toHaveCount(0);
     await expect(main.getByLabel("Your assistant's name")).toHaveCount(0);
     await expect(main.getByRole("radio")).toHaveCount(0);
     const zone = main.getByRole("combobox", { name: "Your time zone" });
@@ -96,7 +96,7 @@ test.describe.serial("journey: a first evening", () => {
     expect(await widerThanWindow(page, "Your AI account")).toEqual([]);
     await main.getByRole("radio", { name: /Something else/ }).check();
     await main.getByRole("button", { name: /^Another service/ }).click();
-    await main.getByLabel(/^Another service/).check();
+    await main.getByLabel(/^Another service/).click();
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
@@ -198,9 +198,10 @@ test.describe.serial("journey: a first evening", () => {
     await search.click();
     await expect(page.getByRole("list", { name: "Results" }).getByRole("button", { name: /^Ask Reginald/ })).toBeVisible();
     await page.keyboard.press("Escape");
-    // Missed something? is an entry of the Help menu (it is no longer a button in the header).
+    // Something the assistant missed is a kind of feedback, chosen inside the Help menu's one Send feedback entry (not a button in the header).
     await header.getByRole("button", { name: "Help" }).click();
-    await expect(page.getByRole("menuitem", { name: /^Report something .* missed$/ })).toBeVisible();
+    await page.getByRole("menuitem", { name: "Send feedback" }).click();
+    await expect(page.getByRole("button", { name: /^.* missed something$/ })).toBeVisible();
     await page.keyboard.press("Escape");
     // Nothing reaches past the right edge of a 1280 wide window.
     const past = await page.evaluate(() =>
@@ -219,13 +220,15 @@ test.describe.serial("journey: a first evening", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Schedule", exact: true })).toBeVisible();
     await page.getByRole("tab", { name: "Week", exact: true }).click();
     const agenda = page.locator("main");
-    // The appointment is two days ahead of the workspace's today, so near the end of a week it is in the next one.
+    // The appointment is two days ahead of the workspace's today, so near the end of a week it is on the weekend, which the week
+    // draws when it is asked for, or in the next one.
     const today = await page.locator("ul[data-day][data-today]").first().getAttribute("data-day");
     const ahead = new Date(`${today}T12:00:00Z`);
     ahead.setUTCDate(ahead.getUTCDate() + 2);
-    if ((await page.locator(`ul[data-day="${ahead.toISOString().slice(0, 10)}"]`).count()) === 0) {
-      await page.getByRole("button", { name: "Next week", exact: true }).click();
-    }
+    const itsDay = page.locator(`ul[data-day="${ahead.toISOString().slice(0, 10)}"]`);
+    if ([0, 6].includes(ahead.getUTCDay())) await page.getByLabel("Show weekends", { exact: true }).check();
+    if ((await itsDay.count()) === 0) await page.getByRole("button", { name: "Next week", exact: true }).click();
+    await expect(itsDay.first()).toBeAttached();
     // The week ahead card above the grid may name the same meeting once; the one entry is counted in the calendar's own grid.
     const grid = agenda.locator("[data-grid]");
     await expect(grid.getByText(HALL).first()).toBeVisible({ timeout: 60_000 });
@@ -234,7 +237,7 @@ test.describe.serial("journey: a first evening", () => {
 
     // The one-time code is set aside under notices, and is not in What changed, which is the history of the work.
     // It is on Handled for you, in the group of its reason, which is collapsed until it is opened.
-    await openView(page, "Handled for you");
+    await openView(page, "Taken care of");
     await page.getByRole("button", { name: /^Set aside/ }).click();
     const handled = page.locator("[data-handled]");
     await expect(handled.locator("[data-group]").first()).toBeVisible({ timeout: 60_000 });

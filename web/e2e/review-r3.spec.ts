@@ -117,8 +117,17 @@ test.describe("S-0336 / S-0359 (X86): a title is two lines and an ellipsis, its 
     }
   });
 
-  test("Follow-ups, a person's group: the same long title is two lines at most, whole on hover, and the page does not scroll sideways", async ({ page }) => {
+  test("Follow-ups: a person's message says the long title whole with no unseen stop for the keyboard, and by project it is two lines at most, whole on hover, with no sideways scroll", async ({ page }) => {
     await open(page, "work/followups");
+    // By person, what is seen is the message itself, with the whole title in it. The same titles are listed for a screen reader
+    // only, so nothing in that list may take the cursor: a person tabbing through would land on something they can't see.
+    await expect(page.getByRole("textbox", { name: /^Message to / }).first()).toHaveValue(/Reconcile the supplier invoices[\s\S]*autumn range/, LOADED);
+    const unseen = page.getByRole("list", { name: "In this message" });
+    await expect(unseen.first()).toContainText("Reconcile the supplier invoices");
+    await expect(unseen.locator("a, button, input, [tabindex]")).toHaveCount(0);
+    await group(page, "By project");
+    // Each project is a line that opens its items; the title's to-do is on no side.
+    await page.locator("[data-project-group]").filter({ hasText: "No side" }).locator("[data-expander]").click();
     const mine = () => page.locator("main [data-clamp]").filter({ hasText: "Reconcile the supplier invoices" }).first();
     await expect(mine()).toBeVisible(LOADED);
     expect(await linesOf(mine()), "at most two lines").toBeLessThanOrEqual(2);
@@ -126,9 +135,13 @@ test.describe("S-0336 / S-0359 (X86): a title is two lines and an ellipsis, its 
     // Where it is longer than two lines it ends in an ellipsis and says the whole title on hover.
     await mine().hover();
     await expect(tip(page, "autumn range").first()).toBeVisible();
+    expect(await overflow(page), "the whole title, shown, stays inside the window").toBeLessThanOrEqual(0);
     // At 1024 as well, with no sideways scroll.
+    await page.mouse.move(0, 0);
     await page.setViewportSize({ width: 1024, height: 900 });
     expect(await linesOf(mine())).toBeLessThanOrEqual(2);
+    await mine().hover();
+    await expect(tip(page, "autumn range").first()).toBeVisible();
     expect(await overflow(page)).toBeLessThanOrEqual(0);
   });
 
@@ -151,14 +164,22 @@ test.describe("S-0336 / S-0359 (X86): a title is two lines and an ellipsis, its 
     expect(await overflow(page)).toBeLessThanOrEqual(0);
   });
 
-  test("the side menu at 1440: a long side's name is cut with an ellipsis and says its whole name on hover", async ({ page }) => {
+  test("a long side's name at 1440 is whole in the list of Filter by side and on Projects, and the menu holds no side", async ({ page }) => {
     await open(page, "today");
-    const nav = page.getByRole("navigation", { name: "Views" });
-    for (const name of ["Willowbrook Handmade Ceramics and Garden Supply Cooperative", "Northfield Mobile Bicycle Repair and Neighborhood Delivery Service"]) {
-      const link = nav.getByRole("link", { name });
-      await link.focus();
-      await expect(tip(page, name)).toBeVisible();
+    const names = ["Willowbrook Handmade Ceramics and Garden Supply Cooperative", "Northfield Mobile Bicycle Repair and Neighborhood Delivery Service"];
+    await page.getByRole("button", { name: /^Filter by side: / }).click();
+    const list = page.getByRole("dialog", { name: "Choose a side" });
+    for (const name of names) {
+      const shown = list.locator("[data-side-name]").filter({ hasText: name });
+      await expect(shown).toBeVisible(LOADED);
+      expect(await shown.evaluate((el) => el.scrollWidth - el.clientWidth), `${name}: cut in the list`).toBeLessThanOrEqual(0);
     }
+    await list.getByRole("button", { name: "Done" }).click();
+    const nav = page.getByRole("navigation", { name: "Views" });
+    for (const name of names) await expect(nav.getByRole("link", { name })).toHaveCount(0);
+    await open(page, "records/projects");
+    for (const name of names) await expect(page.getByRole("main").getByRole("link", { name })).toBeVisible(LOADED);
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
   });
 
   test("search results and What changed: a long title is two lines and no more", async ({ page }) => {
@@ -286,7 +307,7 @@ test.describe("S-0341: an event's and a note's Edit details are editors like the
     await page.getByRole("button", { name: "Edit details" }).click();
     const drawer = page.getByRole("dialog", { name: "Edit entry" });
     await expect(drawer).toBeVisible(LOADED);
-    for (const label of ["What", "Day", "Starts at", "Ends at", "Place", "Project", "Your part"]) {
+    for (const label of ["What", "Day", "Starts at", "Ends at", "Place", "Side or project", "Your part"]) {
       await expect(drawer.getByText(label, { exact: true }).first()).toBeVisible();
     }
     const text = await drawer.innerText();
@@ -331,8 +352,9 @@ test.describe("S-0361: empty and edge states say what to do next", () => {
   test("Handover with nothing to choose is not titled 'Which copy to keep', and says how to keep a second copy", async ({ page }) => {
     await open(page, "handover");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Where your work is kept");
-    await expect(page.locator("[data-handover-next]")).toContainText("synced folder");
-    await expect(page.locator("[data-handover-next] a")).toHaveAttribute("href", /#settings\/backups/);
+    // The folder is chosen right here, with no trip to Settings.
+    await expect(page.locator("[data-handover-next]")).toContainText("like Dropbox or OneDrive");
+    await expect(page.locator("[data-handover-next]").getByRole("button", { name: "Choose a folder" })).toBeVisible();
   });
 
   test("Quality before it has anything to count says what to do while it learns", async ({ page }) => {
@@ -340,15 +362,15 @@ test.describe("S-0361: empty and edge states say what to do next", () => {
     await expect(page.locator("[data-quality-next]")).toContainText("count the promises on your own list");
   });
 
-  test("a page that is not there is one design: the same title, one sentence and one filled way back, whatever the address", async ({ page }) => {
-    const shapes: string[] = [];
+  test("a page that is not there is one design: the same one sentence under one way back, whatever the address", async ({ page }) => {
     for (const hash of ["nowhere-at-all", "records/person/PER-9999", "records/note/NOTE-9999"]) {
       await open(page, hash);
       const main = page.locator("main");
-      await expect(main.getByRole("heading", { level: 1 })).toHaveText("This page has gone missing");
-      const primary = main.locator('[data-variant="primary"]');
-      expect(await primary.count(), `${hash}: one filled button`).toBe(1);
-      shapes.push(`${await primary.count()}`);
+      await expect(main.getByRole("heading", { level: 1 })).toHaveText("This page isn't here any more: it was removed or its link is old.");
+      // One way back, a real link that says where it goes, and nothing else to press.
+      await expect(main.locator("[data-back-link] a"), `${hash}: one way back`).toHaveCount(1);
+      await expect(main.locator("[data-back-link] a")).toHaveAccessibleName(/^Back to \S/);
+      await expect(main.getByRole("button"), `${hash}: nothing else to press`).toHaveCount(0);
     }
     // A Settings page that is not there does not print a raw id.
     await open(page, "settings/nope");

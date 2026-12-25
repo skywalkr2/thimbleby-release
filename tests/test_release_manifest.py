@@ -201,3 +201,16 @@ def test_this_build_and_both_made_up_workspaces_carry_no_key_of_their_own():
     for demo in ("made-up-a", "made-up-b"):
         settings = yaml.safe_load((REPO / "tests" / "workspaces" / demo / "config" / "updates.yaml").read_text())
         assert settings["trusted_keys"] == []
+
+
+def test_the_release_signs_with_the_first_key_the_build_carries_and_a_spare_written_wrong_stops_it(tmp_path, capsys):
+    import yaml
+
+    facts = tmp_path / "product.yaml"
+    for kept, first in ((PUBLIC, PUBLIC), ([PUBLIC, OTHER_PUBLIC], PUBLIC), ("", ""), ([], "")):
+        facts.write_text(yaml.safe_dump({"release_key": kept}))
+        build_script.main(["shipped-key", "--facts", str(facts)])
+        assert capsys.readouterr().out.strip() == first
+    facts.write_text(yaml.safe_dump({"release_key": [PUBLIC, "not a key"]}))
+    with pytest.raises(SystemExit):
+        build_script.main(["shipped-key", "--facts", str(facts)])

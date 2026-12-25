@@ -247,3 +247,55 @@ def test_name_wrote_attribution_before_quotes_is_history(attribution):
 def test_wrote_line_without_quotes_stays_new():
     body = "Mira wrote:\nthe plan looks fine to me.\n"
     assert split_message(body).new == body
+
+
+@pytest.mark.parametrize(
+    ("block", "marker"),
+    [
+        (
+            "Von: Mira Test <mira@example.com>\nGesendet: Freitag, 6. November 2026 09:00\n"
+            "An: Jo Test <jo@example.com>\nBetreff: Der Plan\n",
+            "-----Ursprüngliche Nachricht-----\n",
+        ),
+        (
+            "De : Mira Test <mira@example.com>\nEnvoyé : vendredi 6 novembre 2026 09:00\n"
+            "À : Jo Test <jo@example.com>\nObjet : Le plan\n",
+            "-----Message d'origine-----\n",
+        ),
+        (
+            "De: Mira Test <mira@example.com>\nEnviado el: viernes, 6 de noviembre de 2026 9:00\n"
+            "Para: Jo Test <jo@example.com>\nCC: Kim Test <kim@example.com>\nAsunto: El plan\n",
+            "-----Mensaje original-----\n",
+        ),
+        (
+            "Da: Mira Test <mira@example.com>\nInviato: venerdì 6 novembre 2026 09:00\n"
+            "A: Jo Test <jo@example.com>\nOggetto: Il piano\n",
+            "-----Messaggio originale-----\n",
+        ),
+    ],
+)
+def test_history_under_a_header_block_in_another_language_is_quoted_not_new(block, marker):
+    # French writes a space before the colon; the block is still one.
+    block = block.replace(" :", ":")
+    history = "Kannst du am Freitag? Ich schicke den Plan am Montag.\n"
+    new = "Ja, Freitag passt.\nIch bringe die Zahlen mit.\n"
+    for text in (new + "\n" + block + "\n" + history, new + marker + block + "\n" + history):
+        found = split_message(text)
+        assert found.new == new + ("\n" if marker not in text else "")
+        assert "Plan" not in found.new and "Freitag?" not in found.new
+        assert history in found.quoted and block in found.quoted
+
+
+def test_a_forwarded_message_in_another_language_is_quoted_whole_and_marked_forwarded():
+    text = (
+        "Zur Info.\n-----Weitergeleitete Nachricht-----\nVon: Mira <mira@example.com>\nGesendet: heute\n"
+        "An: Jo <jo@example.com>\nBetreff: Plan\n\nIch liefere am Montag.\n"
+    )
+    found = split_message(text)
+    assert found.new == "Zur Info.\n" and found.forwarded
+    assert "Ich liefere am Montag." in found.quoted
+
+
+def test_a_line_that_only_looks_like_a_foreign_header_start_stays_new():
+    text = "De: nothing else follows, this is only a note\nA: a plain line\nThanks.\n"
+    assert split_message(text).new == text

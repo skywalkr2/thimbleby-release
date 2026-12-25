@@ -6,7 +6,7 @@ import type { S } from "../lib/api";
 import { day } from "../lib/dates";
 import { RestartProvider } from "../lib/restart";
 import { forgetLine } from "../lib/today";
-import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
+import { fakeApi, Refuse, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
 // Promises on Today (design 6.33, 7.7): the line for a promise past its date with its choices, and the held ending that
@@ -156,6 +156,36 @@ test("a waiting-on owed by someone the person reports to reads Waiting on, with 
   expect(await screen.findByRole("textbox", { name: "New date" })).toHaveAttribute("data-kind", "date");
 });
 
+test("a second, different New date saved while the first is still out is sent and answered for, and a double press saves once (S-2030)", async () => {
+  const user = userEvent.setup();
+  const waiting: (() => void)[] = [];
+  let stored = 4;
+  const { calls } = show([chase({ stance: "report_to" })], {
+    "POST promises/ACT-1/correct": async (body) => {
+      await new Promise<void>((go) => waiting.push(go));
+      if ((body as S["PromiseCorrection"]).read_version < stored) return new Refuse(409, "That changed since you last looked.", { "X-Cockpit-Needs": "look-again" });
+      stored += 1;
+      return { changeset: "CS-9" };
+    },
+  });
+  const sent = () => calls.filter((c) => c.route.endsWith("/correct")).map((c) => (c.body as S["PromiseCorrection"]).due);
+  const row = await rowOf(`Waiting on Robin Sample: Send the floor plan, due ${day("2026-10-13")}`);
+  await user.click(within(row).getByRole("button", { name: "New date" }));
+  const picker = await screen.findByRole("textbox", { name: "New date" });
+  const save = screen.getByRole("button", { name: "Save" });
+  fireEvent.change(picker, { target: { value: "2027-02-01" } });
+  await user.click(save);
+  await user.click(save);
+  await waitFor(() => expect(waiting).toHaveLength(1));
+  fireEvent.change(picker, { target: { value: "2027-02-09" } });
+  await user.click(save);
+  waiting[0]!();
+  await waitFor(() => expect(waiting).toHaveLength(2));
+  waiting[1]!();
+  expect(await screen.findByText(/Your earlier change to this was saved, so this one wasn't/)).toBeInTheDocument();
+  expect(sent()).toEqual(["2027-02-01", "2027-02-09"]);
+});
+
 test("a waiting-on with no date reads Waiting on too, and managed or alongside stay Chase", async () => {
   show([
     chase({ key: "promise:ACT-1", stance: "report_to", due: undefined, waiting_days: 12 }),
@@ -205,7 +235,7 @@ test("Drop asks why and drops it, and Look closer shows why the promise exists",
   await menuOf(user, row);
   await user.click(screen.getByRole("menuitem", { name: "Drop" }));
   // The box the Drop opened, not the one-line meeting form under the agenda.
-  const why = (await screen.findAllByRole("textbox")).find((box) => !box.closest('[aria-label="Add a meeting"]'))!;
+  const why = (await screen.findAllByRole("textbox")).find((box) => !box.closest('[aria-label="Add entry"]'))!;
   await user.type(why, "No longer needed");
   await user.click(screen.getByRole("button", { name: "Drop it" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST actions/ACT-1/drop")?.body).toEqual({ reason: "No longer needed" }));
@@ -226,9 +256,9 @@ test("a held close is a question about the item: its words and who said them und
 
 test.each([
   [{ ask: "drop", reason: "no longer needed" } as Partial<S["HeldAsk"]>, "Drop 'Send the floor plan'?", "Drop it", "Keep it"],
-  [{ ask: "move", due_words: "next Tuesday" } as Partial<S["HeldAsk"]>, "Move 'Send the floor plan' to next Tuesday?", "Move it", "Keep the date"],
-  [{ ask: "move", due_words: null, value: "2026-11-03" } as Partial<S["HeldAsk"]>, `Move 'Send the floor plan' to ${day("2026-11-03")}?`, "Move it", "Keep the date"],
-  [{ ask: "move", due_words: "by October 30" } as Partial<S["HeldAsk"]>, "Move 'Send the floor plan' to October 30?", "Move it", "Keep the date"],
+  [{ ask: "move", due_words: "next Tuesday" } as Partial<S["HeldAsk"]>, "Move 'Send the floor plan' to next Tuesday?", "Move it to next Tuesday", "Leave the date"],
+  [{ ask: "move", due_words: null, value: "2026-11-03" } as Partial<S["HeldAsk"]>, `Move 'Send the floor plan' to ${day("2026-11-03")}?`, `Move it to ${day("2026-11-03")}`, "Leave the date"],
+  [{ ask: "move", due_words: "by October 30" } as Partial<S["HeldAsk"]>, "Move 'Send the floor plan' to October 30?", "Move it to October 30", "Leave the date"],
   [{ ask: "part", delivered: "the draft", left: "Send the final plan" } as Partial<S["HeldAsk"]>, "Mark part of 'Send the floor plan' as delivered?", "Mark it part delivered", "Keep it open"],
 ])("a held ending %# is asked as a question with the same two kinds of button", async (held, title, primary, other) => {
   show([ending(held)]);
@@ -304,18 +334,18 @@ test("Close it releases the ending and says what happened, with Undo", async () 
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/unrelease")).toBe(true));
 });
 
-test("Keep it open declines it with Undo, and Change opens the action from the menu", async () => {
+test("Keep it open declines it with Undo, and the menu opens the action to change it", async () => {
   const user = userEvent.setup();
   const { calls, onOpenRecord } = show([ending({})], { "POST changesets/CS-1/ops/0/decline": () => ({ ok: "CS-1" }), "POST changesets/CS-1/ops/0/undecline": () => ({ ok: "CS-1" }) });
   const row = await rowOf("Close 'Send the floor plan'?");
   await user.click(within(row).getByRole("button", { name: "Keep it open" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/decline")).toBe(true));
   expect(calls.some((c) => c.route.includes("/release"))).toBe(false);
-  expect(await screen.findByText("Kept as it was: 'Send the floor plan'")).toBeInTheDocument();
+  expect(await screen.findByText("Left as it was: 'Send the floor plan'")).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/undecline")).toBe(true));
   await menuOf(user, row);
-  await user.click(screen.getByRole("menuitem", { name: "Change" }));
+  await user.click(screen.getByRole("menuitem", { name: "Open it to change it" }));
   expect(onOpenRecord).toHaveBeenCalledWith("action", "ACT-1");
 });
 

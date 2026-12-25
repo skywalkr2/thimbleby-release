@@ -158,12 +158,17 @@ def add_to(changeset: Any, cfg: Any, view: Any, text: str) -> Any:
     ]
     if not fresh:
         return changeset
-    kept = [
-        op
-        for op in changeset.ops
-        if not (getattr(op, "op", None) == "event.add" and any(_same_booking(op, new) for new in fresh))
-    ]
-    return changeset.model_copy(update={"ops": [*kept, *fresh]})
+    # The booking's entry stands where the assistant's own did, so a later step that names it by its place still does.
+    ops: list[Any] = []
+    left = list(fresh)
+    for op in changeset.ops:
+        same = [new for new in fresh if getattr(op, "op", None) == "event.add" and _same_booking(op, new)]
+        if not same:
+            ops.append(op)
+        elif (new := next((n for n in same if n in left), None)) is not None:
+            left.remove(new)
+            ops.append(new)
+    return changeset.model_copy(update={"ops": [*ops, *left]})
 
 
 def _booking_held(op: dict[str, Any]) -> Held:

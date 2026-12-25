@@ -3,7 +3,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { clockTime, day, wallTime } from "../lib/dates";
-import { fakeApi, renderApp, type Routes } from "../test-utils";
+import { fakeApi, Refuse, renderApp, type Routes } from "../test-utils";
 import { Briefing } from "./Briefing";
 
 // The briefing page (design 6.32, 7.7; S-0932): the brief in full, in the addendum's order, with each change's consequence under
@@ -373,6 +373,138 @@ test("typing in the week's goals keeps its words, focus and place when the brief
   expect(document.querySelector("[data-briefing-state] [data-gap]")).toBeNull();
 });
 
+const LENA = { person: "PER-9", name: "Lena Example" };
+const WEEK_GOALS: S["BriefGoalsView"] = { first: "2026-10-19", last: "2026-10-23", confirmed: false, goals: [], proposed: [], proposed_sides: [], fewest: 1, most: 5, offer: "none", can_offer: false, editable: true };
+
+/** A server that holds the week's goals: saving them changes the brief it answers with, as the real one does. */
+function week(start: Brief) {
+  const held = { brief: start, reads: [] as (string | null)[] };
+  let revision = 1;
+  const goals = ({ goals: list, seen }: S["BriefGoalsIn"]) => {
+    const before = held.brief.goals?.goals ?? [];
+    if (JSON.stringify(seen) !== JSON.stringify(before)) return new Refuse(409, "That changed since you last looked.", { "X-Cockpit-Needs": "look-again" });
+    held.brief = { ...held.brief, revision: `w${(revision += 1)}`, goals: { ...WEEK_GOALS, confirmed: list.length > 0, goals: list } };
+    return { previous: before, goals: list };
+  };
+  const routes: Routes = {
+    "GET brief": (_body, query) => {
+      held.reads.push(query?.get("form") ?? null);
+      return held.brief;
+    },
+    "PUT brief/goals": (body) => goals(body as S["BriefGoalsIn"]),
+  };
+  return { held, routes };
+}
+
+test("goals saved on the page show there at once, and so does taking them back; what changed from outside still waits", async () => {
+  const user = userEvent.setup();
+  const { held, routes } = week({ ...QUIET, form: "monday", forms: ["monday", "morning"], goals: WEEK_GOALS, revision: "w1" });
+  const { client } = page(() => held.brief, routes);
+  await user.click(await screen.findByRole("button", { name: "Set goals" }));
+  await user.type(await screen.findByRole("textbox", { name: "Goal 1" }), "Ship the proof");
+  await user.click(screen.getByRole("button", { name: "Confirm goals" }));
+  const block = () => document.querySelector<HTMLElement>("[data-block=goals]") as HTMLElement;
+  await waitFor(() => expect(within(block()).getByRole("listitem")).toHaveTextContent("Ship the proof"));
+  expect(screen.queryByRole("button", { name: "Show updated briefing" })).toBeNull();
+  // Changed from outside after that: it waits.
+  held.brief = { ...held.brief, revision: "outside", coverage: BEHIND };
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["brief"] });
+  });
+  await screen.findByRole("button", { name: "Show updated briefing" });
+  expect(document.querySelector("[data-briefing]")).toHaveAttribute("data-revision", "w2");
+  // The person's own Undo shows at once too.
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(within(block()).queryByRole("listitem")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Show updated briefing" })).toBeNull();
+});
+
+test("asking for the message and saying who it is for show on the page at once", async () => {
+  const user = userEvent.setup();
+  const start: Brief = { ...QUIET, form: "monday", goals: null, message: { state: "ask", to: [], choices: [LENA] }, revision: "m1" };
+  let current = start;
+  page(() => current, {
+    "POST brief/message/for": () => {
+      current = { ...start, message: { state: "none", to: [LENA] }, revision: "m2" };
+      return { changeset: "CS-1" };
+    },
+    "POST brief/message": () => {
+      current = { ...start, message: { state: "working", to: [LENA] }, revision: "m3" };
+      return { request: "REQ-1" };
+    },
+  });
+  await user.selectOptions(await screen.findByRole("combobox", { name: "The person you report to" }), "PER-9");
+  await user.click(screen.getByRole("button", { name: "This is who I report to" }));
+  await user.click(await screen.findByRole("button", { name: "Draft the message" }));
+  expect(await screen.findByText(/is drafting it/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Show updated briefing" })).toBeNull();
+});
+
+/** The week's goals saved in another window: the open page offers the newer brief and stays as it is. */
+async function savedElsewhere(held: { brief: Brief }, client: { invalidateQueries: (of: { queryKey: string[] }) => Promise<void> }, goals: string[]) {
+  held.brief = { ...held.brief, revision: "elsewhere", goals: { ...WEEK_GOALS, confirmed: true, goals } };
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["brief"] });
+  });
+  await screen.findByRole("button", { name: "Show updated briefing" });
+}
+
+test("Confirm this goal on a page opened before the goals were saved in another window keeps those, and shows them (S-2558)", async () => {
+  const user = userEvent.setup();
+  const { held, routes } = week({ ...QUIET, form: "monday", goals: { ...WEEK_GOALS, proposed: ["Offer A"], proposed_sides: [null], offer: "offered" }, revision: "w1" });
+  const { client } = page(() => held.brief, routes);
+  await screen.findByRole("button", { name: "Confirm this goal" });
+  await savedElsewhere(held, client, ["My saved goal"]);
+  await user.click(screen.getByRole("button", { name: "Confirm this goal" }));
+  expect(await screen.findByText(/changed somewhere else since you last looked, so nothing was saved/)).toBeInTheDocument();
+  const block = () => document.querySelector<HTMLElement>("[data-block=goals]") as HTMLElement;
+  await waitFor(() => expect(within(block()).getByRole("listitem")).toHaveTextContent("My saved goal"));
+  expect(held.brief.goals?.goals).toEqual(["My saved goal"]);
+  expect(screen.queryByRole("button", { name: "Confirm this goal" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+test("goals typed while others were saved in another window stay in the form beside those, and confirming again replaces them; Undo puts them back (S-2558)", async () => {
+  const user = userEvent.setup();
+  const { held, routes } = week({ ...QUIET, form: "monday", goals: WEEK_GOALS, revision: "w1" });
+  const { client } = page(() => held.brief, routes);
+  await user.click(await screen.findByRole("button", { name: "Set goals" }));
+  await user.type(await screen.findByRole("textbox", { name: "Goal 1" }), "Ship the proof");
+  await savedElsewhere(held, client, ["My saved goal"]);
+  expect(document.querySelector("[data-goals-changed]")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Confirm goals" }));
+  await waitFor(() => expect(document.querySelector("[data-goals-changed]")).toHaveTextContent("My saved goal"));
+  expect(held.brief.goals?.goals).toEqual(["My saved goal"]);
+  expect(screen.getByRole("textbox", { name: "Goal 1" })).toHaveValue("Ship the proof");
+  await user.click(screen.getByRole("button", { name: "Confirm goals" }));
+  await waitFor(() => expect(held.brief.goals?.goals).toEqual(["Ship the proof"]));
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(held.brief.goals?.goals).toEqual(["My saved goal"]));
+  expect(await screen.findByText("Undone.")).toBeInTheDocument();
+});
+
+test("a page opened with no form in its address keeps the form it opened with when the week's goals end that form's offer", async () => {
+  const user = userEvent.setup();
+  const monday: Brief = { ...QUIET, form: "monday", forms: ["monday", "morning"], goals: WEEK_GOALS, revision: "w1" };
+  const { held, routes } = week(monday);
+  // The server answers with the form that is due now when none is named: the morning's, once the goals are kept.
+  const due = () => (held.brief.goals?.confirmed ? { ...BUSY, revision: "morning" } : held.brief);
+  page(() => held.brief, { ...routes, "GET brief": (_body, query) => (query?.get("form") === "monday" ? held.brief : due()) });
+  await user.click(await screen.findByRole("button", { name: "Set goals" }));
+  await user.type(await screen.findByRole("textbox", { name: "Goal 1" }), "Ship the proof");
+  await user.click(screen.getByRole("button", { name: "Confirm goals" }));
+  await waitFor(() => expect(document.querySelector("[data-block=goals] li")).toHaveTextContent("Ship the proof"));
+  expect(document.querySelector("[data-briefing]")).toHaveAttribute("data-briefing", "monday");
+});
+
+test("the form the address names is the one asked for and shown", async () => {
+  const asked: (string | null)[] = [];
+  fakeApi({ "GET brief": (_body, query) => (asked.push(query?.get("form") ?? null), { ...QUIET, form: "evening" }), "GET today/queue": () => [] });
+  renderApp(<Briefing form="evening" {...props()} />);
+  await waitFor(() => expect(document.querySelector("[data-briefing=evening]")).not.toBeNull());
+  expect(new Set(asked)).toEqual(new Set(["evening"]));
+});
+
 test("a briefing that is not due yet says it appears at its time", async () => {
   page(() => ({ ...QUIET, form: null, forms: [], coverage: READY }));
   expect(await screen.findByText("Today's briefing isn't ready yet. It appears here at its time.")).toBeInTheDocument();
@@ -387,42 +519,23 @@ const withSides = (): Routes => ({ "GET setup/business": () => ({ business: true
 
 const phoneWidth = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 
-describe("the side selector in the header", () => {
+describe("the side in the briefing", () => {
   afterEach(() => {
     window.localStorage.removeItem("cockpit:side-filter");
     vi.unstubAllGlobals();
   });
 
-  test("is drawn in the header on a desktop, starts from the choice Today holds, and names it", async () => {
+  test("the briefing draws no side control of its own, loaded or loading, on a desktop or a phone: the header's Filter by side is the one", async () => {
     window.localStorage.setItem("cockpit:side-filter", "PRJ-2");
     page(() => BUSY, withSides());
-    const pick = await screen.findByRole("radio", { name: "Lantern Row Studio" });
-    expect(pick.closest("[data-page-header]")).not.toBeNull();
-    expect(pick).toBeChecked();
-    expect(screen.getByRole("radio", { name: "All" })).not.toBeChecked();
-  });
-
-  test("on a phone it is the one button that names the choice, in the header", async () => {
+    expect(await screen.findByRole("heading", { level: 1, name: "Daily briefing" })).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Side: |^Filter by side/ })).toBeNull();
+    cleanup();
     phoneWidth();
-    window.localStorage.setItem("cockpit:side-filter", "PRJ-2");
-    page(() => BUSY, withSides());
-    const pick = await screen.findByRole("button", { name: "Side: Lantern Row Studio" });
-    expect(pick.closest("[data-page-header]")).not.toBeNull();
-    expect(pick).toHaveTextContent("Lantern Row Studio");
-  });
-
-  test("switching in the briefing changes the shared choice", async () => {
-    const user = userEvent.setup();
-    page(() => BUSY, withSides());
-    await user.click(await screen.findByRole("radio", { name: "Northwind Clinic" }));
-    expect(window.localStorage.getItem("cockpit:side-filter")).toBe("PRJ-1");
-    expect(screen.getByRole("radio", { name: "Northwind Clinic" })).toBeChecked();
-  });
-
-  test("stays drawn while the briefing loads", async () => {
     page(() => new Promise<Brief>(() => undefined) as unknown as Brief, withSides());
     expect(await screen.findByRole("heading", { level: 1, name: "Daily briefing" })).toBeInTheDocument();
-    expect(await screen.findByRole("radio", { name: "All" })).toBeInTheDocument();
-    expect(document.querySelector("[data-briefing-state]")).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Side: |^Filter by side/ })).toBeNull();
   });
 });

@@ -50,7 +50,7 @@ afterEach(() => {
 });
 
 const failed = (over: Partial<Act> = {}) =>
-  actFixture({ status: "failed", failure: { kind: "outage", reason: "The service was down.", at: "2026-10-22T09:00:00Z" }, ...over });
+  actFixture({ status: "failed", failure: { unclear: false, kind: "outage", reason: "The service was down.", at: "2026-10-22T09:00:00Z" }, ...over });
 const rowOf = async (name: string) => (await screen.findByRole("listitem", { name })) as HTMLElement;
 
 test("nothing shows for acts that are waiting for a yes, sent or approved", async () => {
@@ -68,7 +68,7 @@ test("a failure is one line that starts with the verb and says why, and opens th
 });
 
 test("a withdrawn sign-in says which account to sign in to again, in the channel's words", async () => {
-  show([failed({ failure: { kind: "auth", reason: "Sign in to Work mail again", at: "2026-10-22T09:00:00Z" } })]);
+  show([failed({ failure: { unclear: false, kind: "auth", reason: "Sign in to Work mail again", at: "2026-10-22T09:00:00Z" } })]);
   expect(await rowOf("Sign in to Work mail again")).toBeInTheDocument();
 });
 

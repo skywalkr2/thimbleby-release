@@ -2,13 +2,15 @@ import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { clash, entry, scheduleRoutes, TODAY, type Content } from "../lib/schedule-fixtures";
-import { fakeApi, renderApp, type Routes } from "../test-utils";
+import { clash, entry, item, lane, scheduleRoutes, timelineRoutes, TODAY, type Content } from "../lib/schedule-fixtures";
+import { addDays } from "../lib/dates";
+import { fakeApi, findSideControl, renderApp, type Routes } from "../test-utils";
+import { SideControl } from "../shell/SideControl";
 import { Schedule } from "./Schedule";
 import { roomForSideBySide } from "./ScheduleGrid";
 
 // The side on the Schedule (design 7.7, the reviewer's Q6): a 3 px edge in the side's color on a grid entry; the side's dot and name
-// wherever text is read (the details, a clash card's rows, a phone row, the banner); the side filter's chips as the color key; and no
+// wherever text is read (the details, a clash card's rows, a phone row, the banner); the header's Filter by side list as the color key; and no
 // address, or the start of one, anywhere on the page. A clash card's "+N more" opens the clash in the side pane (Q2).
 
 const PERSONAL = "PRJ-personal";
@@ -62,17 +64,22 @@ test("Q6: a grid entry's edge is its side's color slot, and an entry on no known
   expect(screen.getByRole("button", { name: /Budget talk.*on Harborview/ })).toBeInTheDocument();
 });
 
-test("Q6: the side filter's chips are the key: each side's dot, in the color its entries' edges have", async () => {
-  await open("day");
-  await screen.findByRole("button", { name: /Budget talk/ });
-  const chips = await waitFor(() => {
-    const found = document.querySelector<HTMLElement>("[aria-label='Show']");
-    expect(found).not.toBeNull();
-    return found as HTMLElement;
-  });
-  const dots = Array.from(chips.querySelectorAll("[data-mark='side']")).map((d) => d.getAttribute("data-color"));
+test("Q6: the header's Filter by side list is the sides' key: each side's dot, in the color its entries' edges have", async () => {
+  const user = userEvent.setup();
+  window.localStorage.setItem("cockpit:schedule-view", "day");
+  fakeApi(scheduleRoutes(DAY, {}, ROUTES));
+  renderApp(
+    <>
+      <SideControl />
+      <Schedule />
+    </>,
+  );
+  const edge = (await screen.findByRole("button", { name: /Budget talk/ })).getAttribute("data-side-slot");
+  await user.click(await findSideControl());
+  const list = await screen.findByRole("radiogroup", { name: "Choose a side" });
+  const dots = Array.from(list.querySelectorAll("[data-mark='side']")).map((d) => d.getAttribute("data-color"));
   expect(dots).toEqual(["1", "2", "3"]);
-  expect(within(chips).getByText("Harborview").parentElement?.querySelector("[data-mark='side']")).toHaveAttribute("data-color", "2");
+  expect(within(list).getByRole("radio", { name: /^Harborview/ }).closest("[data-side-option]")?.querySelector("[data-mark='side']")).toHaveAttribute("data-color", edge);
 });
 
 test("Q6: the details and a clash card's rows show the side's dot and name", async () => {
@@ -89,7 +96,7 @@ test("Q6: the details and a clash card's rows show the side's dot and name", asy
 test("Q6: no address, nor the start of one, is anywhere on the Schedule (the grid, the key, the calendars, the details)", async () => {
   const user = userEvent.setup();
   await open("day");
-  await user.click(await screen.findByRole("button", { name: /^Calendars \(\d+\)/ }));
+  await user.click(await screen.findByRole("button", { name: /^Showing: / }));
   const list = await screen.findByRole("list", { name: "Calendars" });
   // Two calendars on one side are told apart by a number, never by a part of an address.
   expect(within(list).getAllByRole("button").map((b) => b.textContent)).toEqual(["Personal", "Personal (2)", "Harborview", "Your calendar"]);
@@ -130,15 +137,15 @@ test("Q2: +N more opens the clash in the side pane, every meeting listed, each o
   spy.mockRestore();
   await user.click(more);
   // The pane (a drawer where the window is narrow) lists all four, each a button.
-  const pane = await screen.findByRole("dialog", { name: /The 4 meetings at/ });
-  const rows = within(pane).getByRole("list", { name: "Meetings in this clash" });
+  const pane = await screen.findByRole("dialog", { name: /The 4 entries at/ });
+  const rows = within(pane).getByRole("list", { name: "The entries at this time" });
   for (const title of titles) expect(within(rows).getByRole("button", { name: new RegExp(title) })).toBeInTheDocument();
   expect(document.querySelector("[role='dialog'] [data-popover], [data-popover]")).toBeNull();
   // Each opens its own details in the same pane, with a way back to the list.
   await user.click(within(rows).getByRole("button", { name: /Venue walk-through/ }));
   const own = await screen.findByRole("dialog", { name: "Venue walk-through" });
-  await user.click(within(own).getByRole("button", { name: "Back to the 4 meetings" }));
-  expect(await screen.findByRole("dialog", { name: /The 4 meetings at/ })).toBeInTheDocument();
+  await user.click(within(own).getByRole("button", { name: "Back to the 4 entries" }));
+  expect(await screen.findByRole("dialog", { name: /The 4 entries at/ })).toBeInTheDocument();
 });
 
 test("Q1: in the phone layout a clash is the one card however wide its column, and elsewhere lanes of 85 px or more stand side by side", async () => {
@@ -196,11 +203,11 @@ test("Q2 (SCH): the meetings come first: a card that cannot hold the whole headi
     const pair = [at("Budget talk", "09:00", "10:00")(TODAY), at("Lunch with Sam", "09:30", "10:30")(TODAY), at("Call Ana", "09:45", "10:45")(TODAY)];
     await open("week", (date) => (date === TODAY ? { timed: pair } : {}), { clashes: [clash(pair[0], pair[1]), clash(pair[1], pair[2])] });
     const card = await screen.findByRole("group", { name: /^Clash: / });
-    const head = card.querySelector("p") as HTMLElement;
+    const head = card.querySelector("[data-clash-open]") as HTMLElement;
     await waitFor(() => expect(Array.from(card.querySelector("ul")!.children).map((r) => (r as HTMLElement).hidden)).toEqual([false, false, false]));
     expect(card.querySelector("[data-group-more]")).toBeNull();
     // The short heading is whole ("Clash" and what is wrong); the long phrase is on hover and in the card's name.
-    expect(head.querySelector(":scope > span:not([hidden])")?.textContent).toMatch(/^Clash · 3 at once$/);
+    expect(head.querySelector(":scope > span:not([hidden])")?.textContent).toMatch(/^Clash · 3 overlap$/);
     // Each meeting is on one line (its title; the time and place are in the row's hover text) before the long heading is given up.
     expect(card).toHaveAttribute("data-compact");
     expect(Array.from(card.querySelectorAll("button[data-entry-key]")).every((b) => b.getAttribute("title")?.includes(" · "))).toBe(true);
@@ -228,10 +235,24 @@ test("Q2 (SCH): a clash card's heading is never cut: the row that does not fit i
     await waitFor(() => expect(Array.from(card.querySelector("ul")!.children).map((r) => (r as HTMLElement).hidden)).toEqual([false, true]));
     expect(card.querySelector("[data-group-more]")).not.toBeNull();
     // The heading is whole: never shortened to one line with an ellipsis.
-    expect(card.querySelector("p")).not.toHaveAttribute("data-compact");
+    expect(card.querySelector("[data-clash-open]")).not.toHaveAttribute("data-compact");
     expect(within(card).getByText(/^Clash · they overlap by \d+ min$/)).toBeInTheDocument();
   } finally {
     spy.mockRestore();
     Object.defineProperty(Element.prototype, "clientWidth", { configurable: true, get: () => 0 });
   }
+});
+
+test("S-1310: with several sides the Timeline draws each entry in its side's color and the key names the sides, never a calendar", async () => {
+  window.localStorage.setItem("cockpit:schedule-view", "timeline");
+  const at = (title: string, source: string, side: string, n: number) =>
+    item({ title, kind: "entry", id: `EVT-${n}`, entry: entry({ title, snapshot: `snap-${n}`, entry: `EVT-${n}`, source, side }) }, addDays(TODAY, n));
+  fakeApi(timelineRoutes([lane(harbor.project, harbor.name, [at("Budget talk", "cal-h", harbor.project, 1), at("Lunch with Sam", "cal-p1", PERSONAL, 2)])], {}, ROUTES));
+  renderApp(<Schedule />);
+  const key = await screen.findByRole("list", { name: "Key" });
+  await waitFor(() => expect(document.querySelector('[data-entry-key][data-side-slot="2"]')).not.toBeNull());
+  expect(document.querySelector('[data-entry-key][data-side-slot="1"]')).not.toBeNull();
+  await waitFor(() => expect(within(key).getByText(harbor.name)).toBeInTheDocument());
+  expect(key.querySelector('[data-side-slot="2"]')).not.toBeNull();
+  expect(key.textContent).not.toMatch(/Your calendar|example\.com/);
 });

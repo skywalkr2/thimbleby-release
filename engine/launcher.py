@@ -26,13 +26,17 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 #: Where the installed app keeps its notes as well (the logs folder's desktop log); None outside the installed app.
 NOTE_FILE: Path | None = None
+#: Whether a note is also printed on the error stream; off when that stream already goes to the note file.
+NOTE_TO_STDERR = True
 
 
 def note(words: str) -> None:
     """One line on the app's own error stream, which nobody sees but the build machines' start check prints; the
     installed app also adds it to its desktop log, which the build machines' checks print when one fails."""
     line = f"launcher[{os.getpid()}]: {words}"
-    print(line, file=sys.stderr, flush=True)
+    if NOTE_TO_STDERR:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            print(line, file=sys.stderr, flush=True)
     if NOTE_FILE is not None:
         with contextlib.suppress(OSError):
             NOTE_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -53,6 +57,18 @@ class InstanceLock:
         self.path = Path(data_folder) / "launcher.lock"
         self.details = Path(data_folder) / "launcher.json"
         self.file = None
+
+    @property
+    def held(self) -> bool:
+        return self.file is not None
+
+    def hand_over(self) -> InstanceLock:
+        """Move the hold to another object, for work that goes on after this one is done with it. Nothing published
+        stays: a copy opened meanwhile waits for the lock and never asks one that is ending."""
+        other = InstanceLock(self.path.parent)
+        other.file, self.file = self.file, None
+        self.details.unlink(missing_ok=True)
+        return other
 
     def acquire(self) -> bool:
         if self.file is not None:
@@ -86,14 +102,16 @@ class InstanceLock:
 
     def publish(
         self,
-        port: int,
-        readiness_path: str,
+        port: int | None,
+        readiness_path: str | None,
         control_port: int | None = None,
         identity: dict[str, Any] | None = None,
     ) -> None:
+        """Say where this copy answers. With no port it only listens for a second open: it is still starting, or it
+        couldn't start and its window says why."""
         if self.file is None:
             raise RuntimeError("Only the lock owner can publish connection details")
-        details: dict[str, Any] = {"port": port, "readiness_path": readiness_path}
+        details: dict[str, Any] = {} if port is None else {"port": port, "readiness_path": readiness_path}
         if identity:
             details["identity"] = identity
         if control_port is not None:
@@ -227,8 +245,7 @@ class _AppLifespan:
         if getting.done():
             return getting.result()
         getting.cancel()
-        error = self.task.exception()
-        raise RuntimeError("The app ended before it answered") from error
+        raise RuntimeError("The app ended before it answered") from self.task.exception()
 
     async def start(self) -> None:
         async def receive() -> dict:
@@ -243,7 +260,10 @@ class _AppLifespan:
         await self.to_app.put({"type": "lifespan.startup"})
         message = await self._answer()
         if message["type"] != "lifespan.startup.complete":
-            raise RuntimeError(message.get("message") or "The app could not start")
+            # The app says only that it failed; what it failed with ends its task.
+            ended = await asyncio.gather(self.task, return_exceptions=True)
+            cause = ended[0] if isinstance(ended[0], BaseException) else None
+            raise RuntimeError(message.get("message") or "The app could not start") from cause
 
     async def stop(self) -> None:
         if self.task is None:
@@ -276,6 +296,8 @@ class SwappableApp:
         self._idle: asyncio.Event | None = None
         self._busy = 0
         self.swaps = 0
+        #: Why the first app could not start. The server that runs this only ends, with an exit code.
+        self.error: BaseException | None = None
 
     def close_streams(self) -> None:
         """End the live streams of the current app (the screen reconnects); safe from any thread."""
@@ -326,6 +348,7 @@ class SwappableApp:
         try:
             await self._start()
         except BaseException as error:
+            self.error = error
             await send({"type": "lifespan.startup.failed", "message": str(error)})
             raise
         self._serving.set()
@@ -440,6 +463,8 @@ class LocalServer:
                 workers=1,
                 lifespan="on",
                 timeout_graceful_shutdown=self.shutdown_timeout,
+                # The server's own lines go through the app's logging, so its errors reach the app's log.
+                log_config=None,
             )
             self.server = uvicorn.Server(config)
             self.socket = listener
@@ -461,6 +486,12 @@ class LocalServer:
 
     def alive(self) -> bool:
         return self.thread is not None and self.thread.is_alive()
+
+    def failure(self) -> BaseException | None:
+        """What stopped the app or the server, when something did: never the server's own exit, which says nothing."""
+        if self.front.error is not None:
+            return self.front.error
+        return None if isinstance(self.error, SystemExit) else self.error
 
     def swap(self, timeout: float = 60) -> None:
         """Replace the app behind the listening server, in place: the port stays and keeps answering."""
@@ -499,13 +530,15 @@ class ControlServer:
     """A loopback listener on its own port where a second open of the app asks this one to show its window.
 
     The request must carry the install token as a bearer header; "/show" brings the window forward and "/quit" ends the
-    app by the same path as the menu's Quit (the runners' check uses it). Both are POSTs answered with 204. "GET /state"
-    answers with the window's state as JSON (its address and whether the page has drawn); nothing else is served."""
+    app by the same path as the menu's Quit (Setup and the runners' checks use it). Both are POSTs answered with 204; a
+    copy that is ending answers "/show" with 409 (`on_show` returns False), so the asker waits for it to go. "GET
+    /state" answers with the window's state as JSON (its address and whether the page has drawn); nothing else is
+    served."""
 
     def __init__(
         self,
         token: Callable[[], str],
-        on_show: Callable[[], None],
+        on_show: Callable[[], Any],
         on_quit: Callable[[], None] = lambda: None,
         on_state: Callable[[], dict[str, Any]] = lambda: {},
     ):
@@ -544,8 +577,10 @@ class ControlServer:
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                (control.on_show if self.path == "/show" else control.on_quit)()
-                self.send_response(204)
+                refused = (control.on_show if self.path == "/show" else control.on_quit)() is False
+                self.send_response(409 if refused else 204)
+                if refused:
+                    self.send_header("Content-Length", "0")
                 self.end_headers()
 
             def log_message(self, *args: Any) -> None:
@@ -607,9 +642,36 @@ def is_running(data_folder: str | Path) -> bool:
     return True
 
 
+class NotAnswering(RuntimeError):
+    """Another copy holds the workspace, and it neither showed its window nor ended in the time given."""
+
+
+def _asked(
+    data_folder: str | Path,
+    token: str | Callable[[], str],
+    what: str,
+    *,
+    timeout: float,
+    clock: Callable[[], float],
+    pause: Callable[[float], None],
+) -> tuple[bool, bool]:
+    """Ask the running copy for something until it takes it, it lets go of the folder, or the time is up. The token is
+    read again at each try, since a copy that is starting makes a new one. Returns (it took it, the folder is free)."""
+    lock = InstanceLock(data_folder)
+    deadline = clock() + timeout
+    while is_running(data_folder):
+        control = lock.control_port()
+        if control is not None and ask_to_show(control, token() if callable(token) else token, what=what):
+            return True, False
+        if clock() >= deadline:
+            return False, False
+        pause(0.1)
+    return False, True
+
+
 def stop_running(
     data_folder: str | Path,
-    token: str,
+    token: str | Callable[[], str],
     *,
     wait: float,
     clock: Callable[[], float] = time.monotonic,
@@ -617,8 +679,10 @@ def stop_running(
 ) -> bool:
     """Ask the running instance to quit as the menu's Quit does, then wait up to `wait` seconds for it to let go of the
     folder. True when the folder is free; False when it couldn't be asked, or didn't finish in time."""
-    control = InstanceLock(data_folder).control_port()
-    if control is None or not ask_to_show(control, token, what="quit"):
+    taken, free = _asked(data_folder, token, "quit", timeout=min(wait, 5), clock=clock, pause=pause)
+    if free:
+        return True
+    if not taken:
         note("the running copy could not be asked to quit")
         return False
     freed = wait_ready(
@@ -634,27 +698,96 @@ def stop_running(
     return freed
 
 
-def show_running(data_folder: str | Path, token: str, *, timeout: float = 15) -> None:
-    """A second open: wait for the running instance to answer, then ask it to bring its window forward."""
+def show_running(
+    data_folder: str | Path,
+    token: str | Callable[[], str],
+    *,
+    timeout: float = 15,
+    clock: Callable[[], float] = time.monotonic,
+    pause: Callable[[float], None] = time.sleep,
+) -> bool:
+    """A second open: ask the running copy to bring its window forward. True once it has; False as soon as it lets go
+    of the folder (it was quitting), so the caller starts as if nothing had been running."""
+    taken, free = _asked(data_folder, token, "show", timeout=timeout, clock=clock, pause=pause)
+    if taken or free:
+        note("the running copy shows its window" if taken else "the running copy has ended")
+        return taken
     lock = InstanceLock(data_folder)
-    seen: list[tuple[int, str] | None] = []
+    where = "it listens nowhere" if lock.control_port() is None else f"it was asked at port {lock.control_port()}"
+    raise NotAnswering(f"The existing instance did not show its window in {timeout} seconds: {where} ({lock.details})")
 
-    def existing_ready(candidate_url: str, wait: float) -> bool:
-        connection = lock.connection()
-        seen[:] = [connection]
-        return connection is not None and readiness_probe(f"http://127.0.0.1:{connection[0]}{connection[1]}", wait)
 
-    # Each check may take two seconds: a busy computer answers its own app slowly; half a second was too short.
-    if not wait_ready("http://127.0.0.1/", timeout=timeout, request_timeout=2, probe=existing_ready):
-        where = seen[0] if seen else None
-        if where is None:
-            said = f"published no address in {lock.details}"
-        else:
-            said = f"did not answer at port {where[0]} ({where[1]})"
-        raise RuntimeError(f"The existing instance is not ready: it {said}")
-    control = lock.control_port()
-    if control is None or not ask_to_show(control, token):
-        raise RuntimeError("The existing instance did not show its window")
+class Instance:
+    """One copy's hold on a workspace folder, from before it touches anything there until its work has ended: the lock
+    and, once it has a window, the listener where a second open asks for that window. A copy that can't take the lock
+    asks the one that has it, and never touches the workspace. `token` makes the token when there is none yet."""
+
+    def __init__(self, data_folder: str | Path, token: Callable[[], str], identity: dict[str, Any] | None = None):
+        self.lock = InstanceLock(data_folder)
+        self.token = token
+        self.identity = identity
+        self.control: ControlServer | None = None
+        self.control_port: int | None = None
+
+    def take(self) -> bool:
+        return self.lock.held or self.lock.acquire()
+
+    def listen(self, shell: Any) -> None:
+        """Answer a second open from now on, whatever the app is doing: starting, asking, or saying why it can't."""
+        if self.control is None:
+
+            def show() -> bool:
+                if shell.quit_event.is_set():
+                    return False
+                shell.bring_forward()
+                return True
+
+            self.token()  # there is one before anybody can ask with it
+            self.control = ControlServer(self.token, show, lambda: shell.quit_from_menu(), lambda: shell.window_state())
+            self.control_port = self.control.start()
+        self.publish()
+
+    def publish(self, port: int | None = None, readiness_path: str | None = None) -> None:
+        self.lock.publish(port, readiness_path, self.control_port, self.identity)
+
+    def close(self) -> None:
+        """Stop listening, then let the lock go."""
+        control, self.control = self.control, None
+        if control is not None:
+            note("stopping the control listener")
+            control.stop()
+        self.lock.release()
+
+
+def asking_token(data_folder: str | Path) -> Callable[[], str]:
+    """How a copy that doesn't hold the folder reads the token to ask with: as it is now, never making one."""
+
+    def read() -> str:
+        try:
+            return (Path(data_folder) / "token").read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    return read
+
+
+#: The name of the mark a running copy holds on Windows while its process lives (Setup looks for the same name).
+RUNNING_MARK = "ThimblebyRunning"
+_marks: list[Any] = []
+
+
+def hold_running_mark() -> None:
+    """On Windows, hold a named mutex until this process has ended, so Setup and the uninstaller know that the app's
+    files are in use, and that this version can be asked to quit (`--quit`)."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32: Any = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    _marks.append(kernel32.CreateMutexW(None, False, RUNNING_MARK))
 
 
 def _quietly(call: Callable[[], None], what: str) -> None:
@@ -682,18 +815,23 @@ def launch(
     ready: Callable[[], None] = lambda: None,
     poll: Callable[[], None] = lambda: None,
     identity: dict[str, Any] | None = None,
+    stopped: Callable[[], None] = lambda: None,
+    instance: Instance | None = None,
 ) -> None:
     """Run the app until the person quits: the server, the window's address and the loop that reacts to the menu.
 
     shell is the app's window and menu-bar item (`engine/appwindow.py`); every call to it is safe from this thread.
     open_path is the path (with the base path and any query) the window opens, on this instance's port; a function is
     asked each time, so a query that changes when the app starts again (a new sign-in link) is always the current one.
-    A second launch asks the running instance to show its window and returns. restart_requested, when given, is set
+    A second launch asks the running instance to show its window and returns. instance, when given, is the caller's hold
+    on the folder, which stays the caller's when this returns or raises; else one is taken here and let go at the end,
+    with token and identity. restart_requested, when given, is set
     by the app itself when the person chose Restart in it: the restart then runs as the menu's would. quit_requested,
     when given, is set by the app when it has nothing left to run (the person deleted the workspace): the loop then
     ends as Quit would. identity, when given, is published beside the address so a newer copy opened later can tell
     which build this is. ready is called once the server answers (a new version after an update says so there), and poll
     about twice a second while the app runs (a cheap look at something the item shows); neither may stop the app.
+    stopped is called once the server has ended, while this copy still holds the workspace.
 
     Restart replaces the ASGI app in this process, behind the same listening server (`SwappableApp`); it does not
     replace Python modules, install updates, or restart the interpreter.
@@ -714,25 +852,28 @@ def launch(
     if not callable(open_path):
         url_now()
     health = f"http://127.0.0.1:{port}{readiness_path}"
-    lock = InstanceLock(data_folder)
-    if not lock.acquire():
+    own = instance is None
+    hold = Instance(data_folder, token, identity) if instance is None else instance
+    lock = hold.lock
+    while not hold.take():
         note(f"the lock at {lock.path} is held; asking the running copy to show its window")
-        show_running(data_folder, token(), timeout=startup_timeout)
-        return
-    note(f"took the lock at {lock.path}")
+        if show_running(data_folder, token, timeout=startup_timeout):
+            return
+    note(f"holding the lock at {lock.path}")
     controller = LocalServer(app_factory, port)
-    control = ControlServer(token, shell.bring_forward, shell.quit_from_menu, shell.window_state)
+    failures: list[Exception] = []
     try:
+        hold.listen(shell)
         controller.start()
-        lock.publish(port, readiness_path, control.start(), identity)
+        hold.publish(port, readiness_path)
         note(f"published to {lock.details} (there: {lock.details.exists()})")
         if not wait_ready(health, timeout=startup_timeout, alive=controller.alive):
-            raise RuntimeError("The local server failed readiness") from controller.error
+            raise RuntimeError("The local server failed readiness") from controller.failure()
         shell.step(2)
         _quietly(ready, "ready")
         busy = threading.Lock()
         shell.on("open", shell.bring_forward)
-        shell.on("help", lambda: shell.bring_forward("#setup"))
+        shell.on("help", lambda: shell.bring_forward("#guide"))
 
         def restart() -> None:
             if not busy.acquire(blocking=False):
@@ -744,23 +885,22 @@ def launch(
                 # In place: the server keeps its port and the page stays open on its session, so no reload.
                 controller.swap()
                 if not wait_ready(health, timeout=startup_timeout, alive=controller.alive):
-                    raise RuntimeError("Restarted server failed readiness") from controller.error
+                    raise RuntimeError("Restarted server failed readiness") from controller.failure()
                 restarted()
                 shell.set_state("live")
             except Exception as error:
-                failures.append(error)
+                # The loop below ends on this, not on a Quit: the caller says why, and Try again starts the app again.
                 shell.set_state("failed")
-                shell.quit()
+                failures.append(error)
             finally:
                 busy.release()
 
-        failures: list[Exception] = []
         shell.on("restart", restart)
         shell.restart_enabled = lambda: restart_enabled(restart_waiting, busy.locked())
         shell.show_app(url_now())
         shell.set_state("live")
         shell.step(3)
-        while not shell.quit_event.is_set():
+        while not shell.quit_event.is_set() and not failures:
             if quit_requested is not None and quit_requested.is_set():
                 shell.quit()
                 break
@@ -774,21 +914,29 @@ def launch(
         if failures:
             raise RuntimeError("The server could not restart") from failures[0]
     finally:
-        note("stopping the control listener")
-        control.stop()
         note("stopping the server")
         # Keep ownership until shutdown finishes; a hung server must not overlap a new one.
         try:
             controller.stop()
             note("the server stopped")
         except Exception:
+            still_held = lock.hand_over()
 
             def release_after_exit() -> None:
                 if controller.thread is not None:
                     controller.thread.join()
-                lock.release()
+                still_held.release()
 
             threading.Thread(target=release_after_exit, name="server-lock-cleanup", daemon=True).start()
-            raise
+            # The person chose Quit and the server is still finishing work it can't cut short: that is a quit, not a
+            # start-up problem. It ends by itself, the lock is let go once it has, and the next start picks up the work.
+            if not (shell.quit_event.is_set() and not failures):
+                raise
+            note("the server was still finishing when the app quit; it ends by itself")
         else:
-            lock.release()
+            _quietly(stopped, "after the stop")
+            if not own:
+                hold.publish()  # nothing serves now; a second open can still ask for the window
+        finally:
+            if own:
+                hold.close()

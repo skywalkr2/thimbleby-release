@@ -43,7 +43,7 @@
 /* The measures with nothing in them are one quiet list in one card, a line each, not a box each. */
 .collapsed { min-width: 0; align-self: start; border-top: 1px solid var(--border); }
 .collapsed:first-child { border-top: 0; }
-.collapsed summary { display: flex; min-height: var(--tap-min); align-items: center; gap: var(--space-1); padding: var(--space-2) var(--space-3); color: var(--text); font-size: var(--text-md); font-weight: var(--weight-semibold); cursor: pointer; overflow-wrap: anywhere; }
+.collapsed summary { display: flex; flex-wrap: wrap; min-height: var(--tap-min); align-items: center; gap: var(--space-1); padding: var(--space-2) var(--space-3); color: var(--text); font-size: var(--text-md); font-weight: var(--weight-semibold); cursor: pointer; overflow-wrap: anywhere; }
 .emptyCount { display: inline-block; min-width: 1.5em; padding: 0 var(--space-1); border-radius: var(--radius-full); background: var(--surface-sunk); color: var(--text-muted); font-size: var(--text-xs); font-weight: var(--weight-semibold); text-align: center; }
 .emptySummary { color: var(--text-subtle); font-size: var(--text-sm); font-weight: var(--weight-regular); }
 .detailBody { display: flex; min-width: 0; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-3) var(--space-3); }
@@ -97,3 +97,8 @@
 .more:not([data-show-empty]) [data-empty] { display: none; }
 .table tbody tr[data-current] th, .table tbody tr[data-current] td { background: var(--accent-soft, var(--surface-sunk)); font-weight: var(--weight-semibold); }
 .weekItem[data-current] { background: var(--accent-soft, var(--surface-sunk)); }
+
+/* A measure's tile says which week its figure is for. */
+.caption { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+/* A folded measure says what it is under its name, so a heading never stands alone. */
+.summaryHint { display: block; flex-basis: 100%; color: var(--text-muted); font-size: var(--text-sm); font-weight: var(--weight-regular); }

@@ -1,8 +1,8 @@
-// A person with several sides whose names are long (design 6.32, 7.1; re-sweep X83): the side filter, the sidebar and the icon
-// rail hold at a phone, a tablet and a desktop width. The server (`--many-sides`) has Personal beside four sides, three with
-// names long enough to cut; /__e2e/many-sides says what they are called. At every width nothing is wider than the window, a long
-// name is cut with an ellipsis and has its full name on hover (and in its own words for a screen reader), the filter is one button
-// that opens a sheet to pick from on a phone and up to 1100px, and the icon rail gives each side a mark of its own.
+// A person with several sides whose names are long (design 6.32, 7.1; re-sweep X83; S-1655): the header's Filter by side and
+// the icon rail hold at a phone, a tablet and a desktop width. The server (`--many-sides`) has Personal beside four sides, three
+// with names long enough to cut; /__e2e/many-sides says what they are called. At every width nothing is wider than the window, the
+// side picked is named whole on the control (it wraps; it is never cut), the list names every side whole, and the menu holds no
+// side at all: it is chosen in the header, and each side's page is reached from Projects.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
@@ -35,76 +35,66 @@ test.describe("Long names of sides", () => {
       await openScreen(page);
       for (const view of ["today", "schedule", "work/changed", "work/handled"]) {
         await go(page, view);
-        // Names this long are never a row of cut chips: at every width the filter is one button that opens a sheet.
-        // On a phone the choice sits in the Filter sheet of each screen, so only the wider windows draw the button in the page.
-        if (width > 390) await expect(page.getByRole("button", { name: /^Side: / }).first()).toBeVisible(LOADED);
-        else await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
+        // At every width the one control in the header (a strip above the page on a phone) chooses the side.
+        await expect(page.getByRole("button", { name: /^Filter by side: / }).first()).toBeVisible(LOADED);
         expect(await overflow(page), `${view} at ${width}px scrolls sideways`).toBeLessThanOrEqual(0);
       }
     });
   }
 
-  test("on a phone the side filter is one button that opens a sheet with every side by its full name, and choosing one keeps the window as it was", async ({ page }) => {
+  test("on a phone the side filter is one button that opens the list with every side by its full name, and choosing one keeps the window as it was", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openScreen(page);
     await go(page, "today");
-    const button = page.getByRole("button", { name: /^Side: / });
-    await expect(button).toBeVisible();
-    await expect(page.getByRole("radiogroup", { name: "Show" })).toHaveCount(0);
+    const button = page.getByRole("button", { name: /^Filter by side: / });
+    await expect(button).toHaveCount(1);
     await button.click();
-    const sheet = page.getByRole("dialog", { name: "Show one side" });
-    await expect(sheet).toBeVisible();
-    const labels = await sheet.locator("[data-side-option]").evaluateAll((els) => els.map((el) => (el.querySelector("span")?.textContent ?? "").trim()));
-    expect(labels).toEqual(["All", "Personal", ...names]);
-    await sheet.getByRole("button", { name: names[0] }).click();
-    await expect(sheet).toHaveCount(0);
-    await expect(page.getByRole("button", { name: `Side: ${names[0]}` })).toBeVisible();
+    const list = page.getByRole("dialog", { name: "Choose a side" });
+    await expect(list).toBeVisible();
+    const labels = await list.locator("[data-side-option]:not([data-sub]) [data-side-name]").allTextContents();
+    expect(labels.map((l) => l.trim())).toEqual(["All", "Personal", ...names]);
+    await list.locator("[data-side-option]").filter({ has: page.getByRole("radio", { name: new RegExp(`^${names[0]}(,|$)`) }) }).click();
+    await list.getByRole("button", { name: "Done" }).click();
+    await expect(list).toHaveCount(0);
+    await expect(page.getByRole("button", { name: `Filter by side: ${names[0]}` })).toBeVisible();
     expect(await overflow(page)).toBeLessThanOrEqual(0);
   });
 
-  test("on a desktop long names are the one button's sheet, whole, and the control stays inside the window", async ({ page }) => {
+  test("on a desktop a long side's name is whole on the control and in its list, and the control stays inside the window", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await openScreen(page);
     await go(page, "today");
-    const button = page.getByRole("button", { name: /^Side: / });
-    await expect(button).toBeVisible();
-    await expect(page.getByRole("radiogroup", { name: "Show" })).toHaveCount(0);
+    const long = names.find((n) => n.length > 40)!;
+    const button = page.getByRole("button", { name: /^Filter by side: / });
+    await expect(button).toBeVisible(LOADED);
+    await button.click();
+    const list = page.getByRole("dialog", { name: "Choose a side" });
+    await list.locator("[data-side-option]").filter({ has: page.getByRole("radio", { name: new RegExp(`^${long}(,|$)`) }) }).click();
+    await list.getByRole("button", { name: "Done" }).click();
     const box = (await button.boundingBox())!;
     expect(box.x + box.width, "the button ends inside the window").toBeLessThanOrEqual(1280);
-    await button.click();
-    const sheet = page.getByRole("dialog", { name: "Show one side" });
-    const long = names.find((n) => n.length > 40)!;
-    await expect(sheet.getByRole("button", { name: long })).toBeVisible();
+    // The whole name is on the button, never cut: it wraps, and nothing hides what overflows.
+    const shown = button.locator("[data-side-current]");
+    await expect(shown).toHaveText(long);
+    expect(await shown.evaluate((el) => el.scrollWidth - el.clientWidth), "the name is cut").toBeLessThanOrEqual(0);
+    expect(await shown.evaluate((el) => getComputedStyle(el).textOverflow)).not.toBe("ellipsis");
     expect(await overflow(page)).toBeLessThanOrEqual(0);
   });
 
-  test("the menu names a long side whole to a screen reader, keeps it inside the menu and never scrolls sideways", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openScreen(page);
-    await go(page, "today");
-    const menu = page.getByRole("navigation", { name: "Views" });
-    await expect(menu.getByRole("link", { name: "Personal" })).toBeVisible();
-    expect(await menu.evaluate((el) => el.scrollWidth - el.clientWidth), "the menu scrolls sideways").toBeLessThanOrEqual(0);
-    const long = names.find((n) => n.length > 40)!;
-    const link = menu.getByRole("link", { name: long });
-    await expect(link).toBeVisible();
-    const menuBox = (await menu.boundingBox())!;
-    const linkBox = (await link.boundingBox())!;
-    expect(linkBox.x + linkBox.width).toBeLessThanOrEqual(menuBox.x + menuBox.width + 1);
-  });
-
-  test("on the icon rail each side is a ring with its initial in the side's color, with the name in the link's own words", async ({ page }) => {
-    await page.setViewportSize({ width: 1000, height: 800 });
-    await openScreen(page);
-    await go(page, "today");
-    const menu = page.getByRole("navigation", { name: "Views" });
-    await expect(menu.getByRole("link", { name: "Personal" })).toBeVisible();
-    for (const name of ["Personal", ...names]) {
-      const link = menu.getByRole("link", { name });
-      await expect(link).toBeVisible();
-      await expect(link.locator('[data-initial] [data-mark="side"]')).toHaveCount(1);
-      await expect(link.locator('[class*="glyph"]')).toHaveCount(0);
+  test("the menu holds no side, on the rail or with labels: each side's page is reached from Projects", async ({ page }) => {
+    for (const width of [1000, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await openScreen(page);
+      await go(page, "today");
+      const menu = page.getByRole("navigation", { name: "Views" });
+      await expect(menu.getByRole("link", { name: "Projects" })).toBeVisible(LOADED);
+      for (const name of ["Personal", ...names]) await expect(menu.getByRole("link", { name })).toHaveCount(0);
+      await expect(menu.locator('[data-mark="side"], [data-initial]')).toHaveCount(0);
+      expect(await menu.evaluate((el) => el.scrollWidth - el.clientWidth), "the menu scrolls sideways").toBeLessThanOrEqual(0);
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
     }
-    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Projects" }).click();
+    const long = names.find((n) => n.length > 40)!;
+    await expect(page.getByRole("main").getByRole("link", { name: long })).toBeVisible(LOADED);
   });
 });

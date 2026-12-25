@@ -4,34 +4,22 @@
 import { useState } from "react";
 import type { S } from "../lib/api";
 import { readableTail, useFieldLabel } from "../lib/records";
+import { appliesWords } from "../lib/rule-reach";
 import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { Definition, DefinitionList } from "../ui/DefinitionList";
 import styles from "./ReadBack.module.css";
 
-export function ReadBack(props: { back: S["ReadBackView"] }) {
+/** `asked` is for a question that already says where the rule applies, what it pauses and what it checks (`reachSentences`): only
+ * the lines after those are shown. */
+export function ReadBack(props: { back: S["ReadBackView"]; asked?: boolean }) {
   const { t, tn, has } = useWords();
   const labelOf = useFieldLabel();
   const [open, setOpen] = useState(false);
   const { back } = props;
   const kindWords = (kind: string, label: string) => (has(`record.kind.${kind}`) ? t(`record.kind.${kind}`) : label).toLowerCase();
-  const target = (kind: string, label: string, field?: string | null) => [kindWords(kind, label), field ? labelOf(field).toLowerCase() : ""].filter(Boolean).join(" ");
   const task = (name: string) => (has(`task.${name}`) ? t(`task.${name}`) : readableTail(name).toLowerCase());
-  const names = (list: Array<{ name: string }>) => list.map((x) => x.name).join(", ");
-  const a = back.applies;
-  const [targets, filters, projects, except, people, taskKinds] = [a.targets ?? [], a.filter ?? [], a.projects ?? [], a.except ?? [], a.people ?? [], a.task_kinds ?? []];
-  const applies = a.everywhere
-    ? t("readback.applies.everywhere")
-    : [
-        targets.map((x) => target(x.kind, x.kind_label, x.field)).join(", "),
-        ...filters.map((f) => t("readback.applies.filter", { field: labelOf(f.field).toLowerCase(), value: f.value })),
-        projects.length > 0 ? t("readback.applies.projects", { names: names(projects) }) : "",
-        except.length > 0 ? t("readback.applies.except", { names: names(except) }) : "",
-        people.length > 0 ? t("readback.applies.people", { names: names(people) }) : "",
-        taskKinds.length > 0 ? t("readback.applies.task_kinds", { names: taskKinds.map(task).join(", ") }) : "",
-      ]
-        .filter(Boolean)
-        .join(", ");
+  const applies = appliesWords(back.applies, t, has, labelOf);
   const unchanged = (back.unchanged ?? []).map((n) =>
     n.why === "field"
       ? t("readback.unchanged.field", { kind: kindWords(n.kind ?? "", n.kind_label ?? ""), field: labelOf(n.field ?? "").toLowerCase() })
@@ -41,19 +29,48 @@ export function ReadBack(props: { back: S["ReadBackView"] }) {
   );
   const items = back.items ?? [];
   const overlaps = back.overlaps ?? [];
+  const replaces = back.replaces ?? [];
   const shown = items.length;
   const count = back.count;
   return (
     <section className={styles.back} aria-label={t("readback.label")}>
       <DefinitionList>
-        <Definition>
-          <dt>{t("readback.applies")}</dt>
-          <dd>{applies}</dd>
-        </Definition>
+        {!props.asked && (
+          <Definition>
+            <dt>{t("readback.applies")}</dt>
+            <dd>{applies}</dd>
+          </Definition>
+        )}
+        {back.pauses && !props.asked && (
+          <Definition>
+            <dt>{t("readback.pauses")}</dt>
+            <dd data-pauses="">{t("readback.pauses.until", { title: back.pauses.title, until: back.pauses.until })}</dd>
+          </Definition>
+        )}
+        {back.check && !props.asked && (
+          <Definition>
+            <dt>{t("readback.check")}</dt>
+            <dd data-check="">{t("readback.check.holds", { name: readableTail(back.check) })}</dd>
+          </Definition>
+        )}
         <Definition>
           <dt>{t("readback.unchanged")}</dt>
           <dd>{unchanged.length > 0 ? unchanged.join("; ") : t("readback.unchanged.none")}</dd>
         </Definition>
+        {replaces.length > 0 && (
+          <Definition>
+            <dt>{t("readback.replaces")}</dt>
+            <dd data-replaces="">
+              <ul className={styles.list}>
+                {replaces.map((o) => (
+                  <li key={o.id}>
+                    <a href={viewHref(recordView("rule", o.id))}>{o.text || o.name}</a>
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </Definition>
+        )}
         <Definition>
           <dt>{t("readback.overlaps")}</dt>
           <dd>

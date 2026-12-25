@@ -16,10 +16,17 @@ answer still takes everything back in one step.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from engine import rule_contradiction, typed_rule
 from engine.storage import Store, StoreError
+
+log = logging.getLogger(__name__)
+
+#: Why an item that failed in an unforeseen way was left waiting.
+COULD_NOT_APPLY = "it couldn't be applied; it is still waiting for you"
 
 
 @dataclass
@@ -129,6 +136,12 @@ def _release(store: Store, cfg: Any, changeset_id: str, indexes: list[int], ws: 
         if index in endings:
             result.skipped.append({"ops": [index], "reason": "ends a project, which asks about what is open on it"})
             continue
+        if rule_contradiction.is_held_for(outcome):
+            result.skipped.append({"ops": [index], "reason": "contradicts a rule you have; choose which one wins"})
+            continue
+        if typed_rule.is_held_for(outcome):
+            result.skipped.append({"ops": [index], "reason": "waits for you to read it first"})
+            continue
         # An earlier release may have applied this one too (several ops waiting on the same question).
         fresh = store.read().get("changeset", changeset_id).data["ops"][index]
         if fresh["status"] != "held":
@@ -140,6 +153,11 @@ def _release(store: Store, cfg: Any, changeset_id: str, indexes: list[int], ws: 
                 release(store, cfg, changeset_id, index, ws=ws)
         except StoreError as err:
             result.skipped.append({"ops": [index], "reason": str(err)})
+            continue
+        except Exception:
+            # One item that fails in an unforeseen way never stops the others; it stays waiting, and is listed.
+            log.exception("releasing item %s of %s failed", index, changeset_id)
+            result.skipped.append({"ops": [index], "reason": COULD_NOT_APPLY})
             continue
         result.released.append(index)
     return result

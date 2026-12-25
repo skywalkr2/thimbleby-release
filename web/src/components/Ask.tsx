@@ -19,15 +19,16 @@ import { useToasts } from "../lib/toasts";
 import { useWords } from "../lib/wording";
 import styles from "./AskPane.module.css";
 import { ModalPanel, DialogFooter } from "./ModalPanel";
-import { OwnKindsOffer } from "./Templates";
 import { SafeText } from "./SafeText";
 import { Skeleton } from "../ui/Skeleton";
 import { Button, ButtonLink } from "../ui/Button";
 import { FormField } from "../ui/FormField";
 import { Select } from "../ui/Select";
 import { AskAboutThis } from "../ui/AskAboutThis";
-import { SubmitDisclosure, useDisclosureGate } from "../ui/SubmitDisclosure";
+import { OwnKindsOffer } from "./Templates";
+import { NoAccountNotice, SubmitDisclosure, useDisclosureGate } from "../ui/SubmitDisclosure";
 import { Actions } from "../ui/Actions";
+import { StillWaiting } from "../ui/StillWaiting";
 import { RowList } from "../ui/RowList";
 import { Row } from "../ui/Row";
 import { Pill, type PillTone } from "../ui/Pill";
@@ -36,6 +37,7 @@ import { Cites } from "../ui/Cites";
 import { PointedParts } from "./PointedParts";
 import { requestPasteIt, type PasteIt } from "../lib/paste-it";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
+import { undone } from "../lib/undo-outcome";
 type AskItem = S["AskView"];
 const SHOWN = 10;
 
@@ -97,7 +99,7 @@ export function Ask(props: {
 
   const submit = async () => {
     const text = question.trim();
-    if (!text || busy || gate.blocked) return;
+    if (!text || busy || gate.blocked || gate.noAccount) return;
     setBusy(true);
     let waits: Waits = false;
     const asked = await act(
@@ -107,7 +109,7 @@ export function Ask(props: {
         waits = await waitsForStart();
         return made;
       },
-      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting")),
+      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting"), undefined, undefined, t("ask.toast.asked_account")),
     );
     setBusy(false);
     if (asked) {
@@ -129,7 +131,7 @@ export function Ask(props: {
         waits = await waitsForStart();
         return made;
       },
-      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting")),
+      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting"), undefined, undefined, t("ask.toast.asked_account")),
     );
     setBusy(false);
   };
@@ -147,7 +149,7 @@ export function Ask(props: {
         waits = await waitsForStart();
         return made;
       },
-      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting")),
+      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting"), undefined, undefined, t("ask.toast.asked_account")),
     );
     setBusy(false);
     return !!sentReply;
@@ -187,7 +189,7 @@ export function Ask(props: {
           {t("ask.title")}
         </Heading>
       )}
-      {(props.from || filter.offered) && (
+      {props.from && (
         <div className="ask-from" data-ask-from="">
           {props.from && (
             <p className="ask-from-line">
@@ -207,18 +209,6 @@ export function Ask(props: {
                 </>
               )}
             </p>
-          )}
-          {filter.offered && (
-            <FormField id={`${base}-side`} label={t("ask.side")}>
-              <Select id={`${base}-side`} value={side ?? ""} onChange={(e) => setPicked(e.target.value || null)}>
-                <option value="">{t("ask.side_every")}</option>
-                {filter.options.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.name}
-                  </option>
-                ))}
-              </Select>
-            </FormField>
           )}
         </div>
       )}
@@ -250,17 +240,29 @@ export function Ask(props: {
             {t("ask.hint")}
           </span>
         </FormField>
+        {filter.offered && (
+          <FormField id={`${base}-side`} label={t("ask.side")}>
+            <Select id={`${base}-side`} value={side ?? ""} onChange={(e) => setPicked(e.target.value || null)}>
+              <option value="">{t("ask.side_every")}</option>
+              {filter.options.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </Select>
+          </FormField>
+        )}
         <SubmitDisclosure kind="ask" side={side} words={question} {...gate.bind} />
+        {gate.noAccount && <NoAccountNotice onAdd={props.onClose} />}
         <DialogFooter>
           <Button variant="quiet" onClick={props.onClose}>
             {t("action.close")}
           </Button>
-          <Button variant="primary" type="submit" disabled={busy || !question.trim() || gate.blocked} reason={question.trim() ? gate.reason : t("ask.reason")}>
+          <Button variant="primary" type="submit" disabled={busy || !question.trim() || gate.blocked || gate.noAccount} reason={gate.noAccount ? t("disclosure.reason_no_account") : question.trim() ? gate.reason : t("ask.reason")}>
             {t(busy ? "ask.sending" : "ask.go")}
           </Button>
         </DialogFooter>
       </form>
-      <OwnKindsOffer />
       <section aria-labelledby={`${base}-recent`} className="asks" hidden={asks.isSuccess && asks.data.length === 0}>
         <h3 id={`${base}-recent`} className="what">
           {t("ask.recent")}
@@ -293,6 +295,7 @@ export function Ask(props: {
           </RowList>
         )}
       </section>
+      <OwnKindsOffer />
     </>
   );
   if (!props.pane) {
@@ -375,7 +378,7 @@ function AskRow(props: {
               onPick={(words, choice) => props.onPick(item, [{ words, file: choice.file }])}
             />
           )}
-          {item.answer && <AnswerBody answer={item.answer} />}
+          {item.answer && <AnswerBody answer={item.answer} ops={item.ops} />}
           {item.answer?.asks && !item.thread && (
             <Actions>
               <Button onClick={() => props.onContinue(item)}>{t("ask.continue")}</Button>
@@ -393,7 +396,7 @@ function AskRow(props: {
                     {followUps.map((turn) => (
                       <li key={turn.id}>
                         <strong>{turn.question}</strong>
-                        {turn.answer ? <AnswerBody answer={turn.answer} /> : <span className="hint">{turn.waiting ?? t(`ask.state.${turn.state}`)}</span>}
+                        {turn.answer ? <AnswerBody answer={turn.answer} ops={turn.ops} /> : <span className="hint">{turn.waiting ?? t(`ask.state.${turn.state}`)}</span>}
                       </li>
                     ))}
                   </ol>
@@ -415,13 +418,14 @@ function AskRow(props: {
 }
 
 // An answer, with the words it rests on, and what it asks the person shown apart from it.
-function AnswerBody(props: { answer: S["AnswerView"] }) {
+function AnswerBody(props: { answer: S["AnswerView"]; ops: S["OpView"][] | undefined }) {
   const { t } = useWords();
   const { answer } = props;
   return (
     <>
       <div className="ask-answer">
         <SafeText text={answer.text} />
+        <StillWaiting ops={props.ops} />
         {answer.cites.length > 0 && (
           <div className="because">
             <span className="what">{t("ask.based_on")}</span>
@@ -477,7 +481,7 @@ function Verdict(props: { request: string; verdict: "helpful" | "not_helpful" | 
       () => api.answerVerdict(props.request, helpful),
       (made) => ({
         message: t(helpful ? "ask.toast.helpful" : "ask.toast.not_helpful"),
-        undo: () => api.undoAnswerVerdict(made.id),
+        undo: () => undone(api.undoAnswerVerdict(made.id)),
       }),
     );
   };
@@ -554,6 +558,12 @@ function Proposal(props: { proposal: S["SettingProposalView"]; onApplied: () => 
   const item = settings.data?.items.find((i) => i.key === p.key);
   const label = item ? labelOf(item, t, has) : has(`settings.key.${p.key}`) ? t(`settings.key.${p.key}`) : t("ask.setting_unnamed");
 
+  // The question names the setting, what it is now and what it would be, and each answer names its result.
+  const said = (value: unknown) => (item ? settingWords.value(item, value) : formatValue(value, t));
+  const value = said(p.value);
+  const from = item && item.value !== null && item.value !== undefined && item.value !== "" ? said(item.value) : null;
+  const question = from ? t("ask.suggestion_from", { label, from, value }) : t("ask.suggestion", { label, value });
+
   const apply = async () => {
     setBusy(true);
     setProblem("");
@@ -578,20 +588,19 @@ function Proposal(props: { proposal: S["SettingProposalView"]; onApplied: () => 
 
   return (
     <div className="ask-item">
-      <span className="what">{t("ask.suggestion")}</span>
-      <strong>{t("ask.suggestion_line", { label, value: item ? settingWords.value(item, p.value) : formatValue(p.value, t) })}</strong>
+      <strong>{question}</strong>
       {p.why && <span className="hint">{p.why}</span>}
+      {open && <span className="hint">{t("queue.held.stays")}</span>}
       {open ? (
         <Actions>
           <Button variant="primary"
             disabled={busy}
-            aria-label={t("ask.apply_named", { label })}
             onClick={() => void apply()}
           >
-            {t("ask.apply")}
+            {t("ask.apply", { value })}
           </Button>
-          <Button variant="quiet" disabled={busy} aria-label={t("ask.not_now_named", { label })} onClick={notNow}>
-            {t("ask.not_now")}
+          <Button variant="quiet" disabled={busy} onClick={notNow}>
+            {from ? t("ask.not_now_from", { from }) : t("ask.not_now")}
           </Button>
         </Actions>
       ) : (

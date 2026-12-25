@@ -5,7 +5,7 @@ import type { S } from "../lib/api";
 import { fakeApi, renderApp } from "../test-utils";
 import { PersonSides } from "./PersonSides";
 
-const own = (over: Partial<S["SidePerson"]>): S["SidePerson"] => ({ id: "P-1", name: "Ana Person", roles: [], stance: null, org: null, org_name: null, team: null, team_name: null, why_they_matter: null, track_only: false, since: null, dates: [], ...over });
+const own = (over: Partial<S["SidePerson"]>): S["SidePerson"] => ({ id: "P-1", version: 1, name: "Ana Person", roles: [], stance: null, org: null, org_name: null, team: null, team_name: null, why_they_matter: null, track_only: false, since: null, dates: [], ...over });
 
 test("a person on two sides has one section for each, with only that side's roles", async () => {
   fakeApi({
@@ -54,8 +54,8 @@ test("S-1126: the Personal side is a section of its own whose Edit holds the imp
   expect(within(shop).getByRole("combobox", { name: "How you work with them" })).toBeInTheDocument();
   await waitFor(() => expect(within(personal).queryByRole("combobox", { name: "How you work with them" })).toBeNull());
   await user.click(within(personal).getByRole("button", { name: "Edit" }));
-  expect(await screen.findByRole("button", { name: "Remove date 1" })).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(await screen.findByRole("button", { name: "Remove this date" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
   await user.click(within(shop).getByRole("button", { name: "Edit" }));
   await screen.findByRole("textbox", { name: "Role 1" });
   expect(screen.queryByRole("button", { name: "Add a date" })).toBeNull();

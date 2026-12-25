@@ -74,7 +74,7 @@ def test_what_is_ready_to_send_counts_with_its_side(env):
     assert counted(env, "followups") == start + 1
 
 
-def test_the_open_count_is_every_open_to_do_and_question_whoever_it_waits_on(env):
+def test_the_open_count_is_every_open_to_do_and_every_question_put_to_the_person_never_one_they_sent(env):
     ws, cfg, store = env
     start = counted(env, "open")
     with store.transaction() as tx:
@@ -82,10 +82,11 @@ def test_the_open_count_is_every_open_to_do_and_question_whoever_it_waits_on(env
         tx.create("action", {"text": "Theirs to do", "owners": [{"person": OTHER["id"]}]}, _TEST)
         tx.create("question", {"to": ME["id"], "title": "Which date?", "kind": "decision"}, _TEST)
         tx.create("question", {"to": OTHER["id"], "title": "Which paper?", "kind": "question"}, _TEST)
-    assert counted(env, "open") == start + 4
+    # The question asked of someone else waits on them (Asked by you, which has no count), so it is not in the number.
+    assert counted(env, "open") == start + 3
 
 
-def test_finished_work_counts_until_the_person_checks_it(tmp_path):
+def test_finished_work_counts_until_the_person_is_shown_it(tmp_path):
     ws, cfg, store = make(tmp_path, [mail("new", 2), mail("mid", 3), mail("old", 4), item("page")])
     try:
         env = (ws, cfg, store)
@@ -97,9 +98,10 @@ def test_finished_work_counts_until_the_person_checks_it(tmp_path):
         ]
         finish(store, [first, second, third, *rest])
         found = waiting.count(ws, store, cfg, INTAKE_NOW.date(), INTAKE_NOW)
-        assert len(found.changed) == 2, "filed quietly is nothing to check"
-        review_batches.confirm(store, made[:1], INTAKE_NOW)
-        assert len(waiting.count(ws, store, cfg, INTAKE_NOW.date(), INTAKE_NOW).changed) == 1
+        assert len(found.changed) == 2, "filed quietly is nothing to look at"
+        waiting.mark_looked(store, cfg, "changed", INTAKE_NOW)
+        assert waiting.count(ws, store, cfg, INTAKE_NOW.date(), INTAKE_NOW).changed == []
+        assert store.read().get("changeset", made[0]).data["reviewed_by"] == "app"
     finally:
         store.close()
 
@@ -179,8 +181,8 @@ def test_every_count_matches_the_rows_it_labels(env):
     today = NOW.date()
     actions = open_items.open_actions(store, cfg, today, light=True)
     questions = open_items.open_questions(store, cfg, today)
-    # The badge is every open to-do plus every open question, the tabs' own rows.
-    assert counted(env, "open") == len(actions) + len(questions)
+    # The badge is every open to-do plus every open question put to the person, the counted tabs' own rows.
+    assert counted(env, "open") == len(actions) + sum(1 for q in questions if q.yours)
     for p in store.read().list("project"):
         row = record_page.counts(store.read())["projects"].get(p.id, {})
         assert row.get("open_actions", 0) == sum(1 for a in actions if a.project == p.id), p.id
@@ -190,8 +192,8 @@ def test_every_count_matches_the_rows_it_labels(env):
         assert len(found["open_questions"]) == row.get("open_questions", 0), p.id
 
 
-def test_the_count_and_the_badge_match_the_rows_that_carry_looks_good(tmp_path):
-    """A change handed to review shows Looks good whatever it holds, so a call-off the assistant made (filed quietly)
+def test_the_count_and_the_badge_match_the_rows_that_are_new(tmp_path):
+    """A finished change is new until it is shown, whatever it holds, so a call-off the assistant made (filed quietly)
     counts with the others: the header count, the badge and the rows agree."""
     from fastapi.testclient import TestClient
 

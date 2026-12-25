@@ -1,10 +1,12 @@
 import "@testing-library/jest-dom/vitest";
+import { useState, type ReactNode } from "react";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { RestartProvider } from "../lib/restart";
 import { BottomBar } from "../shell/BottomBar";
 import { Header } from "../shell/Header";
 import { Refuse, fakeApi, rcFixture, renderApp, statusFixture } from "../test-utils";
+import { FeedbackKinds } from "./FeedbackKinds";
 import { MissedOneLine, MissedOneProvider } from "./MissedOne";
 import { NothingNeedsYou } from "./Coverage";
 import { SinceYesterday } from "./SinceYesterday";
@@ -18,7 +20,19 @@ const noop = () => undefined;
 /** Missed one is an item of the Help menu. */
 async function openFromHelp(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: "Help" }));
-  await user.click(await screen.findByRole("menuitem", { name: "Report something Helper missed" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Send feedback" }));
+  await user.click(await screen.findByRole("button", { name: "Helper missed something" }));
+}
+
+/** The header with the feedback chooser the app shows when Send feedback is pressed. */
+function WithChooser(props: { children: (open: () => void) => ReactNode }) {
+  const [kinds, setKinds] = useState(false);
+  return (
+    <>
+      {props.children(() => setKinds(true))}
+      {kinds && <FeedbackKinds onClose={() => setKinds(false)} onComment={noop} />}
+    </>
+  );
 }
 const WORDS = "Dana said she would send the notes by Friday";
 
@@ -34,7 +48,9 @@ function header(routes: Parameters<typeof fakeApi>[0] = {}) {
   renderApp(
     <RestartProvider hellos={1}>
       <MissedOneProvider>
-        <Header rc={rc} live={{ state: "live", lastUpdate: null, refresh: noop }} narrow={false} shortcuts={rc.shortcuts} onHandIn={noop} onOpenRecord={noop} onAsk={noop} onHelp={noop} onFeedback={noop} onOpenGuide={noop} onOpenQuality={noop} onOpenSettings={noop} />
+        <WithChooser>
+          {(open) => <Header rc={rc} live={{ state: "live", lastUpdate: null, refresh: noop }} narrow={false} shortcuts={rc.shortcuts} onHandIn={noop} onOpenRecord={noop} onAsk={noop} onHelp={noop} onFeedback={open} onOpenGuide={noop} onOpenQuality={noop} onOpenSettings={noop} />}
+        </WithChooser>
       </MissedOneProvider>
     </RestartProvider>,
   );
@@ -110,7 +126,7 @@ test("the empty list of what changed offers it too", async () => {
   });
   renderApp(
     <MissedOneProvider>
-      <SinceYesterday onOpenRecord={noop} onBack={() => undefined} />
+      <SinceYesterday onOpenRecord={noop} />
     </MissedOneProvider>,
   );
   expect(await screen.findByText("Nothing new since yesterday, or since you last looked.")).toBeInTheDocument();
@@ -122,10 +138,11 @@ test("on a phone it is in the More sheet", async () => {
   fakeApi({ "GET panels": () => [], "GET changes/any": () => ({ any: true }), "GET followups": () => [] });
   renderApp(
     <MissedOneProvider>
-      <BottomBar current="today" version="9.8.7" onHandIn={noop} onOpenRecord={noop} onAsk={noop} onHelp={noop} onFeedback={noop} onOpenGuide={noop} />
+      <WithChooser>{(open) => <BottomBar current="today" version="9.8.7" onHandIn={noop} onOpenRecord={noop} onAsk={noop} onHelp={noop} onFeedback={open} onOpenGuide={noop} />}</WithChooser>
     </MissedOneProvider>,
   );
   await user.click(screen.getByRole("button", { name: "More" }));
-  await user.click(await screen.findByRole("button", { name: "Report something Helper missed" }));
+  await user.click(await screen.findByRole("button", { name: "Send feedback" }));
+  await user.click(await screen.findByRole("button", { name: "Helper missed something" }));
   expect(await screen.findByRole("dialog", { name: "Report something missed" })).toBeInTheDocument();
 });

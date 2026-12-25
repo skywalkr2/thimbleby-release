@@ -4,20 +4,41 @@ import type { ReactNode } from "react";
 import { tagRead } from "./read-version";
 import { BACKGROUND_READ_WINDOW_MS, BURST_HOLD_MS, CONNECT_LIMIT_MS, PROBE_RETRY_MS, REOPEN_MS, RETRY_BEFORE_OFFLINE_MS, catchUp, familiesFor, familiesOf, inFamilies, invalidateFor, kindsOf, queueEvent, readInOrder, servedHere, unmapped, useLive } from "./live";
 
+/** Whether a change to these kinds reads this query again. */
+const reads = (kinds: string[], ...key: string[]) => inFamilies(key, new Set(familiesFor(kinds)));
+
 test("each kind of record names the queries it affects", () => {
-  expect(familiesFor(["request", "changeset"])).toEqual(expect.arrayContaining(["changes", "today/queue", "stages/requests", "plugin-today"]));
-  // A request or change is not shown by Today\'s agenda, the mail that arrived or the stage records; a source is shown by them.
-  expect(familiesFor(["request", "changeset", "signal"])).not.toContain("today");
-  expect(familiesFor(["request", "changeset", "signal"])).not.toContain("stages");
-  expect(familiesFor(["source"])).toEqual(expect.arrayContaining(["today", "stages"]));
-  expect(familiesFor(["question"])).toEqual(expect.arrayContaining(["followups", "today"]));
-  expect(familiesFor(["action"])).toEqual(expect.arrayContaining(["followups", "today"]));
+  expect(familiesFor(["request", "changeset"])).toEqual(expect.arrayContaining(["changes", "today/queue", "plugin-today"]));
+  // A request or change is not shown by Today's agenda, the mail that arrived or the stage records; a source is shown by them.
+  for (const key of [["today", "agenda"], ["today", "arrived"], ["stages", "records"]]) {
+    expect(reads(["request", "changeset", "signal"], ...key)).toBe(false);
+    expect(reads(["source"], ...key)).toBe(true);
+  }
+  for (const kind of ["question", "action"]) expect([reads([kind], "followups"), reads([kind], "today", "queue")]).toEqual([true, true]);
+  // A question's or a to-do's own page shows its record, so a change to it is read there too.
+  for (const kind of ["question", "action"]) expect(reads([kind], "record", kind, "one")).toBe(true);
   expect(familiesFor(["person"])).toEqual(expect.arrayContaining(["people"]));
   expect(familiesFor(["organization"])).toEqual(expect.arrayContaining(["organizations"]));
   expect(familiesFor(["project"])).toEqual(expect.arrayContaining(["projects"]));
-  expect(familiesFor(["person"])).not.toContain("changes");
+  // A person's or a project's name is on the rows of the other lists, and an open to-do or question is counted on theirs.
+  for (const list of ["open-items", "changes", "followups"]) for (const kind of ["person", "project"]) expect(reads([kind], list)).toBe(true);
+  for (const counted of ["people", "projects", "open-items"]) for (const kind of ["action", "question"]) expect(reads([kind], counted)).toBe(true);
+  // A side counts what is filed under it: the server names it when a to-do comes under a project or leaves one, not for its new date.
+  expect([reads(["question"], "business"), reads(["action"], "business")]).toEqual([true, false]);
+  // What was learned today is not on a change's row, nor is a stage task's go on any other request's (the server names that one).
+  expect([reads(["changeset"], "learned-today"), reads(["lesson"], "learned-today"), reads(["request", "changeset"], "stages", "requests")]).toEqual([false, true, false]);
+  // An account says when it last worked, from the runs.
+  expect([reads(["run"], "ai-accounts"), reads(["action"], "ai-accounts")]).toEqual([true, false]);
   // A plugin's own kind refreshes the plugin's screens.
   expect(familiesFor(["demo/goal"])).toEqual(expect.arrayContaining(["panel-rows", "plugin-today"]));
+});
+
+test("a query about one record reads again when a record of its kind is written, and not for another kind", () => {
+  expect([reads(["action"], "record", "action", "a1"), reads(["question"], "record", "action", "a1")]).toEqual([true, false]);
+  expect([reads(["action"], "plugin-actions", "action", "a1"), reads(["action"], "plugin-actions", "file", "f1")]).toEqual([true, false]);
+  expect(reads(["demo/goal"], "record", "demo/goal", "g1")).toBe(true);
+  // A record's own page shows any kind (its activity, what names it), so it always reads again.
+  expect([unmapped(["record-page", "action", "a1"]), unmapped(["record", "action", "a1"])]).toEqual([true, false]);
 });
 
 test("a signal refreshes Today's lines, and Follow-ups and the people views only when the stream names them for a put-off", () => {
@@ -35,26 +56,18 @@ test("a signal refreshes Today's lines, and Follow-ups and the people views only
 test("a correction and what was learned from it refresh the lines under cards and the review lists", () => {
   expect(familiesFor(["signal"])).toEqual(expect.arrayContaining(["learned"]));
   for (const kind of ["lesson", "glossary_entry", "routing_entry", "style_note", "rule"]) {
-    expect(familiesFor([kind])).toEqual(expect.arrayContaining(["learned", "proposals", "catch-up", "today"]));
+    expect(familiesFor([kind])).toEqual(expect.arrayContaining(["learned", "changes", "today/queue"]));
   }
 });
 
-test("the week ahead reads again after what the week is made from, and not after a reviewed change is kept", () => {
+test("the week ahead reads again after what the week is made from, and after what changes what Today holds a line for", () => {
   expect(unmapped(["week-ahead"])).toBe(false);
-  for (const kind of ["action", "fact", "person", "snapshot", "glossary_entry", "week_plan", "setting_change"]) {
-    expect(familiesFor([kind])).toContain("week-ahead");
+  for (const kind of ["action", "event", "fact", "person", "snapshot", "glossary_entry", "week_plan", "setting_change"]) {
+    expect(reads([kind], "week-ahead")).toBe(true);
   }
-  for (const kind of ["request", "changeset", "signal", "run", "lesson"]) expect(familiesFor([kind])).not.toContain("week-ahead");
-  const client = new QueryClient();
-  for (const key of [["week-ahead"], ["changes"]]) client.setQueryData(key, []);
-  invalidateFor(client, '{"version": 2, "kinds": ["changeset", "signal"]}');
-  expect(client.getQueryState(["week-ahead"])!.isInvalidated).toBe(false);
-  invalidateFor(client, '{"version": 3, "kinds": ["action"]}');
-  expect(client.getQueryState(["week-ahead"])!.isInvalidated).toBe(true);
-  client.setQueryData(["week-ahead"], []);
-  // A change to the week ahead's own request names the card's family beside its kinds, so the card reads again.
-  invalidateFor(client, '{"version": 4, "kinds": ["request"], "families": ["week-ahead"]}');
-  expect(client.getQueryState(["week-ahead"])!.isInvalidated).toBe(true);
+  // The card leaves out what Today holds a line for, so a thing whose line went (its ending waits for a Keep) comes back to it.
+  for (const kind of ["request", "changeset", "signal"]) expect(reads([kind], "week-ahead")).toBe(true);
+  for (const kind of ["job_run", "file"]) expect(reads([kind], "week-ahead")).toBe(false);
 });
 
 test("no kinds, or a kind nobody knows, means refresh everything", () => {
@@ -78,18 +91,18 @@ function seeded() {
 
 test("an event invalidates only the queries its kinds affect", () => {
   const { client, stale } = seeded();
-  invalidateFor(client, '{"version": 2, "kinds": ["person"]}');
+  invalidateFor(client, '{"version": 2, "kinds": ["organization"]}');
   expect(stale()).toEqual({ changes: false, followups: true, people: true, projects: false, settings: false });
 });
 
-test("a screen no kind of record names reads again after any change, so it is never left stale", () => {
+test("a screen the table says nothing of reads again after any change, so it is never left stale", () => {
   const client = new QueryClient();
-  for (const key of [["people"], ["projects"], ["held"], ["promise", "p1"]]) client.setQueryData(key, []);
-  invalidateFor(client, '{"version": 2, "kinds": ["person"]}');
+  for (const key of [["people"], ["projects"], ["held"], ["record-page", "action", "a1"]]) client.setQueryData(key, []);
+  invalidateFor(client, '{"version": 2, "kinds": ["organization"]}');
   expect(client.getQueryState(["people"])!.isInvalidated).toBe(true);
   expect(client.getQueryState(["projects"])!.isInvalidated).toBe(false); // named by other kinds, and not by this one
   expect(client.getQueryState(["held"])!.isInvalidated).toBe(true);
-  expect(client.getQueryState(["promise", "p1"])!.isInvalidated).toBe(true);
+  expect(client.getQueryState(["record-page", "action", "a1"])!.isInvalidated).toBe(true);
   expect([unmapped(["held"]), unmapped(["people"]), unmapped(["today", "queue"])]).toEqual([true, false, false]);
 });
 
@@ -101,8 +114,7 @@ test("the learning note reads again when a request changes, so it follows the ol
   client.setQueryData(["today", "queue"], []);
   invalidateFor(client, '{"version": 2, "kinds": ["request"]}');
   expect(client.getQueryState(["today", "learning"])!.isInvalidated).toBe(true);
-  expect(familiesFor(["request"])).toContain("today/learning");
-  expect(familiesFor(["watch_run"])).toContain("today");
+  expect(reads(["watch_run"], "today", "learning")).toBe(true);
 });
 
 test("Handled for you reads again when mail is handed in or set aside", () => {
@@ -293,7 +305,7 @@ test("a changed event refreshes by kind and updates the time", async () => {
   const { result } = renderHook(() => useLive(), { wrapper: wrapper(client) });
   act(() => FakeSource.last!.listeners.get("changed")!({ data: '{"version": 4, "kinds": ["question"]}' }));
   expect(stale().followups).toBe(true);
-  expect(stale().people).toBe(false);
+  expect(stale().settings).toBe(false);
   await waitFor(() => expect(result.current.lastUpdate).not.toBeNull());
   vi.unstubAllGlobals();
 });
@@ -303,7 +315,7 @@ test("a family names a whole screen's queries by the first part of their key, or
   expect(inFamilies(["today", "queue"], changeFamilies)).toBe(true);
   expect(inFamilies(["today", "agenda"], changeFamilies)).toBe(false);
   expect(inFamilies(["today", "arrived"], changeFamilies)).toBe(false);
-  expect(inFamilies(["stages", "requests"], changeFamilies)).toBe(true);
+  expect(inFamilies(["stages", "requests"], new Set(["stages/requests"]))).toBe(true);
   expect(inFamilies(["stages", "records"], changeFamilies)).toBe(false);
   expect(inFamilies(["changes"], changeFamilies)).toBe(true);
   expect(inFamilies(["today", "agenda"], new Set(["today"]))).toBe(true);
@@ -691,6 +703,92 @@ describe("a read that is out", () => {
     await later;
     expect(observer.getCurrentResult().data).toBe("later");
     unsubscribe();
+  });
+});
+
+// The mark says "read again before you show this". Only a read that began after it may take it off.
+describe("a read that began before the mark", () => {
+  const NEVER_STALE = 30_000;
+  /** A list whose reads the test answers by hand, with the app's own time of staying fresh. `open` puts it on screen. */
+  function list(seed?: string) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: NEVER_STALE } } });
+    const calls: ((value: string) => void)[] = [];
+    if (seed !== undefined) client.setQueryData(["followups"], seed, { updatedAt: 0 });
+    const open = () => {
+      const observer = new QueryObserver<string>(client, { queryKey: ["followups"], queryFn: () => new Promise<string>((resolve) => calls.push(resolve)) });
+      const close = observer.subscribe(() => undefined);
+      return { close, shown: () => observer.getCurrentResult().data };
+    };
+    return { client, calls, open };
+  }
+  const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+  const isList = (query: { queryKey: readonly unknown[] }) => query.queryKey[0] === "followups";
+
+  test.each([
+    ["the person's own write", false],
+    ["news from the server", true],
+  ])("a closed list still being read is read again when it is opened, after %s", async (_name, joinOut) => {
+    const { client, calls, open } = list("seed");
+    open().close(); // its row went while the read was out
+    await readInOrder(client, isList, joinOut);
+    calls[0]("before the change");
+    await settle();
+    expect(calls).toHaveLength(1); // nobody is looking at it: nothing is read yet
+    const again = open();
+    await settle();
+    expect(calls).toHaveLength(2);
+    calls[1]("after the change");
+    await settle();
+    expect(again.shown()).toBe("after the change");
+    again.close();
+  });
+
+  test("a list opened again while the early read is still out does not stay on its answer", async () => {
+    const { client, calls, open } = list("seed");
+    open().close();
+    await readInOrder(client, isList, false);
+    await readInOrder(client, isList, true);
+    const again = open();
+    await settle();
+    expect(calls).toHaveLength(1); // it waits for the read that is out
+    calls[0]("before the change");
+    await settle();
+    expect(calls).toHaveLength(2); // and is read once more, however often it was marked
+    calls[1]("after the change");
+    await settle();
+    expect(again.shown()).toBe("after the change");
+    expect(calls).toHaveLength(2);
+    again.close();
+  });
+
+  test("the first read of a list on screen, begun before the person's own write, is followed by another", async () => {
+    const { client, calls, open } = list();
+    const shown = open();
+    void readInOrder(client, isList, false);
+    calls[0]("before the change");
+    await settle();
+    expect(calls).toHaveLength(2);
+    calls[1]("after the change");
+    await settle();
+    expect(shown.shown()).toBe("after the change");
+    shown.close();
+  });
+
+  test("a read that began after the mark takes it off, and nothing more is read", async () => {
+    const { client, calls, open } = list("seed");
+    const shown = open();
+    void readInOrder(client, isList, false); // replaces the read that is out
+    await settle();
+    expect(calls).toHaveLength(2);
+    calls[0]("before the change");
+    calls[1]("after the change");
+    await settle();
+    shown.close();
+    const again = open();
+    await settle();
+    expect(again.shown()).toBe("after the change");
+    expect(calls).toHaveLength(2);
+    again.close();
   });
 });
 

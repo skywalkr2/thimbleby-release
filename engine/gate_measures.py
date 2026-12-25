@@ -36,7 +36,7 @@ from engine import closes
 from engine.applier import DECLINED_REASON, ENDING_OPS
 from engine.names import People
 from engine.promises import is_promise
-from engine.storage import StoreError, WriteContext
+from engine.storage import StoreError, WriteContext, quiet_reads
 from engine.today import zone
 
 #: Where the person's own count is written: the person's own entry on a screen.
@@ -149,7 +149,7 @@ class EndingsMeasure:
 
 
 def _reopened_after(ledger: list[dict[str, Any]], changeset: str, action: str) -> bool:
-    """Whether the action's status went back to open after the change closed it."""
+    """Whether the action's status went back to open after the change closed it, and that wasn't undone."""
     closed = [
         e["seq"]
         for e in ledger
@@ -157,10 +157,11 @@ def _reopened_after(ledger: list[dict[str, Any]], changeset: str, action: str) -
     ]
     if not closed:
         return False
-    return any(
-        e["record_id"] == action and e["field"] == "status" and e["after"] == "open" and e["seq"] > min(closed)
-        for e in ledger
-    )
+    reopened = False
+    for e in ledger:
+        if e["record_id"] == action and e["field"] == "status" and e["seq"] > min(closed):
+            reopened = e["after"] == "open" or (reopened and e["op"] != closes.REOPEN_UNDO)
+    return reopened
 
 
 def endings_measure(view: Any, ledger: list[dict[str, Any]], win: Window, here: tzinfo) -> EndingsMeasure:
@@ -195,6 +196,8 @@ def endings_measure(view: Any, ledger: list[dict[str, Any]], win: Window, here: 
                     if nudged and op["op"] == "action.close" and _reopened_after(ledger, cs.id, op["id"])
                     else None
                 )
+            elif outcome.get("lapsed"):
+                continue  # nobody answered: neither right nor wrong
             elif status == "undone":
                 how = "declined" if outcome.get("reason") == DECLINED_REASON else "undone"
             elif status == "held" and outcome.get("taken_back"):
@@ -472,14 +475,20 @@ def sources_measure(view: Any, cfg: Any, win: Window, here: tzinfo) -> SourcesMe
     For each day of the window, at its last second (at the moment of the call for today), each source that is on and
     had been tried by then is *checked*. It is *unread over a day* when its last good read (`ok` or `baseline`), or its
     first try when it never had one, is more than `UNREAD_AFTER` before. It is *silent* when `coverage_line` would
-    have said nothing about it at that moment. The reads come from the watch runs on record; the stale hours and the
-    sources are as configured now, since a past setting is not kept."""
+    have said nothing about it at that moment. The reads come from the watch runs on record, and from the unbroken
+    stretches of reads after them that found nothing new (inside one, a source was read within `UNREAD_AFTER`); the
+    stale hours and the sources are as configured now, since a past setting is not kept."""
     runs = {s.id: view.find("watch_run", {"source": s.id}) for s in cfg.watch.sources if s.enabled}
+    worked = {r.id for found in runs.values() for r in found if r.data["outcome"] in ("ok", "baseline")}
+    quiet = {
+        source: [(first, last) for run, first, last in quiet_reads.stretches(view, source) if run in worked]
+        for source in runs
+    }
     per_day: list[SourceDay] = []
     for day in _days(win):
         moment = min(end_of(day, here), win.end)
         checked = over = silent = 0
-        for found in runs.values():
+        for source, found in runs.items():
             tried = [r for r in found if (_moment(r.data["started_at"]) or moment) <= moment]
             if not tried:
                 continue
@@ -487,6 +496,9 @@ def sources_measure(view: Any, cfg: Any, win: Window, here: tzinfo) -> SourcesMe
             tried.sort(key=lambda r: str(r.data["started_at"]))
             good = [r for r in tried if r.data["outcome"] in ("ok", "baseline")]
             read_at = _moment(good[-1].data["started_at"]) if good else None
+            again = [min(last, moment) for first, last in quiet[source] if first <= moment]
+            if read_at is not None and again:
+                read_at = max(read_at, *again)
             anchor = read_at or _moment(tried[0].data["started_at"])
             if anchor is None or moment - anchor <= UNREAD_AFTER:
                 continue

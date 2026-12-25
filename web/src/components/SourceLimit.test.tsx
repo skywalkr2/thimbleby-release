@@ -55,7 +55,7 @@ const section: S["FollowupSection"][] = [
 
 async function openSource(user: ReturnType<typeof userEvent.setup>) {
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   // Follow-ups lists other people: the question, asked of one of them, is among the ones waiting on them.
   await user.click(await screen.findByRole("button", { name: "Where it came from" }));
   return screen.findByRole("dialog", { name: "Where it came from" });

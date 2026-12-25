@@ -46,3 +46,38 @@ test("ui.time_format 12h writes them on the 12-hour clock", async () => {
   expect(list[38]).toHaveTextContent(/^9:30\s?AM$/);
   expect((screen.getByRole("combobox", { name: "Start" }) as HTMLInputElement).value).toMatch(/^9:30\s?AM$/);
 });
+
+test("on a 12-hour clock a bare afternoon hour is said back as PM while it is typed, and is what is saved (S-2435)", async () => {
+  setTimePrefs({ format: "12h" });
+  const user = userEvent.setup();
+  const saved: string[] = [];
+  renderApp(<TimeField aria-label="Start" onChange={(e) => saved.push(e.target.value)} />);
+  const box = screen.getByRole("combobox", { name: "Start" });
+  await user.type(box, "2:30");
+  expect(screen.getByRole("status")).toHaveTextContent("2:30 PM");
+  expect(saved).toEqual([]);
+  await user.tab();
+  expect(saved).toEqual(["14:30"]);
+  expect(box).toHaveValue("2:30 PM");
+  expect(screen.queryByRole("status")).toBeNull();
+  // A leading zero is the night, and a typed mark says its own.
+  await user.clear(box);
+  await user.type(box, "02:30");
+  expect(screen.getByRole("status")).toHaveTextContent("2:30 AM");
+  await user.clear(box);
+  await user.type(box, "3 am");
+  expect(screen.queryByRole("status")).toBeNull();
+  await user.tab();
+  expect(saved.at(-1)).toBe("03:00");
+});
+
+test("on a 24-hour clock a bare hour is as typed, with nothing said about it (S-2435)", async () => {
+  setTimePrefs({ format: "24h" });
+  const user = userEvent.setup();
+  const saved: string[] = [];
+  renderApp(<TimeField aria-label="Start" onChange={(e) => saved.push(e.target.value)} />);
+  await user.type(screen.getByRole("combobox", { name: "Start" }), "2:30");
+  expect(screen.queryByRole("status")).toBeNull();
+  await user.tab();
+  expect(saved).toEqual(["02:30"]);
+});

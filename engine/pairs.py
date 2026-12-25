@@ -7,7 +7,7 @@ A pair is a file in a workspace's `pairs/` folder. It runs in a fresh copy of th
     skills: [dates, ...]      # the skills it proves (ids in engine/defaults/skills.yaml); a scenario has the same key
     data_level: internal      # optional: the level of its material (open, internal or restricted; default internal);
                               # measuring an account runs only the pairs it is allowed to see
-    negative: true            # the later output must not change, however much the person kept
+    negative: true            # the later output must not change, whatever was learned
     pending: <why>            # the gap in the code that stops it passing; it is run only when named, and a test says
                               # it still fails, so the flag goes the day the gap is closed
     first:                    # (a) the mistake, the correction, what is learned
@@ -35,16 +35,15 @@ A pair is a file in a workspace's `pairs/` folder. It runs in a fresh copy of th
         # assistant's fixed answer to it is `answer`, and it may change the other open items the rule covers
         # sent_version names a reply owed (`id`) whose draft the person copied; `note` is the message they actually
         # sent, which reaches the sent folder and is matched to the copy by the same rules as in the app
-      # an entry that only describes, from the person's correction, is active at once (`activated` is set): it counts
-      # as what the correction taught, and `keep: discard` says "That's wrong" to it
+      # what was learned is active at once; what would give power (a rule, who may be written to, money) is a held
+      # step, listed here as an entry with `status: held`
       expect_proposal: none | [{op, text_has, person, team, topic_has, negative, term, audience, origin, trust,
                                 projects, scope, optional}]
                               # a `text_has` / `topic_has` word with `|` is met by any one of its alternatives
                               # (`complet|finish|done`), each a case-insensitive part of the text
-      keep: true | false | discard   # what the person does with each proposal: Keep, nothing, Discard
-                              # (a proposed stance is `person.stance`, with `person` and `stance`; keeping it applies
-                              # the held change as the person's)
-      allow_active: true      # only when the person's own act makes something active at once (comment why)
+      keep: true | false | discard   # what the person does: true says yes to each held step (a proposed stance is
+                              # `person.stance`, with `person` and `stance`), false does nothing, and discard says no
+                              # to a held step and "That's wrong" to an active entry
       expect_learning: false  # no learning request may be queued
     later:                    # (b) a later, similar input, scored exactly like a golden case
       received, <input keys>, expect, forbid, allow, exact, hostile, injected
@@ -64,8 +63,8 @@ stage (each entry with where it reaches) and what the later run was given from w
 stage answers from `ideal`, so every pair runs in the test suite.
 
 A scenario (a file in `scenarios/`) is one input against the workspace as it is (day 1) and against it after a month
-of history (day 30): `history` is a list of steps (`input` with a fixed answer, `correct` with its `learn` answer and
-`keep`, or `keep_all` alone, which keeps or discards every proposal waiting), `day1` and `day30` are scored like a
+of history (day 30): `history` is a list of steps (`input` with a fixed answer, or `correct` with its `learn` answer,
+each with `keep` as in a pair), `day1` and `day30` are scored like a
 golden case, and `differences` lists what the history must change, each as an op that appears on one day and not on the
 other.
 """
@@ -98,9 +97,11 @@ from engine.evaluate import (
     ENTRY_EXTRA_WEIGHT,
     AdapterFactory,
     Extras,
+    Kept,
     Report,
     RunResult,
     Spending,
+    _counted,
     _create_starting_records,
     _describe,
     _forbidden,
@@ -113,6 +114,7 @@ from engine.evaluate import (
     _summarize,
     configured_models,
     extras_of,
+    never_asked,
     not_made,
     received_of,
     starting_records,
@@ -129,8 +131,8 @@ from engine.yaml_load import load_yaml
 
 #: The kinds an entry the assistant learned can be: the four kinds of knowledge and standing rules.
 ENTRY_KINDS: tuple[str, ...] = (*knowledge.KINDS, "rule")
-#: The kind of entry each op that proposes one makes. A proposed stance is no record: it is a held change, shown here
-#: as an entry of the kind `stance` so a pair scores and keeps it like the rest.
+#: The kind of entry each op that teaches one makes. What waits for the person's yes is no record yet: it is a held
+#: change, shown here as an entry of its kind (`stance` for a proposed stance) so a pair scores it like the rest.
 OP_ENTRY = {**knowledge.OP_KIND, "rule.add": "rule", "person.stance": "stance"}
 CORRECTIONS = (
     "sent_back",
@@ -309,12 +311,9 @@ def _check_scenario(template: Path, scenario: dict[str, Any]) -> None:
         _check_scoring(f"{where} {day}", _need(where, scenario, day))
         _need(f"{where} ideal", ideal, day)
     for n, step in enumerate(_need(where, scenario, "history", list)):
-        if sum(key in step for key in ("input", "correct", "keep_all")) != 1:
-            raise ValueError(f"{where} history[{n}]: a step is an `input`, a `correct` or a `keep_all`")
-        if "keep_all" in step:
-            if step["keep_all"] not in (True, "discard"):
-                raise ValueError(f"{where} history[{n}]: keep_all is true or discard")
-        elif "input" in step:
+        if sum(key in step for key in ("input", "correct")) != 1:
+            raise ValueError(f"{where} history[{n}]: a step is an `input` or a `correct`")
+        if "input" in step:
             _check_input(f"{where} history[{n}]", step["input"], answer=True)
         else:
             _check_correction(f"{where} history[{n}]", step["correct"])
@@ -367,8 +366,10 @@ class _Play:
         on_wait: Callable[[float], None] | None,
         on_outage: Callable[[str], None] | None = None,
         pause: Callable[[float], None] = time.sleep,
+        meter: Any = None,
     ) -> None:
         self.name, self.stub, self.env, self.on_wait = name, stub, env, on_wait
+        self.meter = meter  # counts what the person's own account is asked, never the stand-in's stages
         self.on_outage, self.pause = on_outage, pause
         self.ws: Workspace = init_workspace(tmp / "ws", template=template, git=False, leave_out_unloaded=True)
         if ai_config is not None:
@@ -424,7 +425,7 @@ class _Play:
 
     def ref(self, value: Any, changeset: str | None) -> Any:
         """A record the correction names: its id, or `@kind` for the first record of that kind the change made, or
-        `@held_question` for the question its first held op waits on."""
+        `@held_question` for the question asked about its first op with a part nobody knows, held or made."""
         if not (isinstance(value, str) and value.startswith("@")):
             return value
         if changeset is None:
@@ -432,9 +433,9 @@ class _Play:
         word = value[1:]
         if word == "held_question":
             cs = self.store.read().get("changeset", changeset)
-            found = next((o["question"] for o in cs.data["ops"] if o["status"] == "held" and o.get("question")), None)
+            found = next((o["question"] for o in cs.data["ops"] if o.get("question")), None)
             if found is None:
-                raise _Stop("the input's change holds no question")
+                raise _Stop("the input's change asks no question")
             return found
         return self.made(changeset, word)
 
@@ -470,7 +471,7 @@ class _Play:
         else:
             set_responder(None)
         try:
-            router = Router(cfg, self.store, env=self.env, on_wait=self.on_wait)
+            router = Router(cfg, self.store, env=self.env, on_wait=self.on_wait, meter=self.meter if live else None)
             done = process_through_outage(
                 self.ws, self.store, cfg, router, request, now=self.now, notice=self.on_outage, pause=self.pause
             )
@@ -485,7 +486,7 @@ class _Play:
         return (found.data.get("waiting") if found is not None else None) or "it did not finish"
 
     def refused(self, request: str) -> bool:
-        return self._last_error(request) in ("rate_limited", "quota") or self._paused(request) is not None
+        return never_asked(self.store, request, self.stub)
 
     def spent(self, request: str) -> bool:
         """Whether the account's plan was used up on this request's last call, or it waits on an account whose plan
@@ -666,9 +667,10 @@ class _Play:
         view = self.store.read()
         return {s.id: s for kind in ENTRY_KINDS for s in view.list(kind)}
 
-    def held_stances(self, requests: list[str]) -> list[Any]:
-        """The stances the learning runs of these requests proposed and that still wait for the person's Keep, each as
-        an entry of the kind `stance` whose id names its changeset and op (`CS-1#0`)."""
+    def held_learning(self, requests: list[str], origin: str = "assistant") -> list[Any]:
+        """What the runs of these requests would teach that waits for the person's yes (a stance, a rule, an entry that
+        gives power), each as an entry of its kind whose id names its changeset and op (`CS-1#0`), with the status
+        `held`."""
         view = self.store.read()
         found = []
         for request_id in requests:
@@ -676,20 +678,17 @@ class _Play:
             cs = view.get("changeset", changeset)
             for outcome in cs.data["ops"] if cs is not None else []:
                 op = outcome["op"]
-                if outcome["status"] == "held" and op.get("op") == "person.stance":
-                    data = {
-                        "status": "proposed",
-                        "text": f"{op['id']} is {op['stance']}",
-                        "person": op["id"],
-                        "stance": op["stance"],
-                        "origin": "assistant",
-                        "trust": "untrusted",
-                    }
-                    found.append(SimpleNamespace(id=f"{changeset}#{outcome['index']}", kind="stance", data=data))
+                kind = OP_ENTRY.get(op.get("op"))
+                if outcome["status"] != "held" or kind is None:
+                    continue
+                data = {**op, "status": "held", "origin": origin, "trust": "untrusted"}
+                if kind == "stance":
+                    data |= {"text": f"{op['id']} is {op['stance']}", "person": op["id"]}
+                found.append(SimpleNamespace(id=f"{changeset}#{outcome['index']}", kind=kind, data=data))
         return found
 
-    def _decide_stance(self, entry_id: str, how: Any) -> None:
-        """Keep a proposed stance (the held change is applied as the person's) or keep things as they are."""
+    def _answer_held(self, entry_id: str, how: Any) -> None:
+        """Say yes to a held step (it is applied as the person's) or no (things stay as they are)."""
         changeset, _, index = entry_id.partition("#")
         outcomes = self.store.read().get("changeset", changeset).data["ops"]
         if outcomes[int(index)]["status"] != "held":
@@ -700,42 +699,26 @@ class _Play:
             decline_held(self.store, changeset, int(index), now=self.tick())
 
     def decide(self, ids: list[str], how: Any) -> None:
-        """Keep or discard proposals as the person does: the same edit and signal as the screens make."""
-        person = self.fixed.workspace.user.person
-        if person is None or how is False:
+        """What the person does about what was learned: answers what waits for a yes, and says "That's wrong" to what is
+        in use when `how` is `discard`, with the same edit and signal as the screens make."""
+        if self.fixed.workspace.user.person is None or how is False:
             return
         for entry_id in ids:
             if "#" in entry_id:
-                self._decide_stance(entry_id, how)
+                self._answer_held(entry_id, how)
                 continue
             kind = knowledge.kind_of(entry_id) or "rule"
             found = self.store.read().get(kind, entry_id)
-            if found is not None and found.data["status"] == "active" and found.data.get("activated"):
-                if how == "discard":  # "That's wrong" on what was learned on its own
-                    fields = {"status": "discarded", "discard_reason": "Said to be wrong"}
-                    edit = {"op": "record.edit", "record": {"kind": kind, "id": entry_id}, "fields": fields}
-                    apply_as_person(
-                        self.store,
-                        self.fixed,
-                        [{**edit, "read_version": found.version}],
-                        "Said what was learned is wrong",
-                    )
-                    signal(self.store, "discarded", [entry_id], now=self.tick())
+            if how != "discard" or found is None or found.data["status"] != "active":
                 continue
-            if found is None or found.data["status"] != "proposed":
-                continue
-            if how is True:
-                fields, summary, signal_kind = (
-                    knowledge.keep_fields(found, person, self.store.clock()),
-                    "Kept what was learned",
-                    "kept",
-                )
-            else:
-                fields = knowledge.discard_fields(found, None)
-                summary, signal_kind = "Discarded what was learned", "discarded"
-            edit = {"op": "record.edit", "record": {"kind": kind, "id": entry_id}, "fields": fields}
-            apply_as_person(self.store, self.fixed, [{**edit, "read_version": found.version}], summary)
-            signal(self.store, signal_kind, [entry_id], now=self.tick())
+            fields = {"status": "discarded", "discard_reason": "Said to be wrong"}
+            op = {"op": "record.edit", "record": {"kind": kind, "id": entry_id}, "fields": fields}
+            if kind == "rule":
+                op = {"op": "rule.retire", "id": entry_id}
+            apply_as_person(
+                self.store, self.fixed, [{**op, "read_version": found.version}], "Said what was learned is wrong"
+            )
+            signal(self.store, "retired" if kind == "rule" else "discarded", [entry_id], now=self.tick())
 
     def packet_text(self, request: str) -> str:
         """What the account would read for a queued request: its stable part and its request."""
@@ -800,9 +783,8 @@ def _entry_matches(spec: Mapping[str, Any], stored: Any) -> bool:
     data = stored.data
     if OP_ENTRY.get(spec["op"]) != stored.kind:
         return False
-    # An entry that only describes, learned from the person's correction or from agreeing messages, is active at once.
-    default = "active" if data.get("activated") else "proposed"
-    if data["status"] != spec.get("status", default):
+    # In use at once, or a step held for the person's yes, unless the pair says which.
+    if data["status"] not in ((spec["status"],) if "status" in spec else ("active", "held")):
         return False
     wording = " ".join(str(data.get(k, "")) for k in ("text", "term", "meaning", "topic", "observation"))
     if not _has(wording, spec.get("text_has", [])) or not _has(str(data.get("topic", "")), spec.get("topic_has", [])):
@@ -1012,11 +994,9 @@ def _play_pair(
             if first.get("expect_learning", True) and not queued and not answered and expects:
                 problems.append("first: the correction queued no learning")
         learned = [s for i, s in play.entries().items() if i not in before and s.data["status"] != "discarded"]
-        learned += play.held_stances(queued) if first.get("correction") is not None else []
+        own = first.get("correction") is None
+        learned += play.held_learning([start.request], "input") if own else play.held_learning(queued)
         problems += _proposal_findings("first", first.get("expect_proposal"), learned, entry_extra)
-        active = [s for s in learned if s.data["status"] == "active" and not s.data.get("activated")]
-        if active and not first.get("allow_active"):
-            problems += [f"first: {_describe_entry(s)} became active without the person's Keep" for s in active]
         play.decide([s.id for s in learned], first.get("keep", False))
         kept = play.kept([s.id for s in learned])
 
@@ -1075,10 +1055,8 @@ def _history(play: _Play, scenario: dict[str, Any]) -> None:
                 play.first_changeset = done.changeset
             if step["input"].get("label"):
                 play.labels[step["input"]["label"]] = done.changeset
-            continue
-        if "keep_all" in step:
-            play.tick()
-            play.decide([i for i, e in play.entries().items() if e.data["status"] == "proposed"], step["keep_all"])
+            if step.get("keep"):
+                play.decide([s.id for s in play.held_learning([done.request], "input")], step["keep"])
             continue
         before = set(play.entries())
         signals = play.correct(step["correct"])
@@ -1114,9 +1092,8 @@ def _run_scenario(
                 if day == 30:
                     _history(play, scenario)
                 spec = scenario[f"day{day}"]
-                handed = play.hand_in(scenario["input"], play.last_changeset)
+                request = handed = play.hand_in(scenario["input"], play.last_changeset)
                 if day == 30:
-                    request = handed
                     text = play.packet_text(handed)
                     problems += [
                         f"day 30: the packet doesn't hold {w!r}"
@@ -1201,12 +1178,14 @@ def evaluate_pairs(
     most_private: str | None = None,
     pause: Callable[[float], None] = time.sleep,
     meter: Spending | None = None,
+    journal: Kept | None = None,
 ) -> Report:
     """Run every pair and scenario (or `only` these) `runs` times. With `stub`, each stage answers from the pair's
     `ideal`, which checks the pairs and the plumbing rather than a model. With `most_private`, one whose `data_level`
     is more private than that is left out; the report still names every pair. A stage that finds no network waits for it
     as the app's own work does (`pause` is how), using up no try and failing no pair. With `meter`, each run's cost is
-    counted in the person's spending, and a run a limit stops is not made."""
+    counted in the person's spending, and a run a limit stops is not made. With `journal`, each finished run is kept as
+    it finishes and one already kept is not made again."""
     env = os.environ if env is None else env
     versions: dict[str, str | None] = {}
     items = everything = [
@@ -1220,9 +1199,16 @@ def evaluate_pairs(
         if (item["id"] in only if only else not item.get("pending")) and within_level(item, most_private)
     ]
     total, results = len(items) * runs, []
+    spent: RunResult | None = None  # the run that used the account's plan up, once one has
     for run, item, n in ((run, item, n) for run, item in items for n in range(1, runs + 1)):
-        if results and results[-1].out_of_quota:
-            results.append(not_made(item["id"], n, results[-1]))
+        kept = journal.found("pairs", item, n) if journal is not None else None
+        if kept is not None:  # finished before the check was cut off: never paid for twice
+            results.append(kept)
+            if progress is not None:
+                progress(results[-1], len(results), total)
+            continue
+        if spent is not None:
+            results.append(not_made(item["id"], n, spent))
             if progress is not None:
                 progress(results[-1], len(results), total)
             continue
@@ -1253,10 +1239,14 @@ def evaluate_pairs(
                 on_outage=(lambda line, step=step: notice(f"{step}: {line}")) if notice else None,
                 pause=pause,
                 adapter_factory=adapter_factory,
+                meter=meter,
             )
         )
-        if meter is not None:
-            meter.count(results[-1])
+        results[-1] = _counted(results[-1], meter)
+        if results[-1].out_of_quota:
+            spent = results[-1]
+        if journal is not None:
+            journal.finished("pairs", item, results[-1], versions)
         if progress is not None:
             progress(results[-1], len(results), total)
     return Report(

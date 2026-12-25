@@ -27,38 +27,42 @@ CHANGEABLE: dict[str, str] = {
 
 
 def request_change(
-    ws: Workspace, store: Store, cfg: Config, kind: str, record_id: str, note: str
+    ws: Workspace, store: Store, cfg: Config, kind: str, record_id: str, note: str, pasted: str = ""
 ) -> tuple[str | None, str]:
-    """Record the correction and queue the work for the note. Returns the request made and the signal's id."""
+    """Record the correction and queue the work for the note, and for what was `pasted` beside it. Only the words the
+    person typed are the correction's. Returns the request made and the signal's id."""
     from engine.dispatcher import signal
 
     record_kind = CHANGEABLE.get(kind)
     if record_kind is None:
         raise IntakeError(f"A change can't be asked for on a {kind}.")
-    if not note.strip():
+    if not note.strip() and not pasted.strip():
         raise IntakeError("Say what to change.")
     view = store.read()
     if view.get(record_kind, record_id) is None:
         raise IntakeError(f"There is no {kind} {record_id}.")
-    request = note_as_input(ws, store, cfg, item=(record_kind, record_id), text=note, route="change_requested")
+    item = (record_kind, record_id)
+    request = note_as_input(ws, store, cfg, item=item, text=note, pasted=pasted, route="change_requested")
     first: dict[str, Any] | None = next(iter(view.ledger(kind=record_kind, record_id=record_id)), None)
     made = first["changeset"] if first is not None else None
     signal_id = signal(store, "change_requested", [record_id], note=" ".join(note.split()), changeset=made)
     return request, signal_id
 
 
-def missed_one(ws: Workspace, store: Store, cfg: Config, text: str, now: datetime | None = None) -> tuple[str, str]:
+def missed_one(
+    ws: Workspace, store: Store, cfg: Config, text: str, now: datetime | None = None, *, pasted: str = ""
+) -> tuple[str, str]:
     """Record that the person said, in a plain sentence, what the assistant missed (design 6.32): their words go in as
     their own note marked as a miss, so the run adds what they name, and one `missed` signal counts it for the person
-    and teaches at once. No record and no run is named, because the sentence is all the person knows. Returns the
-    request made and the signal's id."""
+    and teaches at once; what they `pasted` with it is read and teaches nothing. No record and no run is named, because
+    the sentence is all the person knows. Returns the request made and the signal's id."""
     from engine.dispatcher import signal
     from engine.names import People
 
     words = " ".join(text.split())
-    if not words:
+    if not words and not pasted.strip():
         raise IntakeError("Say what the assistant missed.")
-    request = missed_note(ws, store, cfg, text=text, now=now)
+    request = missed_note(ws, store, cfg, text=text, pasted=pasted, now=now)
     signal_id = signal(store, "missed", [], note=words, now=now, person=People(store, cfg).pm)
     return request, signal_id
 

@@ -42,7 +42,7 @@ const reviewLine = (over: Partial<Line> = {}) =>
     ...over,
   });
 
-/** The change both lines come from: one op done and one waiting, with its own Looks good. */
+/** The change both lines come from: one op done and one waiting. */
 const change = (): S["ChangeItem"] => ({
   id: "REQ-1",
   version: 1,
@@ -189,7 +189,7 @@ test("a held op the engine doesn't shape as a question opens as its own row, lab
   const item = change();
   item.changeset!.ops[1] = { ...item.changeset!.ops[1], op: "person.contact", held: null, title: "A way to reach Jordan", reason: "A way to reach someone waits for your confirmation." };
   show([heldLine({ held: null, text: "Add a way to reach Jordan", waiting: "A way to reach someone waits for your confirmation." }), reviewLine()], { "GET changes": () => [item], "GET changes/REQ-1": () => item });
-  const row = await rowOf("Review a waiting change");
+  const row = await rowOf("Add a way to reach Jordan");
   await user.click(within(row).getByText("Needs you"));
   const detail = detailOf(row);
   expect(await within(detail).findByText("Would add a way to reach someone")).toBeInTheDocument();
@@ -210,13 +210,15 @@ test("a held op's label on its change's card says what it would do, and the op t
 
 test("the lines that stop or ask for something are rows of the queue (ui/Row), so every title starts in line and none keeps a layout of its own", () => {
   const read = (...parts: string[]) => readFileSync(join(__dirname, ...parts), "utf8");
-  for (const code of [read("..", "shell", "HeldLines.tsx"), read("LearnedToday.tsx")]) expect(code).toMatch(/<Row\b/);
+  // The held lines and the lines about an account's models are all the one HeldRow, which is a row.
+  for (const code of [read("..", "shell", "HeldRow.tsx"), read("LearnedToday.tsx")]) expect(code).toMatch(/<Row\b/);
+  for (const code of [read("..", "shell", "HeldLines.tsx"), read("..", "shell", "ModelLines.tsx")]) expect(code).toMatch(/<HeldRow\b/);
   for (const css of [read("..", "shell", "HeldLines.module.css"), read("Learned.module.css")]) expect(css).not.toMatch(/grid-template-columns:\s*var\(--row-pill-w\)/);
   // The row has no column held for a mark: a mark stands after the title's words. The leading slot is always there and always 24px, so
   // every title starts on one edge whether or not a row has something to put in it.
   const row = read("..", "ui", "Row.module.css");
   expect(row).not.toMatch(/--row-pill-w/);
-  expect(row).toMatch(/grid-template-columns: var\(--row-lead-w\) minmax\(0, 1fr\) auto/);
+  expect(row).toMatch(/\.lead \{[^}]*flex: none;[^}]*width: var\(--row-lead-w\)/);
   expect(row).not.toMatch(/\.leads\b/);
 });
 

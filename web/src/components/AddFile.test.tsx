@@ -99,7 +99,7 @@ test("what is typed goes with the file as the kind's details", async () => {
   const calls = fakeApi(routes({ [route]: () => ({ id: "FILE-1", name: "hello.txt" }) }));
   renderApp(<AddFile onClose={onClose} />);
   await user.selectOptions(await screen.findByRole("combobox", { name: "What it's for" }), "demo/report");
-  await user.selectOptions(screen.getByRole("combobox", { name: /Where does it belong/ }), "P-1");
+  await user.selectOptions(screen.getByRole("combobox", { name: /Side or project/ }), "P-1");
   await user.upload(fileInput(), text());
   await user.type(screen.getByRole("textbox", { name: "Title" }), "Harbor notes");
   await user.type(screen.getByRole("spinbutton", { name: /Pages/ }), "12");
@@ -119,8 +119,9 @@ test("the file is sent as the body with its own type, so the server can check bo
   await screen.findByRole("combobox", { name: "What it's for" });
   const file = text();
   await user.upload(fileInput(), file);
-  await user.click(screen.getByRole("button", { name: "Add" }));
+  // Choosing the file is the whole step: there is no Add button to press.
   await waitFor(() => expect(calls.some((c) => c.route.startsWith("POST files"))).toBe(true));
+  expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
   const sent = calls.find((c) => c.route.startsWith("POST files"))!;
   expect(sent.route).toBe("POST files?name=hello.txt&kind=attachment");
   expect(sent.body).toBe(file);
@@ -144,10 +145,10 @@ test("a file that is too big or the wrong type is turned away before sending, in
   await screen.findByRole("combobox", { name: "What it's for" });
   await user.upload(fileInput(), new File([new Uint8Array(1024 * 1024 + 1)], "big.txt", { type: "text/plain" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("big.txt is larger than 1 MB.");
-  expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
   await user.upload(fileInput(), new File(["x"], "page.html", { type: "text/html" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("page.html is a kind of file that can't be added here.");
-  expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
+  // It says which kinds can be added, and the dialog stays ready for another pick.
+  expect(await screen.findByRole("alert")).toHaveTextContent("page.html is a kind of file that can't be added here. You can add documents and pictures.");
+  expect(fileInput()).toBeEnabled();
   expect(calls.some((c) => c.route.startsWith("POST files"))).toBe(false);
 });
 
@@ -169,10 +170,9 @@ test("the server's refusal is shown as it says it, and the dialog stays open", a
   renderApp(<AddFile onClose={onClose} />);
   await screen.findByRole("combobox", { name: "What it's for" });
   await user.upload(fileInput(), text());
-  await user.click(screen.getByRole("button", { name: "Add" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("adding hello.txt would go over the 2000 MB limit for all files");
   expect(onClose).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Add" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
 });
 
 test("Escape closes the dialog", async () => {
@@ -194,11 +194,14 @@ test("the dialog opens with the cursor in its first field, the file to choose", 
 });
 
 test("where a file belongs is grouped by side: the side's own choice first, then its projects, a side never a project", async () => {
+  const user = userEvent.setup();
   const side = { id: "P-side", name: "Orchard Press", side: true } as S["ProjectView"];
   const book = { id: "P-book", name: "The spring catalog", parent: "P-side" } as S["ProjectView"];
   fakeApi(routes({ "GET projects": () => [side, book] }));
   renderApp(<AddFile onClose={() => undefined} />);
-  const where = await screen.findByRole("combobox", { name: /Where does it belong/ });
+  // A kind that asks for details keeps the form, and with it the place to say where the file belongs.
+  await user.selectOptions(await screen.findByRole("combobox", { name: "What it's for" }), "demo/report");
+  const where = await screen.findByRole("combobox", { name: /Side or project/ });
   await waitFor(async () => expect(groupNames(await snapshotOf(where))).toEqual(["Orchard Press"]));
   const group = within(await snapshotOf(where)).getByRole("group", { name: "Orchard Press" });
   expect(within(group).getAllByRole("option").map((o) => o.textContent)).toEqual(["Orchard Press", "The spring catalog"]);
@@ -225,7 +228,9 @@ test("with one kind of file there is no choice to make, so there is no list; two
   const { unmount } = renderApp(<AddFile onClose={() => undefined} />);
   await screen.findByLabelText("File");
   expect(screen.queryByRole("combobox", { name: "What it's for" })).toBeNull();
-  expect(screen.getByRole("textbox", { name: /Description/ })).toBeInTheDocument();
+  // Nothing else is asked: the file is the whole step, and where it belongs is said from its row.
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText(/^Choosing a file adds it\./)).toBeInTheDocument();
   unmount();
   fakeApi(routes());
   renderApp(<AddFile onClose={() => undefined} />);

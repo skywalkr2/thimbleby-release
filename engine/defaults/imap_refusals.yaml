@@ -14,6 +14,12 @@ rules:
   - {service: Generic, phrase: "imap access is disabled", kind: sign_in_method_off}
   - {service: Microsoft, phrase: "basic authentication is disabled", kind: sign_in_method_off}
   - {service: Generic, phrase: "server is busy", kind: server_busy}
+  - {service: Generic, phrase: "too many simultaneous connections", kind: server_busy}
+  - {service: Generic, phrase: "too many concurrent connections", kind: server_busy}
+  - {service: Generic, phrase: "too many connections", kind: server_busy}
+  - {service: Generic, phrase: "maximum number of connections", kind: server_busy}
+  - {service: Generic, phrase: "too many login attempts", kind: server_busy}
+  - {service: Generic, phrase: "rate limit", kind: server_busy}
   - {service: Generic, phrase: "tls negotiation failed", kind: secure_connection_failed}
   - {service: Generic, phrase: "mot de passe incorrect", kind: wrong_password}
   - {service: Generic, phrase: "contraseña incorrecta", kind: wrong_password}

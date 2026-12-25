@@ -1,5 +1,5 @@
 """The app applies a waiting lesson itself, as a marked guess (S-0870, the #74 re-check, row 11): when an assistant's
-change leaves an open to-do owned by the person alone on a project a not-yet-kept lesson or routing entry applies to,
+change leaves an open to-do owned by the person alone on a project a lesson or routing entry applied as a guess covers,
 one small `guess-fit` request is queued in the same transaction; the run decides whether the to-do is that kind of
 work and hands it to the person the entry names, marked as a guess with who owed it, or leaves it. Names and ids come
 from the fixtures; the AI is the stub."""
@@ -48,8 +48,8 @@ def _other(store, cfg, *, not_this: str | None = None) -> str:
     return next(p.id for p in store.read().list("person") if p.id not in (me, not_this) and p.data.get("full_name"))
 
 
-def waiting_entry(store, cfg, project, *, person: str | None = None, status: str = "proposed", kind="routing") -> str:
-    """What the person's correction taught for a project's kind of work, waiting for their Keep."""
+def waiting_entry(store, cfg, project, *, person: str | None = None, status: str = "guess", kind="routing") -> str:
+    """What the person's correction taught for a project's kind of work, in use as a guess."""
     who = person or _other(store, cfg)
     name = store.read().get("person", who).data["full_name"]
     kind_of_work = f"what goes out for {project.data['name']}"
@@ -57,21 +57,23 @@ def waiting_entry(store, cfg, project, *, person: str | None = None, status: str
         "text": f"What goes out for {project.data['name']} is {name}'s to send.",
         "kind_of_work": kind_of_work,
         "origin": "assistant",
-        "status": status,
+        "status": "active",
+        "activated": "correction",
+        "kept_at": "2026-11-19T09:00:00+00:00",
         "guess_until_kept": True,
         "learned_at": "2026-11-19T09:00:00+00:00",
         "applies_to": {},
     }
     record, extra = ("lesson", {}) if kind == "lesson" else ("routing_entry", {"topic": kind_of_work, "person": who})
     with store.transaction() as tx:
-        entry = tx.create(record, {**common, **extra, "status": "proposed"}, _TEST).id
-    if status != "proposed":
+        entry = tx.create(record, {**common, **extra}, _TEST).id
+    if status != "guess":
         set_status(store, cfg, record, entry, status)
     return entry
 
 
 def set_status(store, cfg, record: str, entry: str, status: str) -> None:
-    """The person keeps or discards a waiting entry."""
+    """The person makes an entry their own (Use again after taking it out), or says it is wrong."""
     kept = {"kept_by": People(store, cfg).pm, "kept_at": "2026-11-20T09:00:00+00:00"}
     fields = {"status": "active", **kept} if status == "active" else {"status": status, "discard_reason": "No."}
     with store.transaction() as tx:
@@ -180,7 +182,7 @@ def test_no_guess_check_is_queued_unless_everything_holds(env, case):
     me = People(store, cfg).pm
     other = _other(store, cfg)
     owners = [other] if case == "went-to-someone-else" else [me]
-    status = {"entry-kept": "active", "entry-discarded": "discarded"}.get(case, "proposed")
+    status = {"entry-kept": "active", "entry-discarded": "discarded"}.get(case, "guess")
     person = me if case == "entry-names-the-person" else None
     entry_project = _project(store, 1) if case == "another-project" else project
     if case == "setting-off":

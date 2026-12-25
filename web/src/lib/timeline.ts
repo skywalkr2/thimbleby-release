@@ -88,6 +88,37 @@ const LABEL_CHAR = 7;
 export const LABEL_PAD = 24;
 export const labelWidth = (title: string, max: number = LABEL_MAX): number => Math.min(max, Math.ceil(title.length * LABEL_CHAR) + 6);
 
+/** The least width, in pixels, of a label's day (its column's own least width). */
+export const DATE_MIN = 44;
+
+/** A label's words as drawn: the width of its day and of its title, in pixels, measured in the page's own fonts. */
+export interface LabelWords {
+  date: number;
+  title: number;
+}
+
+/** The width a label's words take beside a mark, from their measured widths: the day whole, and the title up to `max`, past which it goes
+ * to a second line. A title that fits on one line is given the room for it, so it never wraps while there is room. */
+export const measuredLabelWidth = (words: LabelWords, max: number = LABEL_MAX): number => Math.ceil(Math.max(DATE_MIN, words.date) + Math.min(max, words.title)) + LABEL_SLACK;
+/** A few pixels past the measured words, for the rounding of a drawn line. */
+const LABEL_SLACK = 4;
+
+let context: CanvasRenderingContext2D | null | undefined;
+/** The width of `text` in `font` (a CSS font, as the page computes it), or null where nothing can measure text. */
+export function textWidth(text: string, font: string): number | null {
+  if (!font) return null;
+  if (context === undefined) {
+    try {
+      context = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+    } catch {
+      context = null;
+    }
+  }
+  if (!context) return null;
+  context.font = font;
+  return context.measureText(text).width;
+}
+
 /** The most a title beside a mark may take, by the frame's width: about 172 px at 1024 and 240 px at 1440 and wider, so a wide window
  * gives names their room. A name longer than that goes to a second line before it is cut. */
 export function labelMaxFor(width: number | null): number {
@@ -98,7 +129,22 @@ export function labelMaxFor(width: number | null): number {
 /** Puts the items of one lane on rows. A thing on one day is a button centred on its day; one over several days is a bar from
  * its first day's start to its last day's end. An item takes the first row where nothing is within its reach, so nothing
  * overlaps and a lane grows by rows only as busy as it is. */
-export function packLane<T extends { start: string; end: string }>(items: readonly T[], first: string, days: number, pitch: number, titleOf?: (item: T) => string, labelMax: number = LABEL_MAX, dateOf: (item: T) => string = (item) => item.start): { placed: Placed<T>[]; rows: number } {
+export function packLane<T extends { start: string; end: string }>(
+  items: readonly T[],
+  first: string,
+  days: number,
+  pitch: number,
+  titleOf?: (item: T) => string,
+  labelMax: number = LABEL_MAX,
+  dateOf: (item: T) => string = (item) => item.start,
+  /** The label's words measured in the page's fonts; where none are (a page that cannot measure), the title's letters are counted. */
+  wordsOf?: (item: T) => LabelWords | null,
+): { placed: Placed<T>[]; rows: number } {
+  const room = (item: T, range: boolean): number => {
+    const words = wordsOf?.(item);
+    if (words) return measuredLabelWidth(words, labelMax);
+    return (range ? RANGE_DATES_EXTRA : 0) + labelWidth(titleOf!(item), labelMax);
+  };
   const total = days * pitch;
   const wanted = items.map((item) => {
     const from = Math.min(days - 1, Math.max(0, daysBetween(first, item.start)));
@@ -109,7 +155,7 @@ export function packLane<T extends { start: string; end: string }>(items: readon
     if (to !== from && titleOf && span < BAR_LABEL_MIN) {
       // A range too short for its words keeps its bar and carries the dates and the title beside it, on the right or, where that runs out, the left.
       const bar = Math.max(TOUCH, span);
-      const occupied = bar + LABEL_PAD + RANGE_DATES_EXTRA + labelWidth(titleOf(item), labelMax);
+      const occupied = bar + LABEL_PAD + room(item, true);
       const startX = Math.min(total - bar, Math.max(0, from * pitch));
       // The right is the side the words go on; the left takes them when the right has less room for them, whichever side has more
       // when neither holds them whole, so a title is never left a sliver beside a bar that sits nearer one edge.
@@ -124,7 +170,7 @@ export function packLane<T extends { start: string; end: string }>(items: readon
     if (to !== from || !titleOf) return { item, x, w } as { item: T; x: number; w: number; point?: boolean; flip?: boolean; stub?: number; below?: boolean; stubAt?: number };
     // A mark on one day with its title beside it: the title goes on the right, or on the left when the right runs out.
     const dot = Math.min(total - TOUCH, Math.max(0, from * pitch + pitch / 2 - TOUCH / 2));
-    const occupied = TOUCH + LABEL_PAD + labelWidth(titleOf(item), labelMax);
+    const occupied = TOUCH + LABEL_PAD + room(item, false);
     const flip = dot + occupied > total;
     const left = flip ? Math.max(0, dot + TOUCH - occupied) : dot;
     return { item, x: left, w: flip ? dot + TOUCH - left : occupied, point: true, flip };

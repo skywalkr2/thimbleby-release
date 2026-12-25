@@ -17,6 +17,7 @@ from engine.storage import WriteContext
 from tests import test_corrections
 from tests.test_corrections import PROJECT, other_of
 from tests.test_knowledge_records import apply, source
+from tests.test_learn_input import api  # noqa: F401
 
 env = test_corrections.env
 
@@ -120,3 +121,39 @@ def test_an_entry_for_another_project_does_not_stop_the_offer(env):
         )
     second = answered(store, cfg, "Confirm the plate date with the printer", ana)
     assert repeat_answer.find(store.read(), second) is not None
+
+
+def typed(client, store, cfg, title, words):
+    """A question about the project the person answers in words, on its own row. Returns its signal and its id."""
+    with store.transaction() as tx:
+        fields = {"to": cfg.workspace.user.person, "title": title, "kind": "decision", "projects": [PROJECT["id"]]}
+        question = tx.create("question", fields, _TEST).id
+    done = client.post(f"/api/questions/{question}/answer", json={"text": words})
+    assert done.status_code == 200, done.text
+    signal = next(s for s in store.read().list("signal") if question in (s.data.get("refs") or []))
+    return signal, question
+
+
+@pytest.mark.parametrize("words", ["Yes", "Yes, go ahead", "Friday", "I will", "No, not this time"])
+def test_two_questions_answered_alike_with_no_name_teach_no_standing_rule(api, words):  # noqa: F811
+    client, store, cfg, ws = api
+    typed(client, store, cfg, "Is the blue cover fine?", words)
+    signal, question = typed(client, store, cfg, "Shall we book the hall for the launch?", words)
+    assert (
+        "# The same answer again"
+        not in build(ws, store, cfg, learn_request(store.read(), signal.id).id, TODAY).task.request
+    )
+    assert repeat_answer.find(store.read(), question) is None
+
+
+def test_two_questions_answered_with_the_same_person_or_team_are_still_a_repeat(api):  # noqa: F811
+    client, store, cfg, ws = api
+    named = store.read().get("person", other_of(cfg)).data
+    with store.transaction() as tx:
+        tx.create("team", {"name": "Bindery crew"}, _TEST)
+    for words in (f"Ask {named['full_name']}", named["full_name"].split()[0].lower(), "The Bindery crew decides that"):
+        typed(client, store, cfg, "Who signs off the cover?", words)
+        signal, question = typed(client, store, cfg, "Who signs off the spine?", words)
+        assert repeat_answer.find(store.read(), question) is not None, words
+        packet = build(ws, store, cfg, learn_request(store.read(), signal.id).id, TODAY)
+        assert "# The same answer again" in packet.task.request

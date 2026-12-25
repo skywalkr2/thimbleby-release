@@ -13,3 +13,12 @@ mail_user: rafael@example.com
 auth_host: auth.example.com
 catalog_host: packs.example.com
 app_host: app.example.com
+# A site under a name of its own, the ways its feed's address can move, and where it must never lead.
+site_host: town-school.example
+site_www: www.town-school.example
+site_country_host: feeds.town-school.co.uk
+site_country_www: www.town-school.co.uk
+site_country_other: www.other-school.co.uk
+site_moved_host: new-school.example
+site_inside: files.town-school.internal
+site_inside_other: other.town-school.internal

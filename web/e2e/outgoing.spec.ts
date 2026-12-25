@@ -35,7 +35,7 @@ test.describe("To send", () => {
     await expect(page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: /^Waiting to go out/ })).toHaveCount(0);
     await page.goto("?token=e2e-token#work/outgoing");
     await expect(page.getByRole("heading", { level: 1, name: "Follow-ups" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "To send", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: /^To send/ })).toHaveAttribute("aria-pressed", "true");
     expect(new URL(page.url()).hash).toBe("#work/followups");
 
     // One line for the message, with its state in words, and its detail beside it with the exact content and the target.
@@ -81,7 +81,7 @@ test.describe("To send", () => {
     const drafted = await (await page.request.post("/__e2e/draft-crediting")).json();
     expect(drafted.enabled).toBe(true);
     await page.goto("?token=e2e-token#work/followups");
-    await page.getByRole("button", { name: "To send", exact: true }).click();
+    await page.getByRole("button", { name: /^To send/ }).click();
     await expect(page.getByRole("list", { name: "Waiting to go out" }).getByRole("listitem").first()).toBeVisible();
     const pane = page.getByRole("complementary", { name: `Message to ${drafted.person}` });
 
@@ -91,12 +91,37 @@ test.describe("To send", () => {
     await pane.getByRole("button", { name: "Edit draft" }).click();
     await expect(pane.getByLabel("Subject")).toBeFocused(); // a form puts the cursor in its first field
     await pane.getByLabel("Message", { exact: true }).fill("The date moved to Tuesday.");
-    await pane.getByRole("button", { name: "Save wording" }).click();
+    await pane.getByRole("button", { name: "Save changes" }).click();
     await expect(pane).not.toContainText(`credits ${drafted.assistant}`);
     await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await expect(pane.getByRole("button", { name: "Approve and send" })).toBeEnabled();
     await checkAccessibility(page);
     expect((await handed(page)).delivered).toHaveLength(1); // only the first message went; this one waits for the yes
+
+    // Who it goes to is the person's to change too, at any width: someone not on file, typed, as a copy. The review starts again.
+    const added = `copy.${Date.now().toString(36)}@example.org`;
+    await pane.getByRole("button", { name: "Edit draft" }).click();
+    // The form puts the cursor in its first field a moment after it opens; an address typed before that would lose the cursor to it.
+    await expect(pane.getByLabel("Subject")).toBeFocused();
+    await pane.getByRole("textbox", { name: "Or type an email address" }).fill(added);
+    await page.keyboard.press("Enter");
+    await pane.getByRole("combobox", { name: `To or copy for ${added}` }).click();
+    await page.getByRole("option", { name: "Copy", exact: true }).click();
+    await checkAccessibility(page);
+    await pane.getByRole("button", { name: "Save changes" }).click();
+    // The form holds the address too, so the message is read once the form has closed on the saved draft.
+    await expect(pane.locator("[data-reword]")).toHaveCount(0);
+    await expect(pane).toContainText(added);
+    await expect(pane.getByRole("button", { name: "Approve and send" })).toBeDisabled();
+    // On a phone the message is open in a drawer, and the same lines stay inside the window.
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.getByRole("dialog").getByRole("button", { name: "Edit draft" }).click();
+    const line = page.locator(`[data-who-line="${added}"]`);
+    await expect(line).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    expect(await line.evaluate((li) => ({ inside: li.scrollWidth <= li.clientWidth, right: li.getBoundingClientRect().right <= window.innerWidth }))).toEqual({ inside: true, right: true });
+    await checkAccessibility(page);
+    expect((await handed(page)).delivered).toHaveLength(1);
     expect(problems).toEqual([]);
   });
 
@@ -108,7 +133,7 @@ test.describe("To send", () => {
     const drafted = await (await page.request.post("/__e2e/draft-across-sides")).json();
     expect(drafted.enabled).toBe(true);
     await page.goto("?token=e2e-token#work/followups");
-    await page.getByRole("button", { name: "To send", exact: true }).click();
+    await page.getByRole("button", { name: /^To send/ }).click();
     const lines = page.getByRole("list", { name: "Waiting to go out" }).getByRole("listitem");
     await lines.first().getByRole("button", { name: "Review and send" }).click();
     const pane = page.getByRole("complementary", { name: `Message to ${first.name}` });
@@ -131,6 +156,53 @@ test.describe("To send", () => {
     expect(after.delivered[before].parts).toEqual({ subject: "The week", body: "A line that draws on two sides." });
     expect(problems).toEqual([]);
   });
+
+  // S-2611: a stored code goes only when the person ticks the line that names it and who it goes to.
+  test("a message that holds a stored code goes only after the line that names it is ticked", async ({ page }) => {
+    const problems: string[] = [];
+    collectProblems(page, problems);
+    await signIn(page);
+    const first = await handed(page);
+    const drafted = await (await page.request.post("/__e2e/draft-with-a-code")).json();
+    expect(drafted.enabled).toBe(true);
+    await page.goto("?token=e2e-token#work/followups");
+    await page.getByRole("button", { name: /^To send/ }).click();
+    const line = page.getByRole("list", { name: "Waiting to go out" }).getByRole("listitem").filter({ hasText: "Getting in" }).first();
+    await line.locator('[data-key="primary"]').click();
+    const pane = page.getByRole("complementary", { name: `Message to ${first.name}` });
+    await expect(pane).toContainText(`Get in with ${drafted.code}.`);
+    // In a narrow window the message opens over the list, and the line fits there too.
+    const wide = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: wide.height });
+    const over = page.getByRole("dialog", { name: `Message to ${first.name}` });
+    await expect(over.getByRole("checkbox", { name: `Give the studio's alarm code to ${first.name}` })).toBeVisible();
+    expect(await over.locator("[data-code]").evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
+    await page.setViewportSize(wide);
+    await expect(pane).toBeVisible();
+
+    for (const known of await pane.getByRole("checkbox", { name: /^I know about / }).all()) await known.check();
+    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
+
+    // Everything else is ticked, and it still waits: the line says which code and to whom, never the code itself.
+    const send = pane.getByRole("button", { name: "Approve and send" });
+    await expect(send).toBeDisabled();
+    const tick = pane.getByRole("checkbox", { name: `Give the studio's alarm code to ${first.name}` });
+    await expect(tick).not.toBeChecked();
+    expect(await pane.locator("[data-code]").innerText()).not.toContain(drafted.code);
+    await checkAccessibility(page);
+
+    await tick.check();
+    await expect(send).toBeEnabled();
+    const before = (await handed(page)).delivered.length;
+    await send.click();
+    await page.getByRole("dialog", { name: `Send this message to ${first.name} now?` }).getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText(`Sent the message to ${first.name}.`)).toBeVisible();
+    const after = await handed(page);
+    expect(after.delivered).toHaveLength(before + 1);
+    expect(after.delivered[before].parts).toEqual({ subject: "Getting in", body: `Get in with ${drafted.code}.` });
+    expect(problems).toEqual([]);
+  });
+
   // S-0956: Copy on a message the person sends themselves that uses information from other sides. Allowing the sides changes
   // only the permission, so the first Copy copies; an act whose address or content changed after the panel was drawn is
   // refused at the tick, so the clipboard is untouched and nothing is allowed or approved on the changed draft.
@@ -142,7 +214,7 @@ test.describe("To send", () => {
     const drafted = await (await page.request.post(`/__e2e/draft-across-sides?channel=copy&subject=${encodeURIComponent(subject)}`)).json();
     expect(drafted.enabled).toBe(true);
     await page.goto("?token=e2e-token#work/followups");
-    await page.getByRole("button", { name: "To send", exact: true }).click();
+    await page.getByRole("button", { name: /^To send/ }).click();
     const line = page.getByRole("list", { name: "Waiting to go out" }).getByRole("listitem").filter({ hasText: subject });
     await line.locator('[data-key="primary"]').click();
     const pane = page.getByRole("complementary", { name: `Message to ${first.name}` });
@@ -161,7 +233,6 @@ test.describe("To send", () => {
     collectProblems(page, problems);
     const { pane, drafted, subject } = await openCopyAcross(page, "Copy across, as reviewed");
     await pane.getByRole("checkbox", { name: /Allow information from/ }).check();
-    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await pane.getByRole("button", { name: "Copy", exact: true }).click();
     // Soft, so a run that fails here still reports what the clipboard and the act hold.
     await expect.soft(page.getByText("Copied exactly as shown.")).toBeVisible();
@@ -177,7 +248,6 @@ test.describe("To send", () => {
   async function changedSinceReview(page: Page, change: "address" | "content") {
     const { pane, drafted, first, subject } = await openCopyAcross(page, `Copy across, ${change} changed`);
     await pane.getByRole("checkbox", { name: /Allow information from/ }).check();
-    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     const before = await readAct(page, drafted.act);
     // The draft changes after the person reviewed it and pressed Copy, before their tick reaches the server: the change is
     // made while the tick's request is held, so no live update can redraw the panel first.

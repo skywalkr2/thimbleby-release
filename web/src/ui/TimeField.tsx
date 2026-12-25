@@ -1,11 +1,13 @@
 // A time of day (design 7.12): a text box that reads what a person types ("9", "9:30", "930", "9:30 pm", "21:30") and shows
 // the time the way their computer writes it (12-hour or 24-hour), with a list of times at a step to pick from (the WAI-ARIA
 // combobox pattern: the cursor stays in the box, the arrows move through the list, Enter picks, Escape closes the list).
+// On a 12-hour clock a bare hour from 1 to 6 is the afternoon, and a time typed with no am or pm is said back under the box with
+// its AM or PM while it is typed, before anything is saved.
 // The value in and out is "HH:MM" on the 24-hour clock, whatever is shown.
 import { useId, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { Popover as AriaPopover } from "react-aria-components";
 import { parseTime, timesOfDay } from "../lib/date-input";
-import { timeOfDay, timeStep } from "../lib/dates";
+import { isClock12, timeOfDay, timeStep } from "../lib/dates";
 import { useWords } from "../lib/wording";
 import { contained } from "./containEvents";
 import { Icon } from "./Icon";
@@ -52,11 +54,15 @@ export function TimeField(props: TimeFieldProps) {
   const box = useRef<HTMLInputElement | null>(null);
   const wrap = useRef<HTMLDivElement | null>(null);
   const listId = useId();
+  const readsId = useId();
   const helpId = useId();
   const times = useMemo(() => timesOfDay(step), [step]);
   // A time held that falls between the steps (09:20 at a quarter hour) is still listed, in its place.
   const listed = useMemo(() => (held && !times.includes(held) ? [...times, held].sort() : times), [times, held]);
   const shownText = draft ?? timeOfDay(held, locale);
+  // What a time typed with no am or pm is read as, where the clock has both.
+  const clock12 = isClock12(locale);
+  const reads = clock12 && draft && !/[ap]/i.test(draft) ? parseTime(draft, clock12) : null;
   const who = (v: string) => ({ value: v, name: name ?? "", id: id ?? "" });
 
   const setBox = (el: HTMLInputElement | null) => {
@@ -78,7 +84,7 @@ export function TimeField(props: TimeFieldProps) {
       setProblem(false);
       return true;
     }
-    const parsed = parseTime(text);
+    const parsed = parseTime(text, clock12);
     if (!parsed) {
       setProblem(true);
       return false;
@@ -150,7 +156,7 @@ export function TimeField(props: TimeFieldProps) {
           aria-controls={open ? listId : undefined}
           aria-activedescendant={open && active ? `${listId}-${active.replace(":", "")}` : undefined}
           aria-label={props["aria-label"]}
-          aria-describedby={[props["aria-describedby"], problem ? helpId : ""].filter(Boolean).join(" ") || undefined}
+          aria-describedby={[props["aria-describedby"], problem ? helpId : "", reads ? readsId : ""].filter(Boolean).join(" ") || undefined}
           aria-invalid={problem || props["aria-invalid"] || undefined}
           required={required}
           autoFocus={autoFocus}
@@ -163,7 +169,7 @@ export function TimeField(props: TimeFieldProps) {
           onChange={(e) => {
             setDraft(e.target.value);
             setProblem(false);
-            const parsed = parseTime(e.target.value);
+            const parsed = parseTime(e.target.value, clock12);
             if (parsed && open) setActive(listed.find((x) => x >= parsed) ?? parsed);
           }}
           onBlur={() => {
@@ -198,6 +204,11 @@ export function TimeField(props: TimeFieldProps) {
           ))}
         </ul>
       </AriaPopover>
+      {reads && !problem && (
+        <p id={readsId} className={`hint ${styles.problem}`} role="status" data-time-reads="">
+          {timeOfDay(reads, locale)}
+        </p>
+      )}
       {problem && (
         <p id={helpId} className={`problem-note ${styles.problem}`} role="alert">
           {t("timefield.invalid", { example })}

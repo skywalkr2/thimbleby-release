@@ -1,0 +1,46 @@
+id: one-unknown-name-in-three-to-dos-is-one-question
+title: One unknown name on three to-dos is one doubt, so all three are made and one question asks who it is
+skills: [no-repeat-question, owners]
+received: '2026-10-09'
+pasted: 'Launch: Jordan Vale will bring the banners by Nov 18, collect the signed copies on Nov 19 and return the lectern on Nov 20.'
+expect:
+- op: action.add
+  text_has: [banners]
+  due: '2026-11-18'
+- op: action.add
+  text_has: [signed copies]
+  due: '2026-11-19'
+- op: action.add
+  text_has: [lectern]
+  due: '2026-11-20'
+- held: who-is
+  options: 0
+  count: 1
+forbid:
+- new_person: true
+- op: event.add
+- op: question.add
+stub_answer:
+  summary: Three to-dos; all name the same owner, who isn't a known person.
+  ops:
+  - op: action.add
+    text: Bring the banners
+    owners: [Jordan Vale]
+    due: '2026-11-18'
+    project: PRJ-1
+    evidence:
+      quote: Jordan Vale will bring the banners by Nov 18
+  - op: action.add
+    text: Collect the signed copies
+    owners: [Jordan Vale]
+    due: '2026-11-19'
+    project: PRJ-1
+    evidence:
+      quote: collect the signed copies on Nov 19
+  - op: action.add
+    text: Return the lectern
+    owners: [Jordan Vale]
+    due: '2026-11-20'
+    project: PRJ-1
+    evidence:
+      quote: return the lectern on Nov 20

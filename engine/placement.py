@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from engine.projects import project_of
-from engine.records import ref_fields
+from engine.records import path_field, ref_fields
 
 #: The three ways a kind is placed: by its project (the default), by one reference field, or always at the workspace.
 DEFAULT, BY_FIELD, WORKSPACE_LEVEL = "default", "field", "workspace"
@@ -20,7 +20,7 @@ DEFAULT, BY_FIELD, WORKSPACE_LEVEL = "default", "field", "workspace"
 
 def check_placed_by(model: Any, field: str) -> None:
     """Refuse a `placed_by` that isn't a field holding one reference (a single id, not a list or a nested one)."""
-    single = {path: target for path, target in ref_fields(model) if "." not in path and "[]" not in path}
+    single = {path: target for path, target in ref_fields(model) if path == path_field(path)}
     if field not in single:
         raise ValueError(
             f"placed_by names {field}, which isn't a field of {model.record_kind} that refers to one record"

@@ -1,0 +1,223 @@
+// Whose words are in a box that takes typing and pasting: every character is remembered as typed or brought in from somewhere else
+// (pasted, dropped), so words the person typed are theirs, words they brought in are not, and a box holding both is known to be mixed.
+// Nothing here reads the words themselves.
+import { useCallback, useRef, useState } from "react";
+
+const TYPED = "t";
+const BROUGHT = "b";
+
+/** A box's text, and for each character whether it was typed or brought in. */
+export interface Marked {
+  text: string;
+  marks: string;
+}
+
+/** What the box can say of its author: the person's own, someone else's, or both kinds of words in it. */
+export type Author = "empty" | "mine" | "others" | "mixed";
+
+/** Changes the browser names as typing, dictation or a correction; a deletion brings nothing in. Anything it doesn't name so (a paste, a
+ * drop, an undo that puts a paste back) counts as brought in once it is more than one character, so outside words never pass as typed. */
+const TYPING = /^(insertText|insertComposition|insertFromComposition|insertLineBreak|insertParagraph|insertReplacementText|insertDictation|insertFromDictation|delete)/;
+
+/** How many characters two texts begin with alike, and how many of the rest they end with alike. */
+function alike(before: string, next: string): { start: number; end: number } {
+  const shorter = Math.min(before.length, next.length);
+  let start = 0;
+  while (start < shorter && before[start] === next[start]) start += 1;
+  let end = 0;
+  while (end < shorter - start && before[before.length - 1 - end] === next[next.length - 1 - end]) end += 1;
+  return { start, end };
+}
+
+/** The box after a change of `kind` (the browser's own name for it): what was kept keeps its marks, what is new gets one of its own. */
+export function changed(before: Marked, next: string, kind?: string): Marked {
+  const { start, end } = alike(before.text, next);
+  const added = next.length - start - end;
+  const mark = (kind ? TYPING.test(kind) : added <= 1) ? TYPED : BROUGHT;
+  return { text: next, marks: before.marks.slice(0, start) + mark.repeat(added) + before.marks.slice(before.text.length - end) };
+}
+
+/** The most pasted words of one line that go with what the person typed around them: a name, a number, a link, an address. */
+export const FEW_PASTED_WORDS = 6;
+
+const wordsIn = (box: Marked, mark: string): number =>
+  Array.from(box.text, (char, i) => (box.marks[i] === mark ? char : " ")).join("").split(/\s+/).filter(Boolean).length;
+
+/** The box with a few pasted words inside a sentence the person typed counted as part of that sentence. Only words pasted into one
+ * line, no more than the limit and fewer than the words typed around them: a pasted line on its own, and any line of a longer paste,
+ * stay what they are. */
+function settled(box: Marked): Marked {
+  let marks = "";
+  let start = 0;
+  for (const line of box.text.split("\n")) {
+    const end = start + line.length;
+    const own = box.marks.slice(start, end);
+    const part = { text: line, marks: own };
+    const pasted = wordsIn(part, BROUGHT);
+    const ofLonger = box.marks[start - 1] === BROUGHT || box.marks[end] === BROUGHT;
+    const few = !ofLonger && pasted <= FEW_PASTED_WORDS && pasted < wordsIn(part, TYPED);
+    marks += (few ? TYPED.repeat(line.length) : own) + (box.marks[end] ?? "");
+    start = end + 1;
+  }
+  return { text: box.text, marks };
+}
+
+const count = (box: Marked, mark: string): number => Array.from(box.marks).filter((m, i) => m === mark && box.text[i].trim() !== "").length;
+
+export function authorOf(of: Marked): Author {
+  const box = settled(of);
+  const typed = count(box, TYPED);
+  const brought = count(box, BROUGHT);
+  if (typed === 0 && brought === 0) return "empty";
+  if (brought === 0) return "mine";
+  return typed === 0 ? "others" : "mixed";
+}
+
+/** The two parts of a box that holds both kinds of words: the whole lines the person typed, and everything else. A line that holds more
+ * than a few pasted words (`settled`) goes with what was brought in, so outside words never pass as typed. An empty line stays with the
+ * line above it. */
+export function apart(of: Marked): { typed: string; brought: string } {
+  const box = settled(of);
+  const sides: Record<"typed" | "brought", string[]> = { typed: [], brought: [] };
+  let side: keyof typeof sides | null = null;
+  let start = 0;
+  for (const line of box.text.split("\n")) {
+    const words = { text: line, marks: box.marks.slice(start, start + line.length) };
+    start += line.length + 1;
+    if (line.trim() !== "") side = count(words, BROUGHT) === 0 ? "typed" : "brought";
+    if (side) sides[side].push(line);
+  }
+  return { typed: sides.typed.join("\n").trim(), brought: sides.brought.join("\n").trim() };
+}
+
+/** What a note box sends: the words the person typed, and what they pasted, which goes beside them as outside content. */
+export interface Said {
+  typed: string;
+  pasted: string;
+}
+
+export function saidIn(box: Marked): Said {
+  const { typed, brought } = apart(box);
+  return { typed, pasted: brought };
+}
+
+/** What was pasted, as a request carries it: nothing at all when nothing was. */
+export const pastedIn = (said: Said): { pasted?: string } => (said.pasted ? { pasted: said.pasted } : {});
+
+/** The same for a note sent with an act, and for an answer: none when there is nothing to send. */
+export const noteBody = (said?: Said): { note: string; pasted?: string } | undefined =>
+  said && (said.typed || said.pasted) ? { note: said.typed, ...pastedIn(said) } : undefined;
+export const answerBody = (said?: Said): { text: string; pasted?: string } => ({ text: said?.typed ?? "", ...(said ? pastedIn(said) : {}) });
+
+/** Words that open a box as the person's own, and words that open it with no telling whose they are, which count as brought in. */
+export const typedText = (text: string): Marked => ({ text, marks: TYPED.repeat(text.length) });
+export const broughtText = (text: string): Marked => ({ text, marks: BROUGHT.repeat(text.length) });
+
+/** One change of a box, kept so the box before it can be told again: where it was, how much it put there and what it took away. */
+interface Step {
+  start: number;
+  added: number;
+  removed: Marked;
+}
+
+/** A box with what it takes to give the person's own words back to them: every change made to it since it opened, and what was last cut
+ * from it (each text the cut can have been: "the cat the dog" less one "the" doesn't say which one went). */
+export interface Kept {
+  box: Marked;
+  steps: Step[];
+  cut: Marked[];
+}
+
+export const opened = (box: Marked): Kept => ({ box, steps: [], cut: [] });
+
+/** The most places a cut and a paste are compared at; a text that repeats itself more than that counts as brought in. */
+const MOST_PLACES = 500;
+
+const part = (box: Marked, from: number, to?: number): Marked => ({ text: box.text.slice(from, to), marks: box.marks.slice(from, to) });
+const joined = (...parts: Marked[]): Marked => ({ text: parts.map((p) => p.text).join(""), marks: parts.map((p) => p.marks).join("") });
+
+/** Several tellings of one text as one: a character is typed only when every one of them says so. */
+const agreed = (all: Marked[]): Marked | null =>
+  all.length === 0 ? null : all.reduce((a, b) => (a.marks === b.marks ? a : { text: a.text, marks: Array.from(a.marks, (m, i) => (m === TYPED && b.marks[i] === TYPED ? TYPED : BROUGHT)).join("") }));
+
+/** The earlier states of the box that read exactly `text`, as one; none when it never read so. */
+function heldBefore(kept: Kept, text: string): Marked | null {
+  const found: Marked[] = [];
+  let at = kept.box;
+  for (let i = kept.steps.length - 1; i >= 0; i -= 1) {
+    const { start, added, removed } = kept.steps[i];
+    at = joined(part(at, 0, start), removed, part(at, start + added));
+    if (at.text === text) found.push(at);
+  }
+  return agreed(found);
+}
+
+/** Every text a cut from `before` that left `next` can have taken, with its marks. */
+function cutFrom(before: Marked, next: string): Marked[] {
+  const size = before.text.length - next.length;
+  if (size <= 0) return [];
+  const { start, end } = alike(before.text, next);
+  if (start + end < next.length) return [];
+  let from = start;
+  while (from > 0 && before.text[from - 1] === before.text[from - 1 + size]) from -= 1;
+  return start - from >= MOST_PLACES ? [] : Array.from({ length: start - from + 1 }, (_, i) => part(before, from + i, from + i + size));
+}
+
+/** The box after what was cut from it was pasted back unchanged, in the place of a selection or not; none when `next` is no such paste. */
+function pastedBack(kept: Kept, next: string): Marked | null {
+  const { box, cut } = kept;
+  if (cut.length === 0) return null;
+  const size = cut[0].text.length;
+  const over = box.text.length + size - next.length;
+  if (over < 0) return null;
+  let first = 0;
+  while (first < box.text.length && box.text[first] === next[first]) first += 1;
+  let last = 0;
+  while (last < box.text.length && box.text[box.text.length - 1 - last] === next[next.length - 1 - last]) last += 1;
+  const from = Math.max(0, next.length - size - last);
+  const to = Math.min(first, box.text.length - over);
+  if ((to - from + 1) * cut.length > MOST_PLACES) return null;
+  const found: Marked[] = [];
+  for (let at = from; at <= to; at += 1) {
+    const words = next.slice(at, at + size);
+    for (const c of cut) if (c.text === words) found.push(joined(part(box, 0, at), c, part(box, at + over)));
+  }
+  return agreed(found);
+}
+
+/** The box after a change, with what it held before in mind. An undo or a redo that returns it to an earlier state brings back that
+ * state's marks, and words cut from it and pasted back unchanged keep theirs. Anything else is as `changed` says, so whatever else is
+ * brought in counts as brought in, a paste put back by an undo among it; where it can't be told, it is brought in. */
+export function after(kept: Kept, next: string, kind?: string): Kept {
+  const before = kept.box;
+  const known = kind === "historyUndo" || kind === "historyRedo" ? heldBefore(kept, next) : kind === "insertFromPaste" ? pastedBack(kept, next) : null;
+  const box = known ?? changed(before, next, kind);
+  const { start, end } = known ? { start: 0, end: 0 } : alike(before.text, next);
+  const step = { start, added: next.length - start - end, removed: part(before, start, before.text.length - end) };
+  return { box, steps: [...kept.steps, step], cut: kind === "deleteByCut" ? cutFrom(before, next) : kept.cut };
+}
+
+export interface OwnWords {
+  box: Marked;
+  /** Takes a change of the text in, and gives the box as it is after it. */
+  change: (next: string, kind?: string) => Marked;
+  clear: () => void;
+}
+
+/** A box's text with its author kept as it changes. `start` is what it opened with: a plain text is a paste it opened on. Emptied by
+ * `clear`, it remembers nothing of what it held. */
+export function useOwnWords(start: string | Marked = ""): OwnWords {
+  const [box, setBox] = useState<Marked>(typeof start === "string" ? broughtText(start) : start);
+  const kept = useRef<Kept | null>(null);
+  const change = useCallback((next: string, kind?: string) => {
+    kept.current = after(kept.current ?? opened(typeof start === "string" ? broughtText(start) : start), next, kind);
+    setBox(kept.current.box);
+    return kept.current.box;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const clear = useCallback(() => {
+    kept.current = opened({ text: "", marks: "" });
+    setBox(kept.current.box);
+  }, []);
+  return { box, change, clear };
+}

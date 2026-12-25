@@ -15,9 +15,10 @@ const result = (id: string, extra: Partial<S["HandledWorkRow"]> = {}): S["Handle
   source_id: "m",
   side: null,
   at: "2026-10-11T08:30:00+00:00",
-  made: 1,
-  reading: null,
-  checked: false,
+  done_at: "2026-10-11T08:31:00+00:00",
+  steps: 1,
+  came: "in",
+  standing: "done",
   ...extra,
 });
 const WORK: S["HandledWorkView"] = {
@@ -31,86 +32,126 @@ const WORK: S["HandledWorkView"] = {
   ],
   unread: [],
 };
+const step = (index: number, title: string, extra: Partial<S["HandledWorkItem"]> = {}): S["HandledWorkItem"] => ({ index, title, status: "applied", kind: "action", record: `ACT-${index}`, version: null, quote: null, learned: false, ended: null, answer: null, ...extra });
+const op = (index: number, title: string, extra: Partial<S["OpView"]> = {}): S["OpView"] => ({ index, op: "action.add", status: "applied", reason: null, group: `op${index}`, title, meta: { owners: [] }, evidence: null, record: { kind: "note", id: `NOTE-${index}` }, ask: null, ...extra });
 const detail = (id: string, extra: Partial<S["HandledWorkDetail"]> = {}): S["HandledWorkDetail"] => ({
   id,
   changeset: `CS-${id}`,
   title: `Back cover ${id}`,
   sentence: "Added the back-cover task.",
   at: "2026-10-11T08:30:00+00:00",
-  checked: false,
-  items: [{ index: 0, title: "Send the cover proof", kind: "action", record: "ACT-1", quote: "send the proof by Friday" }],
+  came: "in",
+  standing: "done",
+  can_reconsider: true,
+  items: [step(0, "Send the cover proof")],
   source: "SRC-1",
   quote: "send the proof by Friday",
   reconsidering: null,
   ...extra,
 });
+/** The change behind a row, whole, as What changed draws its items. */
+const whole = (id: string, ops: S["OpView"][] = [op(0, "Send the cover proof")]): S["ChangeItem"] =>
+  ({ id, version: 1, dismissed: false, stage_task: false, first_go: false, refused: false, state: "done", views: [], waiting: null, created_at: "2026-10-11T08:30:00+00:00", note: null, source: "SRC-1", source_title: `Back cover ${id}`, changeset: { id: `CS-${id}`, summary: "", status: "applied", reviewed: true, trust: "untrusted", ops } }) as unknown as S["ChangeItem"];
 const SOURCE: S["SourceView"] = { id: "SRC-1", title: "Back cover", kind: "email", trust: "untrusted", received_at: "2026-10-11T08:00:00+00:00", url: null, text: "Hello, please send the proof by Friday, thanks.", limit: null };
-const batch = (kind: S["QueueLineView"]["kind"], extra: Partial<S["QueueLineView"]> = {}): S["QueueLineView"] => ({
-  key: `${kind}:REQ-9`,
-  group: "review",
-  kind,
-  count: 1,
-  untrusted: false,
-  unpriced: 0,
-  actions: [],
-  questions: [],
-  outcome: { actions_added: 1 },
-  request: "REQ-9",
-  changeset: "CS-9",
-  changesets: ["CS-9"],
-  subject: "Send two spine options",
-  items: [{ key: "item:CS-9:0", group: "review", kind: "batch_item", count: 1, untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {}, what: "action", text: "Send two spine options", request: "REQ-9", changeset: "CS-9", op: 0 }],
-  ...extra,
-});
-
 function open(extra: Routes = {}) {
   const calls = fakeApi({
     "GET handled/work?q=": () => WORK,
-    "GET handled/batches": () => [],
+    "GET changes/a": () => whole("a"),
+    "GET stages/requests": () => [],
+    "GET stages/records": () => [],
+    "GET knowledge/learned": () => ({ lines: [] }),
     "GET handled?tab=set_aside&q=": () => ({ tab: "set_aside", group: "kind", query: "", item: null, kept_days: 30, page_rows: 25, counts: COUNTS, kinds: [], groups: [] }),
     "GET silent-closes": () => ({ closes: [], measure: { total: 0, silent: 0, days: 30 } }),
     "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
     ...extra,
   });
-  const rendered = renderApp(<Handled />);
-  return Object.assign(calls, { client: rendered.client });
+  renderApp(<Handled />);
+  return calls;
 }
 const writes = (calls: ReturnType<typeof fakeApi>) => calls.filter((c) => c.route.split(" ")[0] !== "GET");
 
 afterEach(cleanup);
 
-test("Handled opens on Work taken care of, with three views and their counts, results under their day with the time, the source and the side", async () => {
-  const side: S["HandledWorkView"] = { ...WORK, days: [{ day: "2026-10-11", count: 1, items: [result("a", { side: "PRJ-1" })] }] };
+const openRow = async (user: ReturnType<typeof userEvent.setup>, n = 1) => {
+  await user.click(await screen.findByRole("button", { name: `What Helper did (${n}): Back cover a` }));
+  return screen.findByRole("region", { name: "What was done: Back cover a" });
+};
+
+test("Handled opens on what the assistant did: a row for each thing, under its day, with what was done, the time, the source, the side and how it stands", async () => {
+  const side: S["HandledWorkView"] = { ...WORK, days: [{ day: "2026-10-11", count: 2, items: [result("a", { side: "PRJ-1", steps: 12 }), result("c", { came: "asked", source: "", standing: "asks" })] }] };
   open({ "GET handled/work?q=": () => side, "GET setup/business": () => ({ business: true, name: "Second side", personal: "PRJ-p", sides: [{ project: "PRJ-1", kind: "business", name: "Second side", removable: false }], chosen: "work" }), "GET projects": () => [] });
-  expect(await screen.findByRole("button", { name: "Work taken care of 2" })).toHaveAttribute("aria-pressed", "true");
+  expect(await screen.findByRole("button", { name: "What Helper did 2" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByRole("button", { name: "Set aside 4" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Read 2" })).toBeInTheDocument();
-  expect(await screen.findByRole("heading", { level: 2, name: /Sun, Oct 11 · 1/ })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { level: 2, name: /Sun, Oct 11 · 2/ })).toBeInTheDocument();
   const row = screen.getByText("Back cover a").closest("li") as HTMLElement;
   expect(row).toHaveTextContent("Inbox");
   await waitFor(() => expect(row).toHaveTextContent("Second side"));
   expect(row).toHaveTextContent("Added the back-cover task.");
-  expect(within(row).getByRole("button", { name: "View result: Back cover a" })).toBeInTheDocument();
+  expect(within(row).getByText("Done")).toBeInTheDocument();
+  expect(within(row).getByRole("button", { name: "What Helper did (12): Back cover a" })).toHaveAttribute("aria-expanded", "false");
+  const asked = screen.getByText("Back cover c").closest("li") as HTMLElement;
+  expect(asked).toHaveTextContent("You asked for this");
+  expect(within(asked).getByText("Asks you something")).toBeInTheDocument();
+  // Nothing on the screen asks for an approval.
+  expect(screen.queryByRole("button", { name: /Keep|Looks good|Dismiss/ })).toBeNull();
 });
 
-test("View result opens what was taken care of, the items made, View source, See in What changed and Ask to reconsider", async () => {
+test("a row opens in place into every step, each with its own way back, and asks for nothing", async () => {
   const user = userEvent.setup();
-  open({ "GET handled/work/a": () => detail("a") });
-  await user.click(await screen.findByRole("button", { name: "View result: Back cover a" }));
-  const region = await screen.findByRole("region", { name: "Result" });
-  expect(within(region).getByText("Taken care of")).toBeInTheDocument();
-  expect(within(region).getByText("Added the back-cover task.")).toBeInTheDocument();
-  expect(within(region).getByText("Send the cover proof")).toBeInTheDocument();
-  expect(within(region).getByRole("button", { name: "View source" })).toBeInTheDocument();
-  expect(within(region).getByRole("button", { name: "See in What changed" })).toBeInTheDocument();
-  expect(within(region).getByRole("button", { name: "Ask Helper to reconsider Back cover a" })).toBeEnabled();
+  const items = [
+    step(0, "Send the cover proof"),
+    step(1, "The proof is due Friday", { kind: "fact" }),
+    step(2, "Proofs go to the framer first", { kind: "lesson", record: "LES-1", version: 3, learned: true }),
+    step(3, "Which printer is it?", { kind: "question", ended: "answered", answer: "The one in town" }),
+    step(4, "Tell the framer", { status: "held", ended: "waiting" }),
+  ];
+  const calls = open({
+    "GET handled/work/a": () => detail("a", { items }),
+    "GET changes/a": () => whole("a", items.map((i) => op(i.index, i.title, { status: i.status }))),
+    "POST changesets/CS-a/undo": () => ({ restored: [1], skipped: [], kept: [] }),
+    "POST knowledge/LES-1/wrong": () => ({ changeset: "CS-w" }),
+    "GET knowledge/LES-1/guesses": () => ({ entry: "LES-1", count: 0 }),
+  });
+  const region = await openRow(user);
+  const steps = within(within(region).getByRole("list", { name: "Each thing done" }));
+  for (const i of items) expect(steps.getAllByText(new RegExp(i.title.replace("?", "\\?"))).length, i.title).toBeGreaterThan(0);
+  expect(region).toHaveTextContent("Answered: The one in town");
+  expect(region).toHaveTextContent("Waiting for your answer.");
+  expect(within(region).queryByRole("button", { name: /Keep|Looks good|^Yes/ })).toBeNull();
+  await user.click(within(region).getByRole("button", { name: "Undo: The proof is due Friday" }));
+  await waitFor(() => expect(calls.some((c) => c.route.startsWith("POST changesets/CS-a/"))).toBe(true));
+  // The button goes with the undone step, so the cursor is put on the step.
+  await waitFor(() => expect(document.activeElement).toBe(within(region).getByText("The proof is due Friday").closest("li")));
+  await user.click(within(region).getByRole("button", { name: "That's wrong: Proofs go to the framer first" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST knowledge/LES-1/wrong")?.body).toEqual({ read_version: 3 }));
 });
 
-test("View source opens the input the result cites at its quote and makes no write call", async () => {
+test("a long row shows the first steps and says how many more there are, one press away", async () => {
+  const user = userEvent.setup();
+  const items = Array.from({ length: 13 }, (_, i) => step(i, `Step number ${i + 1}`));
+  open({ "GET handled/work?q=": () => ({ ...WORK, days: [{ day: "2026-10-11", count: 1, items: [result("a", { steps: 13 })] }] }), "GET handled/work/a": () => detail("a", { items }), "GET changes/a": () => whole("a", items.map((i) => op(i.index, i.title))) });
+  const region = await openRow(user, 13);
+  expect(within(region).queryByText("Step number 11")).toBeNull();
+  await user.click(within(region).getByRole("button", { name: "3 more" }));
+  expect(await within(region).findByText("Step number 13")).toBeInTheDocument();
+});
+
+test("a learned step the person took out says so and can be used again", async () => {
+  const user = userEvent.setup();
+  const items = [step(0, "Proofs go to the framer first", { kind: "lesson", record: "LES-1", version: 4, learned: true, ended: "taken_out" })];
+  const calls = open({ "GET handled/work/a": () => detail("a", { items }), "GET changes/a": () => whole("a", [op(0, items[0].title)]), "POST knowledge/LES-1/reuse": () => ({ changeset: "CS-r" }) });
+  const region = await openRow(user);
+  expect(region).toHaveTextContent("No longer used.");
+  await user.click(within(region).getByRole("button", { name: "Use again: Proofs go to the framer first" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST knowledge/LES-1/reuse")).toBe(true));
+});
+
+test("what came in opens at the words the work cites and makes no write call", async () => {
   const user = userEvent.setup();
   const calls = open({ "GET handled/work/a": () => detail("a"), "GET sources/SRC-1": () => SOURCE });
-  await user.click(await screen.findByRole("button", { name: "View result: Back cover a" }));
-  await user.click(await screen.findByRole("button", { name: "View source" }));
+  const region = await openRow(user);
+  await user.click(within(region).getByRole("button", { name: "Show it" }));
   const quote = await screen.findByText("send the proof by Friday");
   expect(quote.tagName).toBe("MARK");
   expect(calls.some((c) => c.route === "GET sources/SRC-1")).toBe(true);
@@ -124,7 +165,7 @@ test("Ask to reconsider asks once, names the work in its receipt, and a second p
     "POST handled/work/a/reconsider": () => ({ request: "REQ-new", title: "Back cover a", already: false }),
     "POST handled/work/REQ-new/reconsider/undo": () => ({ ok: "REQ-new" }),
   });
-  await user.click(await screen.findByRole("button", { name: "View result: Back cover a" }));
+  await openRow(user);
   const ask = await screen.findByRole("button", { name: "Ask Helper to reconsider Back cover a" });
   await user.dblClick(ask);
   expect(calls.filter((c) => c.route === "POST handled/work/a/reconsider")).toHaveLength(1);
@@ -136,50 +177,18 @@ test("Ask to reconsider asks once, names the work in its receipt, and a second p
 test("a result already being reconsidered says so and offers no second ask", async () => {
   const user = userEvent.setup();
   open({ "GET handled/work/a": () => detail("a", { reconsidering: "REQ-new" }) });
-  await user.click(await screen.findByRole("button", { name: "View result: Back cover a" }));
+  await openRow(user);
   expect(await screen.findByText("Helper is reconsidering this.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Ask Helper to reconsider Back cover a" })).toBeDisabled();
 });
 
-test("a batch that needs no decision is listed here: Look over opens its review, and Dismiss lets it go unlooked-at with Undo", async () => {
-  const user = userEvent.setup();
-  const calls = open({
-    "GET handled/batches": () => [batch("review")],
-    "POST changesets/dismiss": () => ({ changesets: ["CS-9"], signals: ["SIG-1"] }),
-    "POST changesets/unconfirm": () => ({ reopened: 1 }),
-  });
-  const section = await screen.findByRole("region", { name: "Waiting for a look" }).catch(() => screen.findByText("Waiting for a look").then((h) => h.closest("section") as HTMLElement));
-  await user.click(within(section).getByRole("button", { name: "Look over" }));
-  expect(await screen.findByText("Send two spine options", { selector: "span" })).toBeInTheDocument();
-  await user.click(within(section).getByRole("button", { name: /More actions for/ }));
-  await user.click(await screen.findByRole("menuitem", { name: /^Dismiss/ }));
-  await waitFor(() => expect(calls.filter((c) => c.route === "POST changesets/dismiss").map((c) => c.body)).toEqual([{ changesets: ["CS-9"], routine: true }]));
-  await user.click(await screen.findByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/unconfirm")).toBe(true));
-});
-
-test("a review whose panel is open stays open when a correction settles and a line that names it takes its place", async () => {
-  const user = userEvent.setup();
-  let lines = [batch("review")];
-  const { client } = open({ "GET handled/batches": () => lines });
-  await user.click(await screen.findByRole("button", { name: "Look over" }));
-  expect(await screen.findByText("Send two spine options", { selector: "span" })).toBeInTheDocument();
-  // The corrected work is a new line of its own, which says which it replaces.
-  lines = [{ ...batch("review"), key: "review:REQ-10", request: "REQ-10", replaces: ["review:REQ-9"], subject: "Send three spine options", items: [{ ...batch("review").items![0], key: "item:CS-10:0", text: "Send three spine options", changeset: "CS-10" }] }];
-  await client.invalidateQueries({ queryKey: ["handled"] });
-  expect(await screen.findByText("Send three spine options", { selector: "span" })).toBeInTheDocument();
-  expect(screen.queryByText("Send two spine options", { selector: "span" })).toBeNull();
-});
-
-test("an item not read yet says Not read yet, and a read intake batch awaiting review says it was read but not yet checked, each by itself", async () => {
+test("items not read yet are one line that says how many, and the items are behind Show them", async () => {
   const unread: S["HandledWorkView"] = { ...WORK, unread: [{ id: "REQ-u", title: "Welcome mail", source: "Inbox", source_id: "m", side: null, at: "2026-10-11T08:30:00+00:00", reading: "not_read" }] };
-  open({ "GET handled/work?q=": () => unread, "GET handled/batches": () => [batch("intake_review", { source: "m", subject: "Inbox" })] });
-  const notRead = (await screen.findByText("Welcome mail")).closest("li") as HTMLElement;
-  expect(notRead).toHaveTextContent("Not read yet");
-  expect(notRead).not.toHaveTextContent("Read; not yet checked");
-  const unchecked = (await screen.findByText("Read; not yet checked")).closest("li") as HTMLElement;
-  expect(unchecked).not.toHaveTextContent("Not read yet");
-  expect(unchecked).toHaveTextContent(/1 (to-do|action)/i); // the row says what was found under its title
+  open({ "GET handled/work?q=": () => unread });
+  expect(await screen.findByText("1 item isn't read yet")).toBeInTheDocument();
+  expect(screen.queryByText("Welcome mail")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Show them" }));
+  expect(await screen.findByText("Welcome mail")).toBeInTheDocument();
 });
 
 test("with nothing taken care of the view says so, and a search that finds nothing says that instead", async () => {

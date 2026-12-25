@@ -7,11 +7,13 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, ApiError, type S } from "../lib/api";
+import { HARDER, useAccountActs } from "../lib/ai-account-acts";
 import { accountName, orderAccounts } from "../lib/ai-accounts";
 import { bestOf, cellState, gridOf, type Column, type SkillCell } from "../lib/ai-compare";
 import { useMoney } from "../lib/money";
 import { problemText } from "../lib/problem";
 import { useToasts } from "../lib/toasts";
+import { settingsView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { BackLink } from "../ui/BackLink";
 import { Button } from "../ui/Button";
@@ -29,6 +31,7 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
   const money = useMoney();
   const client = useQueryClient();
   const { push } = useToasts();
+  const acts = useAccountActs();
   const accounts = useQuery({ queryKey: ["ai-accounts"], queryFn: api.aiAccounts });
   const endpoints = useQuery({ queryKey: ["ai-endpoints"], queryFn: api.endpoints });
   // While a measuring the person asked for runs, the grid looks again now and then, so it fills in as the numbers arrive.
@@ -42,7 +45,7 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
   const skillsFailure = useLoadFailure(skills);
   // Which column asked for a go above the amount the person set, and the header's own.
   const [asking, setAsking] = useState<string | null>(null);
-  const [problem, setProblem] = useState("");
+  const [problems, setProblems] = useState<string[]>([]);
 
   const real = (accounts.data ?? []).filter((a) => a.adapter !== "stub");
   const ordered = orderAccounts(real);
@@ -68,6 +71,28 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
     })),
   });
   const accountNames = ordered.map((a) => a.name);
+  /** The top price of a test as a button says it: "at most $0.12", or "under 1¢" when it is under a cent. */
+  const under = (usd: number) => usd > 0 && usd < 0.01;
+  const priced = (usd: number, tiny: string, normal: string) => (under(usd) ? t(tiny) : t(normal, { amount: money(usd) }));
+  /** The kind of work a column's model does: the harder one is the "deep" kind, any other the everyday kind. */
+  const tierOf = (c: Column) => (c.model === HARDER ? "deep" : "routine");
+  const [using, setUsing] = useState<string | null>(null);
+  const use = async (c: Column) => {
+    setProblems([]);
+    setUsing(columnKey(c));
+    try {
+      await acts.save(
+        (fingerprint) => api.changeAccount(c.account, { fingerprint, use: { [tierOf(c)]: c.model } }),
+        t("ai_compare.use_done", { name: nameOf(c.account), model: modelWords(c.model) }),
+      );
+      await client.invalidateQueries({ queryKey: ["ai-accounts"] });
+    } catch (err) {
+      setProblems([err instanceof ApiError && err.detail ? err.detail : problemText(err, t)]);
+    } finally {
+      setUsing(null);
+    }
+  };
+  const inUse = (c: Column) => !!real.find((a) => a.name === c.account)?.used_for.includes(tierOf(c));
   // Whether any kind of work has a result yet; until one has, the page says nothing is measured rather than showing a grid of blanks.
   const anyResult = grid.columns.some((c) => c.skills.some((s) => ["pass", "below", "old"].includes(cellState(s))));
   const accountCost = useQueries({
@@ -88,20 +113,21 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
   const running = grid.columns.filter((c) => c.measure === "measuring");
   const waiting = grid.columns.filter((c) => c.measure === "waiting");
   const failed = grid.columns.filter((c) => c.measure === "failed");
+  /** A test that stopped is said once: above the grid when it cost something or there is no grid yet, else in its cells. */
+  const saidAbove = (c: Column) => !anyResult || (c.spent ?? 0) > 0;
   // Every account's test counts toward the same daily limit, so all of them together may pass what is left today.
   const allPassLimit = accountCost.some((q) => q.data?.passes_limit) || (total != null && known != null && total > known.left_today_usd);
   const allNeedGo = accountCost.some((q) => q.data?.needs_go) || (total != null && total > limit) || allPassLimit;
 
   const run = async (account: string, body: S["AiMeasureIn"]) => {
-    setProblem("");
     try {
       const started = await api.measure(account, body);
       await client.invalidateQueries({ queryKey: ["ai-skills"] });
       push({ message: started.started.length ? t("ai_compare.started") : t("ai_compare.nothing") });
-      return true;
     } catch (err) {
-      setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
-      return false;
+      // Said with the account's name and kept beside the others', so one that started never hides one that was refused.
+      const why = err instanceof ApiError && err.detail ? err.detail : problemText(err, t);
+      setProblems((said) => [...said, t("ai_compare.refused_named", { name: nameOf(account), why })]);
     }
   };
   const measureColumn = async (c: Column, confirmed: boolean) => {
@@ -111,6 +137,7 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
       return;
     }
     setAsking(null);
+    setProblems([]);
     await run(c.account, { model: c.model, confirmed: !!estimate?.needs_go });
   };
   const measureAll = async (confirmed: boolean) => {
@@ -119,8 +146,32 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
       return;
     }
     setAsking(null);
+    setProblems([]);
     for (const name of accountNames) await run(name, { confirmed: allNeedGo });
   };
+
+  const [stopping, setStopping] = useState<string | null>(null);
+  const stop = async (c: Column) => {
+    setProblems([]);
+    setStopping(columnKey(c));
+    try {
+      await api.stopMeasure(c.account, c.model);
+      // What is finished isn't run again, so the price of the rest is worked out anew.
+      await Promise.all([client.invalidateQueries({ queryKey: ["ai-skills"] }), client.invalidateQueries({ queryKey: ["ai-measure-estimate"] })]);
+    } catch (err) {
+      setProblems([t("ai_compare.refused_named", { name: nameOf(c.account), why: err instanceof ApiError && err.detail ? err.detail : problemText(err, t) })]);
+    } finally {
+      setStopping(null);
+    }
+  };
+  /** How far a test is and what it has cost, as one sentence each; nothing before it starts. */
+  const soFar = (c: Column) =>
+    [c.total > 0 ? t("ai_compare.done_of", { done: c.done, total: c.total }) : "", c.costUnknown ? t("ai_compare.spent_unknown") : c.spent != null ? t("ai_compare.spent", { amount: money(c.spent) }) : ""].filter(Boolean).join(" ");
+  const stopButton = (c: Column) => (
+    <Button size="sm" loading={stopping === columnKey(c)} aria-label={t("ai_compare.stop_named", { name: headOf(c) })} onClick={() => void stop(c)}>
+      {t("ai_compare.stop")}
+    </Button>
+  );
 
   const when = (days: number) => (days <= 0 ? t("ai_skills.age_today") : days === 1 ? t("ai_skills.age_yesterday") : t("ai_skills.age_days", { days }));
 
@@ -165,8 +216,9 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
             disabled={pricingColumn(c)}
             onClick={() => void measureColumn(c, false)}
           >
-            {pricingColumn(c) ? t("ai_compare.working_out") : estimate?.usd == null ? t("ai_compare.measure_unpriced") : t("ai_compare.measure_cost", { amount: money(estimate.usd) })}
+            {pricingColumn(c) ? t("ai_compare.working_out") : estimate?.usd == null ? t("ai_compare.measure_unpriced") : priced(estimate.usd, "ai_compare.measure_tiny", "ai_compare.measure_cost")}
           </Button>
+          {!pricingColumn(c) && estimate?.usd == null && <p className={styles.small}>{t("ai_compare.price_unknown")}</p>}
         </div>
       );
     return (
@@ -185,7 +237,7 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
           )}
           {state !== "none" && <p className={styles.small}>{state === "below" ? `${t("ai_compare.below", { percent: percent(skills.data?.min_score ?? 0) })} · ${detail}` : detail}</p>}
           {state === "old" && <p className={styles.small}>{t("ai_compare.counts_unknown")}</p>}
-          {c.measure === "failed" && state !== "pass" && state !== "below" && (
+          {c.measure === "failed" && !saidAbove(c) && state !== "pass" && state !== "below" && (
             <p className={styles.small} role="status">
               {t("ai_compare.failed", { why: c.measure_why ?? "" })}
             </p>
@@ -195,6 +247,24 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
               <Icon name="check" size={16} />{" "}
               {t(only ? "ai_compare.only" : "ai_compare.cheapest")}
             </p>
+          )}
+          {state !== "none" && inUse(c) && (
+            <p className={styles.small} data-in-use="">
+              <Icon name="check" size={16} /> {t("ai_compare.in_use")}
+            </p>
+          )}
+          {best && !inUse(c) && (
+            <div className={styles.actions}>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={using !== null}
+                aria-label={t("ai_compare.use_named", { name: nameOf(c.account), model: modelWords(c.model) })}
+                onClick={() => void use(c)}
+              >
+                {t("ai_compare.use")}
+              </Button>
+            </div>
           )}
           {measureButton}
         </div>
@@ -221,17 +291,18 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
                 : anyResult
                   ? total == null
                     ? t("ai_compare.measure_all_unpriced")
-                    : t("ai_compare.measure_all_cost", { amount: money(total) })
+                    : priced(total, "ai_compare.measure_all_tiny", "ai_compare.measure_all_cost")
                   : total == null
-                    ? t("ai_compare.measure_unpriced")
-                    : t("ai_compare.measure_cost", { amount: money(total) })}
+                    ? t("ai_compare.test_all")
+                    : priced(total, "ai_compare.test_all_tiny", "ai_compare.test_all_cost")}
             </Button>
           </div>
         )}
       </div>
       <div className={styles.back}>
-        <BackLink label={t("ai_compare.back")} onClick={props.onBack} />
+        <BackLink label={t("ai_compare.back")} name={t("record.back_named", { where: t("ai_compare.back") })} href={viewHref(settingsView("ai"))} onClick={props.onBack} />
       </div>
+      {accountNames.length > 0 && !pricing && total == null && <p className={styles.sub}>{t("ai_compare.price_unknown")}</p>}
       {skills.data && <p className={styles.sub}>{t("ai_compare.sub", { percent: percent(skills.data.min_score) })}</p>}
       {known && (
         <p className={styles.sub} id="ai-compare-cost-note">
@@ -240,16 +311,27 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
       )}
       {(running.length > 0 || waiting.length > 0) && (
         <div className={styles.progress} role="status" data-measuring="">
-          {running.length > 0 && <p>{t("ai_compare.progress", { names: running.map(headOf).join(", ") })}</p>}
-          {waiting.length > 0 && <p>{t("ai_compare.progress_waiting", { names: waiting.map(headOf).join(", ") })}</p>}
+          {running.map((c) => (
+            <div key={columnKey(c)} className={styles.running}>
+              <p>
+                {t("ai_compare.progress", { names: headOf(c) })} {soFar(c)}
+              </p>
+              {stopButton(c)}
+            </div>
+          ))}
+          {waiting.map((c) => (
+            <div key={columnKey(c)} className={styles.running}>
+              <p>{t("ai_compare.progress_waiting", { names: headOf(c) })}</p>
+              {stopButton(c)}
+            </div>
+          ))}
         </div>
       )}
-      {!anyResult &&
-        failed.map((c) => (
-          <p key={columnKey(c)} className="problem-note" role="status">
-            {t("ai_compare.failed_named", { name: headOf(c), why: c.measure_why ?? "" })}
-          </p>
-        ))}
+      {failed.filter(saidAbove).map((c) => (
+        <p key={columnKey(c)} className="problem-note" role="status">
+          {t("ai_compare.failed_named", { name: headOf(c), why: c.measure_why ?? "" })} {c.costUnknown ? c.done > 0 && soFar(c) : c.spent != null && c.spent > 0 ? soFar(c) : ""}
+        </p>
+      ))}
       {asking === "*" && (
         <div role="alert">
           <p className={styles.confirm}>
@@ -267,11 +349,11 @@ export function AiCompare(props: { onBack: () => void; /** Opens where an accoun
           </div>
         </div>
       )}
-      {problem && (
-        <p className="problem-note" role="alert">
-          {problem}
+      {problems.map((words) => (
+        <p key={words} className="problem-note" role="alert">
+          {words}
         </p>
-      )}
+      ))}
     </>
   );
 

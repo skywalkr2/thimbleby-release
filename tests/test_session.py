@@ -147,3 +147,15 @@ def test_a_pinned_value_counts_for_this_run_only_and_is_never_written(tmp_path):
     for i in range(MAX_SESSIONS + 5):
         sessions.open(now=1000.0 + i)
     assert sessions.valid("fixed-value")
+
+
+def test_a_token_that_is_not_ascii_is_a_plain_401_and_adds_no_problem_line(app, caplog):
+    make, _, _ = app
+    c, prefix = make()
+    c = TestClient(c.app, raise_server_exceptions=False)
+    with caplog.at_level("DEBUG"):
+        page = c.get(f"{prefix}/?token=%C3%A9", follow_redirects=False)
+        opened = c.post(f"{prefix}/api/session", headers={b"Authorization": "Bearer é".encode()})
+    assert page.status_code != 500 and "session" not in page.text
+    assert opened.status_code == 401 and "session" not in opened.text
+    assert not [r for r in caplog.records if r.levelname in ("ERROR", "CRITICAL") or r.exc_info]

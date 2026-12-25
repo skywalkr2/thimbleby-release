@@ -18,10 +18,11 @@ from api.app import create_app
 from engine import sides
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
-from engine.applier import Context, Inputs, apply_changeset, restatements
+from engine.applier import Context, Inputs, apply_as_person, apply_changeset, restatements
 from engine.config.yaml_edit import remove_key, set_key
 from engine.dispatcher import process
 from engine.intake import hand_in
+from engine.lists import describe
 from engine.names import People
 from engine.ops import CHANGESET, OP_MODELS, ProjectAddOp
 from engine.storage import Store, WriteContext
@@ -226,6 +227,26 @@ def test_a_business_name_another_project_has_is_refused_in_plain_words(api):
     assert "project" not in refused.json()["detail"]
 
 
+@pytest.mark.parametrize("described", [None, "Prints and binds"])
+def test_a_side_may_share_its_name_with_a_project_inside_personal_and_is_its_own_project(api, described):
+    """The side saved is the project the same change made, never the older one that has the name."""
+    client, ws, store = api
+    (personal,) = [p.id for p in store.read().list("project")]
+    inside = make_project(store, BUSINESS_NAME, personal)
+    body = {"name": BUSINESS_NAME, **({"summary": described} if described else {})}
+    made = client.post("/api/setup/business", json=body)
+    assert made.status_code == 200, made.text
+    side = made.json()["project"]
+    assert made.json()["created"] is True and side != inside
+    view, cfg = store.read(), ws.config(env={})
+    assert not view.get("project", side).data.get("parent") and view.get("project", inside).data["parent"] == personal
+    assert [s.project for s in sides.side_list(view, cfg)] == [side]
+    assert sides.side_of_project(view, cfg, inside) == personal  # what is under it stays the person's own
+    # A second try is the side that is there, not a refusal.
+    again = client.post("/api/setup/business", json={"name": BUSINESS_NAME})
+    assert again.status_code == 200 and (again.json()["created"], again.json()["project"]) == (False, side)
+
+
 # ---- which side a project, a person and an item are on ---------------------------------------------------------------
 
 
@@ -284,9 +305,7 @@ def without(ws, *keys):
     return ws.config(env={})
 
 
-def test_a_persons_side_is_set_by_record_set_and_refuses_a_side_that_is_not_one_and_a_relation_waits_for_the_person(
-    env,
-):
+def test_a_persons_side_and_relation_are_only_the_persons_to_set_and_a_side_that_is_not_one_is_refused(env):
     _, cfg, store = env
     who = NO_SIDE_PERSON["id"]
 
@@ -299,12 +318,16 @@ def test_a_persons_side_is_set_by_record_set_and_refuses_a_side_that_is_not_one_
         cs_id = apply_changeset(cs, [], ctx, run=None)
         return store.read().get("changeset", cs_id).data["ops"][0]["status"]
 
-    assert set_field("side", "personal") == "applied"
+    # Which side someone is on is asked about (S-1448); the person's own choice is set at once.
+    assert set_field("side", "personal") == "held"
+    apply_as_person(
+        store, cfg, [{"op": "record.set", "kind": "person", "id": who, "field": "side", "value": "personal"}], "Side"
+    )
     assert store.read().get("person", who).data["side"] == "personal"
     # How someone relates to the person is the person's to say: from the assistant it is held (test_person_relation.py).
     assert set_field("relation", "my sister") != "applied"
     assert store.read().get("person", who).data.get("relation") == NO_SIDE_PERSON.get("relation")
-    assert set_field("side", "sideways") != "applied"
+    assert set_field("side", "sideways") == "refused"
     assert store.read().get("person", who).data["side"] == "personal"
 
 
@@ -360,18 +383,18 @@ def test_the_sender_counts_with_the_people_named_and_decides_alone_when_nobody_i
     assert filed(env, [new_op(owners=[name_of(a)])], sender=a["id"]) == [PERSONAL_ID]
 
 
-def test_people_who_disagree_leave_it_under_personal_and_people_on_both_sides_or_not_known_decide_nothing(env):
+def test_people_who_disagree_are_on_both_sides_or_not_known_decide_nothing_and_it_is_left_open(env):
     a, _ = PERSONAL_PEOPLE
     x, _ = BUSINESS_PEOPLE
     mixed = new_op(owners=[name_of(a), name_of(x)])
     from_other_side = new_op(owners=[name_of(a)])
-    # Nothing decides: the item waits under Personal, the more private level, with no reason kept.
-    assert filed(env, [mixed]) == [PERSONAL_ID]
-    assert filed(env, [from_other_side], sender=x["id"]) == [PERSONAL_ID]
-    assert filed(env, [new_op(owners=[name_of(BOTH_PERSON)])]) == [PERSONAL_ID]
-    assert filed(env, [new_op(owners=[name_of(NO_SIDE_PERSON)])]) == [PERSONAL_ID]
-    assert filed(env, [new_op(owners=["Somebody Nobody Knows"])]) == [PERSONAL_ID]
-    assert filed(env, [new_op("fact")], sender=ME) == [PERSONAL_ID]  # the person's own record has no side
+    # Nothing decides: the item is left on no project, and the person is asked (`tests/test_ask_first.py`).
+    assert filed(env, [mixed]) == [None]
+    assert filed(env, [from_other_side], sender=x["id"]) == [None]
+    assert filed(env, [new_op(owners=[name_of(BOTH_PERSON)])]) == [None]
+    assert filed(env, [new_op(owners=[name_of(NO_SIDE_PERSON)])]) == [None]
+    assert filed(env, [new_op(owners=["Somebody Nobody Knows"])]) == [None]
+    assert filed(env, [new_op("fact")], sender=ME) == [None]  # the person's own record has no side
     # People who don't decide don't veto the ones who do.
     decided = new_op(owners=[name_of(a), name_of(BOTH_PERSON), name_of(NO_SIDE_PERSON), "Somebody Nobody Knows"])
     assert filed(env, [decided]) == [PERSONAL_ID]
@@ -402,7 +425,7 @@ def test_the_words_of_one_side_file_an_item_there_whatever_their_case_and_only_a
     assert filed(env, ops) == [BUSINESS_ID, PERSONAL_ID, BUSINESS_ID, BUSINESS_ID, PERSONAL_ID]
     business_word = SIDE_WORDS["business"][0]
     inside = [new_op(text=f"Check on x{business_word}y"), new_op(text=f"Check on {business_word}s")]
-    assert filed(env, inside) == [PERSONAL_ID, PERSONAL_ID]
+    assert filed(env, inside) == [None, None]
 
 
 def test_the_words_of_both_sides_in_one_rank_or_of_neither_place_nothing(env):
@@ -413,7 +436,7 @@ def test_the_words_of_both_sides_in_one_rank_or_of_neither_place_nothing(env):
     make_project(store, personal_two, PERSONAL_ID)
     both_by_names = new_op(text=f"Compare {business_two} with {personal_two}")
     neither = new_op(text="Call about it")
-    assert filed(env, [both_side_words, both_by_names, neither]) == [PERSONAL_ID] * 3
+    assert filed(env, [both_side_words, both_by_names, neither]) == [None] * 3
     # A project's name outranks the configured words, so a name of one side decides before the other side's words.
     name_then_word = new_op(text=f"Compare {BUSINESS_PROJECT_NAME} with {SIDE_WORDS['personal'][0]}")
     assert filed(env, [name_then_word]) == [BUSINESS_ID]
@@ -426,6 +449,61 @@ def test_words_that_name_a_project_under_a_side_file_the_item_under_that_project
     both_named = new_op(text=f"Send the {OTHER_BUSINESS_NAME} report for {BUSINESS_PROJECT_NAME}")
     assert filed(env, [both_named]) == [BUSINESS_ID]  # two projects of the side: the side's top
     assert filed(env, [new_op(text=f"Send the {SIDE_WORDS['business'][0]} report")]) == [BUSINESS_ID]
+
+
+def end_project(store, project: str) -> None:
+    view = store.read()
+    (listed,) = [v for v in view.list("value_list") if v.data["name"] == "project-status"]
+    ended = next(v for v in listed.data["values"] if describe(view, "project-status", v).meaning == "done")
+    with store.transaction() as tx:
+        tx.update("project", project, {"status": ended}, _PM, read_version=tx.get("project", project).version)
+
+
+@pytest.mark.parametrize("by", ["name", "alias"])
+def test_an_ended_projects_words_say_only_the_side_and_never_the_project(env, by):
+    _, _, store = env
+    words = "Lantern walk"
+    with store.transaction() as tx:
+        named = {"name": words} if by == "name" else {"name": "Something else entirely", "aliases": [words]}
+        old = tx.create("project", {**named, "parent": BUSINESS_ID}, _PM).id
+    asks = [new_op(text=f"Send the form for {words}")]
+    assert filed(env, asks) == [old]
+    end_project(store, old)
+    assert filed(env, asks) == [BUSINESS_ID]
+    (op,) = sides.file_by_people(asks, store.read(), env[1], People(store, env[1]), None)
+    assert (op.filed_by.by, op.filed_by.word, op.filed_by.project) == (by, words, BUSINESS_ID)
+    # Beside a project that goes on, the ended one takes nothing away: the item goes to the one that does.
+    going = make_project(store, "Harbor survey", BUSINESS_ID)
+    assert filed(env, [new_op(text=f"Harbor survey, after the {words}")]) == [going]
+    # Ended on one side and going on the other: the words are of two sides and decide nothing.
+    make_project(store, "Garden beds", PERSONAL_ID)
+    if by == "name":
+        assert filed(env, [new_op(text=f"Garden beds or {words}")]) == [None]
+
+
+@pytest.mark.parametrize("own", ["no side", "both sides"])
+def test_the_persons_own_work_address_leaves_filing_by_its_domain_as_it_is(env, own):
+    """Their own record is not one of the people whose side is asked, so it neither votes nor stops the others."""
+    _, cfg, store = env
+    domain = "bindery.example.com"
+    org = fixture_records(DEMO_B, "organization")[0]["id"]
+
+    def at(person: str, **more) -> None:
+        with store.transaction() as tx:
+            held = tx.get("person", person)
+            reach = {"email": [address(held.data | {"id": person}), f"{person.lower()}@{domain}"]}
+            tx.update("person", person, {"org": org, "how_to_reach": reach, **more}, _PM, read_version=held.version)
+
+    def votes() -> str | None:
+        return sides.domain_side(store.read(), People(store, cfg), cfg, domain)
+
+    me = People(store, cfg).pm
+    at(me, **({"sides": [PERSONAL_ID, BUSINESS_ID]} if own == "both sides" else {}))
+    assert votes() is None  # their own address alone says nothing of anyone else there
+    at(BUSINESS_PEOPLE[0]["id"], sides=[BUSINESS_ID])
+    assert votes() == BUSINESS_ID
+    at(NO_SIDE_PERSON["id"])
+    assert votes() is None  # somebody else there on no side still stops it
 
 
 def test_people_who_place_an_item_win_over_its_words(env):
@@ -562,38 +640,26 @@ def test_the_week_has_the_mix_the_tests_rest_on():
     assert len(WEEK["emails"]) == 24 and len({m["subject"] for m in WEEK["emails"]}) == 24
 
 
-def test_a_week_of_mail_for_a_person_with_a_business_is_filed_by_people_and_asks_which_side_once(env):
-    from engine import filing
+def test_a_week_of_mail_for_a_person_with_a_business_is_filed_by_people_and_the_rest_is_asked_never_guessed(env):
+    from engine import filing, whose
 
     _, cfg, store = env
     projects, lines, before = run_week(env)
-    home = {"business": BUSINESS_ID, "personal": PERSONAL_ID, "unclear": PERSONAL_ID}
+    home = {"business": BUSINESS_ID, "personal": PERSONAL_ID, "unclear": None}
     week = representative_week()
-    # what the people can't place waits under Personal, the more private level, instead of landing in Unfiled
+    # What the people can't place is made with its place left open: never put under Personal, or beside a side.
     assert projects == {m["id"]: home[m["side"]] for m in week} | {"mail-by-words": BUSINESS_ID}
     from_both_sides = {m["from"] for m in week if m["side"] == "unclear"}
-    by_words = [m["id"] for m in week if m["from"] in from_both_sides and projects[m["id"]] != PERSONAL_ID]
+    by_words = [m["id"] for m in week if m["from"] in from_both_sides and projects[m["id"]] is not None]
     assert by_words == ["mail-by-words"]  # its people sit on both sides, so its words placed it under the business
     unclear = sum(m["side"] == "unclear" for m in week)
-    assert unclear == 5 and before == 0 and unfiled(store.read()) == []
-    asked = filing.summary(store.read(), cfg, NOW)  # one batched question, never one line per message
-    # The stub left every project empty, so what the rules placed under Personal is a guess too (`filed_by.unsure`).
-    # What the rules filed under the business on a guess (its people, its words) is asked about too, beside Personal's.
-    guessed = [
-        a
-        for a in store.read().list("action")
-        if (a.data.get("filed_by") or {}).get("unsure") and a.data.get("project") == BUSINESS_ID
-    ]
-    assert len(guessed) == 4
-    assert asked is not None and asked.count == unclear + sum(m["side"] == "personal" for m in week) + len(guessed)
-    # Two questions (Personal's items could be the business's; the business's guesses could be Personal's), so the line
-    # names no one side; with only Personal's it names the business, from its record.
-    assert asked.subject is None
-    only = [q for q in filing.questions(store.read(), cfg, NOW) if q.kept_under is None]
-    assert [q.name for q in only] == [fixture_records(DEMO_B, "project")[0]["name"]]
-    sheet = json.loads((DEMO_B.parents[2] / "web" / "src" / "wording" / "en.json").read_text(encoding="utf-8"))
-    assert "{business}" in sheet["queue.sides.one"] and "{business}" in sheet["queue.sides.other"]
-    assert "{n}" in sheet["queue.sides.other"]  # the line reads "These 5 items might be <business>'s. Move them there?"
+    assert unclear == 5 and before == 0 and len(unfiled(store.read())) == unclear
+    assert not [a for a in store.read().list("action") if (a.data.get("filed_by") or {}).get("unsure")]
+    # Each of the five is from someone who is on both sides, so only the item itself can be asked about.
+    asked = whose.asks(store, cfg)
+    assert [a.about for a in asked] == ["item"] * unclear
+    assert [(x.state, x.count) for x in lines if x.kind == "whose"] == [("item", 1)] * unclear  # all of them at once
+    assert not [x for x in lines if x.kind == "unfiled"] and filing.questions(store.read(), cfg, NOW) == []
 
 
 def test_the_same_week_for_a_person_with_no_business_files_everything_and_asks_nothing(env):
@@ -666,6 +732,7 @@ def test_each_line_and_follow_up_row_says_which_side_it_is_on_and_a_business_is_
     shown = client.get("/api/setup/business").json()
     # What the seeding filed under the business is counted, however many records that is.
     assert shown["sides"][0].pop("filed") > 0
+    assert shown["sides"][0].pop("version") > 0  # what a save of the side checks for a change made meanwhile
     assert shown == {
         "business": True,
         "name": BUSINESS_NAME,

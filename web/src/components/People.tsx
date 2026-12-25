@@ -14,7 +14,7 @@ import { whoTheyAre } from "../lib/people-who";
 import { onSides, useSideFilter, useSides } from "../lib/sides";
 import { viewHref, recordView } from "../lib/views";
 import { useWords } from "../lib/wording";
-import { Button, ButtonLink } from "../ui/Button";
+import { Button, ButtonLink, MenuTriggerButton } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { FormField } from "../ui/FormField";
 import { ListDetail } from "../ui/ListDetail";
@@ -22,7 +22,9 @@ import { Pill } from "../ui/Pill";
 import { RecordsTable, type TableColumn } from "../ui/RecordsTable";
 import { InRowActions } from "../ui/rowContext";
 import { PersonAvatar } from "./PersonAvatar";
-import { filterBarShown } from "../lib/filterbar";
+import { filterBarShown, matchesTyped, textFilterShown } from "../lib/filterbar";
+import { MenuButton } from "../ui/MenuButton";
+import { SearchField } from "../ui/SearchField";
 import { useSideSlot } from "../lib/marks";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
 import { ListState } from "../ui/ListState";
@@ -32,9 +34,9 @@ import styles from "./People.module.css";
 import { PersonDrawer, heldReach } from "./PersonForm";
 import { PersonLookLine } from "./PersonLookLine";
 import { RecordConversation } from "./RecordConversation";
-import { SideFilter } from "./SideFilter";
 import { RowMenu } from "./RowMenu";
 import { usePersonMenu } from "./PersonMenu";
+import { useSamePerson } from "./SamePerson";
 
 import { PageHeader } from "../ui/PageHeader";
 import { Select } from "../ui/Select";
@@ -56,18 +58,21 @@ export function People() {
   // With a side beside Personal the list can be narrowed to one side; a person on no known side shows under every choice.
   const side = useSideFilter();
   const [adding, setAdding] = useState(false);
+  const [addingOrg, setAddingOrg] = useState(false);
+  const [typed, setTyped] = useState("");
   const [editing, setEditing] = useState<S["PersonView"] | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
   const [org, setOrg] = useState(ALL);
   const all = [...(people.data ?? [])]
     .filter((p) => p.is_pm || onSides(p.sides, side.choice))
     .sort((a, b) => (a.is_pm === b.is_pm ? a.name.localeCompare(b.name) : a.is_pm ? -1 : 1));
-  const rows = all.filter((p) => org === ALL || (org === NONE ? !p.org : p.org === org));
+  const rows = all.filter((p) => (org === ALL || (org === NONE ? !p.org : p.org === org)) && matchesTyped(typed, p.name, p.aliases.join(" ")));
   const selected = all.find((p) => p.id === chosen) ?? null;
   useRestoredRow(all.map((p) => p.id), setChosen);
   const who = (p: S["PersonView"]) => whoTheyAre(p, personal, sides, t);
 
-  const menu = usePersonMenu(setEditing);
+  const same = useSamePerson((kept) => setChosen(kept.id));
+  const menu = usePersonMenu(setEditing, undefined, same.open);
 
   const tags = (p: S["PersonView"]) => (
     <>
@@ -83,7 +88,7 @@ export function People() {
   // A column no one has anything in is not drawn.
   const columns: TableColumn<S["PersonView"]>[] = [
     { id: "role", header: justMe ? t("people.col.who") : t("people.col.role"), rank: 1, core: true, weight: 3, cell: (p) => who(p) },
-    { id: "open", header: t("people.col.open"), rank: 1, core: true, numeric: true, cell: (p) => (p.open_items > 0 ? p.open_items : "") },
+    { id: "open", header: t("people.col.open"), rank: 1, core: true, numeric: true, cell: (p) => p.open_items },
     {
       id: "waiting",
       header: t("people.col.waiting"),
@@ -99,7 +104,7 @@ export function People() {
           ""
         ),
     },
-    { id: "last", header: t("people.col.last"), rank: 2, cell: (p) => (p.last_contact ? ago(p.last_contact) : "") },
+    { id: "last", header: t("people.col.last"), rank: 2, whole: true, cell: (p) => (p.last_contact ? ago(p.last_contact) : "") },
   ];
   const orgFilterShown = !justMe && (orgs.data ?? []).length > 1 && filterBarShown(all.length, org !== ALL);
   const filter = orgFilterShown ? (
@@ -125,16 +130,27 @@ export function People() {
         title={t("setup.people")}
         subtitle={summary}
         reserveSubtitle={people.isPending}
-        filters={
-          <>
-            <SideFilter holds={(people.data ?? []).length} />
-            {filter}
-          </>
-        }
+        filters={filter}
         primary={
-          <Button variant="primary" onClick={() => setAdding(true)}>
-            {t("setup.add_person")}
-          </Button>
+          justMe ? (
+            <Button variant="primary" onClick={() => setAdding(true)}>
+              {t("setup.add_person")}
+            </Button>
+          ) : (
+            <MenuButton
+              placement="bottom end"
+              groups={[
+                {
+                  id: "add",
+                  entries: [
+                    { id: "person", label: t("people.add_person"), run: () => setAdding(true) },
+                    { id: "organization", label: t("people.add_organization"), run: () => setAddingOrg(true) },
+                  ],
+                },
+              ]}
+              trigger={<MenuTriggerButton variant="primary" icon="plus">{t("people.add")}</MenuTriggerButton>}
+            />
+          )
         }
       />
       <PersonLookLine />
@@ -154,8 +170,9 @@ export function People() {
               )
             ) : (
               <>
+                {textFilterShown(all.length) && <SearchField id="people-filter" label={t("people.filter_text")} value={typed} onChange={setTyped} />}
                 {rows.length === 0 ? (
-                  <FilteredEmpty text={t("people.none_here")} onClear={() => setOrg(ALL)} />
+                  <FilteredEmpty text={t("people.none_here")} onClear={() => { setOrg(ALL); setTyped(""); }} />
                 ) : (
                   <RecordsTable
                     label={t("setup.people")}
@@ -190,9 +207,10 @@ export function People() {
           }
         </ListState>
       </ListDetail>
-      {!justMe && !people.isError && <Organizations />}
+      {!justMe && !people.isError && <Organizations adding={addingOrg} onAddClose={() => setAddingOrg(false)} />}
       {!people.isError && <Teams />}
       {adding && <PersonDrawer onClose={() => setAdding(false)} onSaved={(id) => setChosen(id)} />}
+      {same.dialog}
       {editing && <PersonDrawer person={editing} onClose={() => setEditing(null)} />}
     </section>
   );

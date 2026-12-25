@@ -10,7 +10,7 @@ import { openScreen, screenReady } from "./open-screen";
 
 const LOAD = { timeout: 15_000 };
 
-/** The first weekday after today (a weekday, so the Work week shows it), as 2026-11-11. */
+/** The first weekday after today (a weekday, so the week shows it), as 2026-11-11. */
 async function aWeekday(page: Page): Promise<string> {
   await page.goto("?token=e2e-token");
   const today = ((await (await page.request.get("api/schedule")).json()) as { today: string }).today;
@@ -25,9 +25,19 @@ async function add(page: Page, what: string, day: string, time: string, until: s
   expect(made.ok()).toBe(true);
 }
 
-/** The Schedule in a view (1 Day, 2 Work week, 3 Week, 4 Month, 5 Timeline) on the week of `day`. */
+/**
+ * The Schedule in a view on the week of `day`. The keys are the tests' own: 1 Day, 2 the week's working days, 3 the week with its
+ * weekend (Show weekends on), 4 Month, 5 Timeline. The screen has four views (1 Day, 2 Week, 3 Month, 4 Timeline) and a switch.
+ */
 async function openView(page: Page, key: "1" | "2" | "3" | "4" | "5", day: string) {
   await page.goto("?token=e2e-token");
+  // The weekend choice is remembered on the browser: each view starts from the one it names (unset for the other views).
+  // The working week (2) is the switch off, so a run on a day off does not widen it to seven days; the week with its weekend (3) is the switch on.
+  await page.evaluate((choice) => {
+    if (choice) window.localStorage.setItem("cockpit:schedule-weekends", choice);
+    else window.localStorage.removeItem("cockpit:schedule-weekends");
+  }, key === "3" ? "1" : key === "2" ? "0" : "");
+  await page.reload();
   await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOAD);
   await page.evaluate(() => {
     window.location.hash = "schedule";
@@ -35,10 +45,9 @@ async function openView(page: Page, key: "1" | "2" | "3" | "4" | "5", day: strin
   await screenReady(page);
   await expect(page.getByRole("main").getByRole("heading", { level: 1, name: "Schedule" })).toBeVisible();
   await expect(page.locator("main [data-skeleton]")).toHaveCount(0, LOAD);
-  await page.locator("body").press(key);
+  await page.locator("body").press({ "1": "1", "2": "2", "3": "2", "4": "3", "5": "4" }[key]);
   // The view changes after the key: the loop below counts days in the view that was asked for, never in the one before it.
-  // On a weekend run the work week holds the whole week and its tab says "and weekend".
-  await expect(page.getByRole("tab", { selected: true })).toHaveText(new RegExp(`^${{ "1": "Day", "2": "Work week( and weekend)?", "3": "Week", "4": "Month", "5": "Timeline" }[key]}$`), LOAD);
+  await expect(page.getByRole("tab", { selected: true })).toHaveText({ "1": "Day", "2": "Week", "3": "Week", "4": "Month", "5": "Timeline" }[key], LOAD);
   // And its days are drawn before they are counted: a count made while the view loads reads none and moves the week on.
   if (key !== "5") await expect(page.locator("main [data-day]").first()).toBeAttached(LOAD);
   await expect(page.locator("main [data-skeleton]")).toHaveCount(0, LOAD);
@@ -83,7 +92,7 @@ async function clashes(page: Page, day: string) {
           cardTop: cardBox?.top ?? 0,
           cardInside: !!cardBox && cardBox.left >= laneBox.left - 1 && cardBox.right <= laneBox.right + 1,
           // The heading as drawn: its whole sentence, or the short one when the card has no room for a meeting under the whole one.
-          head: (card?.querySelector("p > span:not([hidden])")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          head: (card?.querySelector("[data-clash-open] > span:not([hidden]), p > span:not([hidden])")?.textContent ?? "").replace(/\s+/g, " ").trim(),
           hiddenRows: allRows.length - rows.length,
           rows: rows.map((r) => {
             const rb = r.getBoundingClientRect();
@@ -215,7 +224,7 @@ test.describe("the Schedule, as the review used it", () => {
     await page.goto("?token=e2e-token");
     await expect(page.locator('[data-queue-line="clash"]')).toHaveCount(1, LOAD);
     // The line's text starts with its type word (S-0933: "At risk"), so the title is read from the line's own name.
-    await expect.soft(page.locator('[data-queue-line="clash"]')).toHaveAttribute("aria-label", /^4 things overlap · \w{3} /);
+    await expect.soft(page.locator('[data-queue-line="clash"]')).toHaveAttribute("aria-label", /^Clash: 4 things overlap · \w{3} /);
     await expect.soft(page.locator("[data-clashes-fold]")).toHaveCount(0);
     // Opened, the one line lists every meeting of the group, not only the first two.
     await page.locator('[data-queue-line="clash"]').click();
@@ -243,21 +252,22 @@ test.describe("the Schedule, as the review used it", () => {
 
   test("S-0338: at the Weekdays width two clashing meetings stand side by side at their own times, each title whole", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await add(page, "Roof inspection", day, "13:00", "14:00");
-    await add(page, "Tile delivery", day, "13:30", "14:30");
+    // Long enough meetings: a lane shows the word Clash, the title and the time, which a one-hour lane at the smallest hour (44px) has no room for (it is the one card then).
+    await add(page, "Roof inspection", day, "13:00", "15:00");
+    await add(page, "Tile delivery", day, "13:30", "15:00");
     await openView(page, "2", day);
     const found = await clashes(page, day);
     const mine = found?.clashes.find((c) => c.text.includes("Roof inspection"));
+    const hour = await page.evaluate(() => document.querySelector<HTMLElement>("main ul[data-day]")!.getBoundingClientRect().height / document.querySelectorAll("main [data-grid] [data-hour]").length);
     expect(found?.column, "the reviewer's column was 218px").toBeGreaterThanOrEqual(170);
     expect(found!.column / 2, "two lanes of at least 85px").toBeGreaterThanOrEqual(85);
     expect(mine, "the clash is drawn").toBeTruthy();
     expect(mine!.side, "side by side wherever each lane gets at least 85px").toBe(true);
-    // Each meeting at its own start and end (an hour is 72px), in its own lane, inside the column.
+    // Each meeting at its own start and end (two hours long, the second half an hour later), in its own lane, inside the column.
     expect(mine!.members).toHaveLength(2);
     const [first, second] = mine!.members;
-    expect(Math.round(first.height)).toBeGreaterThanOrEqual(70);
-    expect(Math.round(second.top - first.top)).toBeGreaterThanOrEqual(34);
-    expect(Math.round(second.top - first.top)).toBeLessThanOrEqual(38);
+    expect(first.height).toBeGreaterThanOrEqual(2 * hour - 3);
+    expect(Math.abs(second.top - first.top - hour / 2)).toBeLessThanOrEqual(3);
     expect(first.right).toBeLessThanOrEqual(second.left + 1);
     expect(first.left).toBeGreaterThanOrEqual(mine!.lane.left - 1);
     expect(second.right).toBeLessThanOrEqual(mine!.lane.right + 1);
@@ -277,10 +287,11 @@ test.describe("the Schedule, as the review used it", () => {
     await openView(page, "3", day);
     const found = await clashes(page, day);
     expect(found!.column / 2, "two lanes would each get under 85px").toBeLessThan(85);
+    const hour = await page.evaluate(() => document.querySelector<HTMLElement>("main ul[data-day]")!.getBoundingClientRect().height / document.querySelectorAll("main [data-grid] [data-hour]").length);
     for (const c of found!.clashes.filter((x) => /Roof inspection|Dentist visit/.test(x.text))) {
       expect(c.side).toBe(false);
       // The reason is on the card in words, not only in a tooltip.
-      expect(c.head, "the card names its reason in words").toMatch(c.text.includes("Dentist") ? /^Clash · \d+ min short( to get there)?$/ : /^Clash · (\d+ at once(, they overlap by \d+ min)?|they overlap by \d+ min|\d+ min overlap)$/);
+      expect(c.head, "the card names its reason in words").toMatch(c.text.includes("Dentist") ? /^Clash · \d+ min short( to get there)?$/ : /^Clash · (\d+ (at once|overlap|meetings)(, they overlap by \d+ min)?|they overlap by \d+ min|\d+ min overlap)$/);
       const titles = ["Roof inspection", "Tile delivery", "Dentist visit", "School pickup", "Library return"].filter((n) => c.text.includes(n));
       for (const title of titles) expect(c.rows.filter((r) => r.text.includes(title)).length, `${title} has no more than a row of its own`).toBeLessThanOrEqual(1);
       expect(c.rows.length + c.hiddenRows, "every meeting is a row or counted in +N more").toBe(titles.length);
@@ -294,8 +305,10 @@ test.describe("the Schedule, as the review used it", () => {
       for (let n = 1; n < c.rows.length; n += 1) expect(c.rows[n].top).toBeGreaterThanOrEqual(c.rows[n - 1].bottom - 1);
       for (const m of c.moreButtons) expect(m.inside, "a +N more control is whole inside its card").toBe(true);
       expect(c.cardInside).toBe(true);
-      // It covers the clash's real time span: at least from the first start to the last end (an hour is 72px).
-      expect(c.cardHeight).toBeGreaterThanOrEqual(c.text.includes("Dentist") ? 36 * 3 - 2 : 72 + 36 - 2);
+      // Its place covers the clash's real time span, at least from the first start to the last end (an hour and a half at the least): the
+      // card is as tall as its rows and a thin edge under it runs on to the end (S-1650).
+      expect(c.height).toBeGreaterThanOrEqual(1.5 * hour - 3);
+      expect(c.cardHeight).toBeLessThanOrEqual(c.height + 1);
     }
   });
 
@@ -309,7 +322,7 @@ test.describe("the Schedule, as the review used it", () => {
     const three = found!.clashes.find((c) => c.text.includes("Garden visit"))!;
     expect(found!.column / 3, "three lanes would each get under 85px").toBeLessThan(85);
     expect(three.side, "one card, not three narrow lanes").toBe(false);
-    expect(three.head).toMatch(/^Clash · 3 at once(, they overlap by \d+ min)?$/);
+    expect(three.head).toMatch(/^Clash · 3 (overlap|meetings)(, they overlap by \d+ min)?$/);
     // Every meeting is a row, in order, or counted in the card's "+N more" (the card takes only the room nothing else has).
     expect(three.rows.length + three.hiddenRows).toBe(3);
     expect(three.rows[0].text).toContain("Garden visit");
@@ -326,11 +339,12 @@ test.describe("the Schedule, as the review used it", () => {
   test("S-0338: side by side a long title takes two lines then an ellipsis, shows whole on hover and on focus, and no control is clipped", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const long = "Quarterly supplier contract renewal and pricing review with finance";
-    await add(page, long, day, "19:00", "20:30");
-    await add(page, "Stock count", day, "19:30", "20:30");
-    // A one-hour pair whose second title wraps to two lines beside a time and a place: the title and the line under it never overlap.
-    await add(page, "Supplier call", day, "05:00", "06:00", { where: "Room 1" });
-    await add(page, "Fitting appointment", day, "05:30", "06:30", { where: "Room 1" });
+    // Long enough for a lane to hold the word Clash, a title on two lines and the time at the smallest hour (44px); a shorter lane is the one card.
+    await add(page, long, day, "18:00", "20:30");
+    await add(page, "Stock count", day, "18:30", "20:30");
+    // A pair whose second title wraps to two lines beside a time and a place: the title and the line under it never overlap.
+    await add(page, "Supplier call", day, "05:00", "07:00", { where: "Room 1" });
+    await add(page, "Fitting appointment", day, "05:30", "07:00", { where: "Room 1" });
     await openView(page, "2", day);
     const member = page.locator(`main ul[data-day="${day}"] li[data-clash][data-side] li[class*='clashMember']`).filter({ hasText: "Quarterly supplier" });
     await expect(member).toBeVisible(LOAD);
@@ -386,7 +400,7 @@ test.describe("the Schedule, as the review used it", () => {
     [1440, 900],
     [2000, 1100],
   ]) {
-    test(`S-0338: where else: the rule is the same in Day, Work week and Week at ${width}px`, async ({ page }) => {
+    test(`S-0338: where else: the rule is the same in Day, Week and Week with its weekend at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       // The meetings come from the earlier tests of this serial run; run alone (a single test picked by its title) the day holds none of
       // them, so the same ones are added first and nothing is changed when they are there.
@@ -443,7 +457,8 @@ test.describe("the Schedule, as the review used it", () => {
     await expect(page.locator(`main section[data-day="${day}"]`)).toBeVisible(LOAD);
     await expect(page.locator("main [data-schedule-list]")).toBeVisible();
     const list = page.locator(`main section[data-day="${day}"] li[data-clash]`).filter({ hasText: "Dentist visit" });
-    await expect(list.locator("p").first()).toContainText("Clash");
+    // The heading is the button into the clash panel (a paragraph where there is no panel to open).
+    await expect(list.locator("[data-clash-open], p").first()).toContainText("Clash");
     for (const title of ["Dentist visit", "School pickup", "Library return"]) await expect(list.getByRole("button", { name: new RegExp(title) })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
@@ -608,7 +623,7 @@ test.describe("the Schedule, as the review used it", () => {
     // The working day starts at 8 AM; the last entry ends at 7:10 PM, so the last hour shown is 7 PM (the hour it ends in).
     expect((await labels())[0]).toMatch(/^(8 AM|08)$/);
     expect((await labels()).at(-1)).toMatch(/^(7 PM|19)$/);
-    await page.getByRole("button", { name: "Show all hours" }).click();
+    await page.getByRole("button", { name: "Earlier" }).click();
     expect((await labels())[0]).toMatch(/^(12\s?AM|00|0)$/);
   });
 
@@ -650,7 +665,7 @@ test.describe("the Schedule, as the review used it", () => {
       await openView(page, "4", day);
       // A day lists `ui.schedule.month_entries` (2) entries, so the chip read is the first one the day lists.
       await page.locator(`main [data-month] section[data-day="${day}"] ul button`).first().click();
-      await expect(page.locator("[data-detail-pane], [data-pane]").first().or(page.getByRole("button", { name: "Open the event" }))).toBeVisible(LOAD);
+      await expect(page.locator("[data-detail-pane], [data-pane]").first().or(page.getByRole("button", { name: "Open the entry" }))).toBeVisible(LOAD);
       const measured = await page.evaluate((date) => {
         const cell = document.querySelector<HTMLElement>(`main [data-month] section[data-day="${date}"]`)!;
         const chip = Array.from(cell.querySelectorAll<HTMLElement>("ul button")).find((b) => b.querySelector("[class*='name']"))!;
@@ -676,9 +691,13 @@ test.describe("the Schedule, as the review used it", () => {
   test("S-0367: Move this date keeps the meeting's length, in the pane, on its own page and for a called-off meeting", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     // A meeting that repeats weekly, 10:30 to 11:45 (an hour and a quarter), so its end is not a round number from the start.
-    await add(page, "Planning round", day, "17:00", "18:15", { repeat: "week" });
-    await openView(page, "3", day);
-    await page.locator(`main ul[data-day="${day}"]`).getByRole("button", { name: /Planning round/ }).first().click();
+    // On a day of its own, with one meeting at 19:00 for the moved date to clash with: a shared day's evening is full of
+    // clashes whose cards draw only the rows that fit.
+    const clashDay = nextWeekday(nextWeekday(nextWeekday(nextWeekday(later))));
+    await add(page, "Evening call", clashDay, "19:00", "20:00");
+    await add(page, "Planning round", clashDay, "17:00", "18:15", { repeat: "week" });
+    await openView(page, "3", clashDay);
+    await page.locator(`main ul[data-day="${clashDay}"]`).getByRole("button", { name: /Planning round/ }).first().click();
     await page.getByRole("button", { name: /More actions for Planning round/ }).click();
     await page.getByRole("menuitem", { name: "Move this date…" }).click();
     const form = page.locator('[data-act-form="move-event"]');
@@ -694,7 +713,7 @@ test.describe("the Schedule, as the review used it", () => {
     await expect(page.getByText("Moved that date.")).toBeVisible(LOAD);
     // At 19:00 it is one of a clash: its row in the card says the new start in its hover text (round 3: one line a meeting; "+N more" only
     // when the card cannot hold them all).
-    const card = page.locator(`main ul[data-day="${day}"] > li[data-clash]`, { hasText: "Planning round" });
+    const card = page.locator(`main ul[data-day="${clashDay}"] > li[data-clash]`, { hasText: "Planning round" });
     await expect(card.getByRole("button", { name: /Planning round/ }).first()).toHaveAttribute("title", /19:00|7:00 PM/);
 
     // Where else the same form is used: Move to another time on a meeting that does not repeat, from its own page.
@@ -703,7 +722,7 @@ test.describe("the Schedule, as the review used it", () => {
     await add(page, "Stock take", quiet, "20:00", "20:45");
     await openView(page, "3", quiet);
     await page.locator(`main ul[data-day="${quiet}"]`).getByRole("button", { name: /Stock take/ }).first().click();
-    await page.getByRole("link", { name: /Open the event/ }).click();
+    await page.getByRole("link", { name: /Open the entry/ }).click();
     await page.getByRole("button", { name: /More actions for Change this event/ }).first().click();
     await page.getByRole("menuitem", { name: "Move to another time…" }).click();
     const own = moveBoxes(page.locator('[data-act-form="move-event"]'));
@@ -760,7 +779,9 @@ test.describe("the Schedule, as the review used it", () => {
     // A one-time meeting added with "Add to schedule" (the app's own calendar), on a side when the workspace has one, early in the
     // day so it is already past; the reviewer's was 1:30 to 2:30 in the morning with the clock at about 4 in the afternoon.
     await add(page, "Planning chat", today, "00:30", "00:45", { side: sides.find((x) => x.kind === "business")!.project });
-    await openView(page, "2", today);
+    // The working week holds today on a working day; on a day off (a run at the weekend) today is only in the week with its weekend.
+    const dayOff = [0, 6].includes(new Date(`${today}T12:00:00`).getDay());
+    await openView(page, dayOff ? "3" : "2", today);
     const lane = page.locator(`main ul[data-day="${today}"]`);
     await lane.getByRole("button", { name: /Planning chat/ }).first().click();
     await expect(page.getByRole("button", { name: /More actions for Planning chat/ })).toBeVisible(LOAD);
@@ -772,7 +793,7 @@ test.describe("the Schedule, as the review used it", () => {
     await expect(pane, "the pane's, at once").toHaveCount(1, { timeout: 3_000 });
     await expect(lane.getByRole("button", { name: /Planning chat/ }), "none on the grid, where its hour is out of the hours shown").toHaveCount(0);
     // With every hour shown its card is there, struck through and saying so, with no reload.
-    await page.locator("[data-all-hours]").dispatchEvent("click");
+    await page.locator(`[data-all-hours="earlier"]`).dispatchEvent("click");
     await expect(pane, "the pane's, still").toHaveCount(1);
     const card = lane.getByRole("button", { name: /Planning chat/ }).first();
     await expect(card).toContainText("Paused: called off", { timeout: 3_000 });
@@ -821,11 +842,16 @@ test.describe("the Schedule, as the review used it", () => {
       side: state.personal!,
     });
     await openView(page, "1", fresh);
+    // Past a phone the key to the sides' colors is the header's one Filter by side list (S-1655; the Showing menu holds
+    // calendars only): open it to read each side's dot beside its name.
+    await page.getByRole("button", { name: /^Filter by side: / }).click();
+    const sideList = page.getByRole("dialog", { name: "Choose a side" });
+    await expect(sideList.locator('[data-side-option] [data-mark="side"]').first()).toBeVisible(LOAD);
     const found = await page.evaluate(
       ({ date }) => {
         const dot = (slot: string) => {
           const el = document.querySelector<HTMLElement>(
-            `main [aria-label="Show"] [data-mark="side"][data-color="${slot}"]`,
+            `[role="dialog"] [data-side-option] [data-mark="side"][data-color="${slot}"]`,
           );
           return el ? getComputedStyle(el).backgroundColor : null;
         };
@@ -856,6 +882,8 @@ test.describe("the Schedule, as the review used it", () => {
       },
       { date: fresh },
     );
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(found.business?.width).toBe("3px");
     expect(found.personal?.width).toBe("3px");
     // The edge is the color of the side's dot in the chip row, and the two sides' colors differ.
@@ -986,11 +1014,11 @@ test.describe("the Schedule, as the review used it", () => {
     const hidden = countOf(await more.textContent());
     await more.click();
     const pane = page.getByRole("complementary", {
-      name: /The \d+ meetings at/,
+      name: /The \d+ entries at/,
     });
     await expect(pane).toBeVisible(LOAD);
     const rows = pane
-      .getByRole("list", { name: "Meetings in this clash" })
+      .getByRole("list", { name: "The entries at this time" })
       .getByRole("button");
     // The card's name says how many meetings overlap ("Clash: 4 things overlap, 4:11 PM to 6:00 PM"); the pane lists each by its title.
     const label =
@@ -1014,7 +1042,7 @@ test.describe("the Schedule, as the review used it", () => {
     );
     await page
       .locator(`aside[aria-label="${named[2]}"]`)
-      .getByRole("button", { name: /Back to the \d+ meetings/ })
+      .getByRole("button", { name: /Back to the \d+ entries/ })
       .click();
     await expect(pane).toBeVisible(LOAD);
     await page.keyboard.press("Escape");
@@ -1046,9 +1074,10 @@ test.describe("the Schedule, as the review used it", () => {
         "11:00",
       );
     await add(page, "Touch wall", at, "11:00", "12:00");
-    // A pair that starts right where a card above ends: its Clash tag sits inside its own block.
-    await add(page, "Tag first", at, "13:00", "14:00");
-    await add(page, "Tag second", at, "13:30", "14:30");
+    // A pair that starts right where a card above ends: its Clash tag sits inside its own block. Two hours each, so the pair is
+    // drawn as two lanes at the smallest fitted hour (a short clash there is one card, which has no tag).
+    await add(page, "Tag first", at, "13:00", "15:00");
+    await add(page, "Tag second", at, "14:00", "16:00");
     for (const key of ["1", "2"] as const) {
       await openView(page, key, at);
       await expect(
@@ -1145,5 +1174,200 @@ test.describe("the Schedule, as the review used it", () => {
     await expect(page.locator('[data-queue-line="same"]')).toHaveCount(0, LOAD);
     const week = (await (await page.request.get(`api/schedule?from=${on(5)}&days=1`)).json()) as { days: { timed: { title: string }[] }[] };
     expect(week.days.flatMap((d) => d.timed).filter((e) => e.title === seeded.tour)).toHaveLength(1);
+  });
+  test("S-1309: at 1024 by 768 an open entry's panel fits the window with its actions inside it, and a weekend left out is said above the week", async ({ page }) => {
+    const title = "Fitting panel walk-through";
+    // On a day of its own: on the shared day it falls inside the 15:00 clash card, behind its "+N more", where there is no row to press.
+    const day = weeksAfter(later, 4);
+    await add(page, title, day, "16:00", "16:45", { where: "Studio Two, the long corridor past the annex" });
+    await page.setViewportSize({ width: 1024, height: 768 });
+    for (const key of ["2", "3", "1"] as const) {
+      await openView(page, key, day);
+      const note = page.locator("main [data-weekdays-only]");
+      // The week with its weekend asked for, in a window too narrow for seven days: the note is above the grid, never only under it.
+      // Never silent: either seven days are drawn, or the note says the weekend is left out.
+      if (key === "3") expect((await page.locator("main ul[data-day]").count()) === 7 || (await note.count()) > 0, "seven days, or the note").toBe(true);
+      if (key === "3" && (await note.count()) > 0) {
+        const where = await page.evaluate(() => {
+          const n = document.querySelector("main [data-weekdays-only]")!.getBoundingClientRect();
+          const g = document.querySelector("main [data-grid]")!.getBoundingClientRect();
+          return { note: n.top, grid: g.top };
+        });
+        expect(where.note, "the note is above the grid").toBeLessThan(where.grid);
+      }
+      await page.locator(`main [data-day="${day}"] [data-entry-key]`, { hasText: title }).first().click();
+      const open = page.getByRole("link", { name: "Open the entry" }).first();
+      await expect(open).toBeVisible(LOAD);
+      const fit = await page.evaluate(() => {
+        const link = Array.from(document.querySelectorAll<HTMLElement>("a")).find((a) => a.textContent?.trim() === "Open the entry")!;
+        const box = link.getBoundingClientRect();
+        return { top: box.top, bottom: box.bottom, height: window.innerHeight, sideways: document.documentElement.scrollWidth <= window.innerWidth };
+      });
+      expect(fit.bottom, `view ${key}: the panel's actions end inside the window`).toBeLessThanOrEqual(fit.height);
+      expect(fit.top, `view ${key}: and start inside it`).toBeGreaterThanOrEqual(0);
+      expect(fit.sideways).toBe(true);
+    }
+  });
+
+  /** A weekday `weeks` weeks after `from`, for a test that needs a day nobody else adds to. */
+  const weeksAfter = (from: string, weeks: number) => {
+    const at = new Date(`${from}T12:00:00Z`);
+    at.setUTCDate(at.getUTCDate() + 7 * weeks);
+    return at.toISOString().slice(0, 10);
+  };
+
+  test("S-1650: Month's weeks share the window's height, and a day fuller than its row lists its entries one line each", async ({ page }) => {
+    const busy = weeksAfter(later, 2);
+    const titles = ["Catering call", "Budget check", "Supplier call", "Venue walk-through", "Roof inspection", "Dentist visit", "School pickup", "Library return", "Tile delivery"];
+    for (const [n, title] of titles.entries()) await add(page, title, busy, `${String(8 + n).padStart(2, "0")}:00`, `${String(8 + n).padStart(2, "0")}:45`);
+    for (const size of [
+      { width: 1440, height: 900 },
+      { width: 1024, height: 768 },
+      { width: 1440, height: 1400 },
+    ]) {
+      await page.setViewportSize(size);
+      await openView(page, "4", busy);
+      const cell = page.locator(`main section[data-day="${busy}"]`);
+      await expect(cell).toHaveAttribute("data-full", "", LOAD);
+      const found = await page.evaluate((date) => {
+        const cells = Array.from(document.querySelectorAll<HTMLElement>("main [data-month] section[data-day]"));
+        const tops = [...new Set(cells.map((c) => Math.round(c.getBoundingClientRect().top)))];
+        const heights = tops.map((top) => Math.max(...cells.filter((c) => Math.round(c.getBoundingClientRect().top) === top).map((c) => c.getBoundingClientRect().height)));
+        const day = cells.find((c) => c.dataset.day === date)!;
+        const box = day.getBoundingClientRect();
+        const names = Array.from(day.querySelectorAll<HTMLElement>("ul > li [class*='name']")).filter((n) => n.offsetParent !== null);
+        const more = day.querySelector<HTMLElement>("[data-month-more]");
+        const mb = more?.getBoundingClientRect();
+        const content = (c: HTMLElement) => Array.from(c.children).reduce((sum, k) => sum + k.getBoundingClientRect().height, 0);
+        const tallest = cells.reduce((a, c) => (content(c) > content(a) ? c : a), cells[0]);
+        const detail = `${tallest.dataset.day} h${Math.round(tallest.getBoundingClientRect().height)} total ${tallest.dataset.total} full ${tallest.dataset.full ?? "-"} opened ${tallest.dataset.opened ?? "-"} lis ${Array.from(tallest.querySelectorAll<HTMLElement>("ul > li")).map((l) => Math.round(l.getBoundingClientRect().height)).join("/")} kids ${Array.from(tallest.children).map((k) => Math.round(k.getBoundingClientRect().height)).join("/")} row ${getComputedStyle(tallest.parentElement!).getPropertyValue("--row")}`;
+        return {
+          detail,
+          window: window.innerHeight,
+          grown: !!document.querySelector("main [data-month] [data-grown]"),
+          last: Math.max(...cells.map((c) => c.getBoundingClientRect().bottom)) + window.scrollY,
+          heights,
+          shown: names.length,
+          lines: names.map((n) => Math.round(n.getBoundingClientRect().height / parseFloat(getComputedStyle(n).lineHeight))),
+          more: more ? Number((more.textContent ?? "").match(/\d+/)?.[0] ?? 0) : 0,
+          moreInside: !mb || (mb.top >= box.top - 1 && mb.bottom <= box.bottom + 1),
+        };
+      }, busy);
+      // Every week the same height, the busy one too (no week grows to hold its fullest day).
+      for (const h of found.heights) expect(Math.abs(h - found.heights[0]), `week heights ${found.heights.join(", ")} at ${size.width}x${size.height}; tallest ${found.detail}`).toBeLessThanOrEqual(2);
+      // The weeks share what the window leaves and end inside it; only where that share is less than a full day's fewest entries need do they
+      // grow, all together, and say so.
+      expect(found.last <= found.window || found.grown, `the month ends at ${found.last}, the window at ${found.window}`).toBe(true);
+      // The full day lists one line an entry, at least the setting's two and more where its row has room, and counts the rest inside its cell.
+      for (const lines of found.lines) expect(lines, "one line an entry on a full day").toBe(1);
+      expect(found.shown).toBeGreaterThanOrEqual(2);
+      if (size.height >= 1400) expect(found.shown, "a tall window lists more than the setting's two").toBeGreaterThan(2);
+      expect(found.shown + found.more).toBe(titles.length);
+      expect(found.moreInside).toBe(true);
+    }
+  });
+
+  test("S-1650: a clash card is as tall as its rows with a thin edge on to the clash's end, and a short one still shows its first entry's title", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const own = weeksAfter(later, 3);
+    // A long clash: the card is its rows, and the edge under it runs to noon.
+    await add(page, "Long planning session", own, "09:00", "12:00");
+    await add(page, "Quick sync", own, "09:15", "09:45");
+    // A short clash with an entry right after it, so the card has no room to grow: an hour at about 44px.
+    await add(page, "Fitting appointment", own, "14:00", "14:45");
+    await add(page, "Parts pickup", own, "14:15", "15:00");
+    await add(page, "Market stall setup", own, "15:00", "15:45");
+    await openView(page, "3", own);
+    await expect(page.locator(`main ul[data-day="${own}"] > li[data-clash] [data-group-card]`)).toHaveCount(2, LOAD);
+    const cards = await page.evaluate((date) =>
+      Array.from(document.querySelectorAll<HTMLElement>(`main ul[data-day="${date}"] > li[data-clash]`)).map((li) => {
+        const card = li.querySelector<HTMLElement>("[data-group-card]")!;
+        const cb = card.getBoundingClientRect();
+        const lb = li.getBoundingClientRect();
+        const edge = getComputedStyle(li, "::before");
+        const rows = Array.from(card.querySelectorAll<HTMLElement>("ul > li")).filter((r) => !r.hidden);
+        const first = rows[0]?.querySelector<HTMLElement>("[class*='name']");
+        const fb = first?.getBoundingClientRect();
+        const more = card.querySelector<HTMLElement>("[data-group-more]");
+        const mb = more?.getBoundingClientRect();
+        return {
+          text: (card.textContent ?? "").replace(/\s+/g, " "),
+          slot: lb.height,
+          card: cb.height,
+          rowsEnd: (rows.at(-1)?.getBoundingClientRect().bottom ?? cb.top) - cb.top,
+          edge: edge.content !== "none" && edge.content !== "normal",
+          edgeHeight: parseFloat(edge.height || "0"),
+          first: first?.textContent ?? "",
+          firstInside: !!fb && fb.width > 20 && fb.top >= cb.top - 1 && fb.bottom <= cb.bottom + 1,
+          moreInside: !mb || (mb.top >= cb.top - 1 && mb.bottom <= cb.bottom + 1 && mb.right <= cb.right + 1),
+        };
+      }),
+    own);
+    const long = cards.find((c) => c.text.includes("Long planning session") || c.text.includes("Quick sync"))!;
+    // How long the heading and the titles wrap depends on the column and the font, so the card is held to its own rows.
+    expect(long.card - long.rowsEnd, "the card ends with its last row").toBeLessThanOrEqual(12);
+    expect(long.card, "the card doesn't take the whole three hours").toBeLessThan(long.slot - 12);
+    expect(long.edge, "a thin edge runs on under the card").toBe(true);
+    expect(long.edgeHeight, "the edge reaches the clash's end").toBeGreaterThanOrEqual(long.slot - 12);
+    const short = cards.find((c) => c.text.includes("Fitting appointment") || c.text.includes("Parts pickup"))!;
+    expect(short.first, "the first entry's title shows on the short card").toBe("Fitting appointment");
+    expect(short.firstInside).toBe(true);
+    expect(short.moreInside).toBe(true);
+  });
+  test("S-1689: an entry from a calendar whose sign-in ended keeps its title, its time and place and its notice each on a line of its own, in Day and Week", async ({ page }) => {
+    const own = weeksAfter(later, 1);
+    const short = "Market with Sam";
+    const long = "Quarterly planning review with every regional partner and the whole leadership group";
+    await add(page, short, own, "17:00", "18:00", { where: "Harbor Square" });
+    await add(page, long, own, "08:00", "09:00", { where: "Conference Room 4 North Wing" });
+    // The two entries come from a connected calendar whose sign-in ended, as the reviewer's did: the app's own entries are never stale.
+    const ended = "e2e-ended-calendar";
+    await page.route(/\/api\/watch(\?|$)/, async (route) => {
+      const response = await route.fetch();
+      const sources = (await response.json().catch(() => null)) as Record<string, unknown>[] | null;
+      if (!Array.isArray(sources)) return route.fulfill({ response });
+      sources.push({ id: ended, label: "Studio calendar", connector: "e2e", connector_label: "Calendar", reads: ["calendar"], enabled: true, every_minutes: 15, account_state: "expired", sides: [] });
+      await route.fulfill({ response, json: sources });
+    });
+    await page.route(/\/api\/schedule(\?|$)/, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json().catch(() => null)) as { days?: { timed?: Record<string, unknown>[] }[] } | null;
+      if (!body || !Array.isArray(body.days)) return route.fulfill({ response });
+      for (const d of body.days) for (const e of d.timed ?? []) if (e.title === short || e.title === long) Object.assign(e, { own: false, source: ended });
+      await route.fulfill({ response, json: body });
+    });
+    for (const width of [1440, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const key of ["1", "2"] as const) {
+        await openView(page, key, own);
+        const cards = page.locator(`main [data-day="${own}"] [data-stale]`);
+        await expect(cards, `view ${key} at ${width}px: both entries are marked`).toHaveCount(2, LOAD);
+        const drawn = await page.evaluate((date) =>
+          Array.from(document.querySelectorAll<HTMLElement>(`main [data-day="${date}"] [data-stale]`)).map((card) => {
+            const cb = card.getBoundingClientRect();
+            // Each line as it is drawn: hidden lines (no box) are left out; a line drawn must sit inside the card, below the one before it.
+            const lines = (["[class*='name']", "[data-entry-line]", "[data-stale-note]"] as const)
+              .map((sel) => card.querySelector<HTMLElement>(sel))
+              .filter((el): el is HTMLElement => !!el && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0)
+              .map((el) => {
+                const b = el.getBoundingClientRect();
+                return { text: (el.textContent ?? "").trim(), top: b.top, bottom: b.bottom, height: b.height };
+              });
+            return { title: card.getAttribute("title") ?? card.textContent ?? "", top: cb.top, bottom: cb.bottom, height: cb.height, lines };
+          }),
+        own);
+        for (const card of drawn) {
+          const where = `view ${key} at ${width}px, ${card.title.slice(0, 30)}`;
+          // The title and the notice are always drawn; nothing is drawn over another line or past the card's edge.
+          expect(card.lines.some((l) => l.text.startsWith(card.title.includes(long) ? long.slice(0, 10) : short)), `${where}: the title is drawn`).toBe(true);
+          expect(card.lines.some((l) => l.text === "Sign in again to update"), `${where}: the notice is drawn`).toBe(true);
+          for (const [n, line] of card.lines.entries()) {
+            expect(line.top, `${where}: "${line.text}" starts inside the card`).toBeGreaterThanOrEqual(card.top - 1);
+            expect(line.bottom, `${where}: "${line.text}" ends inside the card`).toBeLessThanOrEqual(card.bottom + 1);
+            if (n > 0) expect(line.top, `${where}: "${line.text}" starts below "${card.lines[n - 1].text}"`).toBeGreaterThanOrEqual(card.lines[n - 1].bottom - 1);
+          }
+        }
+      }
+    }
   });
 });

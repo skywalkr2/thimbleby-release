@@ -4,8 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { S } from "../lib/api";
-import { Refuse, fakeApi, renderApp, type Routes } from "../test-utils";
+import { Refuse, besidePane, fakeApi, renderApp, type Routes } from "../test-utils";
 import { SinceYesterday } from "./SinceYesterday";
+import { DidScreen } from "./DidScreen";
 import { WhatChanged } from "./WhatChanged";
 
 // What changed since yesterday (design 6.32, 6.35): one row for each thing done on the person's behalf, in the assistant's
@@ -91,9 +92,12 @@ function open(entries: Entry[], extra: Routes = {}) {
     ...extra,
   });
   const onOpenRecord = vi.fn();
-  renderApp(<SinceYesterday onOpenRecord={onOpenRecord} onBack={vi.fn()} />);
+  renderApp(<SinceYesterday onOpenRecord={onOpenRecord} />);
   return { calls, onOpenRecord };
 }
+
+// A test that gives the detail room beside the list (from 1024px) gives the window back to the next test.
+afterEach(() => vi.unstubAllGlobals());
 
 const rows = () => within(screen.getByRole("group", { name: "What changed since yesterday" })).getAllByRole("listitem");
 const body = (calls: ReturnType<typeof fakeApi>, route: string) => calls.find((c) => c.route === route)?.body;
@@ -156,9 +160,18 @@ test("one change and many set-aside messages are one row for the change and one 
   expect(rows()[0]).toHaveTextContent("Send the floor plan");
   const summary = document.querySelector("[data-since-set-aside]") as HTMLElement;
   expect(summary).toHaveTextContent("24 messages set aside since yesterday");
-  expect(within(summary).getByRole("link", { name: "Open Handled for you" })).toHaveAttribute("href", expect.stringContaining("work/handled"));
+  expect(within(summary).getByRole("link", { name: "See what was taken care of" })).toHaveAttribute("href", expect.stringContaining("work/handled"));
   expect(document.querySelector("[data-since-count]")).toHaveTextContent("1 change");
   expect(screen.queryByText(/Autumn sale|Sale 3/)).toBeNull();
+});
+
+// Today's line counts what the person hasn't seen: the list it opens gives the same number, and says apart what it also lists.
+test("the count over the list is Today's: what was already seen is said apart from it", async () => {
+  open([CLOSED, MOVED, ADDED]);
+  await screen.findByRole("group", { name: "What changed since yesterday" });
+  expect(rows()).toHaveLength(3);
+  expect(document.querySelector("[data-since-count]")).toHaveTextContent("2 changes");
+  expect(document.querySelector("[data-since-seen]")).toHaveTextContent("1 you have already seen");
 });
 
 test("with only set-aside mail the summary row is there and no change is listed", async () => {
@@ -185,6 +198,42 @@ test("a row with nothing to undo keeps Open as its one button", async () => {
   await screen.findByRole("group", { name: "What changed since yesterday" });
   await user.click(within(rows()[0]).getByRole("button", { name: "Open: Send the floor plan" }));
   expect(onOpenRecord).toHaveBeenCalledWith("action", "ACT-1");
+});
+
+test("an item changed since keeps the day the assistant gave it, says so, and has Open and no Undo", async () => {
+  const user = userEvent.setup();
+  const { onOpenRecord } = open([
+    { ...MOVED, changed_since: "you", undo: null },
+    entry({ changed_since: "other", undo: null }),
+    ADDED,
+  ]);
+  await screen.findByRole("group", { name: "What changed since yesterday" });
+  const [moved, closed, added] = rows();
+  expect(moved).toHaveTextContent(/October 30|Oct 30/);
+  expect(moved).toHaveTextContent("You changed it since");
+  expect(closed).toHaveTextContent("It has changed since");
+  expect(added).not.toHaveTextContent("changed it since");
+  expect(within(moved).queryByRole("button", { name: /^Undo/ })).toBeNull();
+  await user.click(within(moved).getByRole("button", { name: "Open: Book the venue" }));
+  expect(onOpenRecord).toHaveBeenCalledWith("action", "ACT-2");
+});
+
+test("from 1024px Open shows the record in the detail beside the list, as the screen's other tabs do, and Close puts the list back alone (S-1653)", async () => {
+  besidePane();
+  const user = userEvent.setup();
+  const { onOpenRecord } = open([entry({ undo: null, changeset: null, op: null })], {
+    "GET record?kind=action&id=ACT-1": () => ({ kind: "action", id: "ACT-1", version: 1, fields: { id: "ACT-1", text: "Send the floor plan" }, long_text: [] }),
+  });
+  await screen.findByRole("group", { name: "What changed since yesterday" });
+  expect(screen.queryByRole("complementary", { name: "Send the floor plan" })).toBeNull();
+  await user.click(within(rows()[0]).getByRole("button", { name: "Open: Send the floor plan" }));
+  const pane = await screen.findByRole("complementary", { name: "Send the floor plan" });
+  // The list stays where it was, beside the pane, and the screen did not move to the record's own page.
+  expect(screen.getByRole("group", { name: "What changed since yesterday" })).toBeInTheDocument();
+  expect(onOpenRecord).not.toHaveBeenCalled();
+  expect(within(pane).getByRole("link", { name: "Send the floor plan" })).toHaveAttribute("href", expect.stringContaining("ACT-1"));
+  await user.click(within(pane).getByRole("button", { name: /Close/ }));
+  await waitFor(() => expect(screen.queryByRole("complementary", { name: "Send the floor plan" })).toBeNull());
 });
 
 test("Undo undoes that one op, says so, and the row leaves the list", async () => {
@@ -233,18 +282,29 @@ test("a list that can't be loaded says so and can be tried again", async () => {
   const user = userEvent.setup();
   let ok = false;
   fakeApi({ "GET since-yesterday": () => (ok ? view([CLOSED]) : new Refuse(500, "no")), "POST since-yesterday/seen": () => ({ ok: "seen" }), "GET today/queue": () => [] });
-  renderApp(<SinceYesterday onOpenRecord={vi.fn()} onBack={vi.fn()} />);
+  renderApp(<SinceYesterday onOpenRecord={vi.fn()} />);
   expect(await screen.findByText("The list couldn't be loaded.")).toBeInTheDocument();
   ok = true;
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByText(/Closed “Send the floor plan”/)).toBeInTheDocument();
 });
 
-test("the What changed screen's header links to the list", async () => {
+test("What the assistant did is one screen: one title, three tabs that open each list, and the list's own heading is not a second title", async () => {
   fakeApi({ "GET changes": () => [], "GET stages/records": () => [], "GET stages/ready": () => [], "GET stages/requests": () => [], "GET watch": () => [] });
-  renderApp(<WhatChanged />);
-  const link = await screen.findByRole("link", { name: "Since yesterday" });
-  expect(link.getAttribute("href")).toMatch(/#work\/since$/);
+  renderApp(
+    <DidScreen current="work/changed">
+      <WhatChanged />
+    </DidScreen>,
+  );
+  expect(await screen.findByRole("heading", { level: 1, name: "What Helper did" })).toBeInTheDocument();
+  // The list keeps its heading for a screen reader, one level down.
+  expect(screen.getByRole("heading", { level: 2, name: "What changed" })).toBeInTheDocument();
+  expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+  const tabs = within(screen.getByRole("group", { name: "What Helper did, by view" }));
+  expect(tabs.getAllByRole("button").map((b) => b.textContent)).toEqual(["Since yesterday", "Changes", "Taken care of"]);
+  expect(tabs.getByRole("button", { name: "Changes" })).toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(tabs.getByRole("button", { name: "Since yesterday" }));
+  expect(window.location.hash).toMatch(/work\/since$/);
 });
 
 const FILED = {
@@ -254,6 +314,7 @@ const FILED = {
   project_name: "Business",
   move_to: "PRJ-2",
   move_to_name: "Personal",
+  same_message: 0,
   field: "project" as const,
   version: 3,
 };
@@ -332,15 +393,62 @@ test("with several other sides the row's menu has Move to… over a list of them
   expect(await screen.findByText("Moved 1 item to Lantern Works. It is now visible with Lantern Works's work.")).toBeInTheDocument();
 });
 
+const JUDGED = {
+  by: "judgment" as const,
+  word: null,
+  project: "PRJ-1",
+  project_name: "Business",
+  side_name: "Business",
+  move_to: null,
+  move_to_name: null,
+  move_options: [{ project: "PRJ-2", name: "Personal" }],
+  same_message: 2,
+  field: "project" as const,
+  version: 3,
+};
+
+test("an item Reginald filed by its own judgment says so, and Wrong side? moves it with its message, with Undo and what was learned", async () => {
+  const user = userEvent.setup();
+  const { calls } = open([entry({ ...ADDED_BY_WORDS, filed: JUDGED })], {
+    "POST filing/wrong-side": () => ({ changeset: "CS-30", count: 3, lesson: "LES-1" }),
+    "POST changesets/CS-30/undo": () => ({ restored: ["ACT-9"], skipped: [] }),
+  });
+  await screen.findByRole("group", { name: "What changed since yesterday" });
+  expect(rows()[0]).toHaveTextContent("Filed in Business by");
+  expect(rows()[0]).not.toHaveTextContent("it names");
+  await user.click(within(rows()[0]).getByRole("button", { name: /More actions for/ }));
+  expect(await screen.findByText("Wrong side?")).toBeInTheDocument();
+  expect(screen.getByRole("menuitem", { name: "It belongs on Personal" })).toBeInTheDocument();
+  await user.click(screen.getByRole("menuitem", { name: "All 3 from this message belong on Personal" }));
+  await waitFor(() => expect(body(calls, "POST filing/wrong-side")).toEqual({ kind: "action", id: "ACT-9", side: "PRJ-2", read_version: 3, with_message: true }));
+  expect(await screen.findByText(/Moved 3 items to Personal\..*will file mail like this on Personal/)).toBeInTheDocument();
+  expect(rows()[0]).not.toHaveTextContent("Filed in");
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-30/undo")).toBe(true));
+});
+
+test("Wrong side? with nothing else from the message offers only the sides, and moves just the item", async () => {
+  const user = userEvent.setup();
+  const { calls } = open([entry({ ...ADDED_BY_WORDS, filed: { ...JUDGED, same_message: 0 } })], {
+    "POST filing/wrong-side": () => ({ changeset: "CS-31", count: 1, lesson: null }),
+  });
+  await screen.findByRole("group", { name: "What changed since yesterday" });
+  await user.click(within(rows()[0]).getByRole("button", { name: /More actions for/ }));
+  expect(screen.queryByRole("menuitem", { name: /from this message/ })).toBeNull();
+  await user.click(await screen.findByRole("menuitem", { name: "It belongs on Personal" }));
+  await waitFor(() => expect(body(calls, "POST filing/wrong-side")).toMatchObject({ with_message: false }));
+});
+
 const listBody = (entries: Entry[], rows_shown = 25) => ({ as_of: "2026-10-19T07:00:00Z", since: "2026-10-17T00:00:00Z", unseen: 0, rows_shown, entries });
 
 test("the list says how many changes and how many closes are unseen, and is grouped by the day each was done", async () => {
   const one = entry({ ref: "a", act: "added", seen: true });
   const two = entry({ ref: "b", when: "2026-10-17T19:00:00Z", seen: false });
   fakeApi({ "GET since-yesterday": () => listBody([one, two]) });
-  renderApp(<SinceYesterday onOpenRecord={vi.fn()} onBack={vi.fn()} />);
+  renderApp(<SinceYesterday onOpenRecord={vi.fn()} />);
   await screen.findByRole("group", { name: "What changed since yesterday" });
-  expect(screen.getByText("2 changes")).toBeInTheDocument();
+  expect(screen.getByText("1 change")).toBeInTheDocument();
+  expect(screen.getByText("1 you have already seen")).toBeInTheDocument();
   expect(screen.getByText(/1 closed since you last looked/)).toBeInTheDocument();
   expect(document.querySelectorAll("[data-since-day]")).toHaveLength(2);
 });
@@ -348,7 +456,7 @@ test("the list says how many changes and how many closes are unseen, and is grou
 test("a day shows its first rows and Show more adds the next page", async () => {
   const many = Array.from({ length: 7 }, (_, n) => entry({ ref: `r${n}`, seen: true }));
   fakeApi({ "GET since-yesterday": () => listBody(many, 5) });
-  renderApp(<SinceYesterday onOpenRecord={vi.fn()} onBack={vi.fn()} />);
+  renderApp(<SinceYesterday onOpenRecord={vi.fn()} />);
   await screen.findByRole("group", { name: "What changed since yesterday" });
   expect(document.querySelectorAll("[data-since-entry]")).toHaveLength(5);
   await userEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
@@ -358,7 +466,7 @@ test("a day shows its first rows and Show more adds the next page", async () => 
 test("each kind of act has its own glyph, and the days keep a reading width", async () => {
   const kinds = (["added", "closed", "moved", "news"] as const).map((act, n) => entry({ ref: `k${n}`, act, seen: true }));
   fakeApi({ "GET since-yesterday": () => listBody(kinds) });
-  renderApp(<SinceYesterday onOpenRecord={vi.fn()} onBack={vi.fn()} />);
+  renderApp(<SinceYesterday onOpenRecord={vi.fn()} />);
   await screen.findByRole("group", { name: "What changed since yesterday" });
   const glyphs = Array.from(document.querySelectorAll("[data-since-entry] [data-row-lead] svg")).map((svg) => svg.innerHTML);
   expect(new Set(glyphs).size).toBe(4);

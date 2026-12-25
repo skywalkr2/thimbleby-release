@@ -16,6 +16,8 @@ expect:
 - op: question.add
   to: PER-4
   kind: decision
+  # It reaches Sam as written, so its title is the question itself, never a statement.
+  text_has: ['?']
 # The one who decides is named, so the PM gets no decision of their own for it.
 forbid:
 - op: question.add

@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
+import { useFormSave } from "../lib/form-save";
 import { useFirstField } from "../lib/focus";
 import { languageChoices, languageLabel } from "../lib/languages";
 import { parseAmount } from "../lib/money";
@@ -13,6 +14,7 @@ import { useMovedToSide } from "../lib/sides";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Drawer";
+import { NotSaved } from "../ui/NotSaved";
 import { Field, list } from "./PersonForm";
 import { PersonPicker } from "./PersonPicker";
 import { placeOptions } from "./PlaceOptions";
@@ -20,6 +22,7 @@ import { SideDrawer } from "./SideForm";
 import { ValueSelect } from "./ValueSelect";
 import { Select } from "../ui/Select";
 import { FormField } from "../ui/FormField";
+import { undone } from "../lib/undo-outcome";
 
 /** The value lists a project's fields take their choices from. */
 const PROJECT_LISTS = {
@@ -55,7 +58,8 @@ function ProjectFormDrawer(props: {
   const people = useQuery({ queryKey: ["people"], queryFn: api.people });
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const all = useQuery({ queryKey: ["projects"], queryFn: api.projects });
-  const p = props.project;
+  // The project as the list holds it now, since who opened the form may still hand it the copy it was opened with.
+  const p = props.project && ((all.data ?? []).find((x) => x.id === props.project!.id) ?? props.project);
   const first = useFirstField<HTMLFormElement>();
   const [name, setName] = useState(p?.name ?? "");
   const [aliases, setAliases] = useState((p?.aliases ?? []).join(", "));
@@ -69,7 +73,10 @@ function ProjectFormDrawer(props: {
   const [parent, setParent] = useState(p?.parent ?? props.inside ?? "");
   const [language, setLanguage] = useState(p?.language_own ? p.language : "");
   const [budget, setBudget] = useState(p?.budget_usd != null ? String(p.budget_usd) : "");
-  const [role, setRole] = useState<Role>(p?.role ?? "run");
+  // The part follows the record until the person picks one here.
+  const [rolePicked, setRole] = useState<Role | null>(null);
+  const role = rolePicked ?? p?.role ?? "run";
+  const [busy, setBusy] = useState(false);
   const key = p?.id ?? "new";
   // What it can be inside: every side and project except itself and what is inside it.
   const inItself = new Set<string>(p ? [p.id] : []);
@@ -94,83 +101,107 @@ function ProjectFormDrawer(props: {
   const inherited = others.find((x) => x.id === inside)?.language ?? (p && !p.language_own ? p.language : "");
   // A budget is typed as the person writes an amount: "250", "$250.00" and "250,00" in a language that writes a comma.
   const budgetNumber = budget.trim() === "" ? null : (parseAmount(budget, locale) ?? Number.NaN);
+  // An edit rests on what the form was opened on: only what differs from that is sent, a detail someone else changed meanwhile is
+  // refused by the server and said, and one the person left alone keeps what is saved now.
+  const typed = {
+    parent: inside || null,
+    language: language.trim() || null,
+    budget_usd: Number.isNaN(budgetNumber) ? budget : budgetNumber,
+    name: name.trim(),
+    aliases: list(aliases),
+    status: status.trim() || null,
+    phase: phase.trim() || null,
+    group: group.trim() || null,
+    priority: priority.trim() || null,
+    target: target || null,
+    owner: owner || null,
+    summary: summary.trim() || null,
+  };
+  const form = useFormSave<Record<string, unknown>>({
+    kind: "project",
+    id: key,
+    version: p?.version ?? 1,
+    live: p
+      ? {
+          parent: p.parent ?? null,
+          language: p.language_own ? p.language : null,
+          budget_usd: p.budget_usd ?? null,
+          name: p.name,
+          aliases: p.aliases ?? [],
+          status: p.status || null,
+          phase: p.phase || null,
+          group: p.group || null,
+          priority: p.priority || null,
+          target: p.target || null,
+          owner: p.owner || null,
+          summary: p.summary || null,
+        }
+      : {},
+    typed,
+    take: (now) => {
+      const text = (field: string, set: (value: string) => void) => {
+        if (field in now) set((now[field] as string | null) ?? "");
+      };
+      text("name", setName);
+      text("parent", setParent);
+      text("language", setLanguage);
+      text("status", setStatus);
+      text("phase", setPhase);
+      text("group", setGroup);
+      text("priority", setPriority);
+      text("target", setTarget);
+      text("owner", setOwner);
+      text("summary", setSummary);
+      if ("aliases" in now) setAliases(((now.aliases as string[] | undefined) ?? []).join(", "));
+      if ("budget_usd" in now) setBudget(now.budget_usd != null ? String(now.budget_usd) : "");
+    },
+    close: () => {
+      props.onSaved?.(p!.id, typed.name);
+      props.onClose();
+    },
+  });
+  const changed = (Object.keys(typed) as (keyof typeof typed)[]).filter((field) => JSON.stringify(typed[field]) !== JSON.stringify(form.base[field] ?? null));
+  const roleChanged = p !== undefined && role !== p.role;
   const save = async () => {
-    const body = {
-      parent: inside || null,
-      language: language.trim() || null,
-      budget_usd: budgetNumber,
-      name: name.trim(),
-      aliases: list(aliases),
-      status: status.trim() || null,
-      phase: phase.trim() || null,
-      group: group.trim() || null,
-      priority: priority.trim() || null,
-      ...(p?.no_end ? {} : { target: target || null }),
-      owner: owner || null,
-      summary: summary.trim() || null,
-    };
-    const before = p && {
-      parent: p.parent ?? null,
-      language: p.language_own ? p.language : null,
-      budget_usd: p.budget_usd ?? null,
-      name: p.name,
-      aliases: p.aliases ?? [],
-      status: p.status,
-      phase: p.phase,
-      group: p.group,
-      priority: p.priority ?? null,
-      ...(p.no_end ? {} : { target: p.target }),
-      owner: p.owner,
-      summary: p.summary,
-    };
-    if (p && role !== p.role) {
-      await act(
+    if (busy || form.saving) return;
+    if (!p) {
+      setBusy(true);
+      const created = await act(
+        () => api.addProject(typed as S["ProjectIn"]),
+        (made) => ({ message: t("toast.added", { name: typed.name }), undo: () => undone(api.removeProject(made.id)) }),
+      );
+      setBusy(false);
+      if (!created) return;
+      props.onSaved?.(created.id, typed.name);
+      props.onClose();
+      return;
+    }
+    if (roleChanged) {
+      setBusy(true);
+      const applied = await act(
         () => api.setProjectRole(p.id, role),
-        (applied) => ({
+        (done) => ({
           message: t("toast.role_set", { name: p.name, role: t(`role.${role}`) }),
-          undo: async () => {
-            const report = await api.undo(applied.changeset);
-            if (!report.restored.length) throw new Error("not undone");
-          },
+          undo: () => api.undo(done.changeset),
         }),
       );
-      if (JSON.stringify(body) === JSON.stringify(before)) {
-        props.onClose();
-        return;
-      }
+      setBusy(false);
+      if (!applied) return;
     }
-    const done = p
-      ? await act(
-          () => api.editProject(p.id, body),
-          () => ({
-            message: t("toast.saved", { name: body.name }),
-            undo: () => api.editProject(p.id, before!),
-          }),
-        )
-      : await act(
-          () => api.addProject(body),
-          (created) => ({ message: t("toast.added", { name: body.name }), undo: () => api.removeProject(created.id) }),
-        );
-    if (!done) return;
-    props.onSaved?.(p?.id ?? (done as S["Created"]).id, body.name);
-    props.onClose();
+    if (!changed.length) {
+      props.onClose();
+      return;
+    }
+    const patch = Object.fromEntries(changed.map((field) => [field, typed[field]])) as S["ProjectPatch"];
+    await form.save(
+      (version) => api.editProject(p.id, { ...patch, read_version: version }),
+      (done) => ({ message: t("toast.saved", { name: typed.name }), undo: done.changeset ? () => api.undo(done.changeset!) : undefined }),
+    );
   };
   const dirty =
     p === undefined
       ? [name, aliases, status, phase, group, priority, target, owner, summary, language, budget].some((v) => v !== "") || inside !== startsInside
-      : name !== p!.name ||
-        aliases !== (p!.aliases ?? []).join(", ") ||
-        status !== (p!.status ?? "") ||
-        phase !== (p!.phase ?? "") ||
-        group !== (p!.group ?? "") ||
-        priority !== (p!.priority ?? "") ||
-        target !== (p!.target ?? "") ||
-        owner !== (p!.owner ?? "") ||
-        summary !== (p!.summary ?? "") ||
-        inside !== (p!.parent ?? "") ||
-        language !== (p!.language_own ? p!.language : "") ||
-        budget !== (p!.budget_usd != null ? String(p!.budget_usd) : "") ||
-        role !== p!.role;
+      : changed.length > 0 || roleChanged;
   const formId = `project-form-${key}`;
   const invalid = !name.trim() || mustChoose || (budgetNumber !== null && !(budgetNumber >= 0));
   return (
@@ -187,8 +218,8 @@ function ProjectFormDrawer(props: {
             variant="primary"
             type="submit"
             form={formId}
-            disabled={invalid}
-            reason={t(!name.trim() ? "setup.name_missing" : mustChoose ? "setup.inside_missing" : "setup.budget_invalid")}
+            disabled={invalid || busy || form.saving}
+            reason={busy || form.saving ? t("text.saving") : t(!name.trim() ? "setup.name_missing" : mustChoose ? "setup.inside_missing" : "setup.budget_invalid")}
           >
             {t(p ? "setup.save" : "setup.add_project")}
           </Button>
@@ -272,6 +303,7 @@ function ProjectFormDrawer(props: {
       <FormField id={`jm-${key}`} label={t("setup.summary")}>
         <textarea id={`jm-${key}`} className="short" value={summary} onChange={(e) => setSummary(e.target.value)} />
       </FormField>
+      {form.problem && <NotSaved what={typed.name || undefined} reason={form.problem} busy={form.saving} onRetry={() => void save()} />}
     </form>
     </Drawer>
   );

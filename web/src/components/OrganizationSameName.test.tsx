@@ -16,8 +16,7 @@ test("a name another organization has is asked about, and the answer 'a differen
     "GET organizations": () => [org("ORG-1", "Org one", 1)],
     "POST organizations": () => (first ? ((first = false), new Refuse(409, asked, { "X-Cockpit-Needs": "same-name" })) : { id: "ORG-2" }),
   });
-  renderApp(<Organizations />);
-  await user.click((await screen.findAllByRole("button", { name: "Add an organization" }))[0]);
+  renderApp(<Organizations adding onAddClose={() => {}} />);
   const dialog = await screen.findByRole("dialog", { name: "Add an organization" });
   await user.type(within(dialog).getByLabelText("Organization name"), "Org one");
   await user.click(within(dialog).getByRole("button", { name: "Add an organization" }));

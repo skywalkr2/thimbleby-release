@@ -50,13 +50,14 @@ export function useTabCounts(screen: WaitingScreen): (choice: SideChoice) => num
 
 /** A screen whose count is "new since the person last looked" is marked looked at when the person leaves it (or closes the
  * page), so what it holds is still counted as new while they are there, and starts again from when they left. */
-export function useLookedAt(screen: S["LookedAt"]["screen"]): void {
+export function useLookedAt(screen: S["LookedAt"]["screen"], on = true): void {
   useEffect(() => {
+    if (!on) return;
     const mark = () => void api.looked(screen).catch(() => undefined);
     window.addEventListener("pagehide", mark);
     return () => {
       window.removeEventListener("pagehide", mark);
       mark();
     };
-  }, [screen]);
+  }, [screen, on]);
 }

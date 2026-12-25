@@ -23,9 +23,9 @@ Practice for reading notes, minutes and messages (core playbook):
   that names who chose ("Kit decided to move the launch") is a choice: say who made it. The user's own note saying
   "Decided: ..." is the user's choice.
 - Before filing a question, check the open questions: if the input answers one, record the answer instead.
-- Write each question for its reader: say only what they need to answer, ask the whole gap in one question, and link
-  what it is about with a link they can open. Decisions for the user are questions to the user, except a choice someone asks
-  the user directly, which is a reply the user owes.
+- Write each question for its reader: say only what they need to answer, ask one thing in each, and link what it is about
+  with a link they can open. Two gaps are two questions. Decisions for the user are questions to the user, except a choice
+  someone asks the user directly, which is a reply the user owes.
 - A drafted reply names where its answer comes from in words, never an id the reader can't open.
 - Don't ask people for things the input or the records already say.
 - Keep wording plain: one item per line, no lists crammed into one sentence.

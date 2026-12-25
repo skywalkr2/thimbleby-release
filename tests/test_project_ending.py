@@ -12,9 +12,9 @@ import pytest
 
 from engine.applier import decline_held, release
 from engine.dispatcher import undo_changeset
-from engine.endings import PROJECT_ENDED
+from engine.endings import PROJECT_ENDED, finish_ending, held_endings
 from engine.lists import DEFAULTS
-from engine.storage import Store, WriteContext
+from engine.storage import Store, StoreError, WriteContext
 from engine.workspace import init_workspace
 from engine.yaml_load import load_yaml
 from tests.conftest import DEMO_B, fixture_records
@@ -186,3 +186,125 @@ def test_an_action_waiting_for_an_owner_is_dropped_with_its_pick_an_owner_questi
     view = store.read()
     assert view.get("action", held.id).data["status"] == "held"
     assert view.get("question", asking.id).data["status"] == "open"
+
+
+# ---- what the same change finishes stays finished -------------------------------------------------------------------
+
+REPORT = "I sent the final report"
+ANSWERED = "they chose the blue cover"
+FINISHED = f"{REPORT}, and {ANSWERED}, so {QUOTE}."
+
+
+def finishing(store):
+    """A to-do done and a question answered on the project, as two steps: with the ids they end."""
+    view = store.read()
+    actions, questions = open_of(store)
+    action = next(a for a in actions if view.get("action", a).data["status"] == "open")
+    question = next(q for q in questions if view.get("question", q).data.get("kind") != "routing")
+    close = {"op": "action.close", "id": action, "evidence": {"quote": REPORT}}
+    answer = {"op": "question.done", "id": question, "answer": "The blue one", "evidence": {"quote": ANSWERED}}
+    return action, question, [close, answer]
+
+
+def of(store, kind, item):
+    return store.read().get(kind, item).data
+
+
+@pytest.mark.parametrize("last", [True, False], ids=["the ending said last", "the ending said first"])
+def test_work_the_person_says_is_done_as_the_project_ends_is_done_not_dropped(env, last):
+    """ "I sent the final report, so the project is complete": the report is done, the answer kept, the rest dropped."""
+    cfg, store = env
+    action, question, steps = finishing(store)
+    before = open_of(store)
+    end = set_status(ending(cfg, store), quote=QUOTE)
+    note = {"actor": "pm", "raw": FINISHED, "source_id": source(store, kind="note", trust="trusted")}
+    cs_id, result = apply(store, cfg, [*steps, end] if last else [end, *steps], **note)
+    assert set(result) == {"applied"}
+    done = of(store, "action", action)
+    assert done["status"] == "done" and done["done_by"] and not done.get("dropped_reason")
+    assert of(store, "question", question)["status"] == "answered"
+    assert open_of(store) == ([], [])  # everything else on the project went with it
+    undo_changeset(store, cs_id)
+    assert open_of(store) == before
+
+
+def ending_read(env):
+    """An input that says the work is done and the project complete: everything it says waits for the person."""
+    cfg, store = env
+    action, question, steps = finishing(store)
+    made = {"origin": "input", "trust": "untrusted", "source_id": source(store), "raw": FINISHED}
+    cs_id, result = apply(store, cfg, [*steps, set_status(ending(cfg, store), quote=QUOTE)], **made)
+    (waiting,) = held_endings(store.read(), cs_id, store.read().get("changeset", cs_id).data["ops"])
+    return cs_id, waiting, action, question, result
+
+
+def test_an_ending_finished_later_leaves_what_the_same_input_says_is_done_to_its_own_answer(env):
+    cfg, store = env
+    others = {i for ids in open_of(store) for i in ids}
+    cs_id, waiting, action, question, _ = ending_read(env)
+    assert {i.id for i in waiting.items} == others - {action, question}  # the choice never offers to drop them
+    finish_ending(store, cfg, cs_id, waiting.index, [])
+    assert of(store, "project", PROJECT["id"])["status"] == ending(cfg, store)
+    assert of(store, "action", action)["status"] != "dropped"
+    assert of(store, "question", question)["status"] != "dropped"
+    for outcome in of(store, "changeset", cs_id)["ops"]:
+        if outcome["status"] == "held":  # the yes to "it is done", given after the project ended
+            release(store, cfg, cs_id, outcome["index"])
+    assert of(store, "action", action)["status"] == "done" and of(store, "action", action)["done_by"]
+    assert of(store, "question", question)["status"] == "answered"
+
+
+def test_a_waiting_ending_that_already_holds_a_drop_beside_a_done_never_drops_it(env):
+    """An ending that began to wait with a drop of the very to-do its input says is done: the drop ends nothing and
+    leaves the list with the ending."""
+    cfg, store = env
+    cs_id, waiting, action, _, _ = ending_read(env)
+    change = store.read().get("changeset", cs_id)
+    ops = change.data["ops"]
+    drop = next(o for o in ops if o["op"]["op"] == "action.drop")
+    extra = {**drop, "index": len(ops), "op": {**drop["op"], "id": action}}
+    with store.transaction() as tx:
+        tx.update("changeset", cs_id, {"ops": [*ops, extra]}, _TEST, read_version=change.version)
+    finish_ending(store, cfg, cs_id, waiting.index, [])
+    assert of(store, "action", action)["status"] != "dropped"
+    assert of(store, "changeset", cs_id)["ops"][extra["index"]]["status"] == "undone"
+
+
+def test_an_item_that_ended_while_the_ending_waited_never_stops_it(env):
+    cfg, store = env
+    cs_id, waiting, _, _, _ = ending_read(env)
+    ended = next(i.id for i in waiting.items if i.kind == "action" and of(store, "action", i.id)["status"] == "open")
+    now = store.read().get("action", ended)
+    with store.transaction() as tx:
+        tx.update("action", ended, {"status": "done"}, _TEST, read_version=now.version)
+    finish_ending(store, cfg, cs_id, waiting.index, [])
+    assert of(store, "action", ended)["status"] == "done"
+    assert of(store, "project", PROJECT["id"])["status"] == ending(cfg, store)
+
+
+def test_an_ending_comes_in_whole_or_not_at_all(env, monkeypatch):
+    """One drop that can't be written leaves the project and every item as they were, to try again."""
+    from engine import applier
+
+    cfg, store = env
+    untouched = open_of(store)
+    cs_id, waiting, _, _, _ = ending_read(env)
+    before = open_of(store), of(store, "changeset", cs_id)
+    assert waiting.items and len(waiting.items) > 1
+    last, real = waiting.items[-1].id, applier._apply_op
+
+    def breaks(tx, op, *rest):
+        if getattr(op, "id", None) == last:
+            raise StoreError("the disk is full")
+        return real(tx, op, *rest)
+
+    monkeypatch.setattr(applier, "_apply_op", breaks)
+    with pytest.raises(StoreError):
+        finish_ending(store, cfg, cs_id, waiting.index, [])
+    assert (open_of(store), of(store, "changeset", cs_id)) == before
+    assert of(store, "project", PROJECT["id"])["status"] == PROJECT["status"]
+    monkeypatch.undo()
+    finish_ending(store, cfg, cs_id, waiting.index, [])
+    assert of(store, "project", PROJECT["id"])["status"] == ending(cfg, store)
+    undo_changeset(store, cs_id)
+    assert open_of(store) == untouched

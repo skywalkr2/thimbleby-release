@@ -182,3 +182,59 @@ def test_saying_a_group_of_clashes_is_fine_clears_every_pair_of_it_and_no_other(
         assert [g.members for g in day_clashes.groups(schedule.clashes(store, cfg, NOW, NOW.date(), 7))] == [4, 2]
     finally:
         store.close()
+
+
+def test_the_schedule_answer_says_why_each_pair_on_at_the_same_time_is_not_a_clash(tmp_path):
+    ws, cfg, store = build(tmp_path)
+    here_now = datetime.now(UTC).replace(microsecond=0)
+    today = here_now.date()
+
+    def at(offset, time):
+        return f"{(today + timedelta(days=offset)).isoformat()}T{time}:00+00:00"
+
+    try:
+        # A clash, and beside it on the same days one pair for each reason an overlap is left out.
+        meeting(store, "Planning", at(1, "09:00"), at(1, "10:00"))
+        meeting(store, "Review", at(1, "09:30"), at(1, "10:30"))
+        meeting(store, "Standup", at(2, "09:00"), at(2, "10:00"))
+        meeting(store, "Invite", at(2, "09:30"), at(2, "10:30"), response="tentative")
+        meeting(store, "Workshop", at(3, "09:00"), at(3, "10:00"))
+        meeting(store, "Declined call", at(3, "09:30"), at(3, "10:30"), response="declined")
+        meeting(store, "Retro", at(4, "09:00"), at(4, "10:00"))
+        meeting(store, "Called off sync", at(4, "09:30"), at(4, "10:30"), cancelled=True)
+        meeting(store, "Briefing", at(5, "09:00"), at(5, "10:00"))
+        meeting(store, "Parking", at(5, "08:00"), at(5, "12:00"), window=True)
+        meeting(store, "Sync", at(1, "16:00"), at(1, "17:00"))
+        meeting(store, "Lunch", at(1, "16:30"), at(1, "17:30"))
+        fine = next(x for x in today_queue.queue(ws, store, cfg, here_now) if x.kind == "clash" and x.text == "Sync")
+        suggestions.put_off(store, cfg, fine, here_now)
+        # Two entries one after the other are no pair at all.
+        meeting(store, "Morning", at(1, "13:00"), at(1, "14:00"))
+        meeting(store, "Afternoon", at(1, "14:00"), at(1, "15:00"))
+    finally:
+        store.close()
+    client = TestClient(create_app(ws, cfg, "t", start_worker=False))
+    client.headers["Authorization"] = "Bearer t"
+    api = cfg.server.base_path.rstrip("/") + "/api"
+    page = client.get(f"{api}/schedule", params={"from": today.isoformat(), "days": 7}).json()
+    titles = {e["snapshot"]: e["title"] for d in page["days"] for e in d["timed"]}
+    clashes = [(titles[c["first"]["snapshot"]], titles[c["second"]["snapshot"]]) for c in page["clashes"]]
+    assert clashes == [("Planning", "Review")]
+    left = [(titles[p["first"]["snapshot"]], titles[p["second"]["snapshot"]], p["reason"]) for p in page["left_out"]]
+    assert sorted(left) == sorted(
+        [
+            ("Standup", "Invite", "not_accepted"),
+            ("Workshop", "Declined call", "declined"),
+            ("Retro", "Called off sync", "called_off"),
+            ("Parking", "Briefing", "window"),
+            ("Sync", "Lunch", "fine"),
+        ]
+    )
+    # Each pair names the entries as the days list them, so the screen finds them, and the day the later one starts.
+    starts = {(e["snapshot"], e["start"]) for d in page["days"] for e in d["timed"]}
+    for p in page["left_out"]:
+        assert (p["first"]["snapshot"], p["first"]["start"]) in starts and (
+            p["second"]["snapshot"],
+            p["second"]["start"],
+        ) in starts
+    assert {p["day"] for p in page["left_out"]} == {(today + timedelta(days=n)).isoformat() for n in (1, 2, 3, 4, 5)}

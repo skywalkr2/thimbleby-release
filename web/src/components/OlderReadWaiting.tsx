@@ -1,14 +1,18 @@
 // The line under an account that says where a read of its older mail stopped and when it carries on (design 6.32): what was kept so
 // far and the time the rest continues, in the person's own words. One line per source whose read waits; nothing when none does. Used
-// by the Mail step's account row and the account's card on Connections, so both say the same.
-import type { S } from "../lib/api";
+// by the Mail step's account row and the account's card on Connections, so both say the same. Each source whose older mail is being
+// read or waits to carry on offers "Stop reading older mail": it acts at once, keeps what was read, and its toast has Undo.
+import { useAct } from "../lib/act";
+import { api, type S } from "../lib/api";
 import { firstReadLines, phaseWords } from "../lib/olderRead";
 import { useWords } from "../lib/wording";
+import { Button } from "../ui/Button";
 import { HoldAction } from "./HoldAction";
+import { undone } from "../lib/undo-outcome";
 
 type Source = S["WatchSourceView"];
 
-export function OlderReadWaiting(props: { sources: Source[] }) {
+export function OlderReadWaiting(props: { sources: Source[]; /** A page that says the restart once for every account leaves it out of each one. */ leaveRestart?: boolean }) {
   const { t, tn } = useWords();
   // One line per source from its reading phase, the same state Today, setup and the header tell. A source waiting its turn
   // beside a held one says it follows the hold; it never hides it.
@@ -18,6 +22,7 @@ export function OlderReadWaiting(props: { sources: Source[] }) {
   const waiting: { words: string; sources: Source[] }[] = [];
   for (const s of props.sources) {
     if (!s.reading) continue;
+    if (props.leaveRestart && s.reading.phase === "held" && s.reading.why === "restart") continue;
     const words = phaseWords(s.label, s.reading, t, tn, besideHeld);
     if (!words) continue;
     const same = waiting.find((w) => w.words === words);
@@ -41,8 +46,38 @@ export function OlderReadWaiting(props: { sources: Source[] }) {
           {sources.map((s) =>
             s.reading?.phase === "held" ? <HoldAction key={s.id} why={s.reading.why ?? "blocked"} source={{ id: s.id, label: s.label, item: s.reading.item }} /> : null,
           )}
+          {sources.map((s) => (s.older_read ? <StopOlderRead key={`stop-${s.id}`} source={s} /> : null))}
         </div>
       ))}
     </>
+  );
+}
+
+/** "Stop reading older mail" for one source: the read of its older mail and the requests it queued that have not started stop at
+ * once; what was read stays. The toast's Undo sets it going again where it was. */
+function StopOlderRead({ source }: { source: Source }) {
+  const { t } = useWords();
+  const act = useAct();
+  const name = { source: source.label };
+  return (
+    <Button
+      size="sm"
+      variant="secondary"
+      data-stop-older={source.id}
+      aria-label={t("read.stop_older.named", name)}
+      onClick={() =>
+        void act(
+          () => api.stopOlderRead(source.id),
+          (done) =>
+            done.stopped
+              ? { message: t("read.stop_older.done", name), key: `stop-older:${source.id}`, undo: () => undone(api.undoStopOlderRead(source.id)) }
+              : { message: t("read.stop_older.nothing", name) },
+          undefined,
+          { also: ["watch", "status", "today", "setup"] },
+        )
+      }
+    >
+      {t("read.stop_older")}
+    </Button>
   );
 }

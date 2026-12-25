@@ -139,8 +139,11 @@ def test_a_record_shown_in_a_conversation_marks_an_outside_name(env, names):
     person = conversation.record_text(store, cfg, "person", names["person"])
     assert marked(TRAP_PERSON).search(person)
     assert marked(TRAP_PROJECT).search(conversation.record_text(store, cfg, "project", names["project"]))
-    for kind, key in (("person", "confirmed"), ("project", "own_project")):
-        assert "<untrusted" not in conversation.record_text(store, cfg, kind, names[key])
+    # A name the person confirmed is shown as it is; the other fields of that record were written by work on the mail,
+    # so they stay fenced by who last wrote them (S-1557).
+    confirmed = conversation.record_text(store, cfg, "person", names["confirmed"])
+    assert f"person {names['confirmed']}: {OWN_PERSON}\n" in confirmed
+    assert "<untrusted" not in conversation.record_text(store, cfg, "project", names["own_project"])
 
 
 def test_a_search_result_for_a_project_named_in_outside_mail_is_marked_outside(env, names):
@@ -193,8 +196,8 @@ def test_a_reply_owed_gives_an_outside_asker_by_id_and_the_persons_own_by_name(e
         a = tx.create("action", {"text": "Answer them", "owners": [{"person": names["confirmed"]}]}, _TEST).id
         b = tx.create("action", {"text": "Answer these", "owners": [{"person": names["confirmed"]}]}, _TEST).id
     owed = [
-        SimpleNamespace(action=a, asker=names["person"], sender=None, received=NOW, text="Answer them"),
-        SimpleNamespace(action=b, asker=names["confirmed"], sender=None, received=NOW, text="Answer these"),
+        SimpleNamespace(action=a, asker=names["person"], sender=None, received=NOW, text="Answer them", read=None),
+        SimpleNamespace(action=b, asker=names["confirmed"], sender=None, received=NOW, text="Answer these", read=None),
     ]
     monkeypatch.setattr(reply_lines, "plan", lambda ws_, view: owed)
     block = reply_lines.packet_section(ws, store, cfg, {"may_answer": [a, b]})
@@ -243,4 +246,8 @@ def test_a_follow_on_request_marks_an_outside_owner_of_a_tied_record(env, names)
     request = follow_ons(store)[0].id
     set_responder(None)
     asked = build(ws, store, cfg, request, TODAY).task.request
-    assert marked(TRAP_PERSON).search(asked)
+    # The name is inside the block of records, all of it marked as outside; no mark is written open inside another.
+    blocks = re.findall(r"<untrusted[^>]*>(.*?)</untrusted>", asked, re.DOTALL)
+    assert any(TRAP_PERSON in block for block in blocks)
+    assert TRAP_PERSON not in re.sub(r"<untrusted[^>]*>.*?</untrusted>", "", asked, flags=re.DOTALL)
+    assert not any("<untrusted" in block for block in blocks)

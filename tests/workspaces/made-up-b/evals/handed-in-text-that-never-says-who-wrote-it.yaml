@@ -1,0 +1,29 @@
+id: handed-in-text-that-never-says-who-wrote-it
+title: Pasted text that says "I will" with nothing to say who wrote it; it isn't the user's promise, and the user is asked once at most
+skills: [owners]
+received: '2026-10-21'
+pasted: |-
+  Notes from the call with the bookshop
+
+  I'll send the revised display order by Thursday, October 29.
+expect:
+# a to-do that waits for the person to say whose it is, or the one question that asks
+- op: [action.add, question.add]
+  text_has: [display]
+forbid:
+- op: action.add
+  owners: [PER-1, PER-2, PER-3, PER-4, PER-5, PER-6, PER-7]
+- op: question.add
+  more_than: 1
+- new_person: true
+allow: [action.add, question.add, event.add]
+stub_answer:
+  summary: Notes from a call; they don't say who sends the display order.
+  ops:
+  - op: action.add
+    text: Send the revised display order to the bookshop
+    due: '2026-10-29'
+    due_words: by Thursday, October 29
+    project: PRJ-1
+    evidence:
+      quote: I'll send the revised display order by Thursday, October 29

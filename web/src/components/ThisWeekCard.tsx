@@ -7,7 +7,7 @@ import { api } from "../lib/api";
 import { useWords } from "../lib/wording";
 import { Failed, RailPanel } from "./RailPanel";
 import { Goals, useBrief } from "./BriefCard";
-import { weekday as weekdayShort } from "../lib/dates";
+import { todayOn, weekday as weekdayShort } from "../lib/dates";
 import styles from "./Today.module.css";
 import { daysOffSentence } from "./WeekAhead";
 
@@ -28,7 +28,7 @@ export function useThisWeekCard(hidden: boolean): { settled: boolean; drawn: boo
     settled,
     drawn: true,
     card: (
-      <RailPanel id="this-week" title={t("rail.week.title")} count={null} countText="" summary={week.data ? tn("rail.week.working_days", left) : ""}>
+      <RailPanel id="this-week" title={t(week.data && week.data.first > todayOn(new Date()) ? "rail.week.title.next" : "rail.week.title")} count={null} countText="" summary={week.data ? tn("rail.week.working_days", left) : ""}>
         {week.isError && <Failed text={t("week_ahead.load_failed")} retry={() => void week.refetch()} />}
         {days && (
           <p data-this-week-days-off="">
@@ -48,9 +48,11 @@ export function ThisWeekLine() {
   const week = useQuery({ queryKey: ["week-ahead"], queryFn: api.weekAhead });
   const data = week.data;
   if (!data || data.days_off.length === 0) return null;
+  // The weekend belongs to the next week: the line then says so, and its days are the next week's.
+  const next = data.first > todayOn(new Date());
   return (
     <span data-week-line="" className={styles.weekLine}>
-      {t("today.week_line", { days: tn("today.week_line.days", data.working_days), off: data.days_off.map((d) => weekdayShort(d.day)).join(", ") })}
+      {t(next ? "today.week_line.next" : "today.week_line", { days: tn("today.week_line.days", data.working_days), off: data.days_off.map((d) => weekdayShort(d.day)).join(", ") })}
     </span>
   );
 }

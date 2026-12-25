@@ -4,7 +4,7 @@
 // for the job and one for the business, and two meetings of the business calendar that clash; /__e2e/sides says what they are called.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
-import { sideFilter } from "./side-pick";
+import { pickSide, sideFilter } from "./side-pick";
 
 const LOADED = { timeout: 20_000 };
 
@@ -30,38 +30,13 @@ const go = (page: Page, hash: string) =>
     window.location.hash = to;
   }, hash);
 
-/** Picks a choice of the side filter by the name it shows. */
+/** Picks a choice in the header's Filter by side by the name it shows, once the screen has loaded. */
 async function choose(page: Page, choice: "all" | Side) {
   const name = choice === "all" ? "All" : seeded.sides[choice].name;
-  const radio = page.getByRole("radio", { name: new RegExp(`^${name}(,|$)`) });
-  // Four short choices are a strip; more, or a long name, are the one Side button and its sheet (at every width).
-  const button = page.getByRole("button", { name: /^Side: / }).first();
-  const pickInSheet = async () => {
-    await button.click();
-    await page.getByRole("dialog", { name: "Show one side" }).locator("[data-side-option]").filter({ hasText: new RegExp(`^${name}`) }).first().click();
-  };
-  // The screen is read once it has loaded, so a filter that is still on its way is not taken for one that is not drawn.
   await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
   await expect(page.locator("main [data-skeleton]")).toHaveCount(0, LOADED);
-  // A short list has no filter bar (a list of fewer than a dozen rows has nothing worth narrowing), but the pick is the app's one,
-  // remembered in this window: it is made where the bar is (Today) and the screen is then read under it.
-  const offered = (await radio.isVisible().catch(() => false)) || (await button.isVisible().catch(() => false));
-  if (!offered) {
-    const here = await page.evaluate(() => window.location.hash.replace(/^#/, ""));
-    await go(page, "today");
-    await expect(button.or(radio)).toBeVisible(LOADED);
-    if (await button.isVisible().catch(() => false)) await pickInSheet();
-    else await radio.click();
-    await go(page, here);
-    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
-    return;
-  }
-  if (await button.isVisible().catch(() => false)) {
-    await pickInSheet();
-    return;
-  }
-  await radio.click();
-  // That the control marks the pick is the side filter's own unit test; the screens below are read under the pick.
+  await pickSide(page, name);
+  // That the control marks the pick is the control's own unit test; the screens below are read under the pick.
 }
 
 const heading = (page: Page, name: string | RegExp) => expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible(LOADED);
@@ -111,7 +86,7 @@ test.describe("The side filter changes what the screens show", () => {
     const { shown, hidden } = bySide({ personal: [], job: [], business: ["overlap"] }, []);
     await expectUnder(page, main, shown, hidden);
     // The Tomorrow footer counts only the chosen side's meetings.
-    const footer: Record<"all" | Side, string> = { all: "Tomorrow: 3 entries", personal: "Nothing scheduled tomorrow.", job: "Tomorrow: 1 entry", business: "Tomorrow: 2 entries" };
+    const footer: Record<"all" | Side, string> = { all: "3 things tomorrow", personal: "Nothing scheduled tomorrow.", job: "1 thing tomorrow", business: "2 things tomorrow" };
     for (const choice of ["all", ...SIDES] as const) {
       await choose(page, choice);
       await expect(main.getByText(footer[choice], { exact: true }), `${choice} footer`).toBeVisible(LOADED);
@@ -160,10 +135,10 @@ test.describe("The side filter changes what the screens show", () => {
     await go(page, "work/followups");
     await heading(page, "Follow-ups");
     const main = page.locator("main");
-    // The person's own questions and to-dos are one row that opens To-dos and questions, never listed here.
+    // The person's own questions and to-dos are never listed here, and no line points at them (S-1440).
     for (const side of SIDES) await expect(main.getByText(seeded.questions[side])).toHaveCount(0);
-    await page.getByRole("button", { name: "Waiting on them" }).click();
-    await expect(main.getByRole("link", { name: "Open your own commitments, decisions and questions" })).toBeVisible(LOADED);
+    await page.getByRole("button", { name: /^Waiting on them/ }).click();
+    await expect(main.getByRole("link", { name: "See your own to-dos" })).toHaveCount(0);
     // The list is by person, each with the promises waiting on them: under a side, only the people who owe something on it.
     await expect(main.getByText(seeded.owed_by.personal).first()).toBeVisible(LOADED);
     const owing = bySide({ personal: [seeded.owed_by.personal], job: [seeded.owed_by.job], business: [seeded.owed_by.business] });
@@ -192,6 +167,9 @@ test.describe("The side filter changes what the screens show", () => {
     await expect(card).toBeVisible(LOADED);
     const week = seeded.week;
     await choose(page, "job");
+    // The week's line opens in place to its rows.
+    const toggle = card.locator("[data-week-ahead-toggle]");
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
     await expect(card.getByText(week.job)).toBeVisible(LOADED);
     await expect(card.getByText(week.none)).toBeVisible(LOADED);
     await expect(card.getByText(week.business)).toHaveCount(0, LOADED);
@@ -212,21 +190,8 @@ test.describe("The side filter changes what the screens show", () => {
     const main = page.locator("main");
     const { views, todos, sides } = seeded;
     await expect(main.getByText(views.todo)).toBeVisible(LOADED);
-    const pickView = async (view: string) => {
-      const name = new RegExp(`^${`${sides.job.name}: ${view}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(,|$)`);
-      // The views are in the filter bar, which a short list draws only while a side is picked; with many choices they are in the Side sheet.
-      const button = page.getByRole("button", { name: /^Side: / }).first();
-      const radio = page.getByRole("radio", { name });
-      if (!(await button.isVisible().catch(() => false)) && !(await radio.isVisible().catch(() => false))) await choose(page, "job");
-      await expect(button.or(radio)).toBeVisible(LOADED);
-      if (await button.isVisible().catch(() => false)) {
-        await button.click();
-        await page.getByRole("dialog", { name: "Show one side" }).locator("[data-side-option]").filter({ hasText: `${sides.job.name}: ${view}` }).first().click();
-        return;
-      }
-      await radio.click();
-      await expect(page.getByRole("radio", { name, checked: true })).toBeVisible();
-    };
+    // Each side's views are in the header's list, a step in under their side, named with it.
+    const pickView = (view: string) => pickSide(page, `${sides.job.name}: ${view}`);
     // Under All the shared project's to-do carries a tag for each view it is in.
     await expect(main.getByRole("listitem").filter({ hasText: views.todo }).locator('[data-tag="view"]')).toHaveCount(2);
     await pickView(views.first);

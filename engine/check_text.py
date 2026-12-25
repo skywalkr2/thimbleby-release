@@ -13,14 +13,15 @@ string only, so it knows links and nothing more.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 #: Characters that may end a sentence or close a bracket right after a link, which are not part of it.
 _TRAILING = r"[^\s<>\"'.,;:!?)\]}]"
 _BODY = r"[^\s<>\"]*"
 
-#: A web address with a scheme, a mail link, a mail address, and an address that starts with "www.".
-_SCHEME_LINK = re.compile(rf"(?i)\b(?:[a-z][a-z0-9+.-]*://|mailto:){_BODY}{_TRAILING}")
+#: A web address with a scheme, a mail link, a mail address, and an address that starts with "www.". A scheme is at most
+#: 31 characters, so a long run of its characters with no "://" after it is looked at once, not from every word in it.
+_SCHEME_LINK = re.compile(rf"(?i)\b(?:[a-z][a-z0-9+.-]{{0,30}}://|mailto:){_BODY}{_TRAILING}")
 _WWW_LINK = re.compile(rf"(?i)(?<![\w.@-])www\.{_BODY}{_TRAILING}")
 _MAIL_ADDRESS = re.compile(r"(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
@@ -112,20 +113,44 @@ def words_of(text: str, quotes: Iterable[str] = ()) -> str:
     return without_links(without_quotes(text, quotes))
 
 
-_NUMBER_MARK = re.compile(r"(?:^|\s)\(?(\d{1,2})[.)]\s+(?=\S)")
+#: The number of an item in a list ("1.", "(2)"), at the start of a sentence.
+_NUMBER_MARK = re.compile(r"^\(?\d{1,2}[.)]\s*")
 
 
-def numbered_questions(text: str) -> int:
-    """How many items of a numbered list in the text are questions. The list is the markers ("1.", "2)", "(3)") that
-    count up from 1 in order, so a date or a figure inside a sentence isn't one; an item is a question when it holds a
-    question mark."""
-    chain: list[re.Match[str]] = []
-    for mark in _NUMBER_MARK.finditer(text):
-        if int(mark.group(1)) == len(chain) + 1:
-            chain.append(mark)
+def _any_of(words: Iterable[str]) -> str:
+    return "|".join(re.escape(w) for w in sorted((w for w in words if w), key=len, reverse=True)) or r"(?!)"
+
+
+def asked_questions(
+    text: str, marks: Iterable[str], words: Mapping[str, Iterable[str]], alternatives: Iterable[str] = ()
+) -> int:
+    """How many things a text asks that its reader answers apart. Each sentence that ends in one of `marks` is one. So
+    is each further ask joined inside it: a word of `words["ask"]` (who, when) or of `words["open"]` (do you, is it)
+    after a word of `words["join"]` or a semicolon ("Who owns it, and when is it due?"); a list of them ("who, when and
+    where") counts each. Alternatives of one choice are one question ("Friday or Monday?"), and a sentence that opens
+    with one of `alternatives` ("Or Monday?") adds none to the one before it."""
+    ends = "".join(re.escape(m) for m in marks if m)
+    if not ends:
+        return 0
+    ask, opening = _any_of(words.get("ask", ())), _any_of(words.get("open", ()))
+    join = rf"(?:;\s*(?:(?:{_any_of(words.get('join', ()))})\s+)?|(?:^|[\s,;])(?:{_any_of(words.get('join', ()))})\s+)"
+    joined = re.compile(rf"{join}(?:(?P<ask>{ask})|{opening})(?!\w)", re.IGNORECASE)
+    listed = re.compile(rf",\s*(?:{ask})(?!\w)", re.IGNORECASE)
+    another = re.compile(rf"(?:{_any_of(alternatives)})(?!\w)", re.IGNORECASE)
     asked = 0
-    for index, mark in enumerate(chain):
-        end = chain[index + 1].start() if index + 1 < len(chain) else len(text)
-        if "?" in text[mark.end() : end]:
+    for sentence in re.findall(rf"[^{ends}]+[{ends}]+", text):
+        # The question is what follows the last sentence or line that ended before the mark (a figure's dot ends none).
+        said = re.split(r"(?<=[^\d][.!:])\s+(?!$)|\n+", _NUMBER_MARK.sub("", sentence.strip()))[-1].strip(" -*•([\"'“‘")
+        if not re.search(r"\w", said):
+            continue
+        if not (asked and another.match(said)):
             asked += 1
+        more = 0
+        for found in joined.finditer(said):
+            before = said[: found.start()]
+            word = found.group("ask")
+            # "The person who called and who left": the word again, inside the sentence, describes the same thing.
+            if before.strip() and not (word and re.search(rf"\w\s+{re.escape(word)}\b", before, re.IGNORECASE)):
+                more += 1
+        asked += more + (len(listed.findall(said)) if more else 0)
     return asked

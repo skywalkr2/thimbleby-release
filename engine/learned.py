@@ -1,15 +1,13 @@
 """What the assistant learned from one correction, as the correction's own card shows it (design 7.18).
 
 Plain functions over a read of the records, with no AI. A correction's card shows one line: the learning is still
-being worked on, there is a proposal to keep, the person's own words were kept at once and can be undone, or the run
-found nothing to propose for a to-do. The
+being worked on, what was learned is in use, or the run found nothing to learn from a to-do. The
 signal links a correction to the changeset it corrects and to the entry learned from it; this module follows those
 links, so the screens never have to.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,40 +20,19 @@ PENDING_STATES = ("queued", "running", "needs_you")
 #: The kinds of record an entry the assistant said it applied can be.
 APPLIED_KINDS: tuple[str, ...] = (*knowledge.KINDS, "rule", "fact")
 
-LEARNING, PROPOSED, KEPT, NOTHING = "learning", "proposed", "kept", "nothing"
-
-
-def signal_of_entry(stored: Any) -> str | None:
-    """The correction an entry was learned from, as its evidence (or, for a lesson, its own field) names it."""
-    data = stored.data
-    return (data.get("evidence") or {}).get("signal") or data.get("signal")
-
-
-def changeset_of_signal(view: Any, signal_id: str) -> str | None:
-    """The changeset a correction is about, as the signal names it; None when it names none."""
-    found = view.get("signal", signal_id)
-    return found.data.get("changeset") if found is not None else None
-
-
-def changeset_of_entry(view: Any, stored: Any) -> str | None:
-    """The changeset the correction an entry was learned from is about; None for an entry that came from an input."""
-    signal_id = signal_of_entry(stored)
-    if signal_id is None:
-        return None
-    return changeset_of_signal(view, signal_id) or (stored.data.get("evidence") or {}).get("changeset")
+LEARNING, LEARNED, NOTHING = "learning", "learned", "nothing"
 
 
 @dataclass(frozen=True)
 class Line:
     """The learning of one correction: its `signal`, what state it is in, the waiting request's words while it is
-    being learned, the entry once there is one, and for the person's own words kept at once the changeset to undo."""
+    being learned, and the entry once there is one."""
 
     signal: str
     state: str
     waiting: str | None = None
     entry: Any | None = None
     kind: str | None = None
-    undo: str | None = None
 
 
 def _pending(view: Any) -> dict[str, Any]:
@@ -77,9 +54,8 @@ def _pending(view: Any) -> dict[str, Any]:
 
 
 def _candidates(view: Any, kind: str) -> list[tuple[str, str]]:
-    """The entries of a kind that were learned from a correction and show a line (a proposal, or the person's own words
-    kept at once), each with the correction it came from, in id order. Read in the database: the entries with no
-    correction, most of them, are never parsed."""
+    """The entries of a kind that were learned from a correction and are in use, each with the correction it came
+    from, in id order. Read in the database: the entries with no correction, most of them, are never parsed."""
     fields = ("evidence", "status", "origin", "activated")
     with_signal = "signal" in REGISTRY[kind].model_fields
     found = []
@@ -88,33 +64,22 @@ def _candidates(view: Any, kind: str) -> list[tuple[str, str]]:
         signal_id = (evidence or {}).get("signal") or (row[5] if with_signal else None)
         if signal_id is None:
             continue
-        if status == "proposed" or (status == "active" and (origin == "person" or activated == "correction")):
+        if status == "active" and (origin == "person" or activated == "correction"):
             found.append((entry_id, signal_id))
     return found
 
 
-def lines(view: Any, *, hidden: Collection[str] = ()) -> list[Line]:
-    """One line for each correction the assistant is learning from or has learned from: the entry proposed from it, or
-    the person's own words kept at once. Entries in `hidden` (the catch-up list's) are left out, and corrections with
-    nothing to show, learned from with nothing to propose, have no line."""
+def lines(view: Any) -> list[Line]:
+    """One line for each correction the assistant is learning from or has learned from. Corrections with nothing to
+    show, learned from with nothing to propose, have no line."""
     out: dict[str, Line] = {}
     for kind in knowledge.KINDS:
-        found = [(i, s) for i, s in _candidates(view, kind) if i not in hidden and view.get("signal", s) is not None]
+        found = [(i, s) for i, s in _candidates(view, kind) if view.get("signal", s) is not None]
         entries = view.get_many(kind, [i for i, _ in found])
-        first = view.first_entries(
-            kind, [i for i, _ in found if entries.get(i) and entries[i].data.get("status") == "active"]
-        )
         for entry_id, signal_id in found:
             stored = entries.get(entry_id)
-            if stored is None:
-                continue
-            if stored.data.get("status") == "proposed":
-                out[signal_id] = Line(signal_id, PROPOSED, entry=stored, kind=kind)
-            else:
-                made = first.get(entry_id)
-                out[signal_id] = Line(
-                    signal_id, KEPT, entry=stored, kind=kind, undo=made["changeset"] if made else None
-                )
+            if stored is not None:
+                out[signal_id] = Line(signal_id, LEARNED, entry=stored, kind=kind)
     for signal_id, request in _pending(view).items():
         if signal_id not in out and view.get("signal", signal_id) is not None:
             out[signal_id] = Line(signal_id, LEARNING, waiting=request.data.get("waiting"))

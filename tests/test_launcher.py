@@ -177,6 +177,9 @@ class Server:
     def alive(self):
         return True
 
+    def failure(self):
+        return self.error
+
 
 class FakeShell:
     """What launch drives: it records the calls, and ends the loop when told to after the app is shown."""

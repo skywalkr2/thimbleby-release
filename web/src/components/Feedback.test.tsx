@@ -32,7 +32,7 @@ const sent = (plain: string, technical = VERSION) => `${plain}\n\nDetails for th
 
 test("the dialog is named, the box has the focus and nothing can go until something is written", () => {
   open();
-  expect(screen.getByRole("dialog", { name: "Write feedback" })).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "Your idea or comment" })).toBeInTheDocument();
   expect(message()).toHaveFocus();
   expect(message()).toBeRequired();
   expect(message()).toHaveAccessibleDescription("Nothing is sent from here: you send it from your own email app.");
@@ -124,7 +124,7 @@ test("without an address the email app still opens, and the hint says who to sen
   await user.type(message(), "Hello");
   const link = screen.getByRole("link", { name: "Open in your email app" });
   expect(link.getAttribute("href")).toMatch(/^mailto:\?subject=/);
-  expect(screen.getByText(/send it to whoever gave you the app/)).toBeInTheDocument();
+  expect(screen.getByText(/send it to the person who gave you the app/)).toBeInTheDocument();
 });
 
 test("Copy puts the subject, a blank line and the body on the clipboard, and says so", async () => {
@@ -161,6 +161,7 @@ const CALL: Problem = {
   service: "example-service",
   adapter: "example-adapter",
   program_version: null,
+  count: 1,
   params: { tier: "routine", model: "example-model", temperature: "0.2", max_output: "800", send_temperature: "yes" },
   status: 400,
   error_kind: "other",
@@ -173,6 +174,7 @@ const READ: Problem = {
   service: null,
   adapter: null,
   program_version: null,
+  count: 1,
   params: {},
   status: null,
   error_kind: "outage",

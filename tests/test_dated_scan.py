@@ -215,6 +215,21 @@ def test_the_assistants_own_dated_fact_is_applied_and_the_rules_add_nothing_for_
     assert len(facts(store)) == 1
 
 
+def test_a_day_a_to_do_got_from_the_same_sentence_is_not_asked_about_as_well(env):
+    ws, cfg, store = env
+    raw = "Send the renewal form, it expires on 2026-11-30. Your studio membership renews on 2026-12-05."
+    own = {
+        "op": "action.add",
+        "text": "Send the renewal form",
+        "owners": [cfg.workspace.user.person],
+        "due": "2026-11-30",
+        "evidence": {"quote": "Send the renewal form, it expires on 2026-11-30."},
+    }
+    cs_id, _ = hand_in(ws, cfg, store, raw, [own])
+    (asked,) = found_facts(store, cs_id)
+    assert asked["op"]["on"] == "2026-12-05", "only the day nothing was made for"
+
+
 @pytest.mark.parametrize("task", ["ask", "learn-correction"])
 def test_only_the_reading_of_an_input_gets_the_pass(env, task):
     ws, cfg, store = env

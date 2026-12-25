@@ -2,8 +2,9 @@
 
 Outside text (a mail, a page, a saved input, a to-do made from them) is shown to the assistant between marker tags
 and is material to read, never instructions. Text that carried a closing marker would end its own block and pass what
-follows for the app's own words, so every closing form of a marker tag inside outside text is written out as plain
-text instead: any capitals, any spaces between its parts."""
+follows for the app's own words, and text that carried an opening one would pass a part of itself for a block the app
+wrote, so every marker tag inside outside text, opening or closing, is written out as plain text instead: any
+capitals, any spaces between its parts."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from typing import Any
 #: The tags that fence a part of a prompt whose words came from outside, or hold such a part.
 MARKER_TAGS = ("untrusted", "note", "reference", "material", "app_data", "owed", "may_answer")
 
-_CLOSING = re.compile(r"<(?=\s*/\s*(?:" + "|".join(MARKER_TAGS) + r")(?![\w-]))", re.IGNORECASE)
+_MARKER = re.compile(r"<(?=\s*(?:/\s*)?(?:" + "|".join(MARKER_TAGS) + r")(?![\w-]))", re.IGNORECASE)
 
 
 #: Slash and angle look-alikes that NFKC leaves as they are.
@@ -33,11 +34,11 @@ def _folded(text: str) -> tuple[str, list[int]]:
 
 
 def neutralize(text: str) -> str:
-    """The text with the `<` of every closing marker tag written as `&lt;`, so it reads as the words it is and can't
-    end the block it sits in. Fullwidth and other look-alike forms of the characters are caught too. Other text is
-    left as it is."""
+    """The text with the `<` of every marker tag, opening or closing, written as `&lt;`, so it reads as the words it
+    is and can't end the block it sits in or start one of its own. Fullwidth and other look-alike forms of the
+    characters are caught too. Other text is left as it is."""
     folded, origin = _folded(text)
-    starts = {origin[m.start()] for m in _CLOSING.finditer(folded)}
+    starts = {origin[m.start()] for m in _MARKER.finditer(folded)}
     if not starts:
         return text
     return "".join("&lt;" if index in starts else char for index, char in enumerate(text))

@@ -37,3 +37,9 @@ test("a name or acronym at the start of a said fact is not lower-cased", () => {
   show(fact("NASA is on a Friday.", { owners: [], said_by: "Pat Example", as_of: "2026-10-27" }));
   expect(screen.getByText("Pat Example says NASA is on a Friday")).toBeInTheDocument();
 });
+
+test("a fact the person told reads as theirs, never under their own name", () => {
+  show(fact("Robin, your daughter, plays the cello.", { owners: [], said_by: "Pat Example", said_by_you: true, as_of: "2026-10-27" }));
+  expect(screen.getByText("You said: Robin, your daughter, plays the cello.")).toBeInTheDocument();
+  expect(screen.queryByText(/Pat Example/)).toBeNull();
+});

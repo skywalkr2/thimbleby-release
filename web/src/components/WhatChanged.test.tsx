@@ -31,6 +31,12 @@ function watchReveals() {
   return { seen, stop: () => window.removeEventListener("reveal-row", on) };
 }
 
+/** A window too narrow for the detail beside the list: no change is chosen as the list opens, so each row's own menu is the one
+ * menu it has. Beside the list the chosen change's menu is in its detail, and its row draws none (S-1653). */
+function rowMenusOnly() {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+}
+
 /** What changed is the history: a row has no button, so each choice is the first entry of its menu or one of the others. */
 async function choose(user: ReturnType<typeof userEvent.setup>, name: string, row?: HTMLElement) {
   const scope = row ? within(row) : screen;
@@ -47,7 +53,7 @@ function change(id: string, extra: Partial<S["ChangeItem"]> = {}): S["ChangeItem
     first_go: false,
     refused: false,
     state: "review",
-    views: ["unchecked"],
+    views: ["new"],
     waiting: null,
     created_at: "2026-10-09T14:00:00Z",
     note: null,
@@ -114,6 +120,27 @@ test("a change's line names each thing by its kind and title, and the one that w
   expect(found.textContent).not.toMatch(/Added 3 to-dos|Recorded 1 thing/);
 });
 
+test("a to-do's title in What changed is shown as it is stored, its code never swapped for a record's name (S-2555)", async () => {
+  const base = change("REQ-1");
+  const op = (index: number, kind: string, title: string, over: object = {}) => ({ ...base.changeset!.ops[0], index, op: kind, title, group: `op${index}`, evidence: null, ...over });
+  const ops = [
+    op(0, "action.add", "Prepare the Q-4 report by 2026-11-02", { record: { kind: "action", id: "ACT-1" } }),
+    op(1, "action.add", "Send Q-4 to print", { status: "held", record: null }),
+    op(2, "record.set", "Check the Q-4 list", { record: { kind: "action", id: "ACT-2" }, meta: { owners: [], field: "due", value: "2026-11-03" } }),
+    op(3, "note", "Asked again in Q-4", { record: null }),
+  ];
+  fakeApi({
+    "GET changes": () => [{ ...base, changeset: { ...base.changeset!, ops } }],
+    "GET record-pages/Q-4": () => ({ kind: "question", id: "Q-4", name: "Which venue do we book?", version: 1, sections: [] }),
+  } as never);
+  renderApp(<WhatChanged />);
+  // The assistant's own note names the question, so the name is there to be swapped in.
+  expect(await screen.findByText("Asked again in Which venue do we book?")).toBeInTheDocument();
+  expect(screen.getByText("Prepare the Q-4 report by Mon, Nov 2")).toBeInTheDocument();
+  expect(screen.getByText("Send Q-4 to print")).toBeInTheDocument();
+  expect(screen.getByText("Check the Q-4 list")).toBeInTheDocument();
+});
+
 test("a Needed by the assistant set from the source says so under its own name, with the exact words and a link to them", async () => {
   const user = userEvent.setup();
   const set = change("REQ-2", {
@@ -159,22 +186,29 @@ test("a Needed by the assistant set from the source says so under its own name, 
   expect(mark.textContent).toContain("we need your answer by noon on Friday");
 });
 
-test("Looks good is the primary of a change not yet checked, acts at once and offers Undo", async () => {
+test("nothing on the screen waits for an approval: the assistant's finished change has no button, and Correct is in its menu", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
-  const calls = fakeApi({
-    "GET changes": () => [change("REQ-1")],
-    "POST changesets/CS-REQ-1/looks-good": () => ({ ok: "CS-REQ-1" }),
-    "POST changesets/CS-REQ-1/reopen": () => ({ ok: "CS-REQ-1" }),
-  });
+  fakeApi({ "GET changes": () => [change("REQ-1")] });
   renderApp(<WhatChanged />);
   const row = await screen.findByRole("listitem", { name: "Email from the printer" });
-  await user.click(within(row).getByRole("button", { name: "Looks good" }));
-  await waitFor(() => expect(calls.map((c) => c.route)).toContain("POST changesets/CS-REQ-1/looks-good"));
-  await user.click(await screen.findByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(calls.map((c) => c.route)).toContain("POST changesets/CS-REQ-1/reopen"));
+  expect(screen.queryByRole("button", { name: /Looks good|^Keep/ })).toBeNull();
+  await user.click(within(row).getByRole("button", { name: /More actions for/ }));
+  expect(await screen.findByRole("menuitem", { name: "Correct" })).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: /Looks good|Keep|Take another look/ })).toBeNull();
+});
+
+test("what was new counts as looked at once the screen has shown it: opening and leaving marks it, with nothing pressed", async () => {
+  const calls = fakeApi({ "GET changes": () => [change("REQ-1")], "POST waiting/looked": () => ({ ok: "changed" }) });
+  const { unmount } = renderApp(<WhatChanged />);
+  await screen.findByRole("listitem", { name: "Email from the printer" });
+  expect(calls.some((c) => c.route === "POST waiting/looked")).toBe(false);
+  unmount();
+  await waitFor(() => expect(calls.find((c) => c.route === "POST waiting/looked")?.body).toEqual({ screen: "changed" }));
 });
 
 test("correct asks what to do differently, with Undo what it did first ticked, and unticking it keeps what it did", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET changes": () => [change("REQ-1")],
@@ -192,7 +226,20 @@ test("correct asks what to do differently, with Undo what it did first ticked, a
   await waitFor(() => expect(calls.find((c) => c.route.endsWith("send-back"))?.body).toEqual({ note: "Keep the dates, change the names", undo_first: false }));
 });
 
+test("beside the list the chosen change has one menu, in its detail; its row draws none beside it, and a row not chosen keeps its own (S-1653)", async () => {
+  fakeApi({
+    "GET changes": () => [change("REQ-1"), change("REQ-2", { source_title: "Note about the spine width", created_at: "2026-10-09T12:00:00Z" })],
+  });
+  renderApp(<WhatChanged />);
+  const pane = await findPane();
+  const menus = await screen.findAllByRole("button", { name: /More actions for Email from the printer/ });
+  expect(menus).toHaveLength(1);
+  expect(pane).toContainElement(menus[0]);
+  expect(screen.getAllByRole("button", { name: /More actions for/ }).filter((b) => !pane.contains(b)).length).toBeGreaterThan(0);
+});
+
 test("correct needs a note", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET changes": () => [change("REQ-1")],
@@ -251,12 +298,32 @@ test("when nothing was recorded, the row says so and never shows the assistant's
   expect(within(await findPane()).getByText(/Nothing recorded/)).toBeInTheDocument();
 });
 
+test("a change the person made on screen says its one sentence once: the title, and not again as You or as Your note (S-1398)", async () => {
+  const item = change("REQ-8", { source: null, source_title: "Added the business", title: undefined, note: "Added the business" });
+  item.changeset!.summary = "Added the business";
+  fakeApi({ "GET changes": () => [item] });
+  renderApp(<WhatChanged />);
+  const pane = await findPane();
+  expect(within(pane).queryByText("Your note")).toBeNull();
+  // The pane's own title is the one place it is said.
+  expect(within(pane).getAllByText("Added the business")).toHaveLength(1);
+});
+
 test("a note of only spaces shows no empty Your note block", async () => {
   const item = change("REQ-7", { note: "   \n " });
   fakeApi({ "GET changes": () => [item] });
   renderApp(<WhatChanged />);
   await findPane();
   expect(screen.queryByText("Your note")).toBeNull();
+});
+
+test("a file handed in with others that could not be read is counted on its row, and named with why inside it", async () => {
+  const line = "scan.heic could not be read: this kind of picture is not one the assistant reads.";
+  const item = change("REQ-7", { unread_parts: [{ name: "scan.heic", line }] });
+  fakeApi({ "GET changes": () => [item] });
+  renderApp(<WhatChanged />);
+  expect(within(await findPane()).getByText(line)).toBeInTheDocument();
+  expect(screen.getAllByText(/1 file couldn't be read/).length).toBeGreaterThan(0);
 });
 
 test("a change's line says what was done, as what it was, not as a count of things", async () => {
@@ -279,7 +346,7 @@ test("an action the assistant added for someone not yet told says to send on its
   const op = { ...base.changeset!.ops[0], op: "action.add", title: "Send the proof", evidence: null, meta: { owners: ["Robin Sample"], to_send: true } };
   fakeApi({ "GET changes": () => [{ ...base, changeset: { ...base.changeset!, ops: [op] } }] });
   renderApp(<WhatChanged />);
-  expect(await screen.findByText("Robin Sample · To send")).toBeInTheDocument();
+  expect(await screen.findByText("Robin Sample · Reminder ready to send")).toBeInTheDocument();
 });
 
 test("a changed field is named by its label and its date is written as elsewhere, never as its key and an ISO date", async () => {
@@ -350,6 +417,7 @@ const stopped = (extra: Partial<S["ChangeItem"]> = {}) =>
   });
 
 test("a stopped hand-in has Try again first in its menu, with Choose another account and Skip it, and Skip it has Undo", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET changes": () => [stopped()],
@@ -415,7 +483,8 @@ test("a request that ended well after return rounds says how many rounds it took
   expect(screen.queryByText("The last answer it gave")).toBeNull();
 });
 
-test("a review row has no Dismiss, a dismissed hand-in is labeled in the list, and Unchecked leaves out what is not waiting for a look", async () => {
+test("a review row has no Dismiss, a dismissed hand-in is labeled in the list, and New leaves out what was not newly done", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
   fakeApi({
     "GET changes": () => [
@@ -433,11 +502,11 @@ test("a review row has no Dismiss, a dismissed hand-in is labeled in the list, a
   expect(await screen.findByRole("menuitem", { name: "Correct" })).toBeInTheDocument();
   expect(screen.queryByRole("menuitem", { name: "Dismiss" })).toBeNull();
   await user.keyboard("{Escape}");
-  await user.click(screen.getByRole("button", { name: "Unchecked" }));
-  // The change nobody has checked yet is the view's; the dismissed hand-in is not waiting for anything.
+  await user.click(screen.getByRole("button", { name: "New" }));
+  // What was done since the person last looked is the view's; the dismissed hand-in is not.
   expect(await screen.findByRole("listitem", { name: "Email from the printer" })).toBeInTheDocument();
   expect(screen.queryByRole("listitem", { name: "File the printer's dates" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "All outcomes" }));
+  await user.click(screen.getByRole("button", { name: "All" }));
   expect(screen.getByRole("listitem", { name: "File the printer's dates" })).toBeInTheDocument();
 });
 
@@ -445,6 +514,7 @@ const gated = (extra: Partial<S["ChangeItem"]> = {}) =>
   stopped({ approval: "required", estimate_usd: 0.8, waiting: "About $0.80. Waiting for you to start it.", ...extra });
 
 test("a run held for its cost is its own row: the estimate, Start in its menu with the version read, and no Try again", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET changes": () => [gated()],
@@ -465,6 +535,7 @@ test("a run held for its cost is its own row: the estimate, Start in its menu wi
 });
 
 test("a cost-held row can be dismissed from its menu, which has only Start besides", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET changes": () => [gated({ estimate_usd: 0.004 })],
@@ -517,6 +588,7 @@ test("the previous change's summary is not shown in the row or its details, and 
 });
 
 test("a refused request offers Try again first, with Choose another account and Skip it in its menu", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET changes": () => [stopped({ refused: true })],
@@ -540,6 +612,8 @@ test("a refused request offers Try again first, with Choose another account and 
   expect(await screen.findByText("Sent to Second account.")).toBeInTheDocument();
   expect(calls.find((c) => c.route === "POST requests/REQ-9/retry")?.body).toEqual({ use: "second/model-b" });
   await waitFor(() => expect(screen.queryByRole("group", { name: "Choose an account to try it with." })).toBeNull());
+  // The choice opened the change's detail over the list; closing it is the way back to the line.
+  await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Close" }));
   await user.click(within(row).getByRole("button", { name: /More actions for/ }));
   expect((await screen.findAllByRole("menuitem")).map((m) => m.textContent)).toEqual(["Try again", "Choose another account", "Skip it"]);
   await user.click(screen.getByRole("menuitem", { name: "Try again" }));
@@ -548,6 +622,7 @@ test("a refused request offers Try again first, with Choose another account and 
 });
 
 test("with no other account, the chooser says so and points to the AI settings", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
   fakeApi({ "GET changes": () => [stopped({ refused: true })], "GET requests/REQ-9/accounts": () => [] });
   renderApp(<WhatChanged />);
@@ -561,6 +636,7 @@ test("with no other account, the chooser says so and points to the AI settings",
 });
 
 test("a request stopped because no account may see its level offers one action that lets the account see it, with Undo", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
   const key = "ai.providers.first.allowed_data";
   const calls = fakeApi({
@@ -589,6 +665,7 @@ test("a request stopped because no account may see its level offers one action t
 });
 
 test("a stop for want of access to private material names the source whose material it is (S-1136)", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
   fakeApi({ "GET changes": () => [stopped({ source: "SRC-1", source_title: "Your pasted notes", cause: { kind: "data_level", level: "restricted", account: "first" } })] });
   renderApp(<WhatChanged />);
@@ -604,8 +681,10 @@ test("a request waiting for the person to be named offers Say who you are, which
   renderApp(<WhatChanged onOpenGuide={open} />);
   const row = await screen.findByRole("listitem", { name: "File the printer's dates" });
   expect(within(row).queryByRole("button", { name: "Try again" })).toBeNull();
-  expect(await within(await findPane()).findByText("Say who you are first")).toBeInTheDocument();
-  await choose(user, "Say who you are", row);
+  const pane = await findPane();
+  expect(await within(pane).findByText("Say who you are first")).toBeInTheDocument();
+  // The chosen change is decided in its detail beside the list, where Say who you are is the button.
+  await user.click(within(pane).getByRole("button", { name: "Say who you are" }));
   expect(open).toHaveBeenCalledWith("workspace");
   expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
 });
@@ -763,35 +842,16 @@ test("on a phone there is no review mode: What changed is the history, and the r
     renderApp(<WhatChanged />);
     await screen.findByText("First thing");
     expect(screen.queryByRole("button", { name: "Review one at a time" })).toBeNull();
-    // A change not yet checked has its one next step on its row, as on a laptop.
-    expect(screen.getByRole("button", { name: "Looks good" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Looks good" })).toBeNull();
   } finally {
     document.documentElement.removeAttribute("data-narrow");
   }
 });
 
-describe("the history: rows are past tense, only a change not yet checked has a button (Looks good), and the rest keep their choices in the menu", () => {
+describe("the history: rows are past tense, and every choice is in the menu", () => {
   const done = (id: string, extra: Partial<S["ChangeItem"]> = {}) => change(id, { state: "done", source_title: `Email ${id}`, ...extra });
 
-  test("a done change with something still needing a look carries Looks good like the badge counts it, a filed one does not", async () => {
-    fakeApi({
-      "GET changes": () => [
-        done("REQ-7", { review: "unchecked" }),
-        done("REQ-8", { review: "filed" }),
-        done("REQ-9", { review: "checked" }),
-      ],
-      "GET stages/requests": () => [],
-      "GET stages/records": () => [],
-    });
-    renderApp(<WhatChanged onOpenGuide={() => undefined} />);
-    await userEvent.setup().click(await screen.findByRole("button", { name: "All outcomes" }));
-    await screen.findByRole("listitem", { name: "Email REQ-8" });
-    const checks = screen.getAllByRole("button", { name: "Looks good" });
-    expect(checks).toHaveLength(1);
-    expect(checks[0].closest("[data-choice]")?.getAttribute("data-choice")).toBe("REQ-7");
-  });
-
-  test("no row of the list and no detail beside it has a button for the work but Looks good on a change not yet checked, whatever state the change is in", async () => {
+  test("no row of the list has a button for the work, whatever state the change is in", async () => {
     fakeApi({
       "GET changes": () => [
         change("REQ-1"),
@@ -804,23 +864,19 @@ describe("the history: rows are past tense, only a change not yet checked has a 
       "GET stages/records": () => [],
     });
     renderApp(<WhatChanged onOpenGuide={() => undefined} />);
-    await userEvent.setup().click(await screen.findByRole("button", { name: "All outcomes" }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: "All" }));
     await screen.findByRole("listitem", { name: "Email REQ-2" });
     // No list row has a button for the work: what waits is decided in the detail of the row chosen.
     const rows = screen.getAllByRole("listitem").filter((li) => li.hasAttribute("data-choice"));
     for (const name of ["Try again", "Choose another account", "Say who you are", "Start", "Dismiss", "Skip it", "Correct"]) {
       for (const row of rows) expect(within(row).queryByRole("button", { name }), name).toBeNull();
     }
-    // Looks good is on the one row that has not been checked, and on no filed one.
-    const checks = screen.getAllByRole("button", { name: "Looks good" });
-    expect(checks).toHaveLength(1);
-    expect(checks[0].closest("[data-choice]")?.getAttribute("data-choice")).toBe("REQ-1");
     // Every row has a menu, and nothing else in its line is a button but the title that chooses it.
     const list = screen.getAllByRole("listitem").filter((li) => li.hasAttribute("data-choice"));
     expect(list.length).toBeGreaterThan(0);
     for (const row of list) {
       const names = within(row).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent);
-      expect(names.filter((n) => !/^More actions for /.test(n ?? "") && !/Email|File the printer|^Looks good$/.test(n ?? "")), row.textContent ?? "").toEqual([]);
+      expect(names.filter((n) => !/^More actions for /.test(n ?? "") && !/Email|File the printer/.test(n ?? "")), row.textContent ?? "").toEqual([]);
     }
   });
 
@@ -831,62 +887,50 @@ describe("the history: rows are past tense, only a change not yet checked has a 
       "POST changesets/CS-REQ-2/undo": () => ({ restored: [0], skipped: [] }),
     });
     renderApp(<WhatChanged />);
-    await user.click(await screen.findByRole("button", { name: "All outcomes" }));
+    await user.click(await screen.findByRole("button", { name: "All" }));
     await choose(user, "Undo everything it did");
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Undo everything" }));
     await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-REQ-2/undo")).toBe(true));
   });
 
-  test("a change the assistant finished and nobody has checked reads Unchecked, and its line says what was done", async () => {
-    fakeApi({ "GET changes": () => [change("REQ-1")] });
+  test("a change the assistant finished since the person last looked reads New, and its line says what was done", async () => {
+    fakeApi({ "GET changes": () => [change("REQ-1", { review: "new" })] });
     renderApp(<WhatChanged />);
     const row = await screen.findByRole("listitem", { name: "Email from the printer" });
-    expect(within(row).getByText("Unchecked")).toBeInTheDocument();
-    expect(within(row).queryByText("Review")).toBeNull();
+    expect(within(row).getByText("New")).toBeInTheDocument();
     expect(within(row).getByText(/Recorded “Proof copies ship Nov 5”/)).toBeInTheDocument();
   });
 
-  test("what needed no look reads Filed, and a batch the person said looks good reads Checked", async () => {
+  test("what needed no look reads Saved, and what the person was shown reads Done", async () => {
     fakeApi({
       "GET changes": () => [
         change("REQ-1", { review: "filed", state: "done", source_title: "Email from the printer" }),
-        change("REQ-2", { review: "checked", state: "done", source_title: "Email from the framer" }),
-        change("REQ-3", { review: "filed", source_title: "Email from the bindery" }),
+        change("REQ-2", { review: "seen", state: "done", source_title: "Email from the framer" }),
       ],
     });
     renderApp(<WhatChanged />);
-    const filed = await screen.findByRole("listitem", { name: "Email from the printer" });
-    expect(within(filed).getByText("Filed")).toBeInTheDocument();
-    expect(within(filed).queryByText("Unchecked")).toBeNull();
-    const checked = await screen.findByRole("listitem", { name: "Email from the framer" });
-    expect(within(checked).getByText("Checked")).toBeInTheDocument();
-    // One rule per state: a filed change still waiting for its Looks good reads Unchecked, so Filed never has the button and the button is never on a Filed row.
-    const waiting = await screen.findByRole("listitem", { name: "Email from the bindery" });
-    expect(within(waiting).getByText("Unchecked")).toBeInTheDocument();
-    expect(within(waiting).getByRole("button", { name: "Looks good" })).toBeInTheDocument();
-    expect(within(filed).queryByRole("button", { name: "Looks good" })).toBeNull();
-    for (const row of [filed, checked]) expect(within(row).queryByRole("button", { name: "Looks good" })).toBeNull();
+    expect(within(await screen.findByRole("listitem", { name: "Email from the printer" })).getByText("Saved")).toBeInTheDocument();
+    expect(within(await screen.findByRole("listitem", { name: "Email from the framer" })).getByText("Done")).toBeInTheDocument();
+    expect(screen.queryByText("New", { selector: "li *" })).toBeNull();
   });
 
-  test("a change whose every item was refused leads with Not done and offers no Looks good, and a mixed one says how many of each", async () => {
+  test("a change whose every item was refused leads with Not done, and a mixed one says how many of each", async () => {
     const refusedOp = (index: number): S["OpView"] => ({ ...change("x").changeset!.ops[0], index, status: "refused", group: `op${index}` });
     const doneOp = (index: number): S["OpView"] => ({ ...change("x").changeset!.ops[0], index, status: "applied", group: `op${index}` });
     const withOps = (ops: S["OpView"][]) => ({ ...change("x").changeset!, ops });
     fakeApi({
       "GET changes": () => [
         change("REQ-1", { review: "not_done", source_title: "Email from the printer", changeset: withOps([refusedOp(0), refusedOp(1)]) }),
-        change("REQ-2", { review: "unchecked", source_title: "Email from the framer", changeset: withOps([doneOp(0), refusedOp(1), refusedOp(2)]) }),
+        change("REQ-2", { review: "new", source_title: "Email from the framer", changeset: withOps([doneOp(0), refusedOp(1), refusedOp(2)]) }),
       ],
     });
     renderApp(<WhatChanged />);
     const none = await screen.findByRole("listitem", { name: "Email from the printer" });
     expect(within(none).getByText("Not done")).toBeInTheDocument();
-    expect(within(none).queryByText("Unchecked")).toBeNull();
-    expect(within(none).queryByRole("button", { name: "Looks good" })).toBeNull();
+    expect(within(none).queryByText("New")).toBeNull();
     expect(within(none).getByText(/2 not done/)).toBeInTheDocument();
     const mixed = await screen.findByRole("listitem", { name: "Email from the framer" });
-    expect(within(mixed).getByText("Unchecked")).toBeInTheDocument();
-    expect(within(mixed).getByRole("button", { name: "Looks good" })).toBeInTheDocument();
+    expect(within(mixed).getByText("New")).toBeInTheDocument();
     expect(within(mixed).getByText(/1 done, 2 not done/)).toBeInTheDocument();
   });
 
@@ -903,7 +947,7 @@ describe("the history: rows are past tense, only a change not yet checked has a 
     try {
       const calls = fakeApi({ ...business, "GET changes": () => [], "GET handled/counts?side=PRJ-shop": () => ({ set_aside: 1, read: 0, today: 0 }) });
       renderApp(<WhatChanged />);
-      expect(await screen.findByRole("link", { name: /1 handled for you/i })).toBeInTheDocument();
+      expect(await screen.findByRole("link", { name: /1 taken care of/i })).toBeInTheDocument();
       expect(calls.some((c) => c.route === "GET handled/counts?side=PRJ-shop")).toBe(true);
     } finally {
       setSideChoice("all");
@@ -911,6 +955,7 @@ describe("the history: rows are past tense, only a change not yet checked has a 
   });
 
     test("a correction the menu makes still records its signal: Correct goes through the same route with its note", async () => {
+    rowMenusOnly();
     const user = userEvent.setup();
     const calls = fakeApi({ "GET changes": () => [change("REQ-1")], "POST changesets/CS-REQ-1/send-back": () => ({ request: "REQ-2" }) });
     renderApp(<WhatChanged />);
@@ -1066,13 +1111,13 @@ test("a change from a note with a topic is titled Your note and the topic, as on
 test("a quiet count of what was handled for the person links to Handled for you, and is left out when nothing was", async () => {
   fakeApi({ "GET changes": () => [], "GET handled/counts": () => ({ set_aside: 6, read: 5 }) });
   const view = renderApp(<WhatChanged />);
-  const link = await screen.findByRole("link", { name: "11 handled for you" });
+  const link = await screen.findByRole("link", { name: "11 taken care of" });
   expect(link.getAttribute("href")).toMatch(/#work\/handled$/);
   view.unmount();
   fakeApi({ "GET changes": () => [], "GET handled/counts": () => ({ set_aside: 0, read: 0 }) });
   renderApp(<WhatChanged />);
   await screen.findByText(/Nothing/);
-  expect(screen.queryByRole("link", { name: /handled for you/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /taken care of/ })).not.toBeInTheDocument();
 });
 
 // ---- the history opens on everything, and what waits is counted once, with a link to Today --------------------------------
@@ -1085,15 +1130,15 @@ const QUIET: Record<string, () => unknown> = {
   "GET acts": () => ({ acts: [] }),
 };
 
-test("the list opens on All outcomes with the newest first, beside three views read from the records", async () => {
+test("the list opens on All with the newest first, beside two views read from the records", async () => {
   fakeApi({
-    "GET changes": () => [change("REQ-2", { source_title: "Newest thing", created_at: "2026-10-10T09:00:00Z" }), change("REQ-1", { state: "done", views: ["checked"], source_title: "Older thing" })],
+    "GET changes": () => [change("REQ-2", { source_title: "Newest thing", created_at: "2026-10-10T09:00:00Z" }), change("REQ-1", { state: "done", views: [], source_title: "Older thing" })],
     ...QUIET,
   });
   renderApp(<WhatChanged />);
   await screen.findByRole("listitem", { name: "Newest thing" });
-  expect(screen.getByRole("button", { name: "All outcomes" })).toHaveAttribute("aria-pressed", "true");
-  for (const name of ["Needs a decision", "Unchecked", "Checked"]) expect(screen.getByRole("button", { name })).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+  for (const name of ["Needs you", "New"]) expect(screen.getByRole("button", { name })).toHaveAttribute("aria-pressed", "false");
   expect(screen.queryByRole("button", { name: /Needs attention|^Done$/ })).toBeNull();
   const titles = screen.getAllByRole("listitem").filter((li) => li.hasAttribute("data-choice")).map((li) => li.getAttribute("aria-labelledby"));
   expect(titles).toEqual(["t-REQ-2", "t-REQ-1"]);
@@ -1106,22 +1151,20 @@ test("each view lists the rows the records put in it, and says so when it has no
   const user = userEvent.setup();
   fakeApi({
     "GET changes": () => [
-      change("REQ-1", { source_title: "Unchecked one" }),
-      change("REQ-2", { state: "done", views: ["checked"], source_title: "Checked one" }),
+      change("REQ-1", { source_title: "New one" }),
+      change("REQ-2", { state: "done", views: [], source_title: "Seen one" }),
       change("REQ-3", { state: "done", views: [], source_title: "Filed quietly" }),
       stopped({ id: "REQ-4", note: "A stopped hand-in" }),
     ],
     ...QUIET,
   });
   renderApp(<WhatChanged />);
-  await screen.findByRole("listitem", { name: "Unchecked one" });
+  await screen.findByRole("listitem", { name: "New one" });
   expect(listed().sort()).toEqual(["REQ-1", "REQ-2", "REQ-3", "REQ-4"]);
-  await user.click(screen.getByRole("button", { name: "Needs a decision" }));
+  await user.click(screen.getByRole("button", { name: "Needs you" }));
   expect(listed()).toEqual(["REQ-4"]);
-  await user.click(screen.getByRole("button", { name: "Unchecked" }));
+  await user.click(screen.getByRole("button", { name: "New" }));
   expect(listed()).toEqual(["REQ-1"]);
-  await user.click(screen.getByRole("button", { name: "Checked" }));
-  expect(listed()).toEqual(["REQ-2"]);
 });
 
 test("a view with nothing in it says so in its own words, not that nothing was handed in", async () => {
@@ -1129,17 +1172,17 @@ test("a view with nothing in it says so in its own words, not that nothing was h
   fakeApi({ "GET changes": () => [change("REQ-3", { state: "done", views: [] })], ...QUIET });
   renderApp(<WhatChanged />);
   await screen.findByRole("listitem", { name: "Email from the printer" });
-  await user.click(screen.getByRole("button", { name: "Needs a decision" }));
+  await user.click(screen.getByRole("button", { name: "Needs you" }));
   expect(await screen.findByText("Nothing here needs a decision.")).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Unchecked" }));
-  expect(await screen.findByText("Nothing is unchecked.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "New" }));
+  expect(await screen.findByText("Nothing new since you last looked.")).toBeInTheDocument();
   expect(screen.queryByText(/Hand something in/)).toBeNull();
 });
 
 test("every row says its state in a word, Done and Needs you among them", async () => {
   fakeApi({
     "GET changes": () => [
-      change("REQ-1", { source_title: "Not looked at", state: "done", views: ["unchecked"], review: "unchecked" }),
+      change("REQ-1", { source_title: "Just done", state: "done", views: ["new"], review: "new" }),
       change("REQ-2", { source_title: "Plain done", state: "done", views: [], review: null }),
       stopped({ id: "REQ-3", note: "Stopped one" }),
     ],
@@ -1147,25 +1190,25 @@ test("every row says its state in a word, Done and Needs you among them", async 
   });
   renderApp(<WhatChanged />);
   await screen.findByRole("listitem", { name: "Plain done" });
-  const words = (name: string) => within(screen.getByRole("listitem", { name })).getAllByText(/^(Done|Needs you|Unchecked)$/)[0].textContent;
+  const words = (name: string) => within(screen.getByRole("listitem", { name })).getAllByText(/^(Done|Needs you|New)$/)[0].textContent;
   expect(words("Plain done")).toBe("Done");
   expect(words("Stopped one")).toBe("Needs you");
-  expect(words("Not looked at")).toBe("Unchecked");
+  expect(words("Just done")).toBe("New");
 });
 
-test("the line at the top counts the decisions that wait on Today, not the lines that only ask for a look", async () => {
+test("the line at the top gives the number Today gives, the lines to look over among them, and nothing when nothing waits (S-2028)", async () => {
   const lines = [todayLine({ key: "held:CS-1:0" }), todayLine({ key: "review:REQ-1", group: "review", kind: "review" })];
   fakeApi({ "GET changes": () => [change("REQ-1")], "GET today/queue": () => lines, ...QUIET });
   const view = renderApp(<WhatChanged />);
-  const line = await screen.findByText(/1 thing waits for you on Today/);
-  expect(line.closest("p")).toHaveTextContent("1 thing waits for you on Today Open Today");
+  const line = await screen.findByText(/2 things wait for you on Today/);
+  expect(line.closest("p")).toHaveTextContent("2 things wait for you on Today Open Today");
   expect(within(line.closest("p") as HTMLElement).getByRole("link", { name: "Open Today" }).getAttribute("href")).toMatch(/#today$/);
   view.unmount();
-  fakeApi({ "GET changes": () => [change("REQ-1")], "GET today/queue": () => [lines[0], todayLine({ key: "held:CS-2:0" })], ...QUIET });
-  const two = renderApp(<WhatChanged />);
-  expect(await screen.findByText(/2 things wait for you on Today/)).toBeInTheDocument();
-  two.unmount();
   fakeApi({ "GET changes": () => [change("REQ-1")], "GET today/queue": () => [lines[1]], ...QUIET });
+  const two = renderApp(<WhatChanged />);
+  expect(await screen.findByText(/1 thing waits for you on Today/)).toBeInTheDocument();
+  two.unmount();
+  fakeApi({ "GET changes": () => [change("REQ-1")], "GET today/queue": () => [], ...QUIET });
   renderApp(<WhatChanged />);
   await screen.findByRole("listitem", { name: "Email from the printer" });
   expect(screen.queryByText(/wait for you on Today|waits for you on Today/)).toBeNull();
@@ -1237,6 +1280,7 @@ test("Undo this on one item acts at once with the Undo toast and no confirm", as
 });
 
 test("Undo everything asks first, and only the confirm undoes the change", async () => {
+  rowMenusOnly();
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET changes": () => [change("REQ-1")],
@@ -1290,5 +1334,5 @@ test("the count the side menu shows for What changed is said on the screen in th
     ...QUIET,
   });
   renderApp(<WhatChanged />);
-  expect(await screen.findByText("5 unchecked changes")).toBeInTheDocument();
+  expect(await screen.findByText("5 new changes")).toBeInTheDocument();
 });

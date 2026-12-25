@@ -1,4 +1,4 @@
-/* What the assistant learned, under a correction's card and in the review lists. */
+/* What the assistant learned, under a correction's card. */
 .lines { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); min-width: 0; grid-column: 1 / -1; flex: 1 0 100%; }
 .line {
   display: grid; gap: var(--space-2); min-width: 0;
@@ -17,12 +17,8 @@
 .reach label { font-weight: var(--weight-semibold); }
 .reach [data-ui="select"] { width: auto; max-width: 100%; min-height: var(--btn-h-sm); padding-top: 0; padding-bottom: 0; font-size: var(--text-sm); }
 .reachSaid { color: var(--text-muted); overflow-wrap: anywhere; }
-.form { display: grid; gap: var(--space-2); }
-.form label { font-weight: var(--weight-semibold); }
-.form textarea { min-height: 80px; }
-.formActs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
 
-/* The review lists */
+/* The people offered to add */
 .review { display: grid; gap: var(--space-3); }
 .summary { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
 .list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }

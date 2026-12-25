@@ -8,8 +8,10 @@ and model ids, all from config.
 from __future__ import annotations
 
 import base64
+import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -18,6 +20,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from engine.ai.adapters.openai_compatible import _int, _retry_after, transport_error
+from engine.ai.adapters.streaming import BROKE_OFF, Silence, ask, broke_off, events, streams, wait_limits
 from engine.ai.task import (
     AiError,
     AiResult,
@@ -27,9 +30,11 @@ from engine.ai.task import (
     ErrorKind,
     ModelInfo,
     ProviderCostDay,
+    refuses_the_model,
     says_no_credit,
     says_retired,
 )
+from engine.ai.tls import trusted
 
 #: The interface's version header, which every request carries.
 API_VERSION = "2023-06-01"
@@ -90,7 +95,7 @@ class AnthropicMessagesAdapter:
         # The address of the compatibility layer ends in /v1, which this interface's paths already carry.
         base = base.removesuffix("/v1")
         self._client = httpx.Client(
-            base_url=base, headers=headers, timeout=settings.timeout_seconds, transport=transport
+            base_url=base, headers=headers, timeout=wait_limits(settings), transport=transport, verify=trusted()
         )
         self._billing_secret = billing_secret
         self._transport = transport
@@ -105,43 +110,40 @@ class AnthropicMessagesAdapter:
             send_temperature=getattr(self.settings, "send_temperature", True),
             thinking_room=getattr(self.settings, "thinking_room", 0),
         )
+        if streams(self.settings):
+            body["stream"] = True
         started = time.monotonic()
-        try:
-            response = self._client.post("/v1/messages", json=body)
-        except httpx.TimeoutException as err:
-            raise AiError("timeout", str(err)) from None
-        except httpx.TransportError as err:
-            raise transport_error(err, self.settings.base_url) from None
+        answer, left_out = ask(
+            self._client,
+            "/v1/messages",
+            body,
+            self.settings,
+            task,
+            refused=lambda response: classify_http_error(response, model=model),
+            streamed=lambda response, silence: _streamed_answer(response, silence, model),
+            whole=_whole_answer,
+            broken=lambda err: transport_error(err, self.settings.base_url),
+        )
         seconds = time.monotonic() - started
-        if response.status_code >= 400:
-            raise classify_http_error(response)
-        try:
-            data = response.json()
-            blocks = data["content"]
-            if not isinstance(blocks, list):
-                raise TypeError("content is not a list")
-            text = "".join(b["text"] for b in blocks if isinstance(b, dict) and b.get("type") == "text" and "text" in b)
-            stop = data.get("stop_reason")
-        except (ValueError, KeyError, TypeError, AttributeError):
-            raise AiError("invalid_output", "the response wasn't in the expected format") from None
-        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        usage = answer.usage
         # `input_tokens` is only what wasn't read from or written to the cache; the router counts it as the whole
         # prompt with the cached part inside it, so the three are added up here.
         read = _int(usage.get("cache_read_input_tokens"))
         written = _int(usage.get("cache_creation_input_tokens"))
         fresh = _int(usage.get("input_tokens"))
         total = None if fresh is None else fresh + (read or 0) + (written or 0)
-        refused = stop == "refusal"
+        refused = answer.stop == "refusal"
         return AiResult(
-            text=text,
-            model_served=str(data.get("model") or model),
+            text=answer.text,
+            model_served=str(answer.model or model),
             seconds=seconds,
             input_tokens=total,
             output_tokens=_int(usage.get("output_tokens")),
             cached_input_tokens=read,
-            truncated=stop in CUT_OFF_STOPS,
+            truncated=answer.stop in CUT_OFF_STOPS,
             refused=refused,
             refusal=REFUSAL_TEXT if refused else None,
+            left_out=left_out,
         )
 
     def capability_notes(self, task: AiTask) -> list[str]:
@@ -253,6 +255,7 @@ class AnthropicMessagesAdapter:
                 },
                 timeout=self.settings.timeout_seconds,
                 transport=self._transport,
+                verify=trusted(),
             )
         return self._billing_client
 
@@ -539,14 +542,19 @@ def request_body(task: AiTask, model: str, *, send_temperature: bool, thinking_r
     return body
 
 
-def _error_type(response: httpx.Response) -> str:
+def _error_part(response: httpx.Response, key: str) -> str:
+    """One of the structured parts of an error body (its type, code or parameter), or nothing when it has none."""
     try:
         body = response.json()
     except ValueError:
         return ""
     error = body.get("error") if isinstance(body, dict) else None
-    kind = error.get("type") if isinstance(error, dict) else None
-    return kind if isinstance(kind, str) else ""
+    found = error.get(key) if isinstance(error, dict) else None
+    return found if isinstance(found, str) else ""
+
+
+def _error_type(response: httpx.Response) -> str:
+    return _error_part(response, "type")
 
 
 def _error_message(response: httpx.Response) -> str:
@@ -563,15 +571,113 @@ def _error_message(response: httpx.Response) -> str:
     return message if isinstance(message, str) else ""
 
 
-def classify_http_error(response: httpx.Response) -> AiError:
+@dataclass
+class _Answer:
+    """What one answer said, whether it came whole or as it was written."""
+
+    text: str = ""
+    stop: str | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
+    model: str | None = None
+
+
+def _whole_answer(response: httpx.Response) -> _Answer:
+    """An answer that came in one piece."""
+    try:
+        data = response.json()
+        blocks = data["content"]
+        if not isinstance(blocks, list):
+            raise TypeError("content is not a list")
+        text = "".join(b["text"] for b in blocks if isinstance(b, dict) and b.get("type") == "text" and "text" in b)
+        stop = data.get("stop_reason")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise AiError("invalid_output", "the response wasn't in the expected format") from None
+    if stop == BROKE_OFF:
+        raise broke_off()
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    return _Answer(text, stop, usage, data.get("model"))
+
+
+def _streamed_answer(response: httpx.Response, silence: Silence, model: str) -> _Answer:
+    """An answer sent as it was written: its text blocks put together (thinking is left out, as in a whole answer),
+    the stop reason, and the token counts from the start and the end of the message, the later count winning. An
+    error event is read like an error answer; a message that stopped before its end was sent, or on an error, is a
+    broken exchange. The answer has started with its first words, thinking included; the events that open a message or
+    a block say nothing yet."""
+    answer = _Answer()
+    text: list[str] = []
+    ended = False
+    for name, data in events(response, silence):
+        try:
+            event = json.loads(data)
+        except ValueError:
+            raise AiError("invalid_output", "the response wasn't in the expected format") from None
+        if not isinstance(event, dict):
+            raise AiError("invalid_output", "the response wasn't in the expected format")
+        kind = event.get("type") or name
+        if kind == "message_start" and isinstance(event.get("message"), dict):
+            message = event["message"]
+            answer.model = message.get("model") or answer.model
+            _add_usage(answer.usage, message.get("usage"))
+        elif kind == "content_block_start" and isinstance(event.get("content_block"), dict):
+            block = event["content_block"]
+            if block.get("type") == "text" and isinstance(block.get("text"), str):
+                text.append(block["text"])
+        elif kind == "content_block_delta" and isinstance(event.get("delta"), dict):
+            delta = event["delta"]
+            silence.started()
+            if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                text.append(delta["text"])
+        elif kind == "message_delta":
+            delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+            answer.stop = delta.get("stop_reason") or answer.stop
+            if answer.stop == BROKE_OFF:
+                raise broke_off()
+            _add_usage(answer.usage, event.get("usage"))
+        elif kind == "message_stop":
+            ended = True
+            break
+        elif kind == "error":
+            raise classify_http_error(_error_answer(response, event), model=model)
+    if not ended:
+        raise AiError("provider_down", "the answer stopped before it was complete")
+    answer.text = "".join(text)
+    return answer
+
+
+def _add_usage(usage: dict[str, Any], more: Any) -> None:
+    """Take the counts a part of the answer gave, each later count replacing the earlier one; a count left empty
+    keeps the one before it."""
+    if isinstance(more, dict):
+        usage.update({k: v for k, v in more.items() if v is not None})
+
+
+#: The status an error event stands for, by its type, for one that came after the answer began.
+EVENT_STATUS: dict[str, int] = {"overloaded_error": 529, "rate_limit_error": 429}
+
+
+def _error_answer(response: httpx.Response, event: dict[str, Any]) -> httpx.Response:
+    """An error event sent in the middle of an answer, as the error answer it stands for."""
+    error = event.get("error") if isinstance(event.get("error"), dict) else {}
+    status = EVENT_STATUS.get(str(error.get("type") or ""), 500)
+    kept = {k: v for k, v in response.headers.items() if k.lower() == "retry-after"}
+    return httpx.Response(status, json={"type": "error", "error": error}, headers=kept, request=response.request)
+
+
+def classify_http_error(response: httpx.Response, *, model: str = "") -> AiError:
     """Turn an HTTP error into an error kind from the error body's own type, or from the status when the body gives
     none this adapter knows. An empty balance is read from the error text as well, including when that text is the
-    error itself rather than a nested message."""
+    error itself rather than a nested message. `model` is the model the call asked for: a refusal (403) that says it is
+    about the model is about that model only, never about the key."""
     status = response.status_code
     detail = f"HTTP {status}: {response.text[:500]}"
     message = _error_message(response)
     if status in (400, 402, 403, 429) and says_no_credit(f"{_error_type(response)} {message}"):
         return AiError("quota", detail)  # no credit left: a limit with no reset, never retried
+    if status == 403 and refuses_the_model(
+        message, code=_error_part(response, "code"), param=_error_part(response, "param"), model=model
+    ):
+        return AiError("no_allowed_model", detail)
     kind: ErrorKind | None = ERROR_TYPES.get(_error_type(response)) or STATUS_KINDS.get(status)
     if kind is None and status in (400, 404, 410) and says_retired(message):
         kind = "model_retired"

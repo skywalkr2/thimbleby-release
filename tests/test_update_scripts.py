@@ -409,3 +409,13 @@ def test_the_windows_script_is_valid_when_powershell_is_here():
         timeout=60,
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_the_windows_setup_is_run_with_the_sign_in_and_desktop_icon_tasks_off():
+    assert """'/MERGETASKS="!signin,!desktopicon"'""" in windows_script(win())
+
+
+def test_every_single_quote_powershell_reads_as_one_is_doubled_in_a_quoted_value():
+    for quote in ("'", "\u2018", "\u2019", "\u201a", "\u201b"):
+        text = windows_script(win(app=rf"C:\Users\Sam O{quote}Neil\Thimbleby"))
+        assert rf"$App = 'C:\Users\Sam O{quote}{quote}Neil\Thimbleby'" in text, quote

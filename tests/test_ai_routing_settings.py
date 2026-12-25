@@ -299,16 +299,25 @@ def _measured(ws, models, today=None):
     import json
     from datetime import UTC, datetime
 
+    from engine.ai.matrix import VERSION
+
     last = (today or datetime.now(UTC).date()).isoformat()
     held = {
         ref: {
-            skill: {"runs": runs, "passes": passes, "cost_passing_usd": cost, "last": day or last, "sets": {}}
+            skill: {
+                "runs": runs,
+                "passes": passes,
+                "cost_passing_usd": cost,
+                "costed": passes,
+                "last": day or last,
+                "sets": {},
+            }
             for skill, (runs, passes, cost, day) in entries.items()
         }
         for ref, entries in models.items()
     }
     ws.private_dir.mkdir(parents=True, exist_ok=True)
-    (ws.private_dir / "ai-skills.json").write_text(json.dumps({"version": 1, "models": held}), encoding="utf-8")
+    (ws.private_dir / "ai-skills.json").write_text(json.dumps({"version": VERSION, "models": held}), encoding="utf-8")
 
 
 def _two_models(ws):

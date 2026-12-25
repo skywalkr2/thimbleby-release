@@ -6,6 +6,9 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { Refuse, fakeApi, rcFixture, renderApp, type Routes, snapshotOf, dayValue } from "../test-utils";
 import { TodayRail } from "./TodayRail";
+import { settingItem } from "../lib/settings-fixtures";
+import { setSideChoice } from "../lib/sides";
+import { useCheckConnections } from "./CameInCard";
 import { ThisWeekInspector } from "./ThisWeek";
 
 /** Made-up addresses are built from this, so no address is written out whole. */
@@ -52,6 +55,8 @@ const inbox: S["InboxView"] = {
     message({ title: "Proof is ready", sender: "Robin Sample", unread: true, link: `${WEB}mail.example.com/m/1` }),
     message({ title: "Invoice attached", sender: "Pat Example", unread: false, received: at("2026-10-09", 16, 40) }),
   ],
+  total: 2,
+  mailboxes: [{ source: "mail", count: 2 }],
   left_out: 3,
   set_aside: 2,
 };
@@ -68,9 +73,19 @@ function routes(extra: Routes = {}): Routes {
   };
 }
 
+/** The one control that checks every connection now lives in the status menu; the rail's tests press it through the same hook. */
+function CheckNowControl() {
+  const check = useCheckConnections();
+  return (
+    <button type="button" disabled={check.checking} aria-busy={check.checking} onClick={() => void check.run()}>
+      {check.checking ? "Checking…" : "Check now"}
+    </button>
+  );
+}
+
 function open(extra: Routes = {}, onView = vi.fn(), onAddSource?: () => void, queueEmpty = false) {
   const calls = fakeApi(routes(extra));
-  renderApp(<TodayRail onView={onView} onAddSource={onAddSource} queueEmpty={queueEmpty} />);
+  renderApp(<><TodayRail onView={onView} onAddSource={onAddSource} queueEmpty={queueEmpty} /><CheckNowControl /></>);
   return { calls, onView };
 }
 
@@ -89,7 +104,7 @@ afterEach(() => {
 test("the rail has at most three cards: Schedule and Came in here, and no Top priorities, Your to-dos, This week or Agenda", async () => {
   open();
   const schedule = await column("Schedule");
-  expect(await within(schedule).findByText("3 events today")).toBeInTheDocument();
+  expect(await within(schedule).findByText("3 entries today")).toBeInTheDocument();
   await within(await column("Came in")).findByText("2 messages");
   const names = screen
     .getAllByRole("region")
@@ -157,14 +172,14 @@ test("the agenda groups by day, all-day first, with times, places, called-off la
   const opened = within(within(col).getByRole("list", { name: "Today" })).getAllByRole("listitem");
   expect(opened[2]).toHaveTextContent("Standup");
   expect(opened[2]).toHaveTextContent("Room A");
-  expect(within(col).getByText("Tomorrow: 1 entry")).toBeInTheDocument();
+  expect(within(col).getByText("1 thing tomorrow")).toBeInTheDocument();
   expect(within(col).queryByText("Budget call")).toBeNull();
 });
 
 test("tomorrow's events are summarized in the Schedule footer, not listed as a second day", async () => {
   open();
   const col = await column("Schedule");
-  expect(await within(col).findByText("Tomorrow: 1 entry")).toBeInTheDocument();
+  expect(await within(col).findByText("1 thing tomorrow")).toBeInTheDocument();
   expect(within(col).queryByRole("heading", { name: "Tomorrow" })).toBeNull();
   expect(within(col).queryByText("Budget call")).toBeNull();
 });
@@ -188,7 +203,7 @@ test("the app's own entries follow the calendar events on each day they cover, m
   expect(today[rowOf("Delivery window")]).toHaveTextContent("All day");
   expect(today.filter((row) => row.textContent?.includes("Added by you"))).toHaveLength(1);
   expect(today[rowOf("Delivery window")]).toHaveTextContent("Added by you");
-  expect(within(col).getByText("Tomorrow: 1 entry")).toBeInTheDocument();
+  expect(within(col).getByText("1 thing tomorrow")).toBeInTheDocument();
 });
 
 test("an own entry the assistant found says so, and one the person added says Added by you (the screen reads who made it)", async () => {
@@ -438,7 +453,7 @@ test("with calendar sources reading and nothing in them, only Schedule is drawn,
   expect(await screen.findByText("Nothing else needs you today")).toBeInTheDocument();
   const regions = within(screen.getByRole("group", { name: "Briefing, schedule and mail" })).getAllByRole("region");
   expect(regions).toHaveLength(1);
-  expect(within(regions[0]).getByText("No meetings today or tomorrow")).toBeInTheDocument();
+  expect(within(regions[0]).getByText("No entries today or tomorrow")).toBeInTheDocument();
   expect(screen.queryByText(/^Checked /)).toBeNull();
   expect(screen.queryByText("Not checked yet")).toBeNull();
   expect(screen.queryByRole("link", { name: "Connect a calendar" })).toBeNull();
@@ -466,6 +481,37 @@ function checked(over: Partial<S["InboxCheckView"]> = {}): S["InboxCheckView"] {
   return { ...inbox, new_items: 0, changed_items: 0, removed_items: 0, older_found: 0, sources_read: 1, sources_failed: 0, sources_offline: 0, sources_throttled: 0, sources_busy: 0, problems: [], ...over };
 }
 
+test("the count is of everything that came in, and what the list leaves out is said by mailbox (S-2273)", async () => {
+  const user = userEvent.setup({ advanceTimers: () => {} });
+  const items = Array.from({ length: 50 }, (_, i) => message({ snapshot: `SNAP-${i}`, title: `Order ${i + 1}`, source: "shop" }));
+  open({
+    "GET watch": () => [watched("shop", { label: "Shop mail" }), watched("home", { label: "Home mail" })],
+    "GET today/arrived": () => ({ ...inbox, items, total: 80, mailboxes: [{ source: "shop", count: 78 }, { source: "home", count: 2 }] }),
+  });
+  const col = await column("Came in");
+  expect(await within(col).findByText("80 messages")).toBeInTheDocument();
+  const listed = () => col.querySelectorAll("[data-came-in]").length;
+  await user.click(within(col).getByRole("button", { name: `${80 - listed()} more` }));
+  expect(listed()).toBe(50);
+  expect(within(col).getByText("30 older messages aren’t listed here: Shop mail (28) and Home mail (2)")).toBeInTheDocument();
+});
+
+test("a check now also asks again for what a card narrowed to one side shows", async () => {
+  const user = userEvent.setup({ advanceTimers: () => {} });
+  setSideChoice("PRJ-orchard");
+  const { calls } = open({
+    "GET watch": () => [watched("a")],
+    "GET setup/business": () => ({ business: true, name: "Orchard Press", personal: "PRJ-personal", sides: [{ project: "PRJ-orchard", kind: "business", name: "Orchard Press", removable: false }], chosen: "work" }),
+    "GET views": () => [],
+    "POST today/arrived/check": () => checked(),
+  });
+  const asked = () => calls.filter((c) => c.route === "GET today/arrived?side=PRJ-orchard").length;
+  await waitFor(() => expect(asked()).toBe(1));
+  await user.click(await screen.findByRole("button", { name: "Check now" }));
+  await waitFor(() => expect(asked()).toBe(2));
+  setSideChoice("all");
+});
+
 test("Check now reads the sources, shows the new list at once and says what arrived", async () => {
   const user = userEvent.setup({ advanceTimers: () => {} });
   const fresh = message({ title: "Fresh note", sender: "Jo Sample", unread: true });
@@ -475,19 +521,19 @@ test("Check now reads the sources, shows the new list at once and says what arri
       "GET watch": () => [watched("a")],
       "GET today/arrived": () => current,
       "POST today/arrived/check": () => {
-        current = { ...inbox, items: [fresh, ...inbox.items] };
-        return checked({ items: current.items, new_items: 1 });
+        current = { ...inbox, items: [fresh, ...inbox.items], total: 3 };
+        return checked({ items: current.items, total: 3, new_items: 1 });
       },
     }),
   );
-  renderApp(<TodayRail onView={vi.fn()} />);
+  renderApp(<><TodayRail onView={vi.fn()} /><CheckNowControl /></>);
   const col = await column("Came in");
   expect(within(col).queryByText("Fresh note")).toBeNull();
-  await user.click(await within(col).findByRole("button", { name: "Check now" }));
+  await user.click(await screen.findByRole("button", { name: "Check now" }));
   expect(await within(col).findByText("Fresh note")).toBeInTheDocument();
   expect(calls.some((c) => c.route === "POST today/arrived/check")).toBe(true);
   expect(await screen.findByText("1 new item")).toBeInTheDocument();
-  expect(within(col).getByRole("button", { name: "Check now" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Check now" })).toBeEnabled();
 });
 
 test("Check now counts everything the sources handed in, even when none of it lists in Came in", async () => {
@@ -496,21 +542,21 @@ test("Check now counts everything the sources handed in, even when none of it li
     "GET watch": () => [watched("a")],
     "POST today/arrived/check": () => checked({ items: inbox.items, new_items: 2 }),
   });
-  await user.click(await within(await column("Came in")).findByRole("button", { name: "Check now" }));
+  await user.click(await screen.findByRole("button", { name: "Check now" }));
   expect(await screen.findByText("2 new items")).toBeInTheDocument();
   expect(screen.queryByText("Nothing new")).toBeNull();
 });
 
 test("Check now is disabled and says it is working while it reads, and can be used again after", async () => {
   open({ "GET watch": () => [watched("a")], "POST today/arrived/check": () => checked() });
-  const col = await column("Came in");
-  const button = await within(col).findByRole("button", { name: "Check now" });
+  await column("Came in");
+  const button = await screen.findByRole("button", { name: "Check now" });
   fireEvent.click(button);
-  const working = within(col).getByRole("button", { name: "Checking…" });
+  const working = screen.getByRole("button", { name: "Checking…" });
   expect(working).toBeDisabled();
   expect(working).toHaveAttribute("aria-busy", "true");
   expect(await screen.findByText("Nothing new")).toBeInTheDocument();
-  await waitFor(() => expect(within(col).getByRole("button", { name: "Check now" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Check now" })).toBeEnabled());
 });
 
 function acquisitionView(over: Partial<S["AcquisitionView"]> = {}): S["AcquisitionView"] {
@@ -519,7 +565,7 @@ function acquisitionView(over: Partial<S["AcquisitionView"]> = {}): S["Acquisiti
     sources: [],
     standing: { phase: "none" },
     first_window: none,
-    history: { counts: none, finding: false, active: false, complete: false },
+    history: { counts: none, finding: false, active: false, complete: false, left: 0 },
     new_mail: { waiting: 0, running: 0, held: 0 },
     last_check: null,
     ...over,
@@ -539,7 +585,7 @@ test("the last check stays on the card after its toast, with when it ran and wha
   });
   const col = await column("Came in");
   expect(col.querySelector("[data-last-check]")).toBeNull();
-  await user.click(await within(col).findByRole("button", { name: "Check now" }));
+  await user.click(await screen.findByRole("button", { name: "Check now" }));
   expect(await screen.findByText("Nothing new. 6 older messages found.")).toBeInTheDocument();
   await waitFor(() => expect(col.querySelector("[data-last-check]")).not.toBeNull());
   const line = col.querySelector("[data-last-check]") as HTMLElement;
@@ -560,6 +606,26 @@ test("found mail still waiting for the assistant is said to be still being read"
   expect(await within(col).findByText(/Found mail is still being read\./)).toBeInTheDocument();
 });
 
+test("a mailbox with new messages still to be read in is named, and nothing is said once all are in", async () => {
+  const seen = async (more: string[]) => {
+    open({
+      "GET watch": () => [watched("a")],
+      "GET today/acquisition": () =>
+        acquisitionView({
+          new_mail: { waiting: 0, running: 0, held: 0, more },
+          last_check: { at: at(TODAY, 11, 40), new: 50, changed: 0, removed: 0, older_found: 0, read: 1, failed: 0, offline: 0, throttled: 0, busy: 0, problems: [] },
+        }),
+    });
+    const col = await column("Came in");
+    await waitFor(() => expect(col.querySelector("[data-last-check]")).not.toBeNull());
+    const said = col.querySelector("[data-more-coming]")?.textContent ?? null;
+    cleanup();
+    return said;
+  };
+  expect(await seen(["Inbox"])).toBe("More new mail in Inbox is still being read in, the newest first.");
+  expect(await seen([])).toBeNull();
+});
+
 test("while a check runs the card says it is checking and a second press does nothing", async () => {
   let release: () => void = () => undefined;
   const { calls } = open({
@@ -567,7 +633,7 @@ test("while a check runs the card says it is checking and a second press does no
     "POST today/arrived/check": () => new Promise((resolve) => (release = () => resolve(checked()))),
   });
   const col = await column("Came in");
-  const button = await within(col).findByRole("button", { name: "Check now" });
+  const button = await screen.findByRole("button", { name: "Check now" });
   fireEvent.click(button);
   fireEvent.click(button);
   expect(await within(col).findByText("Checking your connections…")).toBeInTheDocument();
@@ -597,16 +663,10 @@ test("Check now says when a source couldn't be read or was already being read", 
     "GET watch": () => [watched("a"), watched("b")],
     "POST today/arrived/check": () => checked({ sources_failed: 1, sources_busy: 1 }),
   });
-  await user.click(await within(await column("Came in")).findByRole("button", { name: "Check now" }));
+  await user.click(await screen.findByRole("button", { name: "Check now" }));
   expect(
     await screen.findByText("Nothing new. Couldn't read 1 connection. See Connections. Already reading 1 connection."),
   ).toBeInTheDocument();
-});
-
-test("Check now is offered only while a source is on", async () => {
-  open({ "GET watch": () => [watched("a", { enabled: false })] });
-  await within(await column("Came in")).findByText("2 messages");
-  expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
 });
 
 // ---- Change this, and what was learned -------------------------------------------------------------------------------
@@ -674,14 +734,14 @@ test("an empty mail card says the mailbox wasn't read when there was no network,
   expect(within(col).getByRole("alert")).toHaveTextContent("Work mail couldn't be checked without an internet connection. It will retry automatically.");
   expect(within(col).queryByText("No mail has come in lately.")).toBeNull();
   // The calendar card has no unread source of its own and nothing in it, so it says nothing is on today.
-  expect(within(await column("Schedule")).getByText("No meetings today or tomorrow")).toBeInTheDocument();
+  expect(within(await column("Schedule")).getByText("No entries today or tomorrow")).toBeInTheDocument();
 });
 
 test("a source that is off is not reported, so a calendar with nothing in it says nothing is on today", async () => {
   open({ ...EMPTY, "GET watch": () => [unread("cal", ["calendar"], "failed", { enabled: false }), watched("b", { reads: ["calendar"] })] }, vi.fn(), vi.fn(), true);
   expect(await screen.findByText("Nothing else needs you today")).toBeInTheDocument();
   const schedule = await column("Schedule");
-  expect(within(schedule).getByText("No meetings today or tomorrow")).toBeInTheDocument();
+  expect(within(schedule).getByText("No entries today or tomorrow")).toBeInTheDocument();
   expect(within(schedule).queryByRole("alert")).toBeNull();
 });
 
@@ -692,7 +752,7 @@ test("Check now says which source couldn't be read and why, in place of only a c
     "POST today/arrived/check": () =>
       checked({ sources_failed: 1, problems: [{ kind: "failed", source: "Source b", why: "the service refused the sign-in. Sign in to it again, then it is read on its next turn." }] }),
   });
-  await user.click(await within(await column("Came in")).findByRole("button", { name: "Check now" }));
+  await user.click(await screen.findByRole("button", { name: "Check now" }));
   expect(
     await screen.findByText("Nothing new. Source b can't be read: the service refused the sign-in. Sign in to it again, then it is read on its next turn."),
   ).toBeInTheDocument();
@@ -712,7 +772,7 @@ test("the week's due items alone put nothing in the Schedule card, and no count 
   });
   await screen.findByRole("group", { name: "Briefing, schedule and mail" });
   // The card is one line once it has answered, so it is looked for by its words, not through the panel that stood there loading.
-  expect(await screen.findByText("No meetings today or tomorrow")).toBeInTheDocument();
+  expect(await screen.findByText("No entries today or tomorrow")).toBeInTheDocument();
   expect(document.body).not.toHaveTextContent(/\b0 (events|things|messages)/);
   expect(screen.queryByText("Send the estimate")).toBeNull();
 });
@@ -727,7 +787,20 @@ const meetingRoutes = (answer: S["MeetingAdded"] = { entry: "EVT-9", changeset: 
 /** Opens the drawer from the agenda's button and returns the drawer. */
 const addLine = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(await within(await column("Schedule")).findByRole("button", { name: "Add" }));
-  return screen.findByRole("dialog", { name: "Add a meeting" });
+  return screen.findByRole("dialog", { name: "Add entry" });
+};
+
+/** Types a time into a time field of the drawer, in place of the one it starts with. */
+const setTime = async (user: ReturnType<typeof userEvent.setup>, field: HTMLElement, value: string) => {
+  await user.clear(field);
+  await user.type(field, value);
+  await user.tab();
+};
+
+/** Ticks "All day" in the drawer, so the entry has no time. */
+const makeAllDay = async (user: ReturnType<typeof userEvent.setup>, drawer: HTMLElement) => {
+  const box = within(drawer).getByRole("checkbox", { name: "All day" });
+  if (!(box as HTMLInputElement).checked) await user.click(box);
 };
 
 test("the agenda has no form of its own: one button opens the drawer, with the cursor in its first field", async () => {
@@ -738,7 +811,8 @@ test("the agenda has no form of its own: one button opens the drawer, with the c
   const drawer = await addLine(user);
   await waitFor(() => expect(within(drawer).getByRole("textbox", { name: "What" })).toHaveFocus());
   expect(dayValue(within(drawer).getByLabelText("Day"))).toBe(TODAY);
-  expect(within(drawer).getByRole("button", { name: "Add" })).toBeDisabled();
+  // Add is never disabled: pressed with no name it puts the cursor back on What and says why.
+  expect(within(drawer).getByRole("button", { name: "Add entry" })).toBeEnabled();
 });
 
 test("the drawer: the title is one growing field that takes no new line, the day and the times are one group, and asking to add with the end before the start puts the cursor on the end", async () => {
@@ -751,11 +825,8 @@ test("the drawer: the title is one growing field that takes no new line, the day
   expect((what as HTMLTextAreaElement).value).toBe("Print sync");
   const group = drawer.querySelector(".meeting-times") as HTMLElement;
   for (const name of ["Day", "Starts at", "Ends at"]) expect(within(group).getByText(name)).toBeInTheDocument();
-  await user.type(within(drawer).getByLabelText("Starts at"), "15:00");
-  await user.tab();
-  await user.clear(within(drawer).getByLabelText("Ends at"));
-  await user.type(within(drawer).getByLabelText("Ends at"), "14:00");
-  await user.tab();
+  await setTime(user, within(drawer).getByLabelText("Starts at"), "15:00");
+  await setTime(user, within(drawer).getByLabelText("Ends at"), "14:00");
   expect(await within(drawer).findByText("It has to end after it starts.")).toBeInTheDocument();
   // The error carries an icon as well as its words and its color.
   expect(within(drawer).getByRole("alert").querySelector("svg")).not.toBeNull();
@@ -770,42 +841,42 @@ test("a meeting is added from the drawer: what, the day (today until chosen) and
   const drawer = await addLine(user);
   await user.type(within(drawer).getByRole("textbox", { name: "What" }), "Print sync");
   fireEvent.change(within(drawer).getByLabelText("Day"), { target: { value: "2026-10-16" } });
-  await user.type(within(drawer).getByLabelText("Starts at"), "15:00");
-  await user.tab();
-  await user.click(within(drawer).getByRole("button", { name: "Add" }));
+  await setTime(user, within(drawer).getByLabelText("Starts at"), "15:00");
+  await user.click(within(drawer).getByRole("button", { name: "Add entry" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST calendar/meetings")?.body).toEqual({ what: "Print sync", day: "2026-10-16", time: "15:00", until: "16:00", side: null, where: null, repeat: null, repeat_until: null, role: null }));
   expect(await screen.findByText("Print sync added to your calendar.")).toBeInTheDocument();
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add a meeting" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add entry" })).toBeNull());
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-9/undo")).toBe(true));
 });
 
-test("the drawer asks when it ends, only once there is a start, and refuses an end that is not after it", async () => {
+test("the drawer starts timed with its end following the start, hides both under All day, and refuses an end that is not after the start", async () => {
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   const { calls } = open(meetingRoutes());
   const drawer = await addLine(user);
-  expect(within(drawer).getByLabelText("Ends at")).toBeDisabled();
-  // With no start the meeting is all day: Ends at says so, and no hint contradicts it.
-  expect(within(drawer).getByLabelText("Ends at")).toHaveAttribute("placeholder", "All day");
-  expect(within(drawer).queryByText("Give a start time first.")).toBeNull();
+  // A timed entry is the usual one: both times are there, and the end is already set.
+  expect((within(drawer).getByLabelText("Starts at") as HTMLInputElement).value).not.toBe("");
+  expect((within(drawer).getByLabelText("Ends at") as HTMLInputElement).value).not.toBe("");
+  await user.click(within(drawer).getByRole("checkbox", { name: "All day" }));
+  expect(within(drawer).queryByLabelText("Starts at")).toBeNull();
+  expect(within(drawer).queryByLabelText("Ends at")).toBeNull();
+  await user.click(within(drawer).getByRole("checkbox", { name: "All day" }));
   await user.type(within(drawer).getByRole("textbox", { name: "What" }), "Print sync");
-  await user.type(within(drawer).getByLabelText("Starts at"), "15:00");
-  await user.tab();
+  await setTime(user, within(drawer).getByLabelText("Starts at"), "15:00");
   // The end follows the start (an hour on, the setting's length) until the person chooses one.
   expect((within(drawer).getByLabelText("Ends at") as HTMLInputElement).value).not.toBe("");
-  await user.clear(within(drawer).getByLabelText("Ends at"));
-  await user.type(within(drawer).getByLabelText("Ends at"), "14:00");
-  await user.tab();
+  await setTime(user, within(drawer).getByLabelText("Ends at"), "14:00");
   expect(await within(drawer).findByText("It has to end after it starts.")).toBeInTheDocument();
-  expect(within(drawer).getByRole("button", { name: "Add" })).toBeDisabled();
+  // Add stays pressable: pressed, it puts the cursor on the end field, which says why.
+  await user.click(within(drawer).getByRole("button", { name: "Add entry" }));
+  expect(within(drawer).getByLabelText("Ends at")).toHaveFocus();
+  expect(calls.some((c) => c.route === "POST calendar/meetings")).toBe(false);
   // The error is the end field's own: it is marked and the field is described by it.
   const end = within(drawer).getByLabelText("Ends at");
   expect(end).toHaveAttribute("aria-invalid", "true");
   expect(end.getAttribute("aria-describedby")).toBe(within(drawer).getByRole("alert").id);
-  await user.clear(within(drawer).getByLabelText("Ends at"));
-  await user.type(within(drawer).getByLabelText("Ends at"), "16:30");
-  await user.tab();
-  await user.click(within(drawer).getByRole("button", { name: "Add" }));
+  await setTime(user, within(drawer).getByLabelText("Ends at"), "16:30");
+  await user.click(within(drawer).getByRole("button", { name: "Add entry" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST calendar/meetings")?.body).toEqual({ what: "Print sync", day: TODAY, time: "15:00", until: "16:30", side: null, where: null, repeat: null, repeat_until: null, role: null }));
 });
 
@@ -815,17 +886,21 @@ test("the drawer takes a place and how often it repeats, with a last day only wh
   const drawer = await addLine(user);
   await user.type(within(drawer).getByRole("textbox", { name: "What" }), "Print sync");
   await user.type(within(drawer).getByRole("textbox", { name: "Place" }), "Room 2");
-  // A list to pick from, never a box to type in; the last day is asked only once it repeats.
+  await makeAllDay(user, drawer);
+  // How often it repeats is behind More options; a list to pick from, never a box to type in; the last day is asked only once it repeats.
+  await user.click(within(drawer).getByRole("button", { name: "More options" }));
   const repeat = within(drawer).getByRole("combobox", { name: "Repeats" });
   expect(within(await snapshotOf(repeat)).getAllByRole("option").map((o) => o.textContent)).toEqual(["Does not repeat", "Every day", "Every week", "Every two weeks", "Every month"]);
-  expect(within(drawer).queryByLabelText("Last day")).toBeNull();
+  expect(within(drawer).queryByLabelText("Repeat until")).toBeNull();
   await user.selectOptions(repeat, "two_weeks");
   fireEvent.change(within(drawer).getByLabelText("Day"), { target: { value: "2026-10-16" } });
-  fireEvent.change(within(drawer).getByLabelText("Last day"), { target: { value: "2026-10-01" } });
+  fireEvent.change(within(drawer).getByLabelText("Repeat until"), { target: { value: "2026-10-01" } });
   expect(await within(drawer).findByText("It can't stop repeating before it starts.")).toBeInTheDocument();
-  expect(within(drawer).getByRole("button", { name: "Add" })).toBeDisabled();
-  fireEvent.change(within(drawer).getByLabelText("Last day"), { target: { value: "2026-12-18" } });
-  await user.click(within(drawer).getByRole("button", { name: "Add" }));
+  await user.click(within(drawer).getByRole("button", { name: "Add entry" }));
+  expect(within(drawer).getByLabelText("Repeat until")).toHaveFocus();
+  expect(calls.some((c) => c.route === "POST calendar/meetings")).toBe(false);
+  fireEvent.change(within(drawer).getByLabelText("Repeat until"), { target: { value: "2026-12-18" } });
+  await user.click(within(drawer).getByRole("button", { name: "Add entry" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST calendar/meetings")?.body).toEqual({ what: "Print sync", day: "2026-10-16", time: null, until: null, side: null, where: "Room 2", repeat: "two_weeks", repeat_until: "2026-12-18", role: null }));
 });
 
@@ -836,17 +911,20 @@ test("with a side beside Personal the drawer asks which one the meeting belongs 
     "GET setup/business": () => ({ business: true, name: "Orchard Press", personal: "PRJ-personal", sides: [{ project: "PRJ-orchard", kind: "business", name: "Orchard Press", removable: false }], chosen: "work" }),
   });
   const drawer = await addLine(user);
-  const side = await within(drawer).findByRole("combobox", { name: "Belongs to" });
+  await user.click(within(drawer).getByRole("button", { name: "More options" }));
+  const side = await within(drawer).findByRole("combobox", { name: "Side" });
   expect(within(await snapshotOf(side)).getAllByRole("option").map((o) => o.textContent)).toEqual(["Personal", "Orchard Press"]);
   await user.selectOptions(side, "PRJ-orchard");
+  await makeAllDay(user, drawer);
   await user.type(within(drawer).getByRole("textbox", { name: "What" }), "Stock take{Enter}");
   await waitFor(() => expect(calls.find((c) => c.route === "POST calendar/meetings")?.body).toEqual({ what: "Stock take", day: TODAY, time: null, until: null, side: "PRJ-orchard", where: null, repeat: null, repeat_until: null, role: null }));
 });
 
-test("a meeting with no time is sent without one, and Enter in the drawer adds it", async () => {
+test("an all-day entry is sent without a time, and Enter in the drawer adds it", async () => {
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   const { calls } = open(meetingRoutes());
   const drawer = await addLine(user);
+  await makeAllDay(user, drawer);
   await user.type(within(drawer).getByRole("textbox", { name: "What" }), "Offsite{Enter}");
   await waitFor(() => expect(calls.find((c) => c.route === "POST calendar/meetings")?.body).toEqual({ what: "Offsite", day: TODAY, time: null, until: null, side: null, where: null, repeat: null, repeat_until: null, role: null }));
 });
@@ -855,6 +933,7 @@ test("a meeting that is already there is merged into it and said so, with nothin
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   open(meetingRoutes({ entry: null, changeset: null, merged: true, merged_with: "Print sync", where: "calendar" }));
   const drawer = await addLine(user);
+  await makeAllDay(user, drawer);
   await user.type(within(drawer).getByRole("textbox", { name: "What" }), "print sync{Enter}");
   expect(await screen.findByText("Print sync is already on your calendar, so it was not added again.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
@@ -864,6 +943,7 @@ test("a refusal is told in the server's words and the drawer stays open with wha
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   open({ "POST calendar/meetings": () => new Refuse(409, "The day isn't one I can read; choose it from the calendar.") });
   const drawer = await addLine(user);
+  await makeAllDay(user, drawer);
   await user.type(within(drawer).getByRole("textbox", { name: "What" }), "Print sync{Enter}");
   expect(await screen.findByText(/The day isn't one I can read/)).toBeInTheDocument();
   expect(within(drawer).getByRole("textbox", { name: "What" })).toHaveValue("Print sync");
@@ -888,7 +968,7 @@ test("on the phone a panel folded to one line says its source couldn't be read, 
 
 const NOTHING_CAME = { "GET today/arrived": () => ({ items: [], left_out: 0 }), "GET today/agenda": () => [] };
 
-test("with a mailbox connected and nothing come in, Came in is drawn with a quiet Check now text button, and Check now works", async () => {
+test("with a mailbox connected and nothing come in, Came in is drawn, and Check now works", async () => {
   const user = userEvent.setup({ advanceTimers: () => {} });
   const calls = fakeApi(
     routes({
@@ -897,42 +977,36 @@ test("with a mailbox connected and nothing come in, Came in is drawn with a quie
       "POST today/arrived/check": () => ({ items: [], left_out: 0, set_aside: 0, new_items: 0, sources_read: 1, sources_failed: 0, sources_busy: 0, problems: [] }),
     }),
   );
-  renderApp(<TodayRail onView={vi.fn()} />);
+  renderApp(<><TodayRail onView={vi.fn()} /><CheckNowControl /></>);
   const col = await column("Came in");
   expect(within(col).getByText("No mail has come in lately.")).toBeInTheDocument();
-  const check = within(col).getByRole("button", { name: "Check now" });
-  // A quiet text button: not the filled or tonal kind.
-  expect(check).toHaveAttribute("data-variant", "quiet");
-  expect(check.className).not.toMatch(/primary/);
+  const check = screen.getByRole("button", { name: "Check now" });
   await user.click(check);
   await waitFor(() => expect(calls.some((c) => c.route === "POST today/arrived/check")).toBe(true));
   expect(await screen.findByText("Nothing new")).toBeInTheDocument();
 });
 
-test("Check now is a quiet button whether or not mail came in, since the rail is calm, and is not drawn when no source is connected", async () => {
+test("Came in draws no Check now button of its own: the one control is in the status menu", async () => {
   open({ "GET watch": () => [watched("a")] });
   const col = await column("Came in");
-  expect(await within(col).findByRole("button", { name: "Check now" })).toHaveAttribute("data-variant", "quiet");
-  cleanup();
-  open({ ...NOTHING_CAME, "GET watch": () => [] });
-  expect(await screen.findByRole("button", { name: "Connect a mailbox" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+  await within(col).findByText("2 messages");
+  expect(within(col).queryByRole("button", { name: /Check/ })).toBeNull();
 });
 
 test("one quiet line counts what was handled for the person today and opens Handled for you; with none it is left out", async () => {
   open({ "GET handled/counts": () => ({ set_aside: 9, read: 3, today: 12 }) });
   const col = await column("Came in");
-  const link = await within(col).findByRole("link", { name: "12 handled for you today" });
+  const link = await within(col).findByRole("link", { name: "12 taken care of today" });
   expect(link.getAttribute("href")).toMatch(/#work\/handled$/);
   cleanup();
   open({ "GET handled/counts": () => ({ set_aside: 9, read: 3, today: 0 }) });
   await within(await column("Came in")).findByText("2 messages");
-  expect(screen.queryByRole("link", { name: /handled for you/ })).toBeNull();
+  expect(screen.queryByRole("link", { name: /taken care of/ })).toBeNull();
 });
 
 test("handled mail alone is enough to draw Came in, since the count is there to read", async () => {
   open({ ...NOTHING_CAME, "GET watch": () => [], "GET handled/counts": () => ({ set_aside: 4, read: 0, today: 4 }) }, vi.fn(), undefined, true);
-  expect(await screen.findByRole("link", { name: "4 handled for you today" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "4 taken care of today" })).toBeInTheDocument();
   expect(screen.queryByText("Nothing else needs you today")).toBeNull();
 });
 
@@ -1123,12 +1197,42 @@ test("a source the card's own sentence does not name is named in a short sentenc
   expect(await within(col).findByRole("alert")).toHaveTextContent("Studio calendar couldn't be read.");
 });
 
-test("the Briefing card is the rail's first card, before the Schedule", async () => {
+test("the Schedule is the rail's first card, before the Briefing, so the day is on the first screen (S-1330)", async () => {
   fakeApi(routes({ "GET brief": () => ({ form: "afternoon", day: "2026-10-11", forms: ["afternoon"], quiet: false, afternoon_from_hour: 12, on_today: 0, sections: [{ key: "changed", more: 0, lines: [{ key: "since:1", kind: "moved", ready: false, you: false, on_today_line: false, text: "Send the draft", change: "said", day: "2026-10-12" }] }] }) }));
   renderApp(<TodayRail onView={vi.fn()} workspace="Workspace" />);
   await column("Schedule");
   const rail = await screen.findByRole("group", { name: "Briefing, schedule and mail" });
   const brief = await within(rail).findByRole("heading", { name: /brief/i });
   const schedule = within(rail).getByRole("heading", { name: /schedule/i });
-  expect(brief.compareDocumentPosition(schedule) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(schedule.compareDocumentPosition(brief) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+describe("an entry with no end (S-2431)", () => {
+  const lasting = (minutes: number): Routes => ({
+    "GET settings": () => ({ fingerprint: "fp-1", items: [settingItem("ui.schedule.event_minutes", { type: "integer", value: minutes, default: 60 })] }),
+    "GET today/agenda": () => [event({ title: "Open workshop", start: at(TODAY, 11, 30) })],
+  });
+
+  test("is still under way half an hour in, when a meeting usually lasts an hour", async () => {
+    open(lasting(60));
+    const col = await column("Schedule");
+    expect(await within(col).findByText("Open workshop")).toBeInTheDocument();
+    expect(within(col).queryByRole("button", { name: "1 earlier today" })).toBeNull();
+  });
+
+  test("is over after the length the calendar page uses, from the same setting", async () => {
+    open(lasting(20));
+    const col = await column("Schedule");
+    expect(await within(col).findByRole("button", { name: "1 earlier today" })).toBeInTheDocument();
+  });
+
+  test("the entry added from Today lasts that length too", async () => {
+    const { calls } = open({ ...lasting(20), "POST calendar/meetings": () => ({ changeset: "CS-1", record: "MTG-1", merged: false }) });
+    const col = await column("Schedule");
+    await within(col).findByRole("button", { name: "1 earlier today" });
+    await userEvent.click(within(col).getByRole("button", { name: /Add/ }));
+    const drawer = await screen.findByRole("dialog");
+    await userEvent.type(within(drawer).getByLabelText("What"), "Call the printer{enter}");
+    await waitFor(() => expect(calls.find((c) => c.route === "POST calendar/meetings")?.body).toMatchObject({ time: "13:00", until: "13:20" }));
+  });
 });

@@ -12,17 +12,18 @@ and a rank pointing to two or more sides deciding nothing: the sides the watched
 narrow every later rank to them), the sender's mail domain when the sender is nobody known, a project's aliases, the
 names of projects that count by themselves (two or more words, or one that is no everyday word), then the configured
 `project.side_words` (the personal words, and the business words while there is exactly one other side); the item's text
-and quote are matched as whole words whatever their case. Whatever files an item is kept on it (`filed_by`) so the item
-can say why; it is a guess, marked unsure, and the assistant is asked once (the `project-unfiled` lint) before it
-stands. A project the assistant gave is never changed. An item no rank decides waits under Personal, the more private
-level, with no reason kept (`engine.filing` asks once a side a day whether to move it). Reads only, except
-`make_personal` and `set_business`, which write the
-project each side needs.
+and quote are matched as whole words whatever their case; last, the conversation the message goes on with. Whatever
+files an item is kept on it (`filed_by`) so the item can say why, and the assistant is asked once (the
+`project-unfiled` lint) before it stands. A project the assistant gave is never changed. An item no rank decides is
+filed nowhere: it is made with that part open and asked about, first who it is from and which side they are on
+(`engine.whose`). Items an earlier version put under a side on a guess stay there, still offered (`engine.filing`).
+Reads only, except `make_personal` and `set_business`, which write the project each side needs.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -106,6 +107,8 @@ def no_target_problem(view: Any, cfg: Any, project_id: str | None, fields: dict[
 SIDE_FIELDS = frozenset({"name", "aliases", "summary", "links", "tags", "content_levels", "data_level", "holidays"})
 #: Why a side can't be ended, given a part, or removed the way a project is.
 SIDE_IS_SETTINGS = "That's one of your sides: change it in Settings."
+#: Why a side can't be taken out as empty during setup.
+FILED_UNDER_SIDE = "Something is already filed under it, so it can't be removed here."
 #: What a refused side field is called in the refusal.
 _SIDE_FIELD_WORDS = {
     "target": "target day",
@@ -451,24 +454,53 @@ def _own_side(view: Any, cfg: Any, line: Any) -> Side | None:
     return watch_source_side(view, cfg, getattr(line, "source", None))
 
 
+def asked_with(line: Any) -> list[Any]:
+    """The other questions a "Who is this?" line also asks: the ones of the messages the one answer settles. The line
+    is as much about each of them as about its own."""
+    return list(getattr(line, "parts", None) or []) if getattr(line, "kind", None) == "who_is" else []
+
+
 def side_of_line(view: Any, cfg: Any, line: Any) -> Side | None:
     """Which side a line of Today's queue is on: that of its project, else the side the line itself names (a clash's
     meetings), else the one side the watched source it is about serves, else the one side every record it names (the
     question, the entry, the actions and the questions it covers, the record a held question is about) is on. A line
-    about records on several sides is on none of them alone (see `sides_of_line`); one about no record is on no side,
-    so a side filter shows it under every choice."""
+    about records on several sides is on none of them alone (see `sides_of_line`), and so is one that asks for messages
+    on several sides at once; one about no record is on no side, so a side filter shows it under every choice."""
+    if asked_with(line):
+        each = _sides_of_each(view, cfg, line)
+        found = set().union(*each)
+        return next(iter(found)) if len(found) == 1 and all(each) else None
+    return side_alone(view, cfg, line)
+
+
+def side_alone(view: Any, cfg: Any, line: Any) -> Side | None:
+    """The side of a line by what it names itself, without the questions it also asks (`asked_with`)."""
     if side := _own_side(view, cfg, line):
         return side
     found = _sides_named_by(view, cfg, line)
     return next(iter(found)) if len(found) == 1 else None
 
 
+def _sides_of_each(view: Any, cfg: Any, line: Any) -> list[set[Side]]:
+    """The sides of each question a line asks at once, its own first: none for one on no side."""
+    return [
+        {own} if (own := _own_side(view, cfg, one)) else _sides_named_by(view, cfg, one)
+        for one in (line, *asked_with(line))
+    ]
+
+
 def sides_of_line(view: Any, cfg: Any, line: Any) -> list[Side]:
     """The sides a line is on when the records it names are on more than one and it states none itself, in the order of
-    the sides: a side filter shows it under each of them, never under another. Empty for a line on one side or none."""
-    if _own_side(view, cfg, line):
+    the sides: a side filter shows it under each of them, never under another. Empty for a line on one side or none. A
+    line that asks for several messages at once is on the sides of all of them; when one of them is on no side, so is
+    the line, which shows under every choice as that message's own question would."""
+    if asked_with(line):
+        each = _sides_of_each(view, cfg, line)
+        found = set().union(*each) if all(each) else set()
+    elif _own_side(view, cfg, line):
         return []
-    found = _sides_named_by(view, cfg, line)
+    else:
+        found = _sides_named_by(view, cfg, line)
     ordered = [i for i in side_ids(view, cfg) if i in found]
     return ordered if len(ordered) > 1 else []
 
@@ -479,8 +511,10 @@ def sides_of_line(view: Any, cfg: Any, line: Any) -> list[Side]:
 def _legacy_sides(view: Any, cfg: Any, word: str | None) -> list[str]:
     """The sides the older `side` word means: personal is Personal, business the first other side and both are those
     two."""
+    if not word:
+        return []
     personal, first = personal_project(view, cfg), business_project(view, cfg)
-    mapped = {"personal": [personal], "business": [first], "both": [personal, first]}.get(word or "", [])
+    mapped = {"personal": [personal], "business": [first], "both": [personal, first]}.get(word, [])
     return [m for m in mapped if m]
 
 
@@ -600,7 +634,10 @@ def _side_words(view: Any, cfg: Any) -> dict[str, Patterns]:
     """For each rank of words, the patterns that place an item on each side, each with the project it names: a
     project's aliases (any alias counts, even one word, since the person gave it), then the names of the projects on
     that side that count by themselves, then the configured side words (the personal words for Personal, the business
-    words while there is exactly one other side). Only projects on a side have any."""
+    words while there is exactly one other side). Only projects on a side have any. The words of a project that ended
+    name its side and no project: nothing new is filed under what is finished."""
+    from engine.endings import project_ended
+
     configured = cfg.workspace.project.side_words
     everyday = _everyday(cfg)
     ids = side_ids(view, cfg)
@@ -609,12 +646,13 @@ def _side_words(view: Any, cfg: Any) -> dict[str, Patterns]:
         side = side_of_project(view, cfg, project.id)
         if side is None:
             continue
+        named = None if project_ended(view, project.id) else project.id
         for alias in project.data.get("aliases") or []:
             if pattern := _phrase(str(alias)):
-                found["alias"][side].append((pattern, project.id, " ".join(str(alias).split())))
+                found["alias"][side].append((pattern, named, " ".join(str(alias).split())))
         name = " ".join(str(project.data.get("name") or "").split())
         if name and _name_counts(name, everyday) and (pattern := _phrase(name)):
-            found["name"][side].append((pattern, project.id, name))
+            found["name"][side].append((pattern, named, name))
     personal, others = personal_project(view, cfg), side_list(view, cfg)
     words = [(personal, configured.personal)] if personal else []
     words += [(others[0].project, configured.business)] if len(others) == 1 else []
@@ -626,14 +664,15 @@ def _side_words(view: Any, cfg: Any) -> dict[str, Patterns]:
 @dataclass(frozen=True)
 class Filing:
     """The project an item is filed under and why: the signal (`FiledBy.by`), the word, domain or source that matched
-    (none for people) and the project."""
+    (none for people), the person whose side decided, and the project."""
 
     project: str
-    by: Literal["people", "source", "domain", "alias", "name", "word"]
+    by: Literal["people", "source", "domain", "alias", "name", "word", "sender", "thread", "given"]
     word: str | None = None
+    person: str | None = None
 
     def stamp(self, *, unsure: bool = False) -> FiledBy:
-        return FiledBy(by=self.by, word=self.word, project=self.project, unsure=unsure)
+        return FiledBy(by=self.by, word=self.word, person=self.person, project=self.project, unsure=unsure)
 
 
 def file_by_words(
@@ -642,9 +681,11 @@ def file_by_words(
     """How an item's words place it, none when they don't. The ranks are read in order (identifiers, project names,
     configured words) and the first that decides, decides: a rank whose words are all of one side gives that side's top
     project, or the one project of that side the words name; a rank with words of several sides decides nothing, so the
-    next is read. With `allowed`, only words of those sides count."""
+    next is read. The words of a project that ended say the side alone, so a rank after them may still name a project of
+    that side. With `allowed`, only words of those sides count."""
     text = _words_of(op)
     ranks = words or _side_words(view, cfg)
+    ended: Filing | None = None
     for rank in WORD_RANKS:
         matched: dict[Side, list[tuple[str | None, str]]] = {}
         for side, patterns in ranks[rank].items():
@@ -659,8 +700,10 @@ def file_by_words(
         named = {project for project, _ in hits if project}
         project = next(iter(named)) if len(named) == 1 else side
         word = next((w for p, w in hits if p == project), hits[0][1])
-        return Filing(project, rank, word)
-    return None
+        if named and (ended is None or side == ended.project):
+            return Filing(project, rank, word)
+        ended = ended or Filing(side, rank, word)
+    return ended
 
 
 def _domain_of(address: str) -> str:
@@ -670,30 +713,27 @@ def _domain_of(address: str) -> str:
 def sender_domain(people: Any, raw_input: str | None) -> str | None:
     """The domain of the From address of a message that opens the input, when that sender is nobody known; none for
     anything else."""
-    from email.utils import parseaddr
-
+    from engine.mail_addresses import name_and_address
     from engine.reply_lines import leading_headers
 
     head = leading_headers(raw_input or "")
     sender = (head[0].get("from") or "") if head else ""
     if not sender or people.match_entries([sender]):
         return None
-    return _domain_of(parseaddr(sender)[1]) or None
+    return _domain_of(name_and_address(sender)[1]) or None
 
 
 def domain_side(view: Any, people: Any, cfg: Any, domain: str) -> Side | None:
     """The side a mail domain votes for: when every known person with an address there works for one organization and
     that organization's people are all on the same one side. A public mail service shared by many unrelated people, an
-    address nobody known has, a person with no organization and a person at the domain on no side never vote."""
+    address nobody known has, a person with no organization and a person at the domain on no side never vote. The person
+    themselves is never counted: their own record says nothing of who else is there."""
     from engine.set_aside import is_public_domain
 
     if is_public_domain(domain, cfg):
         return None
-    at_domain = [
-        data
-        for data in people.records.values()
-        if any(_domain_of(v) == domain for v in all_values(data.get("how_to_reach")))
-    ]
+    others = [data for who, data in people.records.items() if who != people.pm]
+    at_domain = [data for data in others if any(_domain_of(v) == domain for v in all_values(data.get("how_to_reach")))]
     from engine import person_facts
 
     def orgs_of(data: Any) -> set[Any]:
@@ -713,7 +753,7 @@ def domain_side(view: Any, people: Any, cfg: Any, domain: str) -> Side | None:
         # decides nothing (an organization placed by no side is no evidence of its own).
         return None
     org = next(iter(orgs))
-    on = {tuple(held) for data in people.records.values() if (held := works_for(data, org))}
+    on = {tuple(held) for data in others if (held := works_for(data, org))}
     if len(on) != 1:
         return None
     held = next(iter(on))
@@ -758,7 +798,7 @@ def served_sides_text(view: Any, cfg: Any, source: str | None) -> str:
     )
 
 
-def _filed(op: Any, **update: Any) -> Any:
+def filed(op: Any, **update: Any) -> Any:
     """The op filed under a project by the engine: marked as the engine's own filing, which the checks that keep the
     assistant from linking across sides (`engine/cross_side.py`) leave to the filing's own guards."""
     filed = op.model_copy(update=update)
@@ -776,44 +816,51 @@ def file_by_people(
     settled: str | None = None,
     source: str | None = None,
     mail_kind: str | None = None,
+    forged: bool = False,
+    ruled: tuple[str, str] | None = None,
+    thread: Callable[[], str | None] | None = None,
 ) -> list[Any]:
-    """The ops with every new action, question, fact or note that names no project filed under a project, each keeping
-    why it was (`filed_by`, marked `unsure` when it is the rules' guess). This is only reached for an item the assistant
-    gave no project: the assistant files its own items, and a project it gave is never changed here. The signals are
-    read in order and the first that decides, decides; one that points to two or more sides decides nothing and the
-    next is read:
+    """The ops with every new action, question, fact or note that names no project filed under one when something
+    points to a single place, each keeping why it was (`filed_by`), and left on no project when nothing does: what the
+    signals can't tell is never guessed, it is asked about (`engine/whose.py`, design 6.7). This is only reached for an
+    item the assistant gave no project: a project it gave is never changed here. The signals are read in order and the
+    first that decides, decides; one that points to two or more sides decides nothing and the next is read:
     00. the project the person settled for the hand-in (the request's own project), when it has one;
     0. mail the assistant's sorting named a bill, an order or a delivery (`mail_kind`, from `engine/mail_sorting.py`;
        with no sorting run for it, the word lists of `engine/mail_kinds.py` stand in): the personal project, whoever
        sent it, unless the person has another side and the sender's relation is to it (`_sender_relation`: a known
        person on that side, or an organization whose people are all on it), which files it under that side;
     1. the people the op names and the input's sender, when known: the side every deciding person is on (those on
-       several sides and those not known don't decide), filed under that side's top project;
+       several sides, those not known and the person themselves don't decide, nor does a short name such as
+       "Mr Smith", which every side has its own of: `People.tells_side`), filed under that side's top project;
     2. the sides the watched source the input came from serves (`WatchSource.sides`): one files it there, several
        narrow every rank after this one to them;
-    3. the sender's mail domain, when the sender is nobody known (`domain_side`);
-    4. a project's aliases, 5. the names of projects that count by themselves, 6. the configured side words
-       (`file_by_words`): under the one project they name, else the side's top project.
+    3. the side the person's own rule sends this sender's mail to (`ruled`, the side and the address);
+    4. the sender's mail domain, when the sender is nobody known (`domain_side`);
+    5. a project's aliases, 6. the names of projects that count by themselves, 7. the configured side words
+       (`file_by_words`): under the one project they name, else the side's top project;
+    8. the conversation the message goes on with (`thread`): the side its earlier items are on.
+    A sender the receiving service found `forged` says nothing: neither they nor their domain is read.
     With no other side an unplaced item goes to the personal project when that is the only top-level project (a
-    workspace tracking other work without naming a side keeps its unfiled items for the person to place); with one,
-    an item no signal places is filed under Personal (the more private level) and stays there until the person moves
-    it (`engine.filing`; unfiled only when there is no personal project, or when the watched source serves sides and
-    Personal is not one of them: a bill, an order or a delivery from such a source is read by the other signals first,
-    narrowed to its sides, and stays unfiled when none decides). A changeset that also proposes a new project
-    is left as it is: adding that project files what the same input made with no project under it. Whatever the
-    assistant wrote in `filed_by` is cleared: only this function sets it. The same ops always give the same result."""
+    workspace tracking other work without naming a side keeps its unfiled items for the person to place). A changeset
+    that also proposes a new project is left as it is: adding that project files what the same input made with no
+    project under it. Whatever the assistant wrote in `filed_by` is cleared: only this function sets it. The same ops
+    always give the same result."""
     ops = without_filed_by(ops)
     personal, others = personal_project(view, cfg), side_list(view, cfg)
     if personal is None and not others:
         return ops
+    if forged:
+        sender = None
+    given = [_given(op, personal) if others else op for op in ops]
     if any(isinstance(op, ProjectAddOp) for op in ops):
-        return ops
+        return given
     words = _side_words(view, cfg) if others else None
-    domain = sender_domain(people, raw_input) if others else None
+    domain = sender_domain(people, raw_input) if others and not forged else None
     by_domain = domain_side(view, people, cfg, domain) if domain else None
     served, served_name = source_sides(view, cfg, source) if others else ([], "")
-    # A source that serves sides, none of them the person's own life, never files to Personal for want of a signal: what
-    # no signal places stays unfiled for the person's question, with the choice narrowed to the sides it serves.
+    # A bill or an order from a source that serves sides, none of them the person's own life, isn't put on Personal: the
+    # other signals are read, narrowed to the sides it serves.
     leaves_personal = bool(served) and personal not in served
     only_personal = not others and personal is not None and _only_top(view, personal)
     # The kind the assistant's sorting gave the mail decides ("none" included). Only when no sorting gave one (sorting
@@ -822,13 +869,14 @@ def file_by_people(
         (mail_kind if is_tracked(mail_kind) else None) if mail_kind else kind_of_input(cfg.watch.mail_kinds, raw_input)
     )
     out: list[Any] = []
-    for op in ops:
-        if not isinstance(op, (ActionAddOp, QuestionAddOp, FactOp, NoteOp)) or op.project:
+    for op in given:
+        if not isinstance(op, _FILED) or op.project:
             out.append(op)
             continue
         if settled and view.get("project", settled) is not None:
             # The person settled which project the hand-in is about (Treat as personal, say): that decides.
-            out.append(_filed(op, project=settled))
+            op = filed(op, project=settled)
+            out.append(_given(op, personal) if others else op)
             continue
         if kind and personal and not leaves_personal:
             # A bill, an order or a delivery is the person's own life, whoever sent it: the Personal project. Once the
@@ -836,35 +884,57 @@ def file_by_people(
             # organization whose people are all on it) is read first, so a supplier's invoice goes to work.
             relation = _sender_relation(view, cfg, sender, by_domain, domain, personal, people)
             filing = relation or Filing(personal, "word", kind)
-            out.append(_filed(op, project=filing.project, filed_by=filing.stamp()))
+            out.append(filed(op, project=filing.project, filed_by=filing.stamp()))
             continue
         if not others:
-            out.append(_filed(op, project=personal) if only_personal else op)
+            out.append(filed(op, project=personal) if only_personal else op)
             continue
-        who = [people.resolve(name) for name in _named(op)]
-        persons = [r.person for r in who if r.status == "ok" and r.person] + ([sender] if sender else [])
-        voted = {held[0] for p in persons if len(held := sides_of_person(view, cfg, people, p)) == 1}
+        with people.on_step(lambda: None):  # it is on no project yet, so its names place it only where they are sure
+            who = [people.resolve(name) for name in _named(op) if people.tells_side(name)]
+        persons = ([sender] if sender else []) + [
+            r.person
+            for r in who
+            if r.status == "ok" and r.person and not people.only_short_in(raw_input or "", r.person)
+        ]
+        voted: dict[str, str] = {}
+        for p in persons:
+            if p != people.pm and len(held := sides_of_person(view, cfg, people, p)) == 1:
+                voted.setdefault(held[0], p)
         filing: Filing | None = None
         if len(voted) == 1:
-            filing = Filing(next(iter(voted)), "people")
+            side, person = next(iter(voted.items()))
+            filing = Filing(side, "people", person=person)
         elif len(served) == 1:
             filing = Filing(served[0], "source", served_name)
         else:
             allowed = set(served) if len(served) > 1 else None
-            if by_domain is not None and domain and (allowed is None or by_domain in allowed):
+            if ruled is not None:
+                filing = Filing(ruled[0], "sender", ruled[1])
+            elif by_domain is not None and domain and (allowed is None or by_domain in allowed):
                 filing = Filing(by_domain, "domain", domain)
             else:
                 filing = file_by_words(op, view, cfg, words, allowed)
+            if filing is None and thread is not None and (home := thread()) and (not allowed or home in allowed):
+                filing = Filing(home, "thread")
         if filing is not None:
-            # Every signal read here is a guess: the assistant was asked for the project and left it empty (the
-            # `project-unfiled` lint puts the question once, with this guess as the hint). Only the person's own
-            # settled project (above) is the person's own signal and files without the question or the mark.
-            out.append(_filed(op, project=filing.project, filed_by=filing.stamp(unsure=True)))
+            # The assistant was asked for the project and left it empty: the `project-unfiled` lint puts it to the
+            # assistant once, with this place as the hint, and `unsure` is how the lint tells the op. Its second
+            # answer left empty files the item here. The record keeps the reason and no doubt (`applier._filed_by`).
+            out.append(filed(op, project=filing.project, filed_by=filing.stamp(unsure=True)))
         else:
-            # Unsure between Personal and a side: the item waits under Personal, the more private level, and the
-            # grouped question of `engine.filing` offers moving it. No reason is kept: no signal decided.
-            out.append(_filed(op, project=personal) if personal and not leaves_personal else op)
+            out.append(op)  # nothing points to one place: made with this part open, and asked about
     return out
+
+
+_FILED = (ActionAddOp, QuestionAddOp, FactOp, NoteOp)
+
+
+def _given(op: Any, personal: str | None) -> Any:
+    """An item given the personal project, by the assistant's own reading or by the person for the whole message, says
+    so: under Personal, no reason at all is how an earlier version left what it could not place."""
+    if personal is None or not isinstance(op, _FILED) or op.project != personal:
+        return op
+    return op.model_copy(update={"filed_by": Filing(personal, "given").stamp()})
 
 
 def _sender_relation(
@@ -880,7 +950,7 @@ def _sender_relation(
     the sender is a known person on exactly that one side, or nobody known at a mail domain whose organization is wholly
     on it. Several sides, no side and an unknown sender leave the Personal default."""
     if sender and len(held := sides_of_person(view, cfg, people, sender)) == 1 and held[0] != personal:
-        return Filing(held[0], "people")
+        return Filing(held[0], "people", person=sender)
     if by_domain is not None and by_domain != personal and domain:
         return Filing(by_domain, "domain", domain)
     return None
@@ -895,8 +965,12 @@ def filed_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] | 
     placed it or nobody did, when the project it was filed under is gone, and once the item is anywhere else: the line
     goes when the person moves it, and comes back with Undo."""
     found = record.data.get("filed_by")
+    if not found:
+        return _judged_view(view, cfg, kind, record)
     if not isinstance(found, dict) or found.get("by") == "people":
         return None
+    if found.get("by") == "given":
+        return _judged_view(view, cfg, kind, record)
     project = view.get("project", found.get("project", ""))
     if project is None or found["project"] not in projects_of(record.data):
         return None
@@ -918,6 +992,54 @@ def filed_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] | 
         "move_options": options,
         "field": "projects" if kind == "question" else "project",
         "version": record.version,
+    }
+
+
+def person_name(view: Any, person: str | None) -> str | None:
+    """A person's name as their record says it now; None for nobody, or someone no longer on file."""
+    found = view.get("person", person) if person else None
+    return str(found.data["full_name"]) if found is not None else None
+
+
+def _judged_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] | None:
+    """The same view for an item the assistant filed by its own judgment: it made the item and put it on a side, and
+    no rule or signal stamped a reason (`by` is `judgment`, `side_name` the side it is on). `move_options` lists every
+    other side, and `same_message` how many other open items of its message or thread sit on that side with it (a move
+    can take them along). None for an item the person made, one on no side, one still waiting under Personal for the
+    grouped question, and when there is no other side."""
+    from engine import filing
+    from engine.unfiled import KINDS, PERSON
+
+    if kind not in KINDS or view.creators(kind).get(record.id, (PERSON, ""))[0] == PERSON:
+        return None
+    where = projects_of(record.data)
+    if len(where) != 1 or (project := view.get("project", where[0])) is None:
+        return None
+    side = side_of_project(view, cfg, project.id)
+    if side is None:
+        return None
+    given = (record.data.get("filed_by") or {}).get("by") == "given"
+    if not given and project.id == personal_project(view, cfg) and record.id not in filing.kept_ids(view, project.id):
+        return None  # waiting under Personal on a guess: the grouped question of `engine.filing` asks about it
+    options = [
+        {"project": top.id, "name": str(top.data.get("name") or "")}
+        for top in (view.get("project", i) for i in side_ids(view, cfg) if i != side)
+        if top is not None
+    ]
+    if not options:
+        return None
+    return {
+        "by": "judgment",
+        "word": None,
+        "project": project.id,
+        "project_name": str(project.data.get("name") or ""),
+        "side_name": side_names(view, cfg).get(side),
+        "move_to": None,
+        "move_to_name": None,
+        "move_options": options,
+        "field": "projects" if kind == "question" else "project",
+        "version": record.version,
+        "same_message": len(filing.siblings(view, cfg, kind, record.id)),
     }
 
 
@@ -996,19 +1118,21 @@ def set_business(
     if me is not None and not me.data.get("org"):
         ops.append({"op": "record.set", "kind": "person", "id": me.id, "field": "org", "value": name})
     changeset = apply_as_person(store, cfg, ops, "Added the business")
-    made = next(p for p in store.read().list("project") if p.data["name"] == name)
+    # The project this change made, by its id: another project may have the same name.
+    applied = store.read().get("changeset", changeset).data["ops"]
+    made = next(r["id"] for o in applied for r in o.get("records") or [] if r["kind"] == "project")
     entries = _entries(cfg, [s.project for s in listed])
     config_screens.save(
         ws,
         cfg,
         store,
-        changes={SETTING_SIDES: [*entries, {"project": made.id, "kind": kind}]},
+        changes={SETTING_SIDES: [*entries, {"project": made, "kind": kind}]},
         reset=[],
         read_fingerprint=config_screens.fingerprint(ws.config_dir),
         env=env,
         allow=(SETTING_SIDES,),
     )
-    return Business(made.id, True, changeset, kind)
+    return Business(made, True, changeset, kind)
 
 
 def _entries(cfg: Any, projects: list[str]) -> list[dict[str, Any]]:
@@ -1076,25 +1200,36 @@ def _filed_under_projects(view: Any, family: set[str]) -> list[list[tuple[str, s
     return [every[pid] if pid in every else referrers_among(view, "project", [pid])[pid] for pid in sorted(family)]
 
 
+def people_on(view: Any, project_ids: Collection[str]) -> list[str]:
+    """The ids of the people who hold any of these projects as a side, among their sides or memberships. These
+    references never block removing a project, so a side's removal counts them as filed (`filed_under`) and a project's
+    removal takes them off it (`engine.side_holders`)."""
+    from engine import person_facts
+
+    return [
+        person.id
+        for person in view.list("person")
+        if any(p in (person.data.get("sides") or []) or person_facts.membership_of(person.data, p) for p in project_ids)
+    ]
+
+
 def removable_side(view: Any, project_id: str) -> bool:
     """Whether a side's project and the projects inside it have nothing filed under them: no item, person, source or
-    other record refers to any of them, only the projects inside it to each other."""
-    family = {project_id, *_below(view, project_id)}
-    return all(
-        kind == "project" and other in family for found in _filed_under_projects(view, family) for kind, other in found
-    )
+    other record refers to any of them, only the projects inside it to each other, and nobody holds them as a side."""
+    return filed_under(view, project_id) == 0
 
 
 def filed_under(view: Any, project_id: str) -> int:
-    """How many records outside the side's own projects are filed under it or the projects inside it: people, items,
-    sources and the rest. Zero is what `removable_side` calls nothing filed."""
+    """How many records outside the side's own projects are filed under it or the projects inside it: people (those on
+    it as a side too), items, sources and the rest. Zero is what `removable_side` calls nothing filed."""
     family = {project_id, *_below(view, project_id)}
-    return sum(
-        1
-        for found in _filed_under_projects(view, family)
-        for kind, other in found
+    found = [
+        (kind, other)
+        for refs in _filed_under_projects(view, family)
+        for kind, other in refs
         if not (kind == "project" and other in family)
-    )
+    ]
+    return len(found) + len({("person", p) for p in people_on(view, family)} - set(found))
 
 
 def remove_side(ws: Any, store: Any, cfg: Any, project_id: str, *, env: dict[str, str] | None = None) -> list[str]:
@@ -1109,7 +1244,7 @@ def remove_side(ws: Any, store: Any, cfg: Any, project_id: str, *, env: dict[str
     context = WriteContext(actor="pm", trust="trusted", op="project.remove")
     with store.transaction() as tx:
         if not removable_side(tx, project_id):
-            raise StoreError("Something is already filed under it, so it can't be removed here.")
+            raise StoreError(FILED_UNDER_SIDE)
         gone = [*reversed(_below(tx, project_id)), project_id]
         org = tx.get("project", project_id).data.get("organization")
         for pid in gone:
@@ -1200,7 +1335,13 @@ def remove_with_work(
     if org is None:
         return SideRemoval(main)
     delete = [{**gone[0], "read_version": org.version}]
-    return SideRemoval(main, (apply_as_person(store, cfg, delete, f"Removed {side.name}'s organization"),))
+    try:
+        taken = apply_as_person(store, cfg, delete, f"Removed {side.name}'s organization")
+    except StoreError:
+        # The side is gone and its organization is still on file, which harms nothing: the removal is told with its
+        # Undo, never as a failure after it was saved.
+        return SideRemoval(main)
+    return SideRemoval(main, (taken,))
 
 
 def _organization_ops(view: Any, cfg: Any, project_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

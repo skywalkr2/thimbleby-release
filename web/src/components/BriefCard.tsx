@@ -5,31 +5,36 @@
 // (kept as confirmed) and the message to whoever the person reports to.
 import { plainDates } from "../lib/read";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useIsNarrow } from "../lib/media";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useAttention } from "../lib/attention";
 import { copyMessage } from "../lib/copy";
-import { clockDay, day, isAfternoon, wallTime } from "../lib/dates";
+import { clockDay, day, dayAndTime, isAfternoon, wallTime } from "../lib/dates";
 import { durationWords } from "../lib/duration";
 import { chooseFilters } from "../lib/open-items";
 import { onSide, setSideChoice, sideOfChoice, useSideFilter } from "../lib/sides";
-import type { View } from "../lib/views";
+import { briefingView, type View } from "../lib/views";
 import { useMoney } from "../lib/money";
 import { reveal } from "../lib/reveal";
-import { useDraftAct, useSendOptions } from "../lib/acts";
+import { showInOutgoing, useDraftAct, useSendOptions } from "../lib/acts";
 import { useToasts } from "../lib/toasts";
 import { useQueue, useRailRows, useTodayCount, type QueueLine } from "../lib/today";
-import { shortTitle } from "../lib/title-dates";
+import { shortTitle, wholeShortTitle } from "../lib/title-dates";
 import { useWords } from "../lib/wording";
-import { gapNames, listOf, quietWords, verifiedQuiet } from "../lib/briefing-words";
+import { gapIsNoAccount, gapNames, listOf, quietWords, verifiedQuiet } from "../lib/briefing-words";
+import { useReadiness } from "../lib/ai-ready";
+import { AddAccountButton } from "../ui/AddAccountButton";
 import { Button } from "../ui/Button";
 import { useLineTitle } from "./TodayQueue";
 import { RowMenu } from "./RowMenu";
 import { WeekAhead } from "./WeekAhead";
 import styles from "./BriefCard.module.css";
+import { BehindNote, LeftOutNote } from "./DraftNotes";
 import { Select } from "../ui/Select";
+import { undone } from "../lib/undo-outcome";
+import { changedSince } from "../lib/opened-version";
 
 type Brief = S["BriefView"];
 type Line = S["BriefLineView"];
@@ -94,11 +99,17 @@ export function useBriefClosings(): number {
 /** The days whose morning brief this window has already told the server it showed. */
 const shownBriefs = new Set<string>();
 
+/** How a brief is read, and the key it is kept under: its form (none for the one that is due) and the side it is for. */
+export const briefQuery = (form: Form | null, side: string | undefined) => ({
+  queryKey: ["brief", form, side ?? "all"],
+  queryFn: () => api.brief(form ?? undefined, side ?? undefined),
+});
+
 /** The brief for the side picked on Today, asked of the server for that side alone: its own answer is kept under its own
  * key, so an answer for another choice (even one that arrives late) is never drawn under this one. */
 export function useBrief(form: Form | null) {
   const side = sideOfChoice(useSideFilter().choice);
-  return useQuery({ queryKey: ["brief", form, side ?? "all"], queryFn: () => api.brief(form ?? undefined, side ?? undefined) });
+  return useQuery(briefQuery(form, side));
 }
 
 /** Whether Today's Briefing card has anything to draw: a form is due, it was not closed for the day, and it is not a quiet day
@@ -111,12 +122,13 @@ export function hasBrief(data: Brief | undefined, workspace: string): boolean {
 // A brief that is still preparing is drawn even with nothing in it (a quiet card would read as "nothing happened" while a source is behind),
 // and so is a morning brief that is verifiably quiet, which says so and on what it rests.
 const briefHasContent = (data: Brief) =>
-  !data.quiet || !!data.message || !!data.goals || data.sections.length > 0 || data.coverage?.state === "preparing" || (data.form === "morning" && verifiedQuiet(data.coverage));
+  !data.quiet || data.form === "monday" || !!data.message || !!data.goals || data.sections.length > 0 || data.coverage?.state === "preparing" || (data.form === "morning" && verifiedQuiet(data.coverage));
 
 /** The day in one sentence, from the brief: its first changed line with the consequence that follows from it; on a day with
  * nothing changed, the next meeting to prepare for; on a verified quiet day, that it is quiet and what that rests on. While a
- * source is behind, `gap` says so. Either is empty when there is nothing to say. */
-export function daySentence(data: Brief, words: (line: Line) => string, t: T): { lead: string; gap: string } {
+ * source is behind, `gap` says so. Either is empty when there is nothing to say. With no AI account of the person's own (`noAccount`)
+ * and every source behind only for want of one, `gap` gives that one reason and `addAccount` asks for the button that adds one. */
+export function daySentence(data: Brief, words: (line: Line) => string, t: T, noAccount = false): { lead: string; gap: string; gapList: string[]; addAccount: boolean } {
   const bare = (line: Line) => words(line).replace(/[.!]+$/, "");
   const first = data.sections.find((s) => s.key === "changed")?.lines[0];
   const prepare = data.sections.find((s) => s.key === "prepare")?.lines[0];
@@ -129,9 +141,12 @@ export function daySentence(data: Brief, words: (line: Line) => string, t: T): {
   } else if (data.quiet && data.form === "morning" && verifiedQuiet(data.coverage)) {
     lead = quietWords(data.coverage, t);
   }
+  if (gapIsNoAccount(data.coverage, noAccount)) return { lead, gap: t("brief.sentence.gap_no_account"), gapList: [], addAccount: true };
   const names = gapNames(data.coverage);
-  const gap = data.coverage?.state !== "preparing" ? "" : names.length > 0 ? t("brief.sentence.gap", { sources: listOf(names) }) : t("brief.sentence.gap_new_mail");
-  return { lead, gap };
+  // Several sources behind are one line each, never one run-on sentence.
+  const many = data.coverage?.state === "preparing" && names.length > 1;
+  const gap = data.coverage?.state !== "preparing" ? "" : many ? t("brief.sentence.gap_many") : names.length > 0 ? t("brief.sentence.gap", { sources: listOf(names) }) : t("brief.sentence.gap_new_mail");
+  return { lead, gap, gapList: many ? names : [], addAccount: false };
 }
 
 /** Whether the brief is due, has something in it and was closed for the day: the card then leaves a button to bring it back. */
@@ -185,10 +200,23 @@ function heading(key: string, t: T): string {
 /** A brief line's words: short, with the day it says beside them left out of the words (a day is said once), and no full stop
  * left before the words the line puts after them ("Get a quote, due Wed, Nov 4"). */
 function lineText(text: string | null | undefined, due: string | null | undefined): string {
-  return shortTitle(text ?? "", due).replace(/[.!]+$/, "");
+  return wholeShortTitle(text ?? "", due).replace(/[.!]+$/, "");
 }
 
+/** What an invitation's line says. A meeting that repeats is one line: new with its first date, called off or back on with how
+ * many dates, and any other change with the first date it was made to, the first on each other day of the week, and that later ones
+ * have it too. */
 function invitation(line: Line, t: T): string {
+  if (line.state !== "series") return oneInvitation(line, t);
+  const vars = { name: line.person_name ?? "", text: lineText(line.text, line.day), date: day(line.day), time: clock(line.at), count: line.count ?? 0 };
+  if (line.change === "new") return t(`brief.line.invitation.new_series${line.person_name ? "" : "_unnamed"}${line.at ? "_at" : ""}`, vars);
+  if (line.change === "cancelled" || line.change === "restored") return t(`brief.line.invitation.${line.change}_series`, vars);
+  const others = (line.also ?? []).map((x) => (x.at && x.at !== line.at ? t("brief.line.invitation.date_at", { date: day(x.day), time: clock(x.at) }) : day(x.day)));
+  if (others.length > 0) return t("brief.line.invitation.later_dates_on", { line: oneInvitation(line, t), dates: listOf(others) });
+  return t("brief.line.invitation.later_dates", { line: oneInvitation(line, t) });
+}
+
+function oneInvitation(line: Line, t: T): string {
   const vars = { name: line.person_name ?? "", text: lineText(line.text, line.day), date: day(line.day), time: clock(line.at), from: [day(line.from_day), clock(line.from_at)].filter(Boolean).join(" "), place: line.detail ?? "" };
   switch (line.change) {
     case "new":
@@ -197,6 +225,9 @@ function invitation(line: Line, t: T): string {
       return t("brief.line.invitation.cancelled", vars);
     case "restored":
       return t("brief.line.invitation.restored", vars);
+    case "added":
+    case "repeats":
+      return t(`brief.line.invitation.${line.change}${line.at ? "_at" : ""}`, vars);
     case "moved":
       // A move within one day says the two times alone, in the person's own time format.
       if (line.at && line.from_at && line.from_day && line.from_day === line.day) return t("brief.line.invitation.moved_same_day", { ...vars, from: clock(line.from_at) });
@@ -291,6 +322,8 @@ function lineWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
       return line.you ? t("brief.line.done_you", { text }) : name ? t("brief.line.done_them", { name, text }) : t("brief.line.done_anyone", { text });
     case "carried":
       return t("brief.line.carried", { text });
+    case "carried_late":
+      return tn("brief.line.carried_late", line.count ?? 0);
     case "waiting":
       return line.day ? t("brief.line.waiting_due", { name, text, date }) : t("brief.line.waiting", { name, text });
     case "waiting_answer":
@@ -336,6 +369,22 @@ function lineWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
 /** Where a suggestion that waited for the brief is dealt with, since its line isn't on Today. */
 const DIGEST_VIEW: Record<string, View> = { stale: "work/open", unfiled: "records/projects", escalate: "work/followups", learned: "records/knowledge", catch_up: "records/knowledge" };
 
+/** Goes to the list a line without a record of its own is about, narrowed to what the line counts; undefined for any other line. */
+export function lineView(line: Line): ((open: (view: View) => void) => void) | undefined {
+  if (line.kind === "carried_late") {
+    return (open) => {
+      chooseFilters({ state: "overdue", person: line.person ?? "" });
+      open("work/open");
+    };
+  }
+  const view = line.kind === "digest" && line.change ? DIGEST_VIEW[line.change] : undefined;
+  if (!view) return undefined;
+  return (open) => {
+    if (line.change === "stale") chooseFilters({ state: "stale" });
+    open(view);
+  };
+}
+
 function LineRow(props: { line: Line; queue: QueueLine | undefined; showAgain?: boolean; onOpenRecord: (kind: string, id: string) => void; onOpenView?: (view: View) => void }) {
   const { t } = useWords();
   const act = useAct();
@@ -350,11 +399,10 @@ function LineRow(props: { line: Line; queue: QueueLine | undefined; showAgain?: 
       (result) => ({ message: t("brief.remind.saved", { text: line.text ?? "" }), undo: () => api.undo(result.changeset) }),
     );
   };
-  const view = line.kind === "digest" && line.change ? DIGEST_VIEW[line.change] : undefined;
+  const view = lineView(line);
   const open = () => {
     if (view && props.onOpenView) {
-      if (line.change === "stale") chooseFilters({ state: "stale" });
-      props.onOpenView(view);
+      view(props.onOpenView);
       return;
     }
     if (line.queue && reveal("line", line.queue)) return;
@@ -377,17 +425,37 @@ function LineRow(props: { line: Line; queue: QueueLine | undefined; showAgain?: 
         </Button>
       )}
       {opens && (
-        <Button size="sm" className={styles.open} onClick={open} aria-label={line.kind === "on_today" ? `${t("brief.show_lines")}: ${words(line, props.queue)}` : undefined}>
-          {line.kind === "on_today" ? t("brief.show_lines") : t("brief.open")}
+        <Button size="sm" className={styles.open} onClick={open} aria-label={line.kind === "on_today" || line.kind === "carried_late" ? `${t("brief.show_lines")}: ${words(line, props.queue)}` : undefined}>
+          {line.kind === "on_today" || line.kind === "carried_late" ? t("brief.show_lines") : t("brief.open")}
         </Button>
       )}
     </li>
   );
 }
 
+/** Told each time the person changed the brief itself (the goals, the message, who it is for) or took that back, by the screen that holds a
+ * brief still while it is read: what the person did shows there at once, and what changed from outside waits to be asked for. */
+export const BriefWrites = createContext<() => void>(() => undefined);
+
+/** Runs one of the brief's own writes, or its Undo, and says it is done once the server has answered. */
+function useOwnWrite() {
+  const wrote = useContext(BriefWrites);
+  return async <T,>(run: () => Promise<T>): Promise<T> => {
+    try {
+      const answer = await run();
+      wrote();
+      return answer;
+    } catch (err) {
+      // Refused because it changed somewhere else: what it is now comes onto the page, for the person to choose again on.
+      if (changedSince(err)) wrote();
+      throw err;
+    }
+  };
+}
+
 /** The goals for the week: the proposed or confirmed ones, and a small form to set them (the cursor in the first field). */
 export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const filter = useSideFilter();
   const act = useAct();
   const money = useMoney();
@@ -396,22 +464,31 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
   const [rows, setRows] = useState<string[]>([]);
   const [problem, setProblem] = useState(false);
   const first = useRef<HTMLInputElement>(null);
+  // A save names the confirmed goals on the screen, so goals saved in another window meanwhile are never written over unseen. While
+  // the form is open they are behind it: when they are no longer the ones it was opened on, it says what they are now.
+  const now = goals.confirmed ? goals.goals : [];
+  const [openedOn, setOpenedOn] = useState<string[]>([]);
+  const changed = editing && JSON.stringify(openedOn) !== JSON.stringify(now);
   // What is proposed comes from to-dos, each on a side (or none, which shows under every choice); the person's own confirmed goals are theirs whole.
   const shown = goals.confirmed ? goals.goals : goals.proposed.filter((_, n) => onSide(goals.proposed_sides?.[n], filter.choice));
   // Confirming or changing replaces the whole week's list, so it happens only where the whole list shows: under one side,
   // or in a brief built for one side, the goals are read-only, with the way to All.
   const readOnly = goals.editable === false || sideOfChoice(filter.choice) !== undefined;
   const id = useId();
+  const own = useOwnWrite();
   const keep = async (list: string[]) => {
-    const kept = await act(
-      () => api.putGoals({ goals: list }),
-      (result) => ({ message: t("brief.goals.saved"), undo: () => api.putGoals({ goals: result.previous }) }),
+    await act(
+      () => own(() => api.putGoals({ goals: list, seen: now, week: goals.first })),
+      (result) => {
+        setEditing(false);
+        return { message: tn("brief.goals.saved", list.length), undo: () => own(() => undone(api.putGoals({ goals: result.previous, seen: result.goals, week: goals.first }))) };
+      },
     );
-    if (kept) setEditing(false);
   };
   const edit = () => {
     const start = shown.length > 0 ? shown : [""];
     setRows(start);
+    setOpenedOn(now);
     setProblem(false);
     setEditing(true);
     window.setTimeout(() => first.current?.focus(), 0);
@@ -449,7 +526,7 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
             save();
           }}
         >
-          <p className="hint">{t("brief.goals.count", { fewest: goals.fewest, most: goals.most })}</p>
+          <p className="hint">{tn("brief.goals.count", goals.fewest, { most: goals.most })}</p>
           <ul className={styles.rows}>
             {rows.map((row, n) => (
               <li key={n} className={styles.goalRow}>
@@ -471,9 +548,24 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
               </li>
             ))}
           </ul>
+          {changed && (
+            <div role="status" data-goals-changed="">
+              <p className="hint">{t(now.length > 0 ? "brief.goals.changed_saved" : "brief.goals.changed_none")}</p>
+              {now.length > 0 && (
+                <>
+                  <ul className={styles.goalList}>
+                    {now.map((g) => (
+                      <li key={g}>{plainDates(g)}</li>
+                    ))}
+                  </ul>
+                  <p className="hint">{t("brief.goals.changed_replace")}</p>
+                </>
+              )}
+            </div>
+          )}
           {problem && (
             <p className="hint" role="alert">
-              {t("brief.goals.too_few", { fewest: goals.fewest })}
+              {tn("brief.goals.too_few", goals.fewest)}
             </p>
           )}
           <div className={styles.actions}>
@@ -494,7 +586,7 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
         <>
           {shown.length > 0 ? (
             <>
-              <p className="hint">{goals.confirmed ? t("brief.goals.confirmed") : t("brief.goals.proposed")}</p>
+              <p className="hint">{goals.confirmed ? t("brief.goals.confirmed") : tn("brief.goals.proposed", shown.length)}</p>
               <ol className={styles.goalList}>
                 {shown.map((g) => (
                   // A goal proposed from a to-do keeps its words, with any year-month-day written as a date reads.
@@ -515,11 +607,11 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
           )}
           <div className={styles.actions}>
             {!goals.confirmed && shown.length === 0 && goals.offer !== "working" && goals.offer !== "needs_go" && goals.can_offer && (
-              <Button onClick={() => void act(() => api.offerGoals(), () => ({ message: t("brief.goals.offer.asked") }))}>{t("brief.goals.offer.ask")}</Button>
+              <Button onClick={() => void act(() => own(() => api.offerGoals()), () => ({ message: t("brief.goals.offer.asked") }))}>{t("brief.goals.offer.ask")}</Button>
             )}
             {!goals.confirmed && shown.length >= goals.fewest && (
               <Button variant="tonal" onClick={() => void keep(shown)}>
-                {t("brief.goals.use")}
+                {tn("brief.goals.use", shown.length)}
               </Button>
             )}
             <Button onClick={edit}>{shown.length > 0 ? t("brief.goals.change") : t("brief.goals.set")}</Button>
@@ -531,9 +623,10 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
 }
 
 /** The message to whoever the person reports to: ask for it, see where it stands, read the draft, copy it. */
-export function Message(props: { message: NonNullable<Brief["message"]> }) {
+export function Message(props: { message: NonNullable<Brief["message"]>; coverage?: Brief["coverage"] }) {
   const { t, tn } = useWords();
   const act = useAct();
+  const own = useOwnWrite();
   const money = useMoney();
   const { push } = useToasts();
   const { message } = props;
@@ -542,27 +635,49 @@ export function Message(props: { message: NonNullable<Brief["message"]> }) {
   const draftAct = useDraftAct();
   const sending = useSendOptions(message.state === "draft" || message.state === "kept").data;
   const canSend = !!sending?.can_act && message.to.length > 0;
+  // It names the week, so the briefing says where it stands afterwards, and a second press answers with the one that waits.
   const send = (text: string) =>
-    void draftAct({
-      kind: "message",
-      action: "send",
-      account: sending?.account ?? undefined,
-      recipients: message.to.map((p) => ({ person: p.person, kind: "email", role: "to", called_out: false, from_text: false })),
-      parts: { subject: t("brief.message.subject"), body: text },
-    });
+    void draftAct(
+      {
+        kind: "message",
+        action: "send",
+        account: sending?.account ?? undefined,
+        week: message.week ?? undefined,
+        recipients: message.to.map((p) => ({ person: p.person, kind: "email", role: "to", called_out: false, from_text: false })),
+        parts: { subject: t("brief.message.subject"), body: text },
+        secret_left_out: message.secret_left_out,
+      },
+      { once: `brief-message:${message.week ?? ""}`, settle: true },
+    );
   const copy = async (text: string, accept: boolean) => {
     if ((await copyMessage(text)) === "blocked") {
       push({ message: t("brief.message.copy_blocked"), tone: "warn" });
       return;
     }
-    if (accept) await act(() => api.briefMessageCopied(), () => ({ message: t("brief.message.copied") }));
+    if (accept) await act(() => own(() => api.briefMessageCopied()), () => ({ message: t("brief.message.copied") }));
     else push({ message: t("brief.message.copied") });
   };
+  const ask = (
+    <Button onClick={() => void act(() => own(() => api.askBriefMessage({})), () => ({ message: t("brief.message.asked") }))}>{t("brief.message.ask")}</Button>
+  );
+  // Where a message on its way out stands. Only one the person hasn't said yes to is waiting for that yes.
+  const way = message.act_status ?? "draft";
+  const toRead = way === "draft" || way === "stale";
+  const where = message.why && (way === "failed" || way === "approved") ? t("brief.message.waiting.failed_why", { why: message.why }) : t(`brief.message.waiting.${way}`);
   let body: ReactNode;
   switch (message.state) {
     case "none":
+      body = ask;
+      break;
+    case "stopped":
       body = (
-        <Button onClick={() => void act(() => api.askBriefMessage({}), () => ({ message: t("brief.message.asked") }))}>{t("brief.message.ask")}</Button>
+        <>
+          <p className="hint" data-message-where="stopped">
+            {message.why ? t("brief.message.stopped_why", { why: message.why }) : t("brief.message.stopped")}
+          </p>
+          <p className="hint">{t("brief.message.stopped.again")}</p>
+          {ask}
+        </>
       );
       break;
     case "working":
@@ -570,6 +685,27 @@ export function Message(props: { message: NonNullable<Brief["message"]> }) {
       break;
     case "needs_go":
       body = <p className="hint">{message.estimate_usd != null ? t("brief.message.needs_go_cost", { cost: money(message.estimate_usd) }) : t("brief.message.needs_go")}</p>;
+      break;
+    case "waiting":
+    case "sent":
+      body = (
+        <>
+          <p className="hint" data-message-where={message.state} data-message-way={message.state === "waiting" ? way : undefined}>
+            {message.state === "waiting" ? where : t("brief.message.sent", { when: message.sent_at ? dayAndTime(message.sent_at) : "" })}
+          </p>
+          {message.state === "waiting" && toRead && <BehindNote coverage={props.coverage} />}
+          <p className={styles.message} data-message={message.state}>
+            {message.text}
+          </p>
+          {message.state === "waiting" && message.act && (
+            <div className={styles.actions}>
+              <Button variant="tonal" onClick={() => showInOutgoing(message.act ?? "")}>
+                {t(toRead ? "brief.message.send" : "brief.message.open")}
+              </Button>
+            </div>
+          )}
+        </>
+      );
       break;
     default:
       body = (
@@ -580,6 +716,8 @@ export function Message(props: { message: NonNullable<Brief["message"]> }) {
               {tn("brief.message.left_out", message.left_out_goals ?? 0)}
             </p>
           )}
+          <LeftOutNote show={message.secret_left_out} />
+          <BehindNote coverage={props.coverage} />
           <p className={styles.message} data-message={message.state}>
             {message.text}
           </p>
@@ -599,7 +737,7 @@ export function Message(props: { message: NonNullable<Brief["message"]> }) {
   return (
     <div className={styles.block} data-block="message">
       <h3 className={styles.sub}>{t("brief.message.title", { names })}</h3>
-      <p className="hint">{t(canSend ? "brief.message.hint_send" : "brief.message.hint")}</p>
+      {message.state !== "waiting" && message.state !== "sent" && <p className="hint">{t(canSend ? "brief.message.hint_send" : "brief.message.hint")}</p>}
       {body}
     </div>
   );
@@ -609,6 +747,7 @@ export function Message(props: { message: NonNullable<Brief["message"]> }) {
 export function WhoFor(props: { message: NonNullable<Brief["message"]> }) {
   const { t } = useWords();
   const act = useAct();
+  const own = useOwnWrite();
   const id = useId();
   // The people on the job, but not the ones the person serves or who work for them: a customer, a supplier or staff is not
   // who they report to. The one they gave as their manager is picked to begin with.
@@ -622,14 +761,14 @@ export function WhoFor(props: { message: NonNullable<Brief["message"]> }) {
     const chosen = choices.find((c) => c.person === picked);
     if (!chosen) return;
     void act(
-      () => api.briefMessageFor({ person: chosen.person }),
-      (result) => ({ message: t("brief.message.who_saved", { name: chosen.name }), undo: () => api.undo(result.changeset ?? "") }),
+      () => own(() => api.briefMessageFor({ person: chosen.person })),
+      (result) => ({ message: t("brief.message.who_saved", { name: chosen.name }), undo: () => own(() => api.undo(result.changeset ?? "")) }),
     );
   };
   const nobody = () =>
     void act(
-      () => api.briefMessageFor({ nobody: true }),
-      () => ({ message: t("brief.message.who_none_saved"), undo: () => api.briefMessageFor({ nobody: false }) }),
+      () => own(() => api.briefMessageFor({ nobody: true })),
+      () => ({ message: t("brief.message.who_none_saved"), undo: () => own(() => undone(api.briefMessageFor({ nobody: false }))) }),
     );
   return (
     <div className={styles.block} data-block="message" data-message-ask="">
@@ -687,6 +826,7 @@ export function BriefCard(props: {
   const needing = useTodayCount(filter.picked);
   const id = useId();
   const words = useLineWords();
+  const noAccount = useReadiness() === "none";
   const data = found.data;
   // The morning brief shown for the first time on a day is kept, so the next one covers everything since it; once a day, and nothing refetches on it.
   const shownDay = data?.form === "morning" ? `${props.workspace}:${data.day}` : null;
@@ -711,9 +851,9 @@ export function BriefCard(props: {
   const others = data.forms.filter((f) => f !== form);
   const title = form === "morning" ? t(isAfternoon(new Date(), data.afternoon_from_hour) ? "brief.title.afternoon" : "brief.title.morning") : form === "evening" ? t("brief.title.evening") : t("brief.title.monday");
   const showWords = (f: Form) => (f === "morning" ? t("brief.show.morning") : f === "evening" ? t("brief.show.evening") : t("brief.show.monday"));
-  const quiet = form === "morning" ? t("brief.quiet.morning") : form === "evening" ? t("brief.quiet.evening") : t("brief.quiet.monday");
+  const quiet = form === "morning" ? t("brief.quiet.morning") : t("brief.quiet.evening");
   const isUnfolded = unfolded ?? (!narrow && form !== "morning");
-  const sentence = daySentence(data, (line) => words(line, line.queue ? byKey.get(line.queue) : undefined), t);
+  const sentence = daySentence(data, (line) => words(line, line.queue ? byKey.get(line.queue) : undefined), t, noAccount);
   return (
     <section className={styles.card} aria-labelledby={`${id}-head`} data-brief={form} data-folded={!isUnfolded ? "" : undefined}>
       <div className={styles.head}>
@@ -727,6 +867,7 @@ export function BriefCard(props: {
           {/* Folded on a phone the card is one line, its title and its menu; the buttons come when it unfolds. */}
           {!data.quiet &&
             !(narrow && !isUnfolded) &&
+            !props.onOpenView &&
             others.map((f) => (
               <Button key={f} size="sm" onClick={() => setAsked(f)}>
                 {showWords(f)}
@@ -737,6 +878,8 @@ export function BriefCard(props: {
           <RowMenu
             label={title}
             actions={[
+              // Where the card has its own "Read the briefing" button, the other forms are in this menu: one button, not three.
+              ...(props.onOpenView && !data.quiet ? others.map((f) => ({ id: `show-${f}`, label: showWords(f), run: () => setAsked(f) })) : []),
               ...(form === "monday" || (!data.quiet && others.includes("monday"))
                 ? [
                     {
@@ -745,7 +888,7 @@ export function BriefCard(props: {
                       run: () =>
                         void act(
                           () => api.dismissWeekly(),
-                          () => ({ message: t("brief.weekly.dismissed"), undo: () => api.undismissWeekly() }),
+                          () => ({ message: t("brief.weekly.dismissed"), undo: () => undone(api.undismissWeekly()) }),
                         ).then(() => setAsked(null)),
                     },
                   ]
@@ -758,7 +901,7 @@ export function BriefCard(props: {
                   props.onClosed?.();
                   void act(
                     async () => undefined,
-                    () => ({ message: t("brief.closed"), undo: async () => reopenFor(props.workspace, form, data.day) }),
+                    () => ({ message: t("brief.closed"), undo: async () => (reopenFor(props.workspace, form, data.day), { undo: "done" as const }) }),
                   );
                 },
               },
@@ -770,13 +913,21 @@ export function BriefCard(props: {
         <div className={styles.dayline} data-brief-sentence="">
           {sentence.lead && <p className={styles.sentence}>{sentence.lead}</p>}
           {sentence.gap && (
-            <p className="hint" data-brief-gap="">
-              {sentence.gap}
-            </p>
+            <div className="hint" data-brief-gap="">
+              <p>{sentence.gap}</p>
+              {sentence.addAccount && <AddAccountButton size="sm" label={t("queue.no_account.open")} />}
+              {sentence.gapList.length > 0 && (
+                <ul>
+                  {sentence.gapList.map((name, i) => (
+                    <li key={`${name}:${i}`}>{name}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
           )}
           {props.onOpenView && (
             <p className={styles.actions}>
-              <Button size="sm" onClick={() => props.onOpenView?.("briefing")}>
+              <Button size="sm" onClick={() => props.onOpenView?.(briefingView(form))}>
                 {t("briefing.read")}
               </Button>
             </p>
@@ -792,7 +943,7 @@ export function BriefCard(props: {
         {form === "monday" && <WeekAhead headingLevel={3} leaveOutAgenda />}
         {/* The goals ask for a decision, so they come straight after the week, before the lines that follow. */}
         {data.goals && <Goals goals={data.goals} />}
-        {data.message && (data.message.state === "ask" ? <WhoFor message={data.message} /> : <Message message={data.message} />)}
+        {data.message && (data.message.state === "ask" ? <WhoFor message={data.message} /> : <Message message={data.message} coverage={data.coverage} />)}
         {(() => {
           const filtered = data.sections
             .map((section) => ({ section, lines: section.lines.filter((line) => onSide(line.side, filter.choice)) }))
@@ -829,7 +980,7 @@ export function BriefCard(props: {
             </>
           );
         })()}
-        {data.quiet && <p className={styles.quiet}>{quiet}</p>}
+        {data.quiet && form !== "monday" && <p className={styles.quiet}>{quiet}</p>}
       </div>
     </section>
   );

@@ -22,6 +22,7 @@ one input and `dispatch.knowledge.new_terms_per_day` in one day.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
@@ -36,6 +37,7 @@ from engine.note_titles import sender_name
 from engine.ops import GlossaryAddOp
 from engine.records import Scope
 from engine.reply_lines import leading_headers
+from engine.scan_limits import Budget, scanned
 from engine.sides import word
 from engine.storage import WriteContext
 from engine.today import local_day, zone
@@ -53,20 +55,23 @@ _TITLE = re.compile(r"^What does (.+) mean here\?$")
 QUOTE_MAX = 300
 #: What is blanked before candidates are taken: markdown and angle-bracket links, web and mail addresses, a host with a
 #: path, a path from the root, a path of several parts or ending in a file, and the `name=value` parts of a query
-#: string.
+#: string. A part that runs over a word, a host or a path starts only where that run starts (never inside it, where the
+#: run's own start would match the same address), so a line is read in time in line with its length.
 _ADDRESSES = re.compile(
-    r"\[[^\]\n]*\]\([^)\n]*\)"
-    r"|<[^<>\n]*(?:://|@)[^<>\n]*>"
-    r"|https?://\S+|www\.\S+|\S+@\S+"
-    r"|[\w-]+(?:\.[\w-]+)+/\S*"
+    r"\[[^\[\]\n]*\]\([^)\n]*\)"
+    r"|<(?=[^<>\n]*(?:://|@))[^<>\n]*>"
+    r"|https?://\S+|www\.\S+|(?<!\S)\S+@\S+"
+    r"|(?<![\w-])(?<![\w-]\.)[\w-]+(?:\.[\w-]+)+/\S*"
     r"|(?<![\w/])/[\w.~%-]+(?:/[\w.~%-]*)*"
-    r"|[\w-]+(?:/[\w.~%-]+)*/[\w~%-]+\.[A-Za-z0-9]{2,5}\b"
-    r"|[\w-]+(?:/[\w.~%-]+){2,}"
+    r"|(?<![\w-])(?<![\w-]/)[\w-]+(?:/[\w.~%-]+)*/[\w~%-]+\.[A-Za-z0-9]{2,5}\b"
+    r"|(?<![\w-])(?<![\w-]/)[\w-]+(?:/[\w.~%-]+){2,}"
     r"|[?&#][\w%.\[\]-]+=\S*"
 )
 _CAMEL_PART = re.compile(r"[A-Z][a-z0-9]*")
 _SHOUTED_MIN = 4
-_SENDER_HEADER = re.compile(r"^\s*(?:from|sender|reply-to):\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+#: A sender's header line. Only spaces and tabs are skipped, so a search never runs across line ends (a mail of blank
+#: lines is read once).
+_SENDER_HEADER = re.compile(r"^[ \t]*(?:from|sender|reply-to):[ \t]*(.+)$", re.IGNORECASE | re.MULTILINE)
 _SENDER_DOMAIN = re.compile(r"@([\w.-]+)")
 _SENDER_PREFIX_MIN = 3
 _QUOTED = ("[quoted]", ">")
@@ -77,18 +82,25 @@ _OPEN = ("open", "sent")
 
 
 def candidates(
-    text: str, patterns: list[str], ignore: list[str], postal: list[str] | None = None
+    text: str,
+    patterns: list[str],
+    ignore: list[str],
+    postal: list[str] | None = None,
+    budget: Budget | None = None,
 ) -> list[tuple[str, str]]:
     """The terms in a text that match one of the patterns, each once (case ignored) in the order they first appear,
     with the line each was found on. Quoted lines, web and mail addresses, postal addresses (found by the patterns in
-    `postal`, which may run over two lines), the first part of a record id, and the words in `ignore` are left out."""
+    `postal`, which may run over two lines), the first part of a record id, and the words in `ignore` are left out.
+    With a `budget`, the lines are read until it is spent: what was found by then is the answer."""
     skipped = {word.lower() for word in ignore}
     found: list[tuple[int, int, str, str]] = []
     lines = text.splitlines()
     for number, (line, shown) in enumerate(zip(lines, addresses.blank(text, postal or []).splitlines(), strict=True)):
+        if budget is not None and budget.spent():
+            break
         if line.lstrip().startswith(_QUOTED):
             continue
-        clean = _ADDRESSES.sub(lambda m: " " * len(m.group(0)), shown)
+        clean = _ADDRESSES.sub(lambda m: " " * len(m.group(0)), shown[: addresses.LINE_CAP])  # a line is read to a cap
         for pattern in patterns:
             for match in re.finditer(pattern, clean):
                 word = match.group(0)
@@ -102,6 +114,25 @@ def candidates(
         if word.lower() not in seen:
             seen.add(word.lower())
             terms.append((word, line))
+    return terms
+
+
+def _glossary_terms(
+    view: Any,
+    leave_out: frozenset[str] = frozenset(),
+    sides: frozenset[str] | None = None,
+    cfg: Any = None,
+) -> set[str]:
+    """Each glossary term that is active or proposed, lowercased, less the entries in `leave_out` and, for an input on
+    `sides`, those tied to a side outside them."""
+    terms: set[str] = set()
+    for entry in view.list("glossary_entry"):
+        if entry.data.get("status") in _STATUSES and entry.id not in leave_out:
+            if sides and cfg is not None:
+                tied = provenance.knowledge_sides(view, cfg, entry)
+                if tied is not None and (not tied or not tied <= sides):
+                    continue
+            terms.add(" ".join(_WORDS.findall(str(entry.data["term"]).lower())))
     return terms
 
 
@@ -122,13 +153,7 @@ def known_names(
             names.add(" ".join(_WORDS.findall(value.lower())))
             names.update(w.lower() for w in _WORDS.findall(value))
 
-    for entry in view.list("glossary_entry"):
-        if entry.data.get("status") in _STATUSES and entry.id not in leave_out:
-            if sides and cfg is not None:
-                tied = provenance.knowledge_sides(view, cfg, entry)
-                if tied is not None and (not tied or not tied <= sides):
-                    continue
-            names.add(" ".join(_WORDS.findall(str(entry.data["term"]).lower())))
+    names |= _glossary_terms(view, leave_out, sides, cfg)
     for person in view.list("person"):
         for key in ("full_name", "first_name"):
             add(person.data.get(key))
@@ -315,13 +340,16 @@ def unknown_words(store: Any, cfg: Config, text: str, sides: frozenset[str] | No
     known = known_names(view, sides=sides, cfg=cfg) | never_asked(cfg)
     before = raised_terms(view, sides, cfg)
     ordinary = ordinary_words() if cfg.language.known_terms_shipped else frozenset()
-    plain = as_text(text, keep_structured=False)  # a booking page kept as markup for its data is read as its words here
+    budget = Budget(cfg.dispatch.term_scan_seconds)
+    # A booking page kept as markup for its data is read as its words here.
+    plain = as_text(scanned(text, cfg.dispatch.scan_max_chars), keep_structured=False)
     sender = sender_words(plain)
     found = candidates(
         plain,
         language_words(cfg.language, "new_term_patterns"),
         language_words(cfg.language, "new_term_ignore"),
         addresses.address_patterns(cfg.language),
+        budget=budget,
     )
     return [
         (word, line)
@@ -424,18 +452,94 @@ def limit_questions(changeset: Any, store: Any, cfg: Config, inputs: Any) -> Any
     return changeset.model_copy(update={"ops": out})
 
 
+def not_known(cfg: Config, view: Any, question_id: str, answer: str) -> str | None:
+    """Whether the answer to a term question says no meaning: "only" when there is nothing in it to read (no letters,
+    "I don't know", "n/a", "skip", "yes", the word itself back), "more" when it goes on or says who would know ("I don't
+    know, ask the printer"), and None for a meaning or a question that isn't about a term. A meaning that only opens
+    with such a word ("Unsure if final", "No later than Friday"), or whose first letters spell the word, is one."""
+    question = view.get("question", question_id)
+    term = term_of(question) if question is not None else None
+    if not term:
+        return None
+    said = _spoken(answer)
+    if not any(ch.isalpha() for word in said for ch in word):
+        return "only"
+    if len(said) > 1 and max(map(len, said)) > 1 and "".join(w[0] for w in said) == "".join(_spoken(term)):
+        return None
+    words = language_words(cfg.language, "not_known_words")
+    around = {w for word in words.get("around", ()) for w in _spoken(word)} | set(_spoken(term))
+    kinds = {kind: [_spoken(each) for each in words.get(kind, ())] for kind in ("phrases", "unsure", "shrugs")}
+
+    def at(start: int, phrases: Iterable[list[str]]) -> int:
+        """How many words the longest of the phrases takes at a place in the answer; 0 when none stands there."""
+        return max((len(p) for p in phrases if p and said[start : start + len(p)] == p), default=0)
+
+    place, opened, plain = 0, None, False
+    while place < len(said):
+        kind, taken = max(((k, at(place, kinds[k])) for k in kinds), key=lambda found: found[1])
+        if taken:
+            opened, plain = "phrases" if "phrases" in (opened, kind) else kind, False
+        elif said[place] in around:
+            taken, plain = 1, True
+        else:
+            break
+        place += taken
+    if place == len(said):
+        return "only"
+    if opened == "phrases" or _names_who_knows(view, words.get("ask", ()), said[place:], around):
+        return "more"
+    if opened == "unsure" and (
+        plain or at(place, map(_spoken, words.get("wondering", ()))) or _stops_before(answer, place)
+    ):
+        return "more"
+    return None
+
+
+def _names_who_knows(view: Any, asks: Iterable[str], said: list[str], around: set[str]) -> bool:
+    """Whether the words say who to ask ("ask Dana", "ask the printer"): after the word for asking stands nothing but
+    a person's name, or one of the words around an answer."""
+    for each in asks:
+        lead = _spoken(each)
+        rest = said[len(lead) :]
+        if lead and rest and said[: len(lead)] == lead:
+            names = {w for p in view.list("person") for w in _spoken(str(p.data.get("full_name") or ""))}
+            return rest[0] in around or all(w in names for w in rest)
+    return False
+
+
+def _stops_before(text: str, place: int) -> bool:
+    """Whether a mark (a comma, a stop, a dash) stands before the word at a place in a text."""
+    found = list(_SPOKEN.finditer(_plain_marks(text)))
+    between = _plain_marks(text)[found[place - 1].end() : found[place].start()] if place else ""
+    return bool(between.strip())
+
+
+#: The words of an answer, as they are compared: letters and digits, with the marks inside a word.
+_SPOKEN = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+
+
+def _plain_marks(text: str) -> str:
+    return text.casefold().replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
+
+
+def _spoken(text: str) -> list[str]:
+    return _SPOKEN.findall(_plain_marks(text))
+
+
 def keep_answer(store: Any, cfg: Config, question_id: str, answer: str) -> str | None:
     """Keep the person's answer to a term question as a glossary term in their own words, active at once. Returns the
-    entry's id, or None for a question that isn't about a term, an empty answer, or a term already in the glossary."""
+    entry's id, or None for a question that isn't about a term, an empty answer, one that says they don't know, or a
+    term the glossary already has. A word that is also part of a name keeps the meaning they typed: it was asked about,
+    and they answered."""
     view = store.read()
     question = view.get("question", question_id)
     term = term_of(question) if question is not None else None
     meaning = " ".join(answer.split())
-    if not meaning or not term:
+    if not meaning or not term or not_known(cfg, view, question_id, answer):
         return None
     asked = question.data.get("resolves") or {}
     sides = sides_of_input(store, cfg, asked.get("request"), asked.get("source"))
-    if " ".join(_WORDS.findall(term.lower())) in known_names(view, sides=sides, cfg=cfg):
+    if " ".join(_WORDS.findall(term.lower())) in _glossary_terms(view, sides=sides, cfg=cfg):
         return None
     standing = knowledge.Standing(
         person=True,

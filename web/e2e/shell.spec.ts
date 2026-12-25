@@ -7,6 +7,7 @@ import { test } from "./test";
 import { choicesOf, choose } from "./choose";
 import { pressStart, showSteps, FIRST_SCREEN } from "./journey-helpers";
 import { openScreen, screenReady } from "./open-screen";
+import { pressRefresh } from "./check-now";
 
 /** The assistant's configured name, as the app reports it. */
 async function assistantName(page: Page): Promise<string> {
@@ -318,7 +319,7 @@ test.describe("screen use and the shell", () => {
       await screenReady(page);
       // The step has its content: the provider choice with no account yet, or the accounts once one exists (the owner's
       // layout, S-0558).
-      await expect(main.getByRole("group", { name: /^Which AI should/ }).or(main.getByText(/^AI accounts/)).first()).toBeVisible();
+      await expect(main.getByRole("group", { name: /^Which AI should/ }).or(main.getByRole("region", { name: /^AI accounts/ })).first()).toBeVisible();
       await expect(main.locator("[data-skeleton]")).toHaveCount(0);
       await layoutSettled(page);
       // At the end of the screen, where its buttons are, pressing the undo key with nothing to undo says so in a toast.
@@ -344,7 +345,7 @@ test.describe("screen use and the shell", () => {
       await layoutSettled(page);
       const overlap = async () => {
         const toast = (await notices.getByText("Nothing to undo.").boundingBox())!;
-        for (const name of [/^Back$/, /^I'll do this later$/, /^Continue$/]) {
+        for (const name of [/^Back$/, /^Skip for now$/, /^Continue$/]) {
           if ((await main.getByRole("button", { name }).count()) === 0) continue;
           const button = (await main.getByRole("button", { name }).boundingBox())!;
           const apart = button.y + button.height <= toast.y || button.y >= toast.y + toast.height;
@@ -484,8 +485,8 @@ test.describe("screen use and the shell", () => {
   // in one test's minute fail on a busy computer for want of time, not because a view did not open.
   const VIEW_LINKS: Record<string, string> = {
     "#today": "Today",
-    "#work/changed": "What changed",
-    "#work/handled": "Handled for you",
+    // What changed, Since yesterday and Taken care of are tabs of one screen with one entry, named after the assistant.
+    "#work/changed": "What the assistant did",
     "#work/followups": "Follow-ups",
     "#work/open": "To-dos",
     "#work/stages": "Stages",
@@ -493,7 +494,7 @@ test.describe("screen use and the shell", () => {
     "#records/people": "People",
     "#records/files": "Files",
     "#records/notes": "Notes",
-    "#records/knowledge": "Knowledge",
+    "#records/knowledge": "What the assistant has learned",
     "#settings": "Settings",
   };
 
@@ -540,7 +541,8 @@ test.describe("screen use and the shell", () => {
       // Today's heading is the greeting (design 7.7); the others are their names.
       // The sidebar entry for the to-dos is short; the page keeps its full title.
       const pageTitle = fragment === "#work/open" ? "To-dos and questions" : title;
-      await expect(fresh.getByRole("heading", { level: 1, ...(fragment === "#today" ? { name: /^Good (morning|afternoon|evening)/ } : { name: pageTitle, exact: true }) })).toBeVisible();
+      const heading = fragment === "#today" ? /^Good (morning|afternoon|evening)/ : fragment === "#work/changed" ? /^What .+ did$/ : fragment === "#records/knowledge" ? /^What .+ has learned$/ : null;
+      await expect(fresh.getByRole("heading", { level: 1, ...(heading ? { name: heading } : { name: pageTitle, exact: true }) })).toBeVisible();
       await expect(fresh.getByRole("navigation", { name: "Views" }).locator("a[aria-current=page]")).toHaveAttribute("href", href);
       await fresh.close();
     });
@@ -566,7 +568,7 @@ test.describe("screen use and the shell", () => {
     { name: "Today", hash: "today", queue: true },
     { name: "What changed", hash: "work/changed" },
     { name: "Since yesterday", hash: "work/since" },
-    { name: "Handled for you", hash: "work/handled" },
+    { name: "Taken care of", hash: "work/handled" },
     { name: "Follow-ups", hash: "work/followups" },
     { name: "Stages", hash: "work/stages" },
     { name: "Projects", hash: "records/projects" },
@@ -772,7 +774,7 @@ function expectNothingMoved(before: Awaited<ReturnType<typeof headerParts>>, dur
   expect(during.scrollsSideways, where).toBe(false);
 }
 
-test.describe("one status and a Refresh button in the header (S-1207)", () => {
+test.describe("one status in the header and one refresh control in its menu (S-1207, S-1386)", () => {
   for (const width of [1440, 1024, 390]) {
     test(`at ${width}: opening, checking and refreshing change the status's words and move nothing, and the button says Refreshing at once`, async ({ page }) => {
       await page.setViewportSize({ width, height: HEIGHT });
@@ -814,13 +816,16 @@ test.describe("one status and a Refresh button in the header (S-1207)", () => {
         await new Promise((resolve) => setTimeout(resolve, 1500));
         return route.continue();
       });
-      const refresh = page.locator("header [data-header-refresh]");
+      // The one refresh control is in the status menu: open it, press it, and it says Refreshing at once and cannot be pressed again.
+      await expect(page.locator("header [data-header-refresh]")).toHaveCount(0);
+      await chip.click();
+      const refresh = page.locator('[data-state="updates"] [data-refresh]');
       await expect(refresh).toBeVisible();
       await refresh.click();
-      await expect(refresh).toHaveAccessibleName("Refreshing…");
-      // From 1024 it is a button with words (busy, and pressing it does nothing); below, an icon that is disabled.
-      if (width >= 1024) await expect(refresh).toHaveAttribute("aria-busy", "true");
-      else await expect(refresh).toBeDisabled();
+      await expect(refresh).toHaveText("Refreshing…");
+      // Busy, and pressing it again does nothing; it keeps the keyboard's place.
+      await expect(refresh).toHaveAttribute("aria-busy", "true");
+      await expect(refresh).toBeEnabled();
       // Problems come first: with one standing (this workspace has no backup yet) the chip keeps saying it; otherwise it says Refreshing.
       const standing = rest.chip.text.includes("All good") ? null : await chip.getAttribute("data-status");
       if (standing === null) {
@@ -831,17 +836,18 @@ test.describe("one status and a Refresh button in the header (S-1207)", () => {
       }
       const refreshing = await headerParts(page);
       expectNothingMoved(rest, refreshing, `refreshing at ${width}`);
-      await expect(refresh).toHaveAccessibleName("Refresh", { timeout: 20_000 });
+      await expect(refresh).toHaveText(/^(Refresh this screen|Check mail and calendars now)$/, { timeout: 20_000 });
+      await page.keyboard.press("Escape");
       await page.unroute(/\/api\/(?!events)/);
       const after = await headerParts(page);
       expectNothingMoved(rest, after, `after the refresh at ${width}`);
     });
   }
 
-  test("the header says Last refreshed with the time once the screen's reads have answered, and the status menu says it at every width", async ({ page }) => {
+  test("the header holds no refresh control or time, and the status menu says Last refreshed with the time at every width", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: HEIGHT });
     await signIn(page);
-    await expect(page.locator("header [data-last-refreshed]")).toHaveText(/^Last refreshed \d{1,2}:\d{2}/);
+    await expect(page.locator("header [data-last-refreshed], header [data-header-refresh]")).toHaveCount(0);
     await page.setViewportSize({ width: 390, height: HEIGHT });
     await page.locator("header [data-status]").first().click();
     await expect(page.locator('[data-state="updates"]')).toContainText(/Last refreshed \d{1,2}:\d{2}/);
@@ -853,7 +859,7 @@ test.describe("one status and a Refresh button in the header (S-1207)", () => {
     await expect(note).toHaveAttribute("aria-live", "polite");
     await expect(note).toHaveText("");
     // A refresh of the screen's own reads that runs under 3 seconds says nothing at all.
-    await page.locator("header [data-header-refresh]").click();
+    await pressRefresh(page);
     await expect(note).toHaveText("");
   });
 });
@@ -863,8 +869,8 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     await mockAccounts(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await signIn(page, "settings/ai");
-    const section = page.getByRole("region", { name: /^AI accounts/ });
-    await expect(section.getByRole("heading", { name: /^AI accounts/ })).toBeVisible();
+    const section = page.getByRole("region", { name: /^AI and spending/ });
+    await expect(section.getByRole("heading", { name: /^AI and spending/ })).toBeVisible();
     await expect(section.getByRole("group", { name: "Who does the work" })).toContainText("Main account does");
     await expect(section.getByRole("group", { name: "Who does the work" })).toContainText("Second account takes over");
     const rows = section.locator("li[data-row]");
@@ -892,7 +898,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
   test("Settings saves each change as it is made, with Changed and Reset, a toast with Undo, and no Save button", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await signIn(page, "settings/you");
-    const name = page.getByRole("textbox", { name: "Workspace name" });
+    const name = page.getByRole("textbox", { name: "Name at the top of the menu" });
     // Settings draws its section once the first read arrives, which the ready mark waits for.
     await expect(page.locator("[data-section-heading]")).toBeFocused();
     await expect(page.getByRole("button", { name: /^Save/ })).toHaveCount(0);
@@ -900,7 +906,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     await name.fill("Quay workspace one");
     await name.press("Enter");
     const toasts = page.getByRole("region", { name: "Notifications" });
-    await expect(toasts).toContainText("Workspace name: Quay workspace one", SAVED);
+    await expect(toasts).toContainText(/Name at the top of the menu.*Quay workspace one/s, SAVED);
     const row = page.locator(".setting", { has: name });
     await expect(row.getByText("Changed", { exact: true })).toBeVisible();
     await toasts.getByRole("button", { name: "Undo" }).first().click();
@@ -912,7 +918,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     // Reset puts it back to its default at once, and says so.
     await name.fill("Quay workspace two");
     await name.press("Enter");
-    await expect(toasts).toContainText("Workspace name: Quay workspace two", SAVED);
+    await expect(toasts).toContainText(/Name at the top of the menu.*Quay workspace two/s, SAVED);
     await row.getByRole("button", { name: /^Reset/ }).click();
     await expect(row.getByText("Changed", { exact: true })).toHaveCount(0, SAVED);
     await expectNoViolations(page);
@@ -921,7 +927,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
   test("an Undo says Undone. as soon as the change is undone, with the screens' reads still on their way, and the next change says so too", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await signIn(page, "settings/you");
-    const name = page.getByRole("textbox", { name: "Workspace name" });
+    const name = page.getByRole("textbox", { name: "Name at the top of the menu" });
     // Settings draws its section once the first read arrives, which the ready mark waits for.
     await expect(page.locator("[data-section-heading]")).toBeFocused();
     const before = await name.inputValue();
@@ -938,7 +944,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     });
     await name.fill("Quay workspace three");
     await name.press("Enter");
-    await expect(toasts).toContainText("Workspace name: Quay workspace three", SAVED);
+    await expect(toasts).toContainText(/Name at the top of the menu.*Quay workspace three/s, SAVED);
     held = true;
     await toasts.getByRole("button", { name: "Undo" }).first().click();
     // The change is undone on the server when its answer comes; what the screens read afterwards is not what "Undone." waits for.
@@ -951,31 +957,38 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     // The next change, straight after, says what it did: nothing replaces it or leaves it unsaid.
     await name.fill("Quay workspace four");
     await name.press("Enter");
-    await expect(toasts).toContainText("Workspace name: Quay workspace four", SAVED);
+    await expect(toasts).toContainText(/Name at the top of the menu.*Quay workspace four/s, SAVED);
     await toasts.getByRole("button", { name: "Undo" }).first().click();
     await expect(toasts).toContainText("Undone.", SAVED);
     await expect(name).toHaveValue(before, SAVED);
   });
 
-  test("Settings: the help sits beside each setting on a wide screen and under it on a phone, and the section list stacks above", async ({ page }) => {
+  test("Settings: the help sits under each setting's label at the page's full width, at every window width, and the section list stacks above on a phone (S-1342)", async ({ page }) => {
     await signIn(page, "settings/backups");
     const row = page.locator(".setting").filter({ hasText: "Back up automatically" }).first();
     await expect(row).toBeVisible();
     await page.setViewportSize({ width: 1440, height: 900 });
-    const wide = { field: (await row.locator("[data-main]").boundingBox())!, help: (await row.locator("[data-help]").boundingBox())! };
-    expect(wide.help.x).toBeGreaterThan(wide.field.x + wide.field.width - 1);
     const nav = page.getByRole("navigation", { name: "Settings sections" });
-    const list = (await nav.boundingBox())!;
-    expect(list.x + list.width).toBeLessThan(wide.field.x + 1);
-    await page.setViewportSize({ width: 390, height: 844 });
-    // Measured once the narrow layout has settled: the help under its field, the section list above them.
-    const stacked = async () => {
-      const field = (await row.locator("[data-main]").boundingBox())!;
+    const under = async () => {
+      const head = (await row.locator(".setting-head").boundingBox())!;
       const help = (await row.locator("[data-help]").boundingBox())!;
-      const sections = (await nav.boundingBox())!;
-      return help.y > field.y + field.height - 1 && sections.y + sections.height < field.y + 1;
+      const row_ = (await row.boundingBox())!;
+      // The help starts where the label starts, below it, and is as wide as the row lets a line be (not a narrow side column).
+      return Math.abs(help.x - head.x) < 2 && help.y >= head.y + head.height - 1 && help.width > Math.min(row_.width, 480) * 0.9 - 1;
     };
-    await expect.poll(stacked).toBe(true);
+    await expect.poll(under).toBe(true);
+    const wide = (await row.boundingBox())!;
+    const list = (await nav.boundingBox())!;
+    expect(list.x + list.width).toBeLessThan(wide.x + 1);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(under).toBe(true);
+    await expect
+      .poll(async () => {
+        const sections = (await nav.boundingBox())!;
+        const field = (await row.boundingBox())!;
+        return sections.y + sections.height < field.y + 1;
+      })
+      .toBe(true);
     // The window width settles with the layout (a scroll bar or a late reflow can show for a frame after the resize).
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
@@ -984,7 +997,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     await mockAccounts(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await signIn(page, "settings/ai");
-    const section = page.getByRole("region", { name: /^AI accounts/ });
+    const section = page.getByRole("region", { name: /^AI and spending/ });
     await section.scrollIntoViewIfNeeded();
     await expect(section.locator("li[data-row]").first()).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -1030,11 +1043,11 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
       await expect(page.getByRole("heading", { level: 2, name: "Compare what accounts can do" })).toBeVisible();
       await expect(page.getByRole("navigation", { name: "Views" }).locator("a[aria-current=page]")).toHaveAttribute("href", /#settings$/);
       const table = page.getByRole("table");
-      await expect(table.getByRole("columnheader")).toHaveText(["Kind of work", "Main account · everyday", "Main account · harder", "Second account · everyday"]);
+      await expect(table.getByRole("columnheader")).toHaveText(["Kind of work", "Main account, quick setting", "Main account, careful setting", "Second account, quick setting"]);
       await expect(table).toContainText("Cheapest that passes");
       await expect(table).toContainText("Below 80%");
       await expect(table).toContainText("(old)");
-      await expect(table.getByRole("button", { name: "Check skills of Main account · everyday" })).toContainText("Check skills (about $0.12)");
+      await expect(table.getByRole("button", { name: "Test Main account, quick setting" })).toContainText("Test (at most $0.12)");
       if (scheme === "light") await shoot(page, "grid-1440");
       await expectNoViolations(page);
       await page.setViewportSize({ width: 390, height: 844 });
@@ -1061,7 +1074,11 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
       message: "Hi Robin",
       to_send: 4,
     };
-    await page.route("**/api/followups", (route) => route.fulfill({ json: [section] }));
+    // What goes out of each item is the server's own field, as the message is made from it.
+    const outgoing = <T extends { project_name: string; links: unknown[] }>(items: T[], words: (item: T) => string) =>
+      items.map((item) => ({ ...item, outgoing: { text: words(item), project_name: item.project_name, links: item.links } }));
+    const sent = { ...section, questions: outgoing(section.questions, (q) => q.title), actions: outgoing(section.actions, (a) => a.text) };
+    await page.route("**/api/followups", (route) => route.fulfill({ json: [sent] }));
     await page.setViewportSize({ width: 1440, height: 900 });
     await signIn(page, "work/followups");
     // With one person to write to, their follow-ups show in place: nothing to open first.
@@ -1069,8 +1086,8 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     await page.getByRole("menuitem", { name: "Show as a table" }).click();
     const tables = page.getByRole("table");
     await expect(tables).toHaveCount(2);
-    await expect(tables.first().getByRole("columnheader")).toHaveText(["Project", "To-do", "Due", "Link", "Your update"]);
-    await expect(tables.nth(1).getByRole("columnheader")).toHaveText(["Project", "Question", "First asked", "Link", "Your answer"]);
+    await expect(tables.first().getByRole("columnheader")).toHaveText(["Side or project", "To-do", "Due", "Link", "Your update"]);
+    await expect(tables.nth(1).getByRole("columnheader")).toHaveText(["Side or project", "Question", "First asked", "Link", "Your answer"]);
     await expect(tables.first()).toContainText("overdue");
     await expect(page.getByRole("button", { name: "Copy as table" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Copy for a spreadsheet" })).toBeVisible();
@@ -1130,7 +1147,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
       expect(heading ?? "").not.toMatch(ID);
     }
     await signIn(page, "#work/changed");
-    await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible();
     // The changes load after the heading; read the titles once the first row is there.
     await expect(page.locator("[data-row]").first()).toBeVisible();
     const titles = await page.locator("[data-row] strong, [data-row] .title, [data-row] .what").allTextContents();
@@ -1142,7 +1159,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
   test("What changed titles follow Today's title rule, never From: and a person", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await signIn(page, "#work/changed");
-    await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible();
     await expect(page.locator('[data-row] [id^="t-"]').first()).toBeVisible();
     const titles = await page.locator('[data-row] [id^="t-"]').allTextContents();
     expect(titles.length).toBeGreaterThan(0);
@@ -1192,5 +1209,36 @@ test.describe("signing in", () => {
     expect((await stranger.request.get("api/runtime-config")).status()).toBe(401);
     await context.close();
     await other.close();
+  });
+});
+
+// The user guide (S-1851): a stuck person presses Help and reads the guide, free and with no AI account, and finds a section
+// by its title in the header's search.
+test.describe("the user guide", () => {
+  test("opens from Help, reads as plain text, and the search opens it at a section with the cursor on that section", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await signIn(page);
+    const asked: string[] = [];
+    page.on("request", (r) => {
+      if (/\/api\/(ask|ai)\b/.test(new URL(r.url()).pathname)) asked.push(r.url());
+    });
+    await page.getByRole("banner").getByRole("button", { name: "Help" }).click();
+    await page.getByRole("menuitem", { name: "User guide" }).click();
+    const title = page.getByRole("heading", { level: 1, name: "User guide" });
+    await expect(title).toBeVisible();
+    await expect(title).toBeFocused();
+    await expect(page).toHaveURL(/#guide$/);
+    const contents = page.getByRole("navigation", { name: "In this guide" });
+    await expect(contents.getByRole("link", { name: "When something goes wrong" })).toBeVisible();
+    // The guide's source marks emphasis with asterisks; the screen shows only the words.
+    await expect(page.locator("[data-guide]")).not.toContainText("**");
+    await expect(page.getByRole("heading", { level: 2, name: "Keyboard shortcuts" })).toBeVisible();
+    await expectNoViolations(page);
+    // Search finds a section by its title, and opens the guide there.
+    await page.getByRole("banner").getByRole("searchbox").fill("goes wrong");
+    await page.getByRole("button", { name: /When something goes wrong/ }).click();
+    await expect(page).toHaveURL(/#guide\/when-something-goes-wrong$/);
+    await expect(page.getByRole("heading", { level: 2, name: "When something goes wrong" })).toBeFocused();
+    expect(asked).toEqual([]);
   });
 });

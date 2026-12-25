@@ -4,13 +4,18 @@ it takes effect when the first read lands. Names and days come from the fixtures
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
 from engine import source_intake
-from engine.storage import StoreError
+from engine.config.schema import MAIL_IMPORT_MAX_ITEMS
+from engine.storage import StoreError, WriteContext
 from engine.watch import refresh
 from tests.test_first_sign_in import NOW, TOKEN, make
+
+_TEST = WriteContext(actor="pm", trust="trusted", op="test.full-read-ahead")
 
 pytestmark = pytest.mark.usefixtures("first_window_held")
 
@@ -40,6 +45,11 @@ def test_the_question_is_open_before_the_first_read_and_its_reaches_ask_the_serv
     options = source_intake.full_read_options(ws, store, cfg, source.id, NOW)
     assert [o.days for o in options] == list(cfg.watch.full_read_choices)
     assert all(o.unknown and o.count == 0 and o.estimate_usd is None for o in options)
+    # What the choice agrees to is said instead: every message the first read and the older read may take in, and the
+    # most they could cost, sorted and read in full.
+    most = cfg.watch.full_read_max_items + MAIL_IMPORT_MAX_ITEMS
+    assert {o.most_items for o in options} == {most}
+    assert {o.most_usd for o in options} == {options[0].most_usd} and options[0].most_usd > 0
     assert store.read().find("watch_run", {"source": source.id}) == []  # looking read nothing
 
 
@@ -138,6 +148,89 @@ def test_the_routes_keep_an_answer_given_ahead_and_show_it_until_the_read_lands(
         assert not after["full_read_open"] and after["full_read_chosen"] is None
         assert after["older_read"]["kind"] == "queued"
         assert client.get(f"/api/watch/{after['id']}/full-read").json()["answered"] == reach
+
+
+# ---- a choice made with no count agrees to the most it was said to cost (S-1559) ------------------------------------
+
+
+def _reach_entry(store, source_id):
+    return source_intake.authorization_of(store.read(), source_id, source_intake.REACH)
+
+
+def test_with_no_known_price_a_choice_ahead_says_so_and_never_shows_a_partial_figure(env):
+    ws, cfg, store = env
+    cfg.ai.prices.pop(cfg.ai.tiers["routine"].use)
+    options = source_intake.full_read_options(ws, store, cfg, cfg.watch.sources[0].id, NOW)
+    assert all(o.unknown and o.most_items > 0 and o.most_usd is None for o in options)
+
+
+def test_the_most_a_choice_ahead_was_said_to_cost_is_kept_and_recorded_with_the_first_read(env):
+    ws, cfg, store = env
+    source = cfg.watch.sources[0]
+    shown = source_intake.full_read_options(ws, store, cfg, source.id, NOW)[1].most_usd
+    source_intake.answer_full_read(ws, store, cfg, source.id, cfg.watch.full_read_choices[1], NOW)
+    refresh(ws, store, cfg, source.id, NOW)
+    entry = _reach_entry(store, source.id)
+    assert entry["estimate_max_usd"] == pytest.approx(shown) and entry["count"] is None
+    # Inside what was agreed to, the older mail is read with no second ask.
+    done = source_intake.continue_older_read(ws, store, cfg, source.id, NOW)
+    assert done is not None and done.taken > 0 and _intake_lines(ws, cfg, store) == []
+
+
+def _agreed_to(ws, usd):
+    """The answer kept ahead, as if the choice had been said to cost at most `usd`."""
+    path = ws.private_dir / source_intake.COVERED
+    kept = json.loads(path.read_text(encoding="utf-8"))
+    for entry in kept.values():
+        entry["most_usd"] = usd
+    path.write_text(json.dumps(kept), encoding="utf-8")
+
+
+def test_a_first_read_that_costs_more_than_was_agreed_to_waits_for_a_new_go(env):
+    ws, cfg, store = env
+    source = cfg.watch.sources[0]
+    source_intake.answer_full_read(ws, store, cfg, source.id, cfg.watch.full_read_choices[1], NOW)
+    _agreed_to(ws, -1.0)
+    refresh(ws, store, cfg, source.id, NOW)
+    (line,) = _intake_lines(ws, cfg, store)
+    assert line.count == len(source_intake.waiting(store.read(), source.id)) > 0  # nothing started, and it is asked
+
+
+def test_older_mail_past_the_most_that_was_agreed_to_is_held_as_a_new_choice(env):
+    ws, cfg, store = env
+    source = cfg.watch.sources[0]
+    source_intake.answer_full_read(ws, store, cfg, source.id, cfg.watch.full_read_choices[1], NOW)
+    refresh(ws, store, cfg, source.id, NOW)
+    assert source_intake.waiting(store.read(), source.id) == []
+    run = source_intake.intake_run(store.read(), source.id)
+    with store.transaction() as tx:
+        current = tx.get("watch_run", run.id)
+        given = current.data["authorization"]
+        kept = {**given, "reach": {**given["reach"], "estimate_max_usd": -1.0}}
+        tx.update("watch_run", run.id, {"authorization": kept}, _TEST, read_version=current.version)
+    done = source_intake.continue_older_read(ws, store, cfg, source.id, NOW)
+    held = source_intake.waiting(store.read(), source.id)
+    assert done is not None and done.taken == len(held) > 0
+    assert all(r.data["state"] == "needs_you" for r in held)
+    (line,) = _intake_lines(ws, cfg, store)
+    assert line.count == len(held)
+
+
+def test_a_count_the_service_cannot_give_shows_the_most_too_and_agrees_to_it(env, monkeypatch):
+    ws, cfg, store = env
+    source = cfg.watch.sources[0]
+    refresh(ws, store, cfg, source.id, NOW)
+    held = source_intake.waiting_cost(ws, store, cfg, source.id)
+
+    # The service can't say how many there are: it asked to wait, failed or couldn't be reached.
+    monkeypatch.setattr(source_intake, "_remote_count", lambda *args, **kwargs: None)
+    covered, month = source_intake.full_read_options(ws, store, cfg, source.id, NOW)
+    assert not covered.unknown and covered.most_items == 0
+    assert month.unknown and month.most_items == cfg.watch.full_read_max_items + held.count
+    assert month.most_usd > held.at_most > 0
+    source_intake.answer_full_read(ws, store, cfg, source.id, month.days, NOW)
+    entry = _reach_entry(store, source.id)
+    assert entry["count"] is None and entry["estimate_max_usd"] == pytest.approx(month.most_usd)
 
 
 # ---- the choice is also the go for the source's first window ---------------------------------------------------------

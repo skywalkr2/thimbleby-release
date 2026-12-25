@@ -1,5 +1,6 @@
 // What every journey checks on each screen the person sees, and how it reaches the made-up services.
 import AxeBuilder from "@axe-core/playwright";
+import { pickSide } from "./side-pick";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { choose } from "./choose";
 
@@ -10,7 +11,7 @@ export const FIRST_SCREEN = { timeout: 15_000 };
 
 export const fakeAddress = (
   variable: "JOURNEY_FAKE_PORT" | "JOURNEY_MAIL_FAKE_PORT" | "JOURNEY_NEW_START_FAKE_PORT"
-    | "JOURNEY_EVENING_FAKE_PORT" | "JOURNEY_SETTINGS_FAKE_PORT" | "JOURNEY_FRAME_FAKE_PORT" | "JOURNEY_ROUGH_FAKE_PORT" | "JOURNEY_R2_FAKE_PORT" | "JOURNEY_THREE_FAKE_PORT" | "JOURNEY_RE3_FAKE_PORT" | "JOURNEY_RE4_FAKE_PORT" | "JOURNEY_RE5_FAKE_PORT" | "JOURNEY_BACKUP_KEY_FAKE_PORT" | "JOURNEY_SETUP_MAIL_FAKE_PORT",
+    | "JOURNEY_EVENING_FAKE_PORT" | "JOURNEY_SETTINGS_FAKE_PORT" | "JOURNEY_FRAME_FAKE_PORT" | "JOURNEY_ROUGH_FAKE_PORT" | "JOURNEY_R2_FAKE_PORT" | "JOURNEY_THREE_FAKE_PORT" | "JOURNEY_RE3_FAKE_PORT" | "JOURNEY_RE4_FAKE_PORT" | "JOURNEY_RE5_FAKE_PORT" | "JOURNEY_NOTHING_FAKE_PORT" | "JOURNEY_WEEK_FAKE_PORT" | "JOURNEY_BACKUP_KEY_FAKE_PORT" | "JOURNEY_SETUP_MAIL_FAKE_PORT",
   fallback: number,
 ) =>
   `http://127.0.0.1:${process.env[variable] ?? fallback}`;
@@ -94,6 +95,17 @@ export interface MailActsSeen {
   messages: { id: string; subject: string }[];
 }
 
+/** Marks a test's own read as one nobody is waiting for, as the page marks its own: a read a person waits for holds the assistant's
+ * work for a moment, so a test that asks again and again without the mark holds up the very work it waits for. */
+export const ASIDE = { "X-Thimbleby-Read": "background" };
+
+/** Waits until the assistant is working on nothing and has nothing to take next, so what is counted next is not still being filed. A
+ * request that waits for a set time (a correction learned from with the next batch) is left out: it does nothing until then. */
+export async function nothingInHand(page: Page, timeout = 60_000): Promise<void> {
+  const inHand = async () => (await (await page.request.get("__e2e/in-hand", { headers: ASIDE })).json()) as string[];
+  await expect.poll(inHand, { timeout, message: "the assistant has nothing in hand" }).toEqual([]);
+}
+
 /** Collects what the browser reports as wrong while a journey runs; a journey ends by checking the list is empty. */
 export function collectProblems(page: Page, problems: string[]) {
   page.on("console", (msg) => {
@@ -133,15 +145,11 @@ export async function connectedAgain(page: Page) {
   });
 }
 
-/** A fresh start opens on Welcome, which has no step list and one button: Start goes on to You. A walkthrough that resumes
- * at another screen has no Welcome, so nothing happens there. */
+/** A fresh start opens on the first screen (a short welcome above the name and time zone), which has its step list and no
+ * button to press first. Waits until the screen shows its step list, so the page is read after it has drawn. */
 export async function pressStart(page: Page) {
-  const welcome = page.getByRole("heading", { level: 2, name: "Welcome", exact: true });
-  // The screen may still be drawing (the address was just set): wait until it shows its Welcome or its step list, which is
-  // what tells a fresh start from a resumed one, instead of reading the page in the instant before either is there.
   const steps = page.getByRole("navigation", { name: "Setup steps" }).or(page.getByRole("button", { name: "Steps", exact: true }));
-  await welcome.or(steps).first().waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
-  if (await welcome.isVisible()) await page.getByRole("main").getByRole("button", { name: "Start", exact: true }).click();
+  await steps.first().waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
 }
 
 /** The look back over the mail starts on Today, not in setup: the first Start (or each source's own) is pressed there, with
@@ -160,54 +168,26 @@ export async function startOnToday(page: Page) {
   await expect(lines).toHaveCount(0, { timeout: 30_000 });
 }
 
-/** Waits until `expected` lines of one kind are on Today. While the cursor is in the queue, lines that arrive wait behind
- * "Show N new items" so the list doesn't move under it; this presses that button as the lines come. */
-export async function revealNewLines(page: Page, line: Locator, expected: number) {
-  const showNew = page.getByRole("button", { name: /^Show \d+ new items?$/ });
-  await expect
-    .poll(
-      async () => {
-        if (await showNew.count()) await showNew.first().click();
-        return line.count();
-      },
-      { timeout: 90_000 },
-    )
-    .toBe(expected);
+/** What the assistant did (design 7.20), the first list of its screen: one row for each thing that came in or that the person
+ * asked for, which opens into every step. Nothing in it waits for an approval and none of it is a line of Today. */
+export async function openWork(page: Page): Promise<Locator> {
+  await openView(page, "Taken care of");
+  // The screen opens on the list that holds the rows that are new (S-1059), so the person chooses this one.
+  await page.getByRole("group", { name: "Which list" }).getByRole("button", { name: /^What .+ did/ }).click();
+  return page.locator("[data-handled-work] [data-standing]");
 }
 
-/** A source's review line on Today counts the things it made (design 7.7): its title's number and the words under it ("4 items"
- * over "4 to-dos") are one count, and it is never less than the taken-in items that needed a look. */
-export async function expectFoundLine(line: Locator, source: string, atLeast: number, timeout = 60_000) {
-  const pattern = new RegExp(`Look over what was found in ${source}: (\\d+) items?`);
-  await expect(line).toContainText(pattern, { timeout });
-  const text = (await line.innerText()).replace(/\s+/g, " ");
-  const title = Number(pattern.exec(text)?.[1]);
-  const words = text.slice(text.indexOf(`${title} item`) + `${title} item`.length);
-  const listed = [...words.matchAll(/(\d+) (?:to-dos?(?: closed)?|questions?|notes?|things? recorded|people|persons?|projects?|drafts?|other changes?)/g)].reduce((n, m) => n + Number(m[1]), 0);
-  expect(title, `the line's title and the words under it (${words.slice(0, 80)}) are one count`).toBe(listed);
-  expect(title).toBeGreaterThanOrEqual(atLeast);
+/** How many rows of that list came from one source, as the server lists them. */
+export async function workFrom(page: Page, source: string): Promise<number> {
+  const found = (await (await page.request.get("api/handled/work?q=")).json()) as { days: Array<{ items: Array<{ source: string }> }> };
+  return found.days.flatMap((d) => d.items).filter((row) => row.source.toLowerCase() === source.toLowerCase()).length;
 }
 
-/** Handled's batches that need no decision (design 7.7, 7.20): routine acknowledgements are not rows of Today, so a
- * test that looks one over opens Handled for you, chooses Work taken care of, and uses its row. */
-export async function openBatches(page: Page): Promise<Locator> {
-  await openView(page, "Handled for you");
-  // Handled opens on the list that holds the rows that are new (S-1059), which is Set aside when mail was set aside; the batches
-  // are on Work taken care of, so the person chooses that list.
-  await page.getByRole("group", { name: "Which list" }).getByRole("button", { name: /taken care of/i }).click();
-  return page.locator("[data-handled-batches] li[data-row]");
-}
-
-/** A source's batch row on Handled names what was found and how many items it holds (the count is the row's title). */
-export async function expectBatchTitle(row: Locator, source: string, atLeast: number, timeout = 60_000) {
-  const pattern = new RegExp(`Look over what was found in ${source}: (\\d+) items?`);
-  await expect(row).toContainText(pattern, { timeout });
-  const text = (await row.innerText()).replace(/\s+/g, " ");
-  const title = Number(pattern.exec(text)?.[1]);
-  const words = text.slice(text.indexOf(`${title} item`) + `${title} item`.length);
-  const listed = [...words.matchAll(/(\d+) (?:to-dos?(?: closed)?|questions?|notes?|things? recorded|people|persons?|projects?|drafts?|other changes?)/g)].reduce((n, m) => n + Number(m[1]), 0);
-  expect(title, `the row's title and the words under it (${words.slice(0, 80)}) are one count`).toBe(listed);
-  expect(title).toBeGreaterThanOrEqual(atLeast);
+/** Nothing on the screen asks the person to approve what was done. "Keep it" and "Keep it open" are the No of a question about
+ * one thing ("Close it?"), which is an answer and not an approval. */
+export async function nothingToApprove(page: Page) {
+  await expect(page.getByRole("button", { name: /^(Keep( all.*| \d+.*| the \d+.*|:.*)?|Looks good|All looks good)$/ })).toHaveCount(0);
+  await expect(page.getByText(/waiting for your OK/i)).toHaveCount(0);
 }
 
 /** On a phone the step list is behind a Steps button; open it so a step can be chosen. Nothing happens on a wider window. */
@@ -254,7 +234,7 @@ export async function settingsSections(page: Page) {
 }
 
 /** Opens a view from the sidebar, or on a phone from the bottom bar's sheets. */
-export async function openView(page: Page, label: string) {
+async function openViewEntry(page: Page, label: string) {
   await dismissToasts(page);
   // Connections and Add-ons are sections of Settings, reached from its side bar and not from the side menu.
   if (label === "Connections" || label === "Add-ons") {
@@ -266,7 +246,9 @@ export async function openView(page: Page, label: string) {
   }
   const nav = page.getByRole("navigation", { name: "Views" });
   // On a phone To-dos is a tab of the bar under its short name; every other view is in the More sheet.
-  const name = new RegExp(`^${label === "To-dos and questions" ? "To-dos" : label}`);
+  // What changed, Since yesterday and Handled for you are tabs of one screen, one menu entry ("What <assistant> did").
+  const didTab = ["What changed", "Since yesterday", "Taken care of"].includes(label) ? label : null;
+  const name = didTab ? /^What .+ did/ : label === "Knowledge" ? /^What .+ has learned/ : new RegExp(`^${label === "To-dos and questions" ? "To-dos" : label}`);
   const link = nav.getByRole("link", { name });
   if (await link.count()) {
     await link.click();
@@ -365,15 +347,7 @@ export async function pickPersonalIfSides(page: Page): Promise<void> {
   const answer = await page.request.get(`${origin}${base}/api/setup/business?token=e2e-token`);
   const sides = answer.ok() ? ((await answer.json()) as { sides?: unknown[] }).sides ?? [] : [];
   if (!sides.length) return;
-  const strip = page.getByRole("radiogroup", { name: "Show" });
-  const button = page.getByRole("button", { name: /^Side: / });
-  await expect(strip.or(button).first()).toBeVisible({ timeout: 20_000 });
-  if (await strip.count()) {
-    await strip.getByRole("radio", { name: "Personal" }).click();
-  } else {
-    await button.click();
-    await page.getByRole("dialog").locator("[data-side-option]").filter({ hasText: /^Personal$/ }).click();
-  }
+  await pickSide(page, "Personal");
 }
 
 
@@ -384,9 +358,15 @@ export async function pickFolder(page: Page, scope: Locator, way: string[]) {
   const dialog = page.getByRole("dialog", { name: "Choose a folder" });
   const trail = dialog.getByRole("navigation", { name: "Where you are" });
   await expect(trail).toBeVisible({ timeout: 15_000 });
-  // A list that opens where the folder already chosen is starts again from the top of the way.
-  const first = trail.getByRole("button").first();
-  if (await first.isVisible().catch(() => false)) await first.click();
+  // A list that opens where the folder already chosen is starts again from the home folder: its step of the way, or (from
+  // another drive) This computer, the first step, and the home folder listed there.
+  const home = trail.getByRole("button", { name: "Your home folder" });
+  if (await home.isVisible().catch(() => false)) await home.click();
+  else if (!(await trail.getByText("Your home folder").isVisible().catch(() => false))) {
+    await trail.getByRole("button", { name: "This computer" }).click();
+    await dialog.getByRole("list", { name: "Your home folder and other drives" }).getByRole("button", { name: "Your home folder" }).click();
+  }
+  await expect(trail.getByText("Your home folder")).toHaveAttribute("aria-current", "location");
   for (const name of way) await dialog.getByRole("button", { name, exact: true }).click();
   await dialog.getByRole("button", { name: "Use this folder" }).click();
   await expect(dialog).toHaveCount(0);
@@ -396,7 +376,8 @@ export async function pickFolder(page: Page, scope: Locator, way: string[]) {
  * the one step left out in the press itself, with nothing asked. */
 export async function leaveOut(page: Page, main: Locator) {
   const people = await main.getByRole("heading", { level: 2, name: "People", exact: true }).isVisible();
-  await main.getByRole("button", { name: "I'll do this later" }).click();
+  // With people already added (the assistant adds those the person writes to), the step's button is Continue.
+  await main.getByRole("button", { name: people ? /^(Skip for now|Continue)$/ : "Skip for now" }).click();
   if (people) return;
   await page.getByRole("dialog").getByRole("button", { name: "Leave it out" }).click();
 }
@@ -457,4 +438,86 @@ export async function answerHowFarBack(main: Locator, reach = "1 week"): Promise
     await one.getByRole("button", { name: "Read it" }).click();
     await expect(one).toHaveCount(0, { timeout: 120_000 });
   }
+}
+
+/** Opens a view; the three tabs of "What <assistant> did" open the entry and then the tab. */
+export async function openView(page: Page, label: string) {
+  await openViewEntry(page, label);
+  if (["Since yesterday", "Taken care of"].includes(label)) {
+    await page.getByRole("group", { name: /^What .+ did, by view$/ }).getByRole("button", { name: new RegExp(`^${label}`) }).click();
+  }
+}
+
+/** Opens the form that adds a person from People: beside sides the header's one Add menu (Person), else the plain "Add a person" button. */
+export async function openAddPerson(page: Page): Promise<void> {
+  const button = page.getByRole("button", { name: /^Add( a person)?$/ }).first();
+  await button.waitFor();
+  const menu = ((await button.textContent()) ?? "").trim() === "Add";
+  await button.click();
+  if (menu) await page.getByRole("menuitem", { name: "Person", exact: true }).click();
+}
+
+/** Posts to one of the made-up services' own helper routes. */
+export const postTo = (fake: string) => async (path: string, body: object) => {
+  const sent = await fetch(`${fake}/__e2e/${path}`, { method: "POST", body: JSON.stringify(body) });
+  expect(sent.ok).toBe(true);
+};
+
+/** Setup, walked once with the few answers it asks: a name, the job when one is given, an AI account, a mailbox and a backup
+ * folder. It ends on Today with the first read under way. */
+export async function setUpWithMail(page: Page, made: Info, job?: string) {
+  const LOADED = { timeout: 60_000 };
+  await page.goto(`?token=${made.token}`);
+  await expect(page.getByRole("heading", { level: 2, name: "You", exact: true })).toBeVisible(LOADED);
+  await pressStart(page);
+  const main = page.locator("main#main");
+  await main.getByLabel("Your full name").fill(made.people[0]);
+  await main.getByRole("button", { name: "Continue" }).click();
+  await expect(main.getByRole("heading", { level: 2, name: "What it's for" })).toBeVisible(LOADED);
+  if (job) {
+    await main.getByRole("checkbox", { name: "A job" }).check();
+    await main.getByRole("textbox", { name: "What is your employer called?" }).fill(job);
+  }
+  await main.getByRole("button", { name: "Continue" }).click();
+  await expect(main.getByRole("heading", { level: 2, name: "Your AI account" })).toBeVisible(LOADED);
+  await main.getByRole("radio", { name: /Something else/ }).check();
+  await main.getByRole("button", { name: /^Another service/ }).click();
+  await main.getByLabel(/^Another service/).click();
+  await main.locator("#ai-key").fill("a-made-up-key");
+  await main.getByRole("textbox", { name: "Service address" }).fill(made.ai_base_url);
+  await main.getByRole("textbox", { name: "Service address" }).blur();
+  await expect(main.getByText("Works. The check passed.")).toBeVisible(LOADED);
+  await main.getByRole("radio", { name: /^Yes/ }).check();
+  await main.getByRole("button", { name: "Continue" }).click();
+  await turnOnAndGoOn(main);
+  await expect(main.getByRole("heading", { level: 2, name: "Mail and calendar" })).toBeVisible(LOADED);
+  const button = main.locator('[data-service="journey-mail"]').getByRole("button", { name: "Sign in to Example mail", exact: true });
+  const [popup] = await Promise.all([page.waitForEvent("popup"), button.click()]);
+  await popup.waitForEvent("close", { timeout: 30_000 }).catch(() => undefined);
+  await expect(main.locator("[data-mail-result]")).toContainText("Example mail is connected.", LOADED);
+  // One mailbox for the whole of life, so which side a message is for isn't known from where it came in.
+  if (job) await main.getByRole("group", { name: "What is this account for?" }).getByRole("radio", { name: "Both" }).check();
+  await answerHowFarBack(main);
+  await main.getByRole("button", { name: "Continue" }).click();
+  await expect(main.getByRole("heading", { level: 2, name: "People" })).toBeVisible({ timeout: 120_000 });
+  await leaveOut(page, main);
+  await expect(main.getByRole("heading", { level: 2, name: "Backups" })).toBeVisible(LOADED);
+  await pickFolder(page, main, ["offsite"]);
+  await expect(main.getByText(/That folder works/)).toBeVisible(LOADED);
+  await continueBackups(main);
+  await expect(main.getByRole("heading", { level: 2, name: "You're set." })).toBeVisible(LOADED);
+  await main.getByRole("button", { name: "Go to Today" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible(LOADED);
+  await startOnToday(page);
+}
+
+/** Something came in and was worked through, handed in here so that what the assistant did has a row whatever ran before. */
+export async function handOneIn(page: Page): Promise<void> {
+  const read = { "X-Thimbleby-Read": "background" };
+  const cases = (await (await page.request.get("__e2e/cases", { headers: read })).json()) as Array<{ pasted?: string; stub_answer?: { ops: Array<{ op: string }> } }>;
+  const one = cases.find((c) => c.pasted && c.stub_answer?.ops.some((o) => o.op === "action.add"))!;
+  const handed = await page.request.post("api/handin", { headers: read, data: { pasted: `${one.pasted}\n\nReference ${Date.now()}`, note: "" } });
+  const { request } = (await handed.json()) as { request: string };
+  const listed = async () => (await (await page.request.get("api/handled/work?q=", { headers: read })).text()).includes(`"${request}"`);
+  await expect.poll(listed, { timeout: 60_000 }).toBe(true);
 }

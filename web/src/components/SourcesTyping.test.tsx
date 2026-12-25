@@ -46,14 +46,20 @@ const KINDS = [
   },
 ] as unknown as S["WatchKindView"][];
 
+/** Choosing a card is the step; the one kind that is already chosen on opening has Continue instead. */
+async function advance(user: ReturnType<typeof userEvent.setup>, drawer: HTMLElement) {
+  const go = within(drawer).queryByRole("button", { name: "Continue" });
+  if (go) await user.click(go);
+}
+
 async function typeInAddForm(user: ReturnType<typeof userEvent.setup>) {
   await user.click(
     await screen.findByRole("button", { name: "Add mail, calendar or folder" }),
   );
   const drawer = await screen.findByRole("dialog");
   await user.click(within(drawer).getByRole("radio", { name: /A folder/ }));
-  await user.click(within(drawer).getByRole("button", { name: "Continue" }));
-  const name = within(drawer).getByLabelText("Name");
+  await advance(user, drawer);
+  const name = await within(drawer).findByLabelText("Name");
   await user.type(name, "Typed name");
   await user.type(within(drawer).getByLabelText("Folder"), "Archive");
   return { drawer, name };
@@ -157,8 +163,8 @@ test("a late frame after Continue leaves the cursor in the field the person chos
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
     const drawer = await screen.findByRole("dialog");
     await user.click(await within(drawer).findByRole("radio", { name: /A folder/ }));
+    await advance(user, drawer);
     runFrames();
-    await user.click(within(drawer).getByRole("button", { name: "Continue" }));
     // The field shows its default; the person goes to it, selects what is there and starts to type.
     const folder = within(drawer).getByLabelText<HTMLInputElement>("Folder");
     expect(folder).toHaveValue("inbox");
@@ -192,6 +198,6 @@ test("after Continue the cursor goes to the first field of the details when the 
   await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
   const drawer = await screen.findByRole("dialog");
   await user.click(await within(drawer).findByRole("radio", { name: /A folder/ }));
-  await user.click(within(drawer).getByRole("button", { name: "Continue" }));
+  await advance(user, drawer);
   await waitFor(() => expect(within(drawer).getByLabelText("Name")).toHaveFocus());
 });

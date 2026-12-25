@@ -1,4 +1,4 @@
-import { heldAnswers, heldEffect, heldMeta, heldTitle, titleWords } from "./queue-words";
+import { heldAnswers, heldEffect, heldItem, heldMeta, heldTitle, titleWords } from "./queue-words";
 import sheet from "../wording/en.json";
 
 // A title is "{kind} from {person} · {topic}" (design 7.14): with no topic it says so, and work the app started says what
@@ -42,9 +42,9 @@ test("work with no known kind or subject still says whose work it is", () => {
 
 test("a held guess at how long a to-do takes is a question with the length in words and answers that name it", () => {
   const held = { ask: "effort", item: "Write the report", value: "90", from_value: null } as const;
-  expect(heldTitle(held, t)).toBe("Keep 'Write the report' as taking about 1 hour 30 minutes?");
-  expect(heldAnswers(held, t)).toEqual({ primary: "Keep 1 hour 30 minutes", other: "Keep it as it is" });
-  expect(heldAnswers({ ...held, from_value: "45" }, t).other).toBe("Keep it at 45 minutes");
+  expect(heldTitle(held, t)).toBe("Does 'Write the report' take about 1 hour 30 minutes?");
+  expect(heldAnswers(held, t)).toEqual({ primary: "Yes, about 1 hour 30 minutes", other: "Leave it as it is" });
+  expect(heldAnswers({ ...held, from_value: "45" }, t).other).toBe("Leave it at 45 minutes");
 });
 
 test("a held reminder for a dated item is a question naming the day, with answers that name the moment or no reminder", () => {
@@ -53,7 +53,7 @@ test("a held reminder for a dated item is a question naming the day, with answer
   const answers = heldAnswers(held, t);
   expect(answers.primary).toMatch(/^Remind me .*9:00/);
   expect(answers.other).toBe("No reminder");
-  expect(heldAnswers({ ...held, from_value: "2026-12-05T09:00:00+00:00" }, t).other).toMatch(/^Keep the reminder at .*9:00/);
+  expect(heldAnswers({ ...held, from_value: "2026-12-05T09:00:00+00:00" }, t).other).toMatch(/^Leave the reminder at .*9:00/);
 });
 
 test("a day the rules found in a message is asked as 'is this the right day', with plain answers and no internal word", () => {
@@ -61,8 +61,19 @@ test("a day the rules found in a message is asked as 'is this the right day', wi
   const title = heldTitle(held, t);
   expect(title).toMatch(/^Is .*1.* the right day for the renewal: 'Your next payment is due .*\.'\?$/);
   expect(title).not.toMatch(/input/i);
-  expect(heldAnswers(held, t)).toEqual({ primary: "Keep it", other: "Not right" });
+  expect(heldAnswers(held, t)).toEqual({ primary: "Yes, that's the day", other: "No, it isn't" });
   expect(heldTitle({ ...held, day: "something" }, t)).toContain("the date:");
+});
+
+test("a question about a warranty, an expiry or a renewal always says the year, and any other day says it when it is another year's (S-2456)", () => {
+  const held = { ask: "fact_date", item: "Boiler warranty", value: "2029-06-01", day: "warranty" } as const;
+  expect(heldTitle(held, t)).toBe("Is Fri, Jun 1, 2029 the right day for the warranty: 'Boiler warranty'?");
+  for (const kind of ["warranty", "expiry", "renewal"]) expect(heldTitle({ ...held, value: "2026-12-01", day: kind }, t)).toContain("Tue, Dec 1, 2026");
+  expect(heldTitle({ ...held, value: "2026-12-01", day: "bill" }, t)).toContain("Is Tue, Dec 1 the right day");
+  const moved = { ask: "date", item: "File accounts", value: "2028-01-31", from_value: "2027-01-31" } as const;
+  expect(heldTitle(moved, t)).toContain("Mon, Jan 31, 2028");
+  expect(heldAnswers(moved, t).primary).toContain("Mon, Jan 31, 2028");
+  expect(heldAnswers(moved, t).other).toContain("Sun, Jan 31, 2027");
 });
 
 test("a voice note waiting to be turned into text is titled by the file it is about", () => {
@@ -98,4 +109,53 @@ test("a sender for a friend saved with only a name asks 'Is this' them, shows th
   expect(heldAnswers(held, t).primary).toBe("Save email and link this message");
   // With one side only, the sentence names no side rather than an empty one.
   expect(heldEffect(ask({ ask: "sender", item: "Pat Lee", value: "pat@example.com" }), t)).toBe("pat@example.com is saved as Pat Lee's email, and this message is linked to them.");
+});
+
+// S-1974: every other step that waits is asked as a question about its item, with what it has now and the new value.
+const step = (fields: Record<string, unknown>) => ask({ ask: "step", item: "Book the hall", ...fields });
+const STEP_VALUES = { value: "2026-11-06", from_value: "2026-11-05", to_name: "Robin Sample", until: "2026-11-09", field: "notes" };
+/** The steps that are only ever about something there is now. */
+const ALWAYS_FROM = new Set(["fact_replace", "list_rename", "list_merge"]);
+const steps = [...new Set(Object.keys(words).map((key) => /^queue\.held\.q\.step\.(\w+)/.exec(key)?.[1]))].filter((s): s is string => !!s && s !== "set_long");
+
+test.each(steps)("a step of the kind %s names its item in its question, and leaves no placeholder, no code and no empty name in any of its words", (kind) => {
+  for (const values of [STEP_VALUES, { ...STEP_VALUES, from_value: null, to_name: null, until: null }]) {
+    const held = step({ step: kind, ...values, ...(kind === "stance" ? { value: "watch" } : {}), ...(kind.startsWith("role_") || kind === "draft_to" ? { to_name: "Robin Sample" } : {}), ...(ALWAYS_FROM.has(kind) ? { from_value: "the old one" } : {}) });
+    const { primary, other } = heldAnswers(held, t);
+    const said = [heldTitle(held, t), primary, other, heldEffect(held, t)];
+    if (values.from_value) expect(said[0]).toContain("Book the hall");
+    for (const words of said) {
+      expect(words).not.toMatch(/queue\.held|\{|\}|''|“”| {2}|\d{4}-\d{2}-\d{2}/);
+      expect(words.trim()).not.toBe("");
+    }
+    expect(primary).not.toBe(other);
+  }
+});
+
+test("a new value for a field says what it is now and what it would be, and the two answers name the result", () => {
+  const held = step({ step: "set", field: "priority", value: "high", from_value: "low" });
+  expect(heldTitle(held, t)).toBe("Change the priority of 'Book the hall' to high?");
+  expect(heldEffect(held, t)).toBe("The priority of 'Book the hall' changes from low to high.");
+  expect(heldAnswers(held, t)).toEqual({ primary: "Change it to high", other: "Leave it as it is" });
+});
+
+test("a long value is shown whole where the question says what yes does, not in the question or on a button", () => {
+  const long = "Call the hall first, then the caterer, and ask both about the side door.";
+  const held = step({ step: "set", field: "notes", value: long, from_value: "Call first." });
+  expect(heldTitle(held, t)).toBe("Change the notes of 'Book the hall'?");
+  expect(heldAnswers(held, t).primary).toBe("Use the new one");
+  expect(heldEffect(held, t)).toContain(long);
+  expect(heldEffect(held, t)).toContain("Call first.");
+});
+
+test("a moved entry's answers are the new day and the day it has", () => {
+  const { primary, other } = heldAnswers(step({ step: "event_move", ...STEP_VALUES }), t);
+  expect(primary).toMatch(/^Move it to .*6$/);
+  expect(other).toMatch(/^Leave it on .*5$/);
+});
+
+test("the item a question is about can be opened when it has a page, and a rule question offers its own change instead", () => {
+  expect(heldItem(step({ step: "event_move", record: "EVT-1", record_kind: "event" }))).toEqual({ kind: "event", id: "EVT-1" });
+  expect(heldItem(step({ step: "rule_retire", record: "RUL-1", record_kind: "rule" }))).toBeNull();
+  expect(heldItem(step({ step: "note" }))).toBeNull();
 });

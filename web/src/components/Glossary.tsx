@@ -4,6 +4,7 @@
 // the words the assistant never asks about (`language.known_terms`), saved at once with the same read-back and Undo as on
 // Settings. Case is ignored.
 import { useId, useRef, useState } from "react";
+import { clearIfUnchanged } from "../lib/clear-if-unchanged";
 import { useKnowledgeActs } from "../lib/knowledge-acts";
 import { seenWords, usedWords, type Item } from "../lib/knowledge";
 import { useSettingEdits } from "../lib/use-setting-edits";
@@ -32,17 +33,20 @@ export function Glossary(props: { entries: Item[]; now: Date; onActed: () => voi
   const known = props.entries.some((e) => e.term.toLowerCase() === lower) || plain.some((w) => w.toLowerCase() === lower);
   // With no meaning a word can only go to the words never asked about, which needs that setting.
   const cannot = !meaning && (!item || locked);
-  const saveWords = (next: string[], message: string) => (item ? edit.save(KEY, { changes: { [KEY]: next } }, message) : Promise.resolve(false));
+  // A word is added to or taken out of the list as it is when the save's turn comes, never sent with the list as it was drawn.
+  const changeWords = (how: (now: string[]) => string[], message: string) =>
+    item ? edit.change(KEY, (now) => how(Array.isArray(now) ? now.map(String) : []), message) : Promise.resolve(false);
   // A second press (or Enter) while the word is being saved sends nothing: one word is added once.
   const adding = useRef(false);
   const add = async () => {
     if (!word || known || cannot || adding.current) return;
     adding.current = true;
     try {
-      const saved = meaning ? (await acts.addTerm(word, meaning)) !== undefined : await saveWords([...plain, word], t("knowledge.words.added", { word }));
+      const saved = meaning ? (await acts.addTerm(word, meaning)) !== undefined : await changeWords((now) => (now.some((w) => w.toLowerCase() === lower) ? now : [...now, word]), t("knowledge.words.added", { word }));
       if (saved) {
-        setTyped("");
-        setMeant("");
+        // Only what still holds the word that was saved is emptied: the next one may be typed already.
+        clearIfUnchanged(setTyped, typed);
+        clearIfUnchanged(setMeant, meant);
         props.onActed();
       }
     } finally {
@@ -59,7 +63,7 @@ export function Glossary(props: { entries: Item[]; now: Date; onActed: () => voi
             <Row
               key={entry.id}
               title={entry.term || entry.text}
-              meta={[entry.meaning, t(`knowledge.from.${entry.learnedFrom}`), seenWords(entry, words), usedWords(entry, props.now, words)].filter(Boolean).join(" · ")}
+              meta={[entry.meaning === entry.term ? "" : entry.meaning, t(`knowledge.from.${entry.learnedFrom}`), seenWords(entry, words), usedWords(entry, props.now, words)].filter(Boolean).join(" · ")}
               primary={
                 entry.activated ? (
                   <Button
@@ -96,8 +100,8 @@ export function Glossary(props: { entries: Item[]; now: Date; onActed: () => voi
                   disabled={locked}
                   aria-label={t("knowledge.words.remove_named", { word: w })}
                   onClick={() =>
-                    void saveWords(
-                      plain.filter((x) => x !== w),
+                    void changeWords(
+                      (now) => now.filter((x) => x !== w),
                       t("knowledge.words.removed", { word: w }),
                     )
                   }

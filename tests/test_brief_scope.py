@@ -344,3 +344,15 @@ def test_a_job_clash_sharing_a_run_with_a_personal_appointment_is_linked_by_its_
     assert _content(out_of_run) == _content(in_run)
     assert out_of_run.revision == in_run.revision
     assert held_on_today(link)
+
+
+def test_the_monday_form_is_not_quiet_for_a_side_whether_or_not_a_goal_is_on_it(two_sides):
+    """S-2244: the Monday form is the week's goals and the week ahead, with no sections of its own on any side."""
+    http, store, ws, cfg, clock, job, home = two_sides
+    for source in ("mail", "cal", "spare"):
+        read(store, source, when=NOW - timedelta(minutes=1))
+    for side in (None, job, home, sides.UNASSIGNED):
+        made = brief.build(ws, store, cfg, NOW, "monday", side=side)
+        assert made.coverage.state != "preparing" and made.quiet is False, side
+    # A morning with nothing on the side is quiet still.
+    assert brief.build(ws, store, cfg, NOW, "morning", side=home).quiet is True

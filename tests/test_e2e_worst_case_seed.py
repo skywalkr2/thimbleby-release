@@ -121,11 +121,13 @@ def test_the_screens_beside_today_hold_files_knowledge_teams_and_organizations(s
     assert any(len(f["name"]) > 90 for f in files)
     assert {f["project"] for f in files} >= {None, *seed["sides"][:2]}
     assert len({f["media_type"] for f in files}) >= 4
-    # Knowledge in each state, with many proposals, and a routine among them.
+    # Knowledge in each state, much of it learned with nobody approving it, and a routine among that.
     states = {state: [view.get(kind_of(view, i), i).data for i in ids] for state, ids in tier3["knowledge"].items()}
-    assert len(states["proposed"]) >= 10 and states["active"] and states["discarded"]
-    assert all(e["status"] == state for state, entries in states.items() for e in entries)
-    assert any(e.get("routine") for e in states["proposed"])
+    assert len(states["learned"]) >= 10 and states["active"] and states["discarded"]
+    assert all(
+        e["status"] == ("discarded" if state == "discarded" else "active") for state, es in states.items() for e in es
+    )
+    assert any(e.get("routine") for e in states["learned"])
     # A person on two teams, and a team nobody is in.
     teams = [view.get("team", tid).data for tid in tier3["teams"]]
     counts = Counter(m for t in teams for m in t["members"])

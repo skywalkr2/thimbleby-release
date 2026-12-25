@@ -38,9 +38,10 @@ def put_off(view: Any, today: date) -> dict[str, tuple[date, str]]:
 
 
 def defer(store: Any, cfg: Any, kind: str, item_id: str, until: date, today: date, now: datetime) -> str:
-    """Put off the chase of a sent question, or an action someone was told about, until `until` (after today). Returns
-    the signal's id, which `suggestions.take_back` undoes. Nothing about the item changes."""
-    from engine import suggestions
+    """Put off the chase of a sent question, an action someone was told about or a promise someone else made, until
+    `until` (after today). Returns the signal's id, which `suggestions.take_back` undoes. Nothing about the item
+    changes."""
+    from engine import promises, suggestions
 
     if until <= today:
         raise DeferError("choose a day after today")
@@ -52,7 +53,9 @@ def defer(store: Any, cfg: Any, kind: str, item_id: str, until: date, today: dat
         if d["status"] != "sent":
             raise DeferError("only a question that has been sent can be put off")
     elif kind == "action":
-        if d["status"] != "open" or not (d.get("told") or {}):
+        # A promise someone else made is waited on from the start: they know it, whether or not the person ever wrote.
+        others = any(o.get("person") != cfg.workspace.user.person for o in d.get("owners") or [])
+        if d["status"] != "open" or not (d.get("told") or (promises.is_promise(d) and others)):
             raise DeferError("only a to-do someone was told about can be put off")
     else:
         raise DeferError("only a question or a to-do can be put off")

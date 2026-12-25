@@ -163,8 +163,10 @@ def test_a_chase_hides_the_action_until_the_follow_up_wait_is_over_and_it_is_the
     assert [line.kind for line in lines(env) if action in line.actions] == ["nudge"]
 
 
-def test_a_chased_promise_with_news_since_its_date_keeps_its_place_on_the_follow_up_line(env):
-    _, cfg, store = env
+def test_a_told_to_do_with_news_since_its_date_is_not_chased_until_the_undated_wait_after_it(env):
+    """It pinned the wrong state before: someone who sent word today was followed up with the same day. The news now
+    quiets it on every list, and it comes back when nothing more was heard for as long as something undated waits."""
+    ws, cfg, store = env
     them = other(cfg)
     wait = cfg.ui.followups.question_after_days
     action = make(
@@ -174,8 +176,11 @@ def test_a_chased_promise_with_news_since_its_date_keeps_its_place_on_the_follow
         told={them: (TODAY - timedelta(days=wait)).isoformat()},
         news=[{"on": TODAY.isoformat(), "text": "Replied, no date"}],
     )
-    assert [x for x in lines(env, kind="promise") if action in x.actions] == []
-    assert action in {a for line in lines(env, kind="nudge") for a in line.actions}
+    assert promise_lines(env, action) == []
+    again = NOW + timedelta(days=cfg.ui.followups.undated_after_days)
+    for now, carried in ((again - timedelta(days=1), False), (again, True)):
+        found = {a for line in queue(ws, store, cfg, now) if line.kind == "nudge" for a in line.actions}
+        assert (action in found) is carried
 
 
 # ---- when the person's waiting-ons get a line: the clock for each case (settings ui.followups.*) ---------------

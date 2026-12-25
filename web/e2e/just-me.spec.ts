@@ -7,7 +7,7 @@
 // question on Personal, and says what they are called at /__e2e/just-me, so no name is written out here.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
-import { toToday } from "./journey-helpers";
+import { openAddPerson, toToday } from "./journey-helpers";
 
 // Work is only its capitalized heading ("Back up your work" is ordinary speech); the rest are work concepts in any case. The
 // words for running work for others: a project, a stage, an organization, an owner, a template, an action (a to-do is the
@@ -46,9 +46,9 @@ const SCREENS: Array<{ name: string; hash: () => string; ready: (page: Page) => 
       await expect(page.locator("[data-queue-line], [data-queue-empty]").first()).toBeVisible(LOADED);
     },
   },
-  { name: "What changed", hash: () => "work/changed", ready: (page) => heading(page, "What changed") },
-  { name: "Handled for you", hash: () => "work/handled", ready: (page) => heading(page, "Handled for you") },
-  { name: "Since yesterday", hash: () => "work/since", ready: (page) => heading(page, "Since yesterday") },
+  { name: "What changed", hash: () => "work/changed", ready: (page) => heading(page, /^What .+ did$/) },
+  { name: "Taken care of", hash: () => "work/handled", ready: (page) => heading(page, /^What .+ did$/) },
+  { name: "Since yesterday", hash: () => "work/since", ready: (page) => heading(page, /^What .+ did$/) },
   { name: "Rules to look over", hash: () => "records/rules-review", ready: (page) => heading(page, "Rules to look over") },
   { name: "Follow-ups", hash: () => "work/followups", ready: (page) => heading(page, "Follow-ups") },
   {
@@ -80,15 +80,15 @@ const SCREENS: Array<{ name: string; hash: () => string; ready: (page: Page) => 
   // still lands on a page that reads as theirs.
   { name: "Where things are filed", hash: () => "records/projects", ready: (page) => expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED) },
   { name: "Schedule", hash: () => "schedule", ready: (page) => heading(page, "Schedule") },
-  { name: "Knowledge", hash: () => "records/knowledge", ready: (page) => heading(page, "Knowledge") },
+  { name: "Knowledge", hash: () => "records/knowledge", ready: (page) => heading(page, /^What .+ has learned$/) },
   { name: "Files", hash: () => "records/files", ready: (page) => heading(page, "Files") },
   { name: "Notes", hash: () => "records/notes", ready: (page) => heading(page, "Notes") },
   { name: "Connections", hash: () => "settings/connections", ready: (page) => heading(page, "Connections", 2) },
   { name: "Add-ons", hash: () => "settings/addons", ready: (page) => heading(page, "Add-ons", 2) },
   { name: "Settings: You", hash: () => "settings/you", ready: (page) => section(page, "You") },
-  { name: "Settings: AI accounts", hash: () => "settings/ai", ready: (page) => section(page, "AI accounts") },
+  { name: "Settings: AI and spending", hash: () => "settings/ai", ready: (page) => section(page, "AI and spending") },
   { name: "Settings: Backups", hash: () => "settings/backups", ready: (page) => section(page, "Backups") },
-  { name: "Settings: Notices", hash: () => "settings/today", ready: (page) => section(page, "Notices") },
+  { name: "Settings: Your day", hash: () => "settings/today", ready: (page) => section(page, "Your day") },
   { name: "Settings: Appearance", hash: () => "settings/appearance", ready: (page) => section(page, "Appearance") },
   { name: "Settings: Quick links", hash: () => "settings/links", ready: (page) => section(page, "Quick links") },
 ];
@@ -155,15 +155,14 @@ test.describe('"Just me" sees no work words', () => {
     expect(labels).toEqual([
       "Today",
       "Schedule",
-      "What changed",
-      "Handled for you",
+      "What Reginald did",
       "Follow-ups",
       "To-dos",
       "Personal",
       "People",
       "Files",
       "Notes",
-      "Knowledge",
+      "What Reginald has learned",
       "Settings",
     ]);
     await expect(nav.getByText("Work", { exact: true })).toHaveCount(0);
@@ -172,12 +171,12 @@ test.describe('"Just me" sees no work words', () => {
     await expect(page.getByRole("link", { name: seeded.area.name })).toBeVisible(LOADED);
   });
 
-  test("Handled for you names its first tab Taken care of, not Work taken care of", async ({ page }) => {
+  test("what the assistant did is named the same with only a personal life, never as work", async ({ page }) => {
     await go(page, "work/handled");
-    await heading(page, "Handled for you");
+    await heading(page, /^What .+ did$/);
     const tabs = page.getByRole("group", { name: "Which list" });
-    await expect(tabs.getByRole("button", { name: /^Taken care of/ })).toBeVisible(LOADED);
-    await expect(tabs.getByRole("button", { name: /^Work taken care of/ })).toHaveCount(0);
+    await expect(tabs.getByRole("button", { name: /^What .+ did/ })).toBeVisible(LOADED);
+    await expect(tabs.getByRole("button", { name: /^Work/ })).toHaveCount(0);
   });
 
   test("People shows who they are and how to reach them in one line, with no Organization filter or Organizations", async ({ page }) => {
@@ -211,12 +210,10 @@ test.describe('"Just me" sees no work words', () => {
     const found: string[] = [];
     await go(page, "setup");
     await expect(page.locator("[data-walkthrough]")).toBeVisible(LOADED);
-    // A setup that has not begun opens on Welcome, whose one button starts it.
-    const start = page.getByRole("button", { name: "Start", exact: true });
-    if (await start.isVisible()) {
+    // A setup that has not begun opens on its first screen, a short welcome above the name and time zone.
+    {
       const words = workWordsIn(await settledText(page));
       if (words.length > 0) found.push(`Welcome: ${words.join(", ")}`);
-      await start.click();
     }
     // The last screen is "Done" once every counted step is, and "Where things stand" before that.
     const steps: Array<[string, string | RegExp]> = [
@@ -257,12 +254,10 @@ test.describe('"Just me" sees no work words', () => {
     await expect(page.getByText(seeded.todo.text).first()).toBeVisible(LOADED);
     await page.getByRole("textbox", { name: "Add a to-do" }).fill("Call the printer");
     await page.getByRole("button", { name: "More options" }).click();
-    await expect(page.getByRole("dialog", { name: "Add a to-do" })).toBeVisible(LOADED);
+    await expect(page.locator("[data-inline-more]")).toBeVisible(LOADED);
     await read("Add a to-do");
-    // The words carried over make the form unsaved; they are cleared so Escape closes it without asking.
-    await page.getByRole("dialog", { name: "Add a to-do" }).getByRole("textbox", { name: "What to do" }).fill("");
-    await close();
-    await expect(page.getByRole("dialog", { name: "Add a to-do" })).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Add a to-do" }).fill("");
+    await expect(page.locator("[data-inline-more]")).toHaveCount(0);
     await page.getByRole("button", { name: new RegExp(`^More actions for ${seeded.todo.text}`) }).first().click();
     await expect(page.getByRole("menuitem").first()).toBeVisible(LOADED);
     await read("A to-do's menu");
@@ -290,7 +285,7 @@ test.describe('"Just me" sees no work words', () => {
     await read("A person's menu");
     await close();
 
-    await page.getByRole("button", { name: "Add a person" }).first().click();
+    await openAddPerson(page);
     await expect(page.getByRole("dialog", { name: "Add a person" })).toBeVisible(LOADED);
     await read("Add a person");
     await close();
@@ -306,7 +301,7 @@ test.describe('"Just me" sees no work words', () => {
     // Files: the form to add one.
     await go(page, "records/files");
     await heading(page, "Files");
-    await page.getByRole("button", { name: "Add a file" }).click();
+    await page.locator("[data-page-header]").getByRole("button", { name: "Add a file" }).click();
     await expect(page.getByRole("dialog", { name: /^Add a file/ })).toBeVisible(LOADED);
     await read("Add a file");
     await close();
@@ -340,7 +335,7 @@ test.describe('"Just me" sees no work words', () => {
 
     // Knowledge and Quality.
     await go(page, "records/knowledge");
-    await heading(page, "Knowledge");
+    await heading(page, /^What .+ has learned$/);
     await read("Knowledge");
     await go(page, "quality");
     await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
@@ -379,14 +374,14 @@ test.describe('"Just me" sees no work words', () => {
         // The figure is drawn and the words are the link's name; nothing waits on What changed here, so it has no count.
         await expect(entry.locator('[class*="count"]')).toHaveText(/^\d+$/);
       }
-      await expect(page.getByRole("link", { name: /^Handled for you(?!,)/ })).toBeVisible();
+      await expect(page.getByRole("link", { name: /^What .+ did/ })).toBeVisible();
       if (size.width < 1024) await page.keyboard.press("Escape");
 
       // Follow-ups lists other people only: with nobody else the page is its one empty line (the own to-dos line is left out of it,
       // and the to-dos are in To-dos), and it says nobody has a follow-up yet (X31).
       await go(page, "work/followups");
       await heading(page, "Follow-ups");
-      const place = page.getByText("No follow-ups yet. They appear when someone else owes you an answer.");
+      const place = page.getByText("A follow-up starts when you hand in a message or add a to-do for someone. It shows here until they answer.");
       await expect(place).toBeVisible();
       await expect(page.getByText(seeded.question.title)).toHaveCount(0);
       await expect(page.locator("[data-detail-pane]")).toHaveCount(0);
@@ -431,7 +426,7 @@ test.describe('"Just me" sees no work words', () => {
     };
     await go(page, "schedule");
     await heading(page, "Schedule");
-    await expect(page.getByRole("tab", { name: "Weekdays" })).toBeVisible(LOADED);
+    await expect(page.getByRole("tab", { name: "Week", exact: true })).toBeVisible(LOADED);
     await scan("Schedule");
     await page.getByRole("tab", { name: "Timeline" }).click();
     // The timeline has drawn: its lanes when an item has a day, else its bare frame with no notice.

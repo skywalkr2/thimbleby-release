@@ -20,7 +20,7 @@ SHIPPED_DIR = Path(__file__).parent / "defaults" / "language"
 DEFAULT_TAG = "en-US"
 #: The nested groups of the shipped file: a settings model whose lists are in one names it with a `words_group` class
 #: attribute (`language.reported_speech.verbs` is `reported_speech.verbs` in the file).
-GROUPS = ("reported_speech",)
+GROUPS = ("reported_speech", "secrets")
 NO_GROUP = ""
 
 

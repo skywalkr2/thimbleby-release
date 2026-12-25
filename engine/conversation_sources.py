@@ -108,8 +108,10 @@ def drew_on(
 
 
 def side_of(view: Any, cfg: Any, kind: str, record_id: str) -> str | None:
-    """The side a conversation on a record is on: the record's own, or None when none can be told."""
+    """The side a conversation on a record is on: the record's own, or None when it is on none, on several, or on one
+    that can't be told."""
     from engine import provenance
 
-    placed = provenance.sides_of_item(view, cfg, kind, record_id)
-    return next(iter(placed)) if placed and len(placed) == 1 else None
+    record = view.get(kind, record_id)
+    placed = provenance.sides_about(view, cfg, record)[0] if record is not None else frozenset()
+    return next(iter(placed)) if len(placed) == 1 else None

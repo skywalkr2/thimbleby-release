@@ -1,6 +1,6 @@
 // Today's rail (design 7.7): the cards beside the queue (below it under 1100px, and on the phone each folded to one line), in
-// the order the person plans the day by: the Briefing, This week (its days off, the working days left and its goals, every day), the Schedule, Came in and how far
-// setup is. The Schedule card is always drawn, so the side column is never blank; the others are drawn when they have something.
+// the order the person looks at them in: the Schedule and Came in first, so the day and the mail are on the first screen beside the queue,
+// then the Briefing and This week (its days off, the working days left and its goals, every day), and how far setup is. The Schedule card is always drawn, so the side column is never blank; the others are drawn when they have something.
 // From 1280px a line the person opens shows in the rail's column in place of the cards, so the queue holds still. The rail stays in
 // view while the page scrolls, as long as all of it fits in the window. When nothing but the Schedule's own "nothing today" is there and the queue is empty, one line
 // says so. What needs the person is the queue, not the rail, and a to-do is acted on in To-dos and questions, so
@@ -67,10 +67,10 @@ export function TodayRail(props: {
       )}
       <div className={styles.railCards} hidden={props.detailOpen}>
         <RailFolds>
-          {briefCard}
-          {week.drawn && week.card}
           {schedule.card}
           {cameIn.drawn && cameIn.card}
+          {briefCard}
+          {week.drawn && week.card}
         </RailFolds>
         {props.setupRef && <div ref={props.setupRef} className={styles.railSlot} data-rail-setup="" />}
         {nothing && props.queueEmpty && (

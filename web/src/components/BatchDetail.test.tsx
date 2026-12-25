@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { vi } from "vitest";
@@ -83,28 +83,73 @@ test("each item shows where it came from, its side and its owner, and a draft sh
   expect(screen.getByText("Week one: the spine.")).toBeInTheDocument();
 });
 
+test("an item the person dropped since says so with Undo and offers no Correct, and an owner who is the person reads as you", async () => {
+  const dropped: Line = { ...item, settled: "dropped", settled_by_you: true, settled_change: "CS-9", settled_op: 2, person_name: "Robin Sample", person_you: true };
+  const other: Line = { ...item, key: "item:CS-1:1", text: "Book the room", op: 1, settled: "dropped", settled_by_you: false };
+  const calls = fakeApi({ "POST changesets/CS-9/undo": () => ({ undone: [], skipped: [] }) });
+  const user = userEvent.setup();
+  renderApp(<BatchDetail line={{ ...batch, items: [dropped, other] }} />);
+  expect(screen.getByText(/You dropped this/)).toBeInTheDocument();
+  expect(screen.getByText("This was dropped")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Correct/ })).not.toBeInTheDocument();
+  expect(screen.getByText("Owner: you")).toBeInTheDocument();
+  expect(screen.queryByText(/Robin Sample/)).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /Undo: Send two spine options/ }));
+  const undos = calls.filter((c) => c.route === "POST changesets/CS-9/undo");
+  expect(undos).toHaveLength(1);
+  // Only the op that dropped it is taken back, never the rest of that change.
+  expect(undos[0].body).toEqual({ ops: [2] });
+});
+
+test("a dropped item whose op in the change is unknown offers no Undo, so the whole change is never taken back", () => {
+  const dropped: Line = { ...item, settled: "dropped", settled_by_you: true, settled_change: "CS-9", settled_op: null };
+  fakeApi({});
+  renderApp(<BatchDetail line={{ ...batch, items: [dropped] }} />);
+  expect(screen.getByText(/You dropped this/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Undo/ })).not.toBeInTheDocument();
+});
+
+test("the items are a plain list: no pager, no range and no picker to go to one", () => {
+  const many: Line[] = Array.from({ length: 20 }, (_, n) => ({ ...item, key: `item:CS-1:${n}`, text: `Thing number ${n}`, op: n }));
+  renderApp(<BatchDetail line={{ ...batch, items: many }} />);
+  expect(screen.getAllByRole("listitem")).toHaveLength(20);
+  expect(screen.queryByText(/^Items \d+ to \d+ of/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Go to item/ })).not.toBeInTheDocument();
+});
+
+test("a person to add is asked in the person's words, never as Do it anyway", async () => {
+  const held: Line = {
+    ...item,
+    key: "held:CS-8:0",
+    kind: "held",
+    changeset: "CS-8",
+    op: 0,
+    text: "Add Ada Example",
+    held: { ask: "person", item: "Ada Example", quote: "Ada wrote to me" },
+  };
+  fakeApi({ "GET changes": () => [] });
+  renderApp(<BatchDetail line={{ ...batch, items: [held] }} />);
+  expect(await screen.findByRole("button", { name: "Add them" })).toBeInTheDocument();
+  expect(screen.getByText("Ada Example is added to your people.")).toBeInTheDocument();
+  expect(screen.queryByText("Do it anyway")).not.toBeInTheDocument();
+});
+
 test("Correct is a quiet link on the item's row, never a second button beside the primary action", () => {
   renderApp(<BatchDetail line={batch} />);
   expect(screen.getByRole("button", { name: /Correct: Send two spine options/ })).toHaveAttribute("data-variant", "quiet");
-  expect(screen.getByRole("button", { name: /^Keep (it|all \d+)$/ })).toHaveAttribute("data-variant", "primary");
+  expect(screen.queryByRole("button", { name: /^Keep/ })).toBeNull();
 });
 
-test("a batch of only drafts is kept as drafts, and says what keeping does", () => {
+test("a draft in a batch is named by what it is for, never as the person's note, and nothing asks to be kept", () => {
   const draft: Line = { ...item, key: "item:CS-1:1", what: "draft", text: "The writing for 'Pay the installment'", draft: "Hello.", op: 1, title: { kind: "task", task: "action-work", subject: "Pay the installment", topic: "" } };
   renderApp(<BatchDetail line={{ ...batch, items: [draft] }} />);
-  expect(screen.getByRole("button", { name: "Keep this draft" })).toHaveAttribute("data-variant", "primary");
-  expect(screen.getByText(/Keeping marks it as looked over.*nothing is sent/)).toBeInTheDocument();
-  // the draft is named by what it is for, never as the person's note
+  expect(screen.queryByRole("button", { name: /^Keep/ })).toBeNull();
   expect(screen.getAllByText("The writing for 'Pay the installment'").length).toBeGreaterThan(0);
   expect(screen.queryByText("Your note")).toBeNull();
   expect(screen.queryByText(/Draft new text/)).toBeNull();
 });
 
-test("a batch with a to-do in it keeps its own words", () => {
-  const draft: Line = { ...item, key: "item:CS-1:1", what: "draft", text: "The writing for 'X'", draft: "Hello.", op: 1 };
-  renderApp(<BatchDetail line={{ ...batch, items: [item, draft] }} />);
-  expect(screen.getByRole("button", { name: "Keep all 2" })).toBeInTheDocument();
-});
 
 test("something that could not be recorded is listed as a row that says so, with nothing to send back", () => {
   const refused: Line = { ...item, key: "item:CS-1:2", what: "refused", text: "Pay the first installment", op: 2 };
@@ -113,8 +158,7 @@ test("something that could not be recorded is listed as a row that says so, with
   expect(screen.getByText(/Nothing was changed\. If it matters, add it yourself in To-dos\./)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Correct: Pay the first installment/ })).toBeNull();
   expect(screen.queryByText(/isn't listed|aren't listed/)).toBeNull();
-  // The refused row is not counted in what Keep all keeps.
-  expect(screen.getByRole("button", { name: /^Keep (it|all 1)$/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
 });
 
 test("an item's full words are shown, wrapped, and every control and the item itself are named by the full words, not a short title", () => {
@@ -163,7 +207,7 @@ test("an item's evidence opens and closes in place with the exact quote and a li
   expect(screen.queryByRole("link", { name: "Open the original" })).toBeNull();
 });
 
-test("Keep, Correct and an exact approval each give their own receipt, each said once", async () => {
+test("Correct and an exact approval each give their own receipt, each said once", async () => {
   const held: Line = {
     ...item,
     key: "held:CS-8:0",
@@ -173,15 +217,13 @@ test("Keep, Correct and an exact approval each give their own receipt, each said
     text: "Drop 'Confirm the seating plan'",
     held: { ask: "drop", item: "Confirm the seating plan", quote: "no longer needed", owners: [], told: ["Casey Moor"] },
   };
-  const second: Line = { ...item, key: "item:CS-1:1", text: "Book the room", op: 1 };
   fakeApi({
     "GET changes": () => [],
     "POST changesets/CS-1/send-back": () => ({ request: "REQ-2" }),
     "POST changesets/CS-8/ops/0/release-with-note": () => ({ acts: [] }),
-    "POST changesets/confirm": () => ({ signals: [] }),
   });
   const user = userEvent.setup();
-  renderApp(<BatchDetail line={{ ...batch, items: [item, second, held] }} />);
+  renderApp(<BatchDetail line={{ ...batch, changesets: [], items: [item, held] }} />);
   const receipts = () => [...document.querySelectorAll("[data-toast]")].map((t) => t.textContent ?? "");
   await user.click(screen.getByRole("button", { name: /Correct: Send two spine options/ }));
   await user.type(screen.getByLabelText(/differently about: Send two spine options/), "Not a to-do");
@@ -192,33 +234,35 @@ test("Keep, Correct and an exact approval each give their own receipt, each said
   await user.click(screen.getByRole("button", { name: /Drop it and draft a note to them|Drop it/ }));
   await waitFor(() => expect(receipts()[0]).not.toBe(corrected));
   expect(receipts()).toHaveLength(1);
-  const approved = receipts()[0];
-  expect(approved).toMatch(/Confirm the seating plan/);
-  await user.click(document.querySelector<HTMLElement>("[data-batch-end] button")!);
-  await waitFor(() => expect(receipts()[0]).not.toBe(approved));
-  expect(receipts()).toHaveLength(1);
-  expect(new Set([corrected, approved, receipts()[0]]).size).toBe(3);
+  expect(receipts()[0]).toMatch(/Confirm the seating plan/);
 });
 
-test("Keep all counts what it keeps and names it beside an item that waits for the person's own yes, which keeps its own control", async () => {
-  const held: Line = {
-    ...item,
-    key: "held:CS-8:0",
-    kind: "held",
-    changeset: "CS-8",
-    op: 0,
-    text: "Drop 'Confirm the seating plan'",
-    held: { ask: "drop", item: "Confirm the seating plan", quote: "no longer needed", owners: [], told: ["Casey Moor"] },
-  };
-  const second: Line = { ...item, key: "item:CS-1:1", text: "Book the room", op: 1 };
-  fakeApi({ "GET changes": () => [] });
-  renderApp(<BatchDetail line={{ ...batch, items: [item, second, held] }} />);
-  expect(await screen.findByRole("button", { name: "Keep all 2 to-dos" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Keep all 2" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Drop it and draft a note to them" })).toBeInTheDocument();
+test("Dismiss lets go of what couldn't be recorded, says where it stays, and Undo brings the line back", async () => {
+  const refused: Line = { ...item, key: "item:CS-1:1", what: "refused", text: "Pay the first installment", op: 1 };
+  const calls = fakeApi({
+    "POST changesets/dismiss": () => ({ changesets: ["CS-1"], signals: ["SIG-1"] }),
+    "POST changesets/bring-back": () => ({ reopened: 1 }),
+  });
+  const user = userEvent.setup();
+  renderApp(<BatchDetail line={{ ...batch, items: [item, refused] }} />);
+  await user.click(screen.getByRole("button", { name: "Dismiss" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/dismiss")?.body).toEqual({ changesets: ["CS-1"] }));
+  expect(await screen.findByText("Dismissed. It stays in What changed.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/bring-back")?.body).toEqual({ changesets: ["CS-1"], signals: ["SIG-1"] }));
 });
 
-test("beside an item that waits for the person's yes, a mix of kinds is kept as review items, and the waiting item keeps its own control", async () => {
+test("when the last item is sent back the cursor is on the line that says nothing is left, never lost to the page", async () => {
+  fakeApi({ "POST changesets/CS-1/send-back": () => ({ request: "REQ-2" }) });
+  const user = userEvent.setup();
+  renderApp(<BatchDetail line={{ ...batch, changesets: [] }} />);
+  await user.click(screen.getByRole("button", { name: /Correct: Send two spine options/ }));
+  await user.type(screen.getByLabelText(/differently about: Send two spine options/), "Not a to-do");
+  await user.click(screen.getByRole("button", { name: "Send correction" }));
+  await waitFor(() => expect(screen.getByText("Nothing is left here.")).toHaveFocus());
+});
+
+test("beside something that waits for the person's answer, what was done asks for nothing and nothing can be dismissed", async () => {
   const held: Line = {
     ...item,
     key: "held:CS-8:0",
@@ -229,35 +273,29 @@ test("beside an item that waits for the person's yes, a mix of kinds is kept as 
     held: { ask: "drop", item: "Confirm the seating plan", quote: "no longer needed", owners: [], told: ["Casey Moor"] },
   };
   const question: Line = { ...item, key: "item:CS-1:1", what: "question", text: "Which room?", op: 1 };
-  const draft: Line = { ...item, key: "item:CS-1:2", what: "draft", text: "The writing for 'X'", draft: "Hello.", op: 2 };
-  const onlyQuestions: Line = { ...question, key: "item:CS-1:3", text: "Which day?", op: 3 };
   fakeApi({ "GET changes": () => [] });
-  const { unmount } = renderApp(<BatchDetail line={{ ...batch, items: [item, question, draft, held] }} />);
-  expect(await screen.findByRole("button", { name: "Keep 3 review items" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Drop it and draft a note to them" })).toBeInTheDocument();
-  unmount();
-  renderApp(<BatchDetail line={{ ...batch, items: [question, onlyQuestions, held] }} />);
-  expect(await screen.findByRole("button", { name: "Keep all 2 questions" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Drop it and draft a note to them" })).toBeInTheDocument();
+  renderApp(<BatchDetail line={{ ...batch, changesets: [], items: [item, question, held] }} />);
+  expect(await screen.findByRole("button", { name: "Drop it and draft a note to them" })).toBeInTheDocument();
+  // The one Keep is the waiting question's own other answer.
+  expect(document.querySelector("[data-batch-end]")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
 });
+
 
 // ---- B3.6: a refused item is never one to look over -------------------------------------------------------------------------
 
-test("a batch whose every item was refused says nothing was done and offers nothing to keep, and a mixed one says how many of each", () => {
+test("a batch whose every item was refused says nothing was done and offers only Dismiss, and a mixed one says how many of each", () => {
   const refused = (n: number): Line => ({ ...item, key: `item:CS-1:${n}`, what: "refused", text: `Pay installment ${n}`, op: n });
-  const { unmount } = renderApp(<BatchDetail line={{ ...batch, changesets: [], items: [refused(0), refused(1)] }} />);
+  const { unmount } = renderApp(<BatchDetail line={{ ...batch, items: [refused(0), refused(1)] }} />);
   expect(screen.getByText(/Nothing was done\./)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^Keep/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
   expect(screen.queryByText(/not done$/)).toBeNull();
   unmount();
-  // Even with a change on the line, nothing refused is offered as kept.
-  const again = renderApp(<BatchDetail line={{ ...batch, items: [refused(0), refused(1)] }} />);
-  expect(screen.queryByRole("button", { name: /^Keep/ })).toBeNull();
-  again.unmount();
   renderApp(<BatchDetail line={{ ...batch, items: [item, refused(1)] }} />);
   expect(screen.getByText("1 done, 1 not done")).toBeInTheDocument();
   expect(screen.queryByText(/Nothing was done\./)).toBeNull();
-  expect(screen.getByRole("button", { name: /^Keep (it|all 1)$/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Keep/ })).toBeNull();
 });
 
 // ---- B3.1: a correction settles once, in place, announced, with the cursor on the replacement -------------------------------
@@ -349,4 +387,34 @@ test("a note whose item left the list is kept with a choice, and an item whose w
   await user.click(screen.getByRole("button", { name: "Keep my note" }));
   expect(screen.queryByText(/changed while you were writing/)).toBeNull();
   expect(screen.getByDisplayValue("Wrong printer")).toBeInTheDocument();
+});
+
+test("a second note put away right after the first keeps the list's height: the first one's late release is not its own", () => {
+  vi.useFakeTimers();
+  fakeApi({});
+  renderApp(
+    <div data-queue-inspector="">
+      <section>
+        <div>
+          <BatchDetail line={batch} />
+        </div>
+      </section>
+    </div>,
+  );
+  const correct = () => screen.getByRole("button", { name: /Correct: Send two spine options/ });
+  const height = () => correct().closest("ul")!.style.minHeight;
+  const putAway = () => fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(correct());
+  putAway();
+  vi.runAllTimers();
+  expect(height()).not.toBe("");
+  // Opened and put away again before the first click's release has run.
+  fireEvent.click(correct());
+  putAway();
+  vi.runAllTimers();
+  expect(height()).not.toBe("");
+  // The person's next touch lets go of it.
+  fireEvent.wheel(document.body);
+  vi.runAllTimers();
+  expect(height()).toBe("");
 });

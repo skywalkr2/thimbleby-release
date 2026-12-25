@@ -9,6 +9,7 @@ from __future__ import annotations
 from engine.applier import ENDING_WAITS, INFERENCE_WAITS, Context, Inputs, apply_changeset, release
 from engine.names import People
 from engine.ops import CHANGESET
+from engine.storage import WriteContext
 from engine.tasks import TASKS
 from tests.conftest import DEMO_B, fixture_records
 from tests.test_knowledge_records import (  # noqa: F401  (the fixture is used by name)
@@ -19,6 +20,7 @@ from tests.test_knowledge_records import (  # noqa: F401  (the fixture is used b
     source,
 )
 
+_TEST = WriteContext(actor="assistant", trust="untrusted", op="test.basis")
 PEOPLE = fixture_records(DEMO_B, "person")
 PM = PEOPLE[0]["id"]
 OTHER = PEOPLE[1]
@@ -26,6 +28,8 @@ ACTION = fixture_records(DEMO_B, "action")[0]["id"]
 QUESTION = fixture_records(DEMO_B, "question")[0]["id"]
 PROJECT = fixture_records(DEMO_B, "project")[0]["id"]
 LINE = "The printer wrote that the interior file went out with the afternoon batch."
+#: Words that fit the to-do without saying anything about whether it is done.
+UNSAID = "The interior file is with the printer."
 FROM = f"From: {OTHER['full_name']}\nSubject: Interior file\n\n{LINE}"
 
 
@@ -104,10 +108,12 @@ def done(op, **more):
 
 def test_a_close_that_rests_only_on_an_inference_is_held_with_a_plain_reason_and_one_click_closes_it(app):  # noqa: F811
     _, store, cfg, _ = app
+    quote = {"evidence": {"quote": UNSAID}}
     for kind, record in (("action", ACTION), ("question", QUESTION)):
-        cs_id, statuses = from_outside(store, cfg, [fact(basis="inferred"), done(kind)])
+        steps = [fact(basis="inferred", **quote), done(kind, **quote)]
+        cs_id, statuses = from_outside(store, cfg, steps, raw=f"{FROM}\n{UNSAID}")
         assert statuses == ["applied", "held"]
-        assert reasons(store, cs_id)[1] == INFERENCE_WAITS
+        assert INFERENCE_WAITS in reasons(store, cs_id)[1]
         assert store.read().get(kind, record).data["status"] not in ("done", "answered")
         release(store, cfg, cs_id, 1)
         assert store.read().get(kind, record).data["status"] in ("done", "answered")
@@ -117,11 +123,17 @@ def test_a_close_that_rests_on_something_said_or_on_the_persons_own_note_applies
     _, store, cfg, _ = app
     _, statuses = from_outside(store, cfg, [fact(), done("question")])
     assert statuses == ["applied", "applied"]
-    # an action's ending read from outside waits for the person whatever it rests on (design 6.33), but not as an
-    # inference
-    cs_id, statuses = from_outside(store, cfg, [fact(), done("action")])
-    assert statuses == ["applied", "held"] and reasons(store, cs_id)[1] == ENDING_WAITS
-    # the person's own deduction closes it as theirs, at once
+    # words that don't say an action is done are asked about whatever they rest on (design 6.33), not as an inference
+    unsaid = {"evidence": {"quote": UNSAID}}
+    steps = [fact(**unsaid), done("action", **unsaid)]
+    cs_id, statuses = from_outside(store, cfg, steps, raw=f"{FROM}\n{UNSAID}")
+    assert statuses == ["applied", "held"] and ENDING_WAITS in reasons(store, cs_id)[1]
+    # the words saying it closes it at once, inference or not
+    _, statuses = from_outside(store, cfg, [fact(basis="inferred"), done("action")])
+    assert statuses == ["applied", "applied"]
+    # and so does the person's own deduction
+    with store.transaction() as tx:
+        tx.update("action", ACTION, {"status": "open"}, _TEST, read_version=tx.get("action", ACTION).version)
     _, statuses = from_the_person(store, cfg, [fact(), done("action")])
     assert statuses == ["applied", "applied"]
 
@@ -140,15 +152,14 @@ def test_a_close_resting_on_an_inference_and_on_something_said_is_not_held(app):
     assert statuses == ["applied", "applied", "applied"]
 
 
-# ---- an inference never changes a date, an owner or a routing --------------------------------------------------------
+# ---- an inference never changes a date or an owner --------------------------------------------------------
 
 
-def test_a_date_an_owner_or_a_routing_resting_only_on_an_inference_is_held(app):  # noqa: F811
+def test_a_date_or_an_owner_resting_only_on_an_inference_is_held(app):  # noqa: F811
     _, store, cfg, _ = app
     due = {"op": "record.set", "kind": "action", "id": ACTION, "field": "due", "value": "2026-11-01"}
     owner = {"op": "record.set", "kind": "project", "id": PROJECT, "field": "owner", "value": OTHER["id"]}
-    routing = {"op": "routing.add", "text": "T.", "topic": "the printer", "person": PEOPLE[2]["id"]}
-    for op in (due, owner, routing):
+    for op in (due, owner):
         cs_id, statuses = from_outside(store, cfg, [fact(basis="inferred"), {**op, "evidence": {"quote": LINE}}])
         assert statuses == ["applied", "held"], op["op"]
         assert reasons(store, cs_id)[1].startswith("This rests on something worked out")

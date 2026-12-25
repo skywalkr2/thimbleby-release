@@ -54,17 +54,17 @@ def test_a_fresh_workspace_has_a_local_copy_after_its_first_day_with_no_folder_c
     assert len(copies(ws)) == 1
 
 
-def test_the_fifteenth_day_leaves_fourteen(tmp_path):
+def test_the_fourth_day_leaves_three(tmp_path):
     ws, cfg, store = make(tmp_path)
     settings = cfg.storage.backups
-    assert settings.local_keep == 14
-    for day in range(15):
+    assert settings.local_keep == 3
+    for day in range(4):
         now = NOW + timedelta(days=day)
         assert backup.local_due(ws, settings, now)
         run_local(ws, settings, now)
     names = [p.name for p in copies(ws)]
-    assert len(names) == 14 and names[0].endswith("20261010-140000") and names[-1].endswith("20261023-140000")
-    assert not backup.local_due(ws, settings, NOW + timedelta(days=14, hours=3))
+    assert len(names) == 3 and names[0].endswith("20261010-140000") and names[-1].endswith("20261012-140000")
+    assert not backup.local_due(ws, settings, NOW + timedelta(days=3, hours=3))
 
 
 def test_a_local_folder_inside_the_workspace_is_refused_and_says_why(tmp_path):

@@ -27,6 +27,8 @@ export function MailSelectionBar(props: { records: string[]; onClear: () => void
   const [asking, setAsking] = useState<Asking | null>(null);
   const [plan, setPlan] = useState<{ drafted: Drafted; what: BatchAction; folder?: string; label?: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  /** How many of the acts are done, while the server works through them. */
+  const [gone, setGone] = useState<{ n: number; total: number } | null>(null);
   const n = props.records.length;
 
   const draft = async (what: BatchAction, more: { folder?: string; label?: string } = {}) => {
@@ -48,8 +50,9 @@ export function MailSelectionBar(props: { records: string[]; onClear: () => void
   const approve = async () => {
     if (!plan) return;
     setBusy(true);
-    const done = await batch.approve(plan.drafted);
+    const done = await batch.approve(plan.drafted, (n, total) => setGone({ n, total }));
     setBusy(false);
+    setGone(null);
     if (done) {
       setPlan(null);
       props.onClear();
@@ -73,7 +76,7 @@ export function MailSelectionBar(props: { records: string[]; onClear: () => void
       </div>
       {asking === "move" && <MoveBatch records={props.records} onCancel={() => setAsking(null)} onSubmit={(folder) => draft("move", { folder })} />}
       {asking === "label" && <LabelBatch records={props.records} onCancel={() => setAsking(null)} onSubmit={(label) => draft("label", { label })} />}
-      {plan && <BatchConfirm plan={plan} busy={busy} onApprove={() => void approve()} onCancel={() => void cancel()} />}
+      {plan && <BatchConfirm plan={plan} busy={busy} gone={gone} onApprove={() => void approve()} onCancel={() => void cancel()} />}
     </section>
   );
 }
@@ -110,7 +113,7 @@ function skippedWords(s: S["ActBatchSkipped"], t: (k: string, v?: Record<string,
 }
 
 /** Each drafted act as the message it is about and what it will do, with the one yes. */
-function BatchConfirm(props: { plan: { drafted: Drafted; what: BatchAction; folder?: string; label?: string }; busy: boolean; onApprove: () => void; onCancel: () => void }) {
+function BatchConfirm(props: { plan: { drafted: Drafted; what: BatchAction; folder?: string; label?: string }; busy: boolean; gone: { n: number; total: number } | null; onApprove: () => void; onCancel: () => void }) {
   const { t, tn } = useWords();
   const { drafted, what, folder, label } = props.plan;
   const n = drafted.acts.length;
@@ -134,6 +137,11 @@ function BatchConfirm(props: { plan: { drafted: Drafted; what: BatchAction; fold
             ))}
           </ul>
         </div>
+      )}
+      {props.gone && (
+        <p role="status" data-batch-progress="">
+          {t("batch.progress", { n: props.gone.n, total: props.gone.total })}
+        </p>
       )}
       <Actions align="end">
         <Button variant="quiet" disabled={props.busy} onClick={props.onCancel}>

@@ -4,7 +4,8 @@ Mail a triage rule sets aside, or the person sets aside by hand, is marked on it
 queued for the assistant. The person can put it back ("This is work"), which hands it in like a change a rule closed. Or
 they can confirm it was rightly set aside: the app then deletes the message's content (its subject, text, sender name
 and any stored copy) once the undo window has passed, and keeps only a marker so the next read doesn't hand it in
-again. Nothing here changes the mailbox itself.
+again. Mail nobody answered for goes the same way once it has left Handled for you (`watch.handled_keep_days`); its
+marker says it aged out, so it never reads as approved. Nothing here changes the mailbox itself.
 """
 
 from __future__ import annotations
@@ -14,10 +15,12 @@ from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
+from engine import reversal
+from engine.route_words import said
 from engine.storage import StoreError, WriteContext
 from engine.triage import sender_address
+from engine.web_address import openable
 from engine.yaml_load import load_yaml
 
 #: The sections a set-aside mail can be in. No sorting or screen sets mail aside as personal any more (personal mail is
@@ -29,8 +32,13 @@ PUBLIC_DOMAINS_FILE = Path(__file__).parent / "defaults" / "public_mail_domains.
 #: The rule name shown for mail the person set aside by hand.
 BY_PERSON = "Set aside by you"
 _PM = WriteContext(actor="pm", trust="trusted", op="set_aside.correct")
+_UNDO = WriteContext(actor="pm", trust="trusted", op="set_aside.undo")
 _CONFIRM = WriteContext(actor="pm", trust="trusted", op="set_aside.confirm")
 _DELETE = WriteContext(actor="pm", trust="trusted", op="set_aside.delete")
+#: The same deletion when nobody confirmed it: the item left the list with its days.
+_AGED = WriteContext(actor="engine", trust="trusted", op="set_aside.delete")
+#: How many items that aged out one pass deletes, so a long backlog never holds the database for long.
+AGED_AT_ONCE = 50
 #: The fields of a deleted message's records whose earlier values the ledger gives up.
 _SNAPSHOT_FIELDS = ["title", "author", "link", "content_hash", "message"]
 _SOURCE_FIELDS = ["title", "content_hash", "url", "watched"]
@@ -96,14 +104,7 @@ def offerable_link(link: Any) -> str | None:
     """The link a service gave for an item, when it is one the app opens: an `http` or `https` address with a host. Any
     other scheme, and a relative address, is never offered, so no screen can offer to open it. The link is otherwise
     returned unchanged."""
-    if not isinstance(link, str) or not link.strip():
-        return None
-    try:
-        parts = urlsplit(link.strip())
-        host = parts.hostname
-    except ValueError:
-        return None
-    return link if parts.scheme.lower() in ("http", "https") and host else None
+    return link if openable(link) else None
 
 
 def offerable_domain(address: str, cfg: Any) -> str | None:
@@ -117,11 +118,12 @@ def address_of(snapshot: Any, ws: Any = None) -> str:
     """The sender's address of a mail snapshot, lower case: from what the snapshot holds, else (with the workspace)
     from the head of its saved text; empty when none holds an address."""
     data = snapshot.data
-    head = ""
-    if ws is not None and data.get("content_hash"):
-        path = ws.sources_dir / f"{data['content_hash']}.txt"
-        head = path.read_text(encoding="utf-8")[:1000] if path.exists() else ""
-    return sender_address({"message": data.get("message"), "author": data.get("author"), "now": head})
+    held = {"message": data.get("message"), "author": data.get("author")}
+    address = sender_address(held)
+    if address or ws is None or not data.get("content_hash"):
+        return address
+    path = ws.sources_dir / f"{data['content_hash']}.txt"
+    return sender_address({**held, "now": path.read_text(encoding="utf-8")[:1000]}) if path.exists() else ""
 
 
 def _mail_snapshot(tx: Any, snapshot_id: str) -> Any:
@@ -133,19 +135,25 @@ def _mail_snapshot(tx: Any, snapshot_id: str) -> Any:
 
 def requests_of(tx: Any, snap: Any) -> list[Any]:
     """The requests made for this mail item, oldest first."""
-    ids = {
-        s.id
-        for s in tx.list("source")
-        if (s.data.get("watched") or {}).get("source") == snap.data["source"]
-        and (s.data.get("watched") or {}).get("key") == snap.data["key"]
-    }
-    found = [r for r in tx.list("request") if r.data.get("source") in ids]
-    return sorted(found, key=lambda r: str(r.data["created_at"]))
+    pair = (snap.data["source"], snap.data["key"])
+    return sorted(tx.requests_of_watched([pair]).get(pair, []), key=lambda r: str(r.data["created_at"]))
+
+
+def by_person(mark: dict[str, Any]) -> bool:
+    """Whether a set-aside mark is the person's own (set by hand), not the assistant's sorting or a rule's."""
+    return mark.get("by") == "person" or mark.get("rule") == BY_PERSON
 
 
 def is_set_aside(record: Any) -> bool:
     """Whether a request or snapshot is marked as set aside (by a rule or by the person, confirmed or not)."""
     return bool(record.data.get("set_aside"))
+
+
+def in_folder(data: dict[str, Any]) -> bool:
+    """Whether a snapshot's mail is in the Set aside folder: set aside, not yet confirmed, and neither deleted nor gone
+    from its mailbox. The folder, Handled for you's Set aside list and Since yesterday all count this one set."""
+    mark = data.get("set_aside")
+    return bool(mark) and not data.get("gone") and not data.get("deleted") and not mark.get("confirmed_at")
 
 
 def bring_in_note(view: Any, *, personal: bool, project: str | None = None) -> str:
@@ -177,78 +185,176 @@ def learnable_record(view: Any, kind: str, record_id: str) -> Any | None:
     return None if found is None or is_set_aside(found) else found
 
 
-def set_aside_item(
-    store: Any, snapshot_id: str, section: str, now: datetime | None = None, restore: dict[str, Any] | None = None
-) -> list[str]:
+def set_aside_item(store: Any, snapshot_id: str, section: str, now: datetime | None = None) -> list[str]:
+    """Set a mail item aside by hand (`_set_aside_in`) in a transaction of its own, recording no correction."""
+    with store.transaction() as tx:
+        return _set_aside_in(tx, snapshot_id, section, now)
+
+
+def _set_aside_in(tx: Any, snapshot_id: str, section: str, now: datetime | None = None) -> list[str]:
     """Set a mail item aside by hand. A request for it that hasn't started (queued, or stopped for the person) is
     closed, remembering what it was so putting the item back restores it. The mark carries the time it was set aside,
-    so the list that holds it keeps it from then. With `restore` (the mark a message left the folder with, kept by Undo
-    of a Bring it in) the message goes back with exactly that mark, its group, reason and time as they were. Returns the
-    ids of the requests closed."""
+    so the list that holds it keeps it from then. Returns the ids of the requests closed."""
     if section not in SECTIONS:
         raise StoreError("Choose personal, sales or notices.")
     reason = f"you set it aside as {SECTION_WORDS[section]}"
     closed_ids: list[str] = []
-    with store.transaction() as tx:
-        snap = _mail_snapshot(tx, snapshot_id)
-        mark = (
-            {k: restore[k] for k in ("section", "rule", "reason", "by", "at") if restore.get(k) is not None}
-            if restore
-            else {
-                "section": section,
-                "rule": BY_PERSON,
-                "reason": reason,
-                "by": "person",
-                "at": (now or datetime.now(UTC)).isoformat(),
-            }
+    snap = _mail_snapshot(tx, snapshot_id)
+    mark = {
+        "section": section,
+        "rule": BY_PERSON,
+        "reason": reason,
+        "by": "person",
+        "at": (now or datetime.now(UTC)).isoformat(),
+    }
+    tx.update("snapshot", snap.id, {"set_aside": mark, "closed_by": None}, _PM, read_version=snap.version)
+    for req in requests_of(tx, snap):
+        d = req.data
+        if d.get("dismissed") or d.get("set_aside") or d.get("changeset"):
+            continue
+        if d["state"] not in ("queued", "needs_you", "failed"):
+            continue
+        closed = {**mark, "from_state": d["state"], "from_waiting": d.get("waiting")}
+        tx.update(
+            "request",
+            req.id,
+            {"state": "done", "waiting": f"Set aside: {reason}", "set_aside": closed},
+            _PM,
+            read_version=req.version,
         )
-        reason = mark["reason"]
-        tx.update("snapshot", snap.id, {"set_aside": mark, "closed_by": None}, _PM, read_version=snap.version)
-        for req in requests_of(tx, snap):
-            d = req.data
-            if d.get("dismissed") or d.get("set_aside") or d.get("changeset"):
-                continue
-            if d["state"] not in ("queued", "needs_you", "failed"):
-                continue
-            closed = {**mark, "from_state": d["state"], "from_waiting": d.get("waiting")}
-            tx.update(
-                "request",
-                req.id,
-                {"state": "done", "waiting": f"Set aside: {reason}", "set_aside": closed},
-                _PM,
-                read_version=req.version,
-            )
-            closed_ids.append(req.id)
+        closed_ids.append(req.id)
     return closed_ids
 
 
-def put_back(
-    ws: Any, store: Any, cfg: Any, snapshot_id: str, *, hand_in: bool, now: datetime | None = None
-) -> str | None:
-    """Take a mail item out of the folder. Its request goes back to where it was (when the person had set it aside
-    after it was handed in) or is queued for the assistant (when a rule had set it aside), and an item that was never
-    handed in is handed in now when `hand_in` is set. Returns the request that is waiting, or None."""
-    from engine.watch import hand_in_snapshot
+def set_aside_by_person(ws: Any, store: Any, cfg: Any, snapshot_id: str, section: str) -> None:
+    """The person sets a mail item aside, and the correction it records, in one step. A message the assistant kept
+    teaches the sorting one lesson."""
+    from engine import sorting_lessons
+    from engine.dispatcher import signal_in
 
     with store.transaction() as tx:
-        waiting, any_request = _take_out(tx, snapshot_id, _PM)
-    if waiting is None and hand_in and not any_request:
-        made = hand_in_snapshot(ws, store, cfg, snapshot_id, now)
-        waiting = made
+        start = tx.ledger_position()
+        before = _mail_snapshot(tx, snapshot_id)
+        kept_by_sorting = not before.data.get("set_aside") and section != "personal"
+        closed = _set_aside_in(tx, snapshot_id, section)
+        lesson = sorting_lessons.teach_in(ws, store, tx, cfg, snapshot_id, section) if kept_by_sorting else None
+        note = section + (", with a sorting rule offered for the sender" if address_of(before, ws) else "")
+        learned = [lesson] if lesson else None
+        signal_in(tx, cfg, "set_aside", closed or [snapshot_id], note, learned=learned, from_entry=start)
+
+
+def bring_in(
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    snapshot_id: str,
+    *,
+    personal: bool = False,
+    project: str | None = None,
+    words: str = "",
+    teach: bool = False,
+    now: datetime | None = None,
+) -> str | None:
+    """Bring a set-aside message in after all, and the correction it records, in one step: it leaves the folder and
+    the assistant reads it, filed under `project` when one is given, with the person's own `words` on why it matters.
+    It leaves the folder only when it is with the assistant: one that can't be read raises `StoreError` with the reason
+    and stays where it is, and one whose earlier reading recorded something stands, unless there are words to read it
+    again with. With `teach`, mail the assistant's sorting (or a built-in rule) set aside teaches it one lesson, which
+    is that correction's learning. Returns the request that waits."""
+    from engine import sorting_lessons
+    from engine.dispatcher import signal_in
+    from engine.watch import handing_in
+
+    with handing_in(ws, store, cfg, snapshot_id, now) as tx:
+        start = tx.ledger_position()
+        mark = _mail_snapshot(tx, snapshot_id).data.get("set_aside") or {}
+        waiting = _brought_in(ws, store, tx, cfg, snapshot_id, words, now)
+        req = tx.get("request", waiting) if waiting else None
+        change = {
+            **({"project": project} if project and req is not None and not req.data.get("project") else {}),
+            **({"person_note": words} if words else {}),
+        }
+        if req is not None and change:
+            tx.update("request", req.id, change, _PM, read_version=req.version)
+        lesson = (
+            sorting_lessons.teach_in(ws, store, tx, cfg, snapshot_id, "work")
+            if teach and sorting_lessons.set_aside_by_sorting(mark)
+            else None
+        )
+        note = bring_in_note(tx, personal=personal, project=project)
+        learned = [lesson] if lesson else None
+        signal_in(tx, cfg, "pulled_back", [waiting or snapshot_id], note, learned=learned, from_entry=start)
     return waiting
+
+
+def take_back_bring_in(store: Any, snapshot_id: str) -> None:
+    """Undo Bring it in: the message is back in the folder with the mark it had, what was queued for it is let go or
+    put back, and the correction is taken back. Raises `StoreError` once the assistant has started on it."""
+    with store.transaction() as tx:
+        found = reversal.signal_of(tx, ("pulled_back",), "snapshot", _mail_snapshot(tx, snapshot_id).id)
+        if found is None:
+            raise StoreError(reversal.NOTHING)
+        after = reversal.take_back_in(store, tx, found, _UNDO)
+    after()
+
+
+def _brought_in(
+    ws: Any, store: Any, tx: Any, cfg: Any, snapshot_id: str, words: str, now: datetime | None
+) -> str | None:
+    """Take an item out of the folder and see that the assistant reads it. Returns the request that waits; None when an
+    earlier reading recorded something and there are no new words, so that reading stands."""
+    from engine.watch import hand_in_problem, hand_in_snapshot_in
+
+    waiting, _any = _take_out(tx, snapshot_id, _PM)
+    if waiting is not None:
+        return waiting
+    snap = _mail_snapshot(tx, snapshot_id)
+    earlier = [r for r in requests_of(tx, snap) if not r.data.get("dismissed")]
+    waiting = next((r.id for r in reversed(earlier) if r.data["state"] in _WAITING), None)
+    if waiting is not None or (not words and any(_recorded(tx, r) for r in earlier)):
+        return waiting
+    if problem := hand_in_problem(ws, cfg, snap):
+        raise StoreError(problem)
+    return hand_in_snapshot_in(ws, store, tx, cfg, snapshot_id, now)
+
+
+#: A request in one of these states is still to be read.
+_WAITING = ("queued", "needs_you", "failed")
+
+
+def _recorded(tx: Any, request: Any) -> bool:
+    """Whether reading this request recorded something, or is doing so now."""
+    if request.data["state"] == "running":
+        return True
+    made = tx.get("changeset", request.data["changeset"]) if request.data.get("changeset") else None
+    return made is not None and bool(made.data["ops"])
+
+
+def put_back(store: Any, snapshot_id: str) -> str | None:
+    """Take a mail item out of the folder, handing nothing in. One the person set aside by hand goes back as it was,
+    with its correction taken back. Any other goes back to where it was or is queued for the assistant. Returns the
+    request that is waiting, or None."""
+    with store.transaction() as tx:
+        found = reversal.signal_of(tx, ("set_aside",), "snapshot", snapshot_id)
+        if found is None:
+            return _take_out(tx, snapshot_id, _PM)[0]
+        after = reversal.take_back_in(store, tx, found, _UNDO)
+    after()
+    return None
 
 
 def _take_out(tx: Any, snapshot_id: str, w: WriteContext) -> tuple[str | None, bool]:
     """Take a mail item out of the folder inside a transaction: its mark goes, and its request goes back to where it
     was or is queued for the assistant. Returns the request that is waiting (or None) and whether the item has any
-    request at all."""
+    request that wasn't let go."""
     waiting = None
     snap = _mail_snapshot(tx, snapshot_id)
     if (snap.data.get("set_aside") or {}).get("confirmed_at"):
         raise StoreError("That was confirmed and is being deleted.")
     tx.update("snapshot", snap.id, {"set_aside": None, "closed_by": None}, w, read_version=snap.version)
     asides = [r for r in requests_of(tx, snap) if r.data.get("set_aside")]
-    any_request = bool(requests_of(tx, snap))
+    # A request that was let go leaves nothing waiting, so the item is handed in again.
+    any_request = any(not r.data.get("dismissed") for r in requests_of(tx, snap))
     for req in asides:
         mark = req.data["set_aside"]
         if req is asides[-1] and mark.get("from_state"):
@@ -277,7 +383,7 @@ def restore_in(
 
     waiting, any_request = _take_out(tx, snapshot_id, w)
     if waiting is None and not any_request and hand_in_snapshot_in(ws, store, tx, cfg, snapshot_id, now, w) is None:
-        raise StoreError("The source this message came from isn't set up any more, so it can't be read again.")
+        raise StoreError(said("routes.this_message_isnt_kept_so_cant_be_read"))
     return [{"kind": "snapshot", "id": snapshot_id}]
 
 
@@ -337,32 +443,70 @@ def unconfirm_items(store: Any, snapshot_ids: list[str]) -> int:
     return brought_back
 
 
+def handled_at(data: dict[str, Any]) -> Any:
+    """When a set-aside mail was set aside: the mark's own time (set by hand), else when the app first saw it."""
+    return (data.get("set_aside") or {}).get("at") or data.get("seen_at")
+
+
+def aged_out(data: dict[str, Any], cfg: Any, now: datetime) -> bool:
+    """Whether a set-aside mail has been listed for `watch.handled_keep_days`. A time that can't be read never ages it
+    out, so nothing is deleted for want of a date."""
+    try:
+        at = datetime.fromisoformat(str(handled_at(data)))
+    except ValueError:
+        return False
+    return (at if at.tzinfo else at.replace(tzinfo=UTC)) < now - timedelta(days=cfg.watch.handled_keep_days)
+
+
+def _recorded_something(view: Any, snaps: list[Any]) -> set[str]:
+    """Of these mail items, the ones the assistant read and recorded something from: what it recorded still cites their
+    text, so their copy stays."""
+    pairs = {(s.data["source"], s.data["key"]) for s in snaps}
+    nothing = view.changesets_without_ops()
+    made = {
+        pair
+        for pair, requests in view.requests_of_watched(pairs).items()
+        if any(r.data.get("changeset") and r.data["changeset"] not in nothing for r in requests)
+    }
+    return {s.id for s in snaps if (s.data["source"], s.data["key"]) in made}
+
+
 def purge_due(ws: Any, store: Any, cfg: Any, now: datetime | None = None) -> int:
-    """Delete the content of every confirmed item whose undo time has passed. Returns how many were deleted."""
+    """Delete the content of every confirmed item whose undo time has passed, and of mail nobody confirmed that has left
+    the list with its days (the oldest `AGED_AT_ONCE` of them; the next pass takes more). Returns how many were
+    deleted."""
     now = now or datetime.now(UTC)
     wait = timedelta(seconds=cfg.watch.set_aside_keep_seconds)
-    due = []
-    for snap in store.read().marked("snapshot", "set_aside"):
-        mark = snap.data.get("set_aside") or {}
-        if snap.data.get("deleted") or not mark.get("confirmed_at"):
+    due, aged = [], []
+    view = store.read()
+    for snap in view.marked("snapshot", "set_aside"):
+        if snap.data.get("deleted") or not snap.data.get("message"):
             continue
-        if datetime.fromisoformat(mark["confirmed_at"]) + wait <= now:
+        confirmed = (snap.data.get("set_aside") or {}).get("confirmed_at")
+        if confirmed and datetime.fromisoformat(confirmed) + wait <= now:
             due.append(snap.id)
-    return purge(ws, store, due) if due else 0
+        elif not confirmed and aged_out(snap.data, cfg, now):
+            aged.append(snap)
+    if aged:
+        kept = _recorded_something(view, aged)
+        aged = [snap for snap in aged if snap.id not in kept][:AGED_AT_ONCE]
+    removed = purge(ws, store, due) if due else 0
+    return removed + (purge(ws, store, [snap.id for snap in aged], aged=now) if aged else 0)
 
 
-def purge(ws: Any, store: Any, snapshot_ids: list[str]) -> int:
+def purge(ws: Any, store: Any, snapshot_ids: list[str], *, aged: datetime | None = None) -> int:
     """Delete these mail items' content from the app: the snapshot keeps only a marker (its source and key, the
     sender's address, the date, the section and the rule), the saved source records and the requests set aside with
     it lose their text, their saved text files go unless something else holds the same text, and the ledger gives up
-    the earlier values of the fields that held it. The mailbox is untouched."""
+    the earlier values of the fields that held it. With `aged` (now), nobody confirmed it: it is the app's own write and
+    the marker says when it aged out. The mailbox is untouched."""
     with store.transaction() as tx:
-        removed, hashes, redact = purge_snapshots(tx, ws.sources_dir, snapshot_ids, _DELETE)
+        removed, hashes, redact = purge_snapshots(
+            tx, ws.sources_dir, snapshot_ids, _AGED if aged else _DELETE, aged=aged
+        )
         for kind, record_id, fields in redact:
             tx.redact_ledger(kind, record_id, fields)
-        still_held = {s.data.get("content_hash") for s in tx.list("snapshot")} | {
-            s.data.get("content_hash") for s in tx.list("source")
-        }
+        still_held = {row[1] for kind in ("snapshot", "source") for row in tx.project(kind, ("content_hash",))}
         gone_texts = hashes - still_held
     for digest in gone_texts:
         path = ws.sources_dir / f"{digest}.txt"
@@ -374,7 +518,13 @@ def purge(ws: Any, store: Any, snapshot_ids: list[str]) -> int:
 
 
 def purge_snapshots(
-    tx: Any, sources_dir: Path, snapshot_ids: list[str], w: WriteContext, *, keep_sender: bool = True
+    tx: Any,
+    sources_dir: Path,
+    snapshot_ids: list[str],
+    w: WriteContext,
+    *,
+    keep_sender: bool = True,
+    aged: datetime | None = None,
 ) -> tuple[int, set[str], list[tuple[str, str, list[str]]]]:
     """The part of a purge that writes records, inside the caller's transaction: each mail snapshot keeps only its
     marker (the sender's address too, unless `keep_sender` is false), the saved source records and the requests set
@@ -405,7 +555,11 @@ def purge_snapshots(
                 "closed_by": None,
                 "deleted": True,
                 "message": {"sender": sender, "received": message.get("received")},
-                "set_aside": {"section": mark.get("section", ""), "rule": mark.get("rule", "")},
+                "set_aside": {
+                    "section": mark.get("section", ""),
+                    "rule": mark.get("rule", ""),
+                    **({"aged_out_at": aged.isoformat()} if aged else {}),
+                },
             },
             w,
             read_version=snap.version,
@@ -427,10 +581,15 @@ def purge_snapshots(
                 tx.update(
                     "request",
                     req.id,
-                    {"waiting": "Set aside and deleted", "set_aside": {"section": mark.get("section", "")}},
+                    {
+                        "waiting": "Set aside and deleted",
+                        "set_aside": {"section": mark.get("section", "")},
+                        "stopped_answer": None,
+                    },
                     w,
                     read_version=req.version,
                 )
+                redact.append(("request", req.id, ["stopped_answer"]))
         removed += 1
     return removed, hashes, redact
 
@@ -456,9 +615,9 @@ def folder(ws: Any, store: Any, cfg: Any) -> list[dict[str, Any]]:
     rows = []
     for snap in store.read().marked("snapshot", "set_aside"):
         data = snap.data
-        mark = data.get("set_aside")
-        if not mark or data.get("gone") or data.get("deleted") or mark.get("confirmed_at"):
+        if not in_folder(data):
             continue
+        mark = data["set_aside"]
         address = address_of(snap, ws)
         message = data["message"]
         rows.append(

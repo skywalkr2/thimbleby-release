@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import contextvars
 import dataclasses
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from engine import sides as sides_module
@@ -67,12 +69,14 @@ def _top(levels: list[str]) -> str:
 class Provenance:
     """What a packet carries, as the server knows it. `sides`: the sides of everything it holds, in the sides' order.
     `level`: the highest data level that applies (the most private when `unknown`). `unknown`: some part's side could
-    not be told. `bound`: the packet was limited to the sides of the item it is about."""
+    not be told. `bound`: the packet was limited to the sides of the item it is about. `earlier_checked`: the earlier
+    answers of its conversation were held to those sides too (`answer_stays_apart`)."""
 
     sides: tuple[str, ...] = ()
     level: str = "open"
     unknown: bool = False
     bound: bool = False
+    earlier_checked: bool = True
 
     def as_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self) | {"sides": list(self.sides)}
@@ -121,7 +125,7 @@ def why_level(
     return None, None
 
 
-def _project_side_lookup(view: Any, cfg: Any) -> Any:
+def project_sides(view: Any, cfg: Any) -> Any:
     """A function from a project id to its side that remembers each answer and lists the sides once. Made for one
     check, so nothing it remembers outlives it."""
     sides = frozenset(sides_module.side_ids(view, cfg))
@@ -191,6 +195,20 @@ def sides_of_data(view: Any, cfg: Any, data: Mapping[str, Any], side_of: Any = N
     return sides_of_source(view, cfg, data.get("source"), side_of)
 
 
+def sides_of_act(view: Any, cfg: Any, data: Mapping[str, Any], side_of: Any = None) -> frozenset[str] | None:
+    """The sides a draft is on: its project's, else the one it was written for, else those of the inputs it was written
+    from. None when none can be told."""
+    if side_of is None:
+        side_of = project_sides(view, cfg)
+    if data.get("project"):
+        side = side_of(data["project"])
+        return frozenset([side]) if side else None
+    if data.get("home_side"):
+        return frozenset([data["home_side"]])
+    found = [sides_of_source(view, cfg, source, side_of) for source in data.get("sources") or []]
+    return frozenset().union(*(f or () for f in found)) if found and all(found) else None
+
+
 def _sides_of_record(view: Any, cfg: Any, kind: str, stored: Any, side_of: Any = None) -> frozenset[str] | None:
     if kind == "project":
         side = side_of(stored.id) if side_of else sides_module.side_of_project(view, cfg, stored.id)
@@ -198,6 +216,139 @@ def _sides_of_record(view: Any, cfg: Any, kind: str, stored: Any, side_of: Any =
     if kind == "source":
         return sides_of_source(view, cfg, stored.id, side_of)
     return sides_of_data(view, cfg, stored.data, side_of)
+
+
+def _sides_as_part_of(view: Any, cfg: Any, data: Mapping[str, Any], field: str, record_id: str) -> set[str]:
+    """The sides on which a person's record says they are part of the organization or team `record_id`, else their only
+    side (someone the team lists, whose own record doesn't name it)."""
+    from engine import person_facts
+
+    held = sides_module.person_sides(view, cfg, dict(data))
+    return {s for s in held if person_facts.value(data, field, s) == record_id} or set(held if len(held) == 1 else ())
+
+
+def _own_sides_of_business(view: Any, cfg: Any, stored: Any) -> tuple[frozenset[str], bool]:
+    """The sides an organization is on by its own side or those of the projects it is linked to, and whether it is
+    placed on something that is no side."""
+    from engine.organizations import sides_of
+
+    placed = sides_of(view, cfg, stored)
+    found = placed & set(sides_module.side_ids(view, cfg))
+    return frozenset(found), not found and (bool(placed) or bool(view.find("project", {"organization": stored.id})))
+
+
+def _sides_of_group(view: Any, cfg: Any, stored: Any) -> tuple[frozenset[str], bool]:
+    """The sides an organization or a team is on, and whether it is placed on something that is no side. An organization
+    is on its own side, else on those of the projects it is linked to; with neither, and for a team, which holds no
+    side, on those its people are part of it on. Someone on several sides who doesn't say which one it is on counts
+    only when nobody else does, and a team none of whose people is on a side is on the sides of the businesses they
+    work for."""
+    from engine import person_facts
+
+    named = False
+    if stored.kind == "organization":
+        found, named = _own_sides_of_business(view, cfg, stored)
+        if found:
+            return found, False
+    field = "team" if stored.kind == "team" else "org"
+    listed = set(stored.data.get("members") or [])
+    people = [
+        p.data
+        for p in view.shared_list("person")
+        if p.id in listed
+        or p.data.get(field) == stored.id
+        or any(m.get(field) == stored.id for m in person_facts.memberships(p.data))
+    ]
+    found = set().union(*(_sides_as_part_of(view, cfg, p, field, stored.id) for p in people))
+    found = found or {s for p in people for s in sides_module.person_sides(view, cfg, dict(p))}
+    if not found and stored.kind == "team":
+        for each in dict.fromkeys(i for p in people for i in _groups_of(p, "org")):
+            if (business := view.get("organization", each)) is not None:
+                placed, lost = _own_sides_of_business(view, cfg, business)
+                found |= placed
+                named = named or lost
+    return frozenset(found), named and not found
+
+
+def group_is_elsewhere(view: Any, cfg: Any, organization: str | None, side: str) -> bool:
+    """Whether an organization is on known sides and `side` isn't one of them."""
+    stored = view.get("organization", organization) if organization else None
+    placed = _sides_of_group(view, cfg, stored)[0] if stored is not None else frozenset()
+    return bool(placed) and side not in placed
+
+
+def _groups_of(data: Mapping[str, Any], field: str) -> list[str]:
+    """The organizations or the teams (`field`: org or team) a person's record names, on the person and on each of
+    their memberships."""
+    from engine import person_facts
+
+    named = [data.get(field), *(m.get(field) for m in person_facts.memberships(data))]
+    return list(dict.fromkeys(str(i) for i in named if i))
+
+
+def _sides_of_person(view: Any, cfg: Any, stored: Any) -> tuple[frozenset[str], bool]:
+    """The sides work about a person is on, and whether what places them can't be told: their own sides; with none,
+    those of their memberships, and with none there either those of the businesses and teams they are part of. Someone
+    none of these places is on no side, and so is the user, who is on all of them."""
+    from engine import person_facts
+
+    data = stored.data
+    if held := sides_module.person_sides(view, cfg, dict(data)):
+        return frozenset(held), False
+    if stored.id == cfg.workspace.user.person:
+        return frozenset(), False  # the user's own page is their look at everything, whatever business is theirs
+    if data.get("sides") or data.get("side"):
+        return frozenset(), True
+    joined = {str(m["side"]) for m in person_facts.memberships(data)}
+    if joined:
+        found = joined & set(sides_module.side_ids(view, cfg))
+        return frozenset(found), not found
+    groups = [view.get("organization", i) for i in _groups_of(data, "org")]
+    groups += [view.get("team", i) for i in _groups_of(data, "team")]
+    groups += [t for t in view.list("team") if stored.id in (t.data.get("members") or [])]
+    placed = [  # worked out once for all of a group's people, since it may read everyone on file
+        view.derived(("sides of a group", id(cfg), g.id), partial(_sides_of_group, view, cfg, g))
+        for g in {g.id: g for g in groups if g is not None}.values()
+    ]
+    found = frozenset().union(*(sides for sides, _ in placed))
+    return found, not found and any(lost for _, lost in placed)
+
+
+def sides_about(view: Any, cfg: Any, stored: Any) -> tuple[frozenset[str], bool]:
+    """The sides work about a record is on, and whether the record is tied to something whose side can't be told. No
+    sides and False is a record that is on no side (a person nobody placed, a rule for everything), so work about it is
+    the person's own look at everything. An item (a to-do, a message, a project) is always somewhere, so one that
+    nothing places can't be told."""
+    kind, data = stored.kind, stored.data
+    if kind in _ITEM_KINDS or kind == "act":
+        placed = sides_of_act(view, cfg, data) if kind == "act" else _sides_of_record(view, cfg, kind, stored)
+        return placed or frozenset(), not placed
+    if kind in _KNOWLEDGE_KINDS:
+        tied = knowledge_sides(view, cfg, stored)
+        if tied is not None:
+            return tied, not tied
+        if data.get("every_side"):
+            return frozenset(), False
+        # Nothing ties it to a side, but one that is only about some people is about the sides they are on.
+        named = [*((data.get("applies_to") or {}).get("people") or []), data.get("person")]
+        people = [_sides_of_person(view, cfg, p) for i in named if i and (p := view.get("person", i)) is not None]
+        found = frozenset().union(*(sides for sides, _ in people))
+        return found, not found and any(lost for _, lost in people)
+    if kind == "person":
+        return _sides_of_person(view, cfg, stored)
+    if kind in ("organization", "team"):
+        return _sides_of_group(view, cfg, stored)
+    if "/" in kind and sides_module.projects_of(dict(data)):  # an add-on's own record
+        placed = sides_of_data(view, cfg, data)
+        return placed or frozenset(), not placed
+    return frozenset(), False
+
+
+def sides_reader(view: Any, cfg: Any) -> Any:
+    """A function from a kind and a stored record to the sides it is on, for a check over many records: it remembers
+    each project's side and each source's. Made for one check, so nothing it remembers outlives it."""
+    side_of = project_sides(view, cfg)
+    return lambda kind, stored: _sides_of_record(view, cfg, kind, stored, side_of)
 
 
 def _source_level(store: Any, cfg: Any, ref: str | None) -> str:
@@ -234,20 +385,29 @@ def _evidence_refs(data: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return found
 
 
+def as_it_ran(request: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A request as it was when its work ran. An ask the person continued on the record it was opened from is about that
+    record from then on, but it read what an ask about nothing in particular reads, so what rests on it isn't placed by
+    the record."""
+    if request.get("opened_from") and request.get("about"):
+        return {k: v for k, v in request.items() if k != "about"}
+    return request
+
+
 def _sides_of_request(view: Any, cfg: Any, request_id: str | None) -> frozenset[str] | None:
     request = view.get("request", request_id) if request_id else None
     if request is None:
         return None
     found: set[str] = set()
-    data = request.data
+    data = as_it_ran(request.data)
     if data.get("project"):
         side = sides_module.side_of_project(view, cfg, data["project"])
         if side:
             found.add(side)
     named = data.get("about") or {}
     record = view.get(named.get("kind", ""), named["id"]) if named.get("id") else None
-    if record is not None and (sides := _sides_of_record(view, cfg, record.kind, record)):
-        found |= sides
+    if record is not None and record.kind not in _KNOWLEDGE_KINDS:
+        found |= sides_about(view, cfg, record)[0]  # an entry's own sides can rest on this request, so it isn't asked
     if data.get("source") and (sides := sides_of_source(view, cfg, data["source"])):
         found |= sides
     return frozenset(found) if found else None
@@ -308,6 +468,8 @@ def _tied_sides(view: Any, cfg: Any, stored: Any) -> frozenset[str] | None:
     projects = list((data.get("applies_to") or {}).get("projects") or [])
     if data.get("project"):
         projects.append(data["project"])
+    if data.get("sender") and data.get("side"):
+        projects.append(data["side"])  # the rule says whose mail goes to this side
     for project in projects:
         side = sides_module.side_of_project(view, cfg, project)
         if side is None:
@@ -334,9 +496,9 @@ def _tied_sides(view: Any, cfg: Any, stored: Any) -> frozenset[str] | None:
             pointed = True
             via = record.data.get("request") if field == "changeset" else None
             resolved = (resolved or frozenset()) | (_sides_of_request(view, cfg, via) or frozenset())
-            for ref_id in record.data.get("refs") or []:
+            for ref_id in [*(record.data.get("refs") or []), *(record.data.get("corrected") or [])]:
                 for kind in ("action", "question", "fact", "event"):
-                    if (item := view.get(kind, ref_id)) is not None:
+                    if (item := view.get(kind, ref_id, include_deleted=True)) is not None:
                         resolved |= sides_of_data(view, cfg, item.data) or frozenset()
         if resolved:
             found |= resolved
@@ -381,10 +543,30 @@ class Scope:
             return not self.unplaced
         return side not in self.sides
 
-    def hides_person(self, data: Mapping[str, Any]) -> bool:
-        """A person on sides, none of them in the scope; a person on no side is general."""
-        held = sides_module.person_sides(self._view(), self.cfg, dict(data))
-        return bool(held) and not (set(held) & self.sides)
+    def hides_person(self, stored: Any) -> bool:
+        """A person whose sides, or with none those of their businesses and teams, are all outside the scope; one that
+        nothing places is general."""
+        held, lost = _sides_of_person(self._view(), self.cfg, stored)
+        return not self.unplaced if lost else bool(held) and not held & self.sides
+
+    def hides_act(self, data: Mapping[str, Any]) -> bool:
+        """True for a draft on a side outside the scope, or on none that can be told."""
+        found = sides_of_act(self._view(), self.cfg, data)
+        return not self.unplaced if found is None else not found or not found <= self.sides
+
+    def hides_record(self, stored: Any) -> bool:
+        """Whether the packet must leave a saved record out, by what kind it is. A person or a record that sits on no
+        side by its kind (a team, a list) is never hidden here: a side's own item may name them."""
+        if stored.kind == "project":
+            return self.hides_project(stored.id)
+        if stored.kind == "act":
+            return self.hides_act(stored.data)
+        if stored.kind in _KNOWLEDGE_KINDS:
+            return self.hides_knowledge(stored)
+        if stored.kind == "source":
+            found = sides_of_source(self._view(), self.cfg, stored.id)
+            return not self.unplaced if found is None else not found <= self.sides
+        return stored.kind in _ITEM_KINDS and self.hides(stored.data)
 
     def hides_knowledge(self, stored: Any) -> bool:
         tied = knowledge_sides(self._view(), self.cfg, stored)
@@ -416,10 +598,46 @@ def scope_for(store: Any, cfg: Any, wanted: frozenset[str]) -> Scope | None:
     return Scope(store, cfg, wanted) if _has_sides(store.read(), cfg) else None
 
 
+def _corrected_sides(store: Any, cfg: Any, signal: Mapping[str, Any]) -> tuple[frozenset[str], bool]:
+    """The sides a correction is about, and whether one of the things it names could not be placed: those of the records
+    it names (`learn.named_records`), a question that only asks about a to-do counting as that to-do; with none, those
+    of the request whose work it corrects. A correction that names neither is about nothing in particular."""
+    from engine.learn import named_records, original_of
+
+    view = store.read()
+    found: set[str] = set()
+    unknown = placed = False
+    for kind, record_id in named_records(view, signal):
+        record = view.get(kind, record_id, include_deleted=True)
+        if record is None or kind not in (*_ITEM_KINDS, *_KNOWLEDGE_KINDS, "act"):
+            continue
+        if kind in _KNOWLEDGE_KINDS:
+            sides = knowledge_sides(view, cfg, record)
+            if sides is None:
+                continue  # general: it belongs to every side
+        elif kind == "act":
+            sides = sides_of_act(view, cfg, record.data)
+        else:
+            sides = _sides_of_record(view, cfg, kind, record)
+            asks = (record.data.get("resolves") or {}).get("action") if kind == "question" and not sides else None
+            if asks and (action := view.get("action", asks, include_deleted=True)) is not None:
+                sides = sides_of_data(view, cfg, action.data)
+        placed = True
+        found |= sides or frozenset()
+        unknown = unknown or not sides
+    if placed:
+        return frozenset(found), unknown
+    original = original_of(view, signal)
+    if original is None or (original.data.get("about") or {}).get("kind") == "signal":
+        return frozenset(), False
+    return request_sides(store, cfg, as_it_ran(original.data))
+
+
 def request_sides(store: Any, cfg: Any, request: Mapping[str, Any]) -> tuple[frozenset[str], bool]:
     """The sides a request is about, and whether something it is attached to could not be placed: from its `side` (an
-    Ask the person scoped to one side), its project, the record it is about and its source. Nothing attached is no side
-    and not unknown: a bare note is the person's own, and it carries no other side's items."""
+    Ask the person scoped to one side), its project, the record it is about (`sides_about`; for learning, what the
+    correction names) and its source. Nothing attached, or a record on no side, is no side and not unknown: a bare note
+    is the person's own, and it carries no other side's items."""
     view = store.read()
     found: set[str] = set()
     unknown = False
@@ -435,14 +653,19 @@ def request_sides(store: Any, cfg: Any, request: Mapping[str, Any]) -> tuple[fro
     named = request.get("about") or request.get("stage_start") or {}
     record = None
     if named:
-        record = view.get(named.get("kind", ""), named.get("id") or named.get("record") or "")
-    if record is not None and record.kind in _ITEM_KINDS:
-        attached = True
-        sides = _sides_of_record(view, cfg, record.kind, record)
-        if sides:
-            found |= sides
-        else:
-            unknown = True
+        # One deleted since still says where the work was.
+        named_id = named.get("id") or named.get("record") or ""
+        record = view.get(named.get("kind", ""), named_id, include_deleted=True)
+    if record is not None and record.kind == "signal":
+        corrected, lost = _corrected_sides(store, cfg, record.data)
+        attached = bool(corrected) or lost
+        found |= corrected
+        unknown = unknown or lost
+    elif record is not None:
+        placed, lost = sides_about(view, cfg, record)
+        attached = bool(placed) or lost
+        found |= placed
+        unknown = unknown or lost
     for project in projects:
         attached = True
         side = sides_module.side_of_project(view, cfg, project)
@@ -475,11 +698,17 @@ def scope_of(store: Any, cfg: Any, request: Mapping[str, Any], task: str) -> tup
         # Nothing attached places it (the person's bare note, an Ask about the whole workspace): it can't be bound to a
         # side, so it reads the whole workspace for the person and its provenance says every side it carries.
         return None, False
-    anchors = (
-        anchors_of(store.read(), source=request.get("source"), project=request.get("project"))
-        if unknown
-        else frozenset()
-    )
+    anchors: frozenset[str] = frozenset()
+    if unknown:
+        about = request.get("about") or {}
+        signal = store.read().get("signal", about["id"]) if about.get("kind") == "signal" else None
+        if signal is not None:
+            from engine.learn import original_of
+
+            # Learning is about what the work it corrects was about.
+            original = original_of(store.read(), signal.data)
+            request = original.data if original is not None else request
+        anchors = anchors_of(store.read(), source=request.get("source"), project=request.get("project"))
     return Scope(store, cfg, found, unplaced=unknown, anchors=anchors), unknown
 
 
@@ -517,7 +746,7 @@ UNPLACED: frozenset[str] = frozenset()
 
 def side_reach(view: Any, cfg: Any, sides: frozenset[str] | None) -> Callable[[Any], bool] | None:
     """For routine work on `sides`: whether an entry reaches it because the person kept it for those sides (Keep
-    narrows an entry learned on one side to that side's project, see `knowledge.keep_reach`). None for work on no
+    narrows an entry learned on one side to that side's project, see `knowledge.default_reach`). None for work on no
     side, or on every side."""
     if not sides:
         return None
@@ -605,6 +834,40 @@ def search_sides(store: Any, cfg: Any, request: Mapping[str, Any]) -> frozenset[
     return None
 
 
+def answer_stays_apart(
+    view: Any,
+    cfg: Any,
+    asked: Mapping[str, Any],
+    allowed: tuple[frozenset[str], bool],
+    cited: Iterable[str] = (),
+) -> bool:
+    """Whether the answer to an earlier request (`asked`, its data) must not be shown to work on `allowed` (what
+    `request_sides` says of that work now). It is decided by what the earlier run could read, kept with it when it ran,
+    never by what the answer says:
+
+    - work on no side reads every side, so nothing is kept from it;
+    - an answer from a run that was bound to no side, or of which nothing is kept, may hold any side's words;
+    - every side the run was on, as it stands now, must be one of these, and what it read that no side places is shown
+      only to work that no side places either;
+    - a saved input it read or cited that has since been put on another side takes the answer with it."""
+    if not _has_sides(view, cfg):
+        return False
+    here, unplaced = allowed
+    if not here and not unplaced:
+        return False
+    kept = asked.get("provenance") or {}
+    if not kept.get("bound") or (kept.get("unknown") and not unplaced):
+        return True
+    if any(sides_module.side_of_project(view, cfg, side) not in here for side in kept.get("sides") or []):
+        return True
+    pointed = [p.get("source") for p in (asked.get("pointed") or {}).get("read") or []]
+    for source in dict.fromkeys([asked.get("source"), *pointed, *(asked.get("attached") or []), *cited]):
+        placed = sides_of_source(view, cfg, source) if source else None
+        if placed and not placed <= here:
+            return True
+    return False
+
+
 def spans_sides(store: Any, cfg: Any, request: Mapping[str, Any], task: str) -> bool:
     """Work placed on no side (the person's whole workspace, for their eyes: a bare note, an Ask about nothing in
     particular) in a workspace with more than one side."""
@@ -659,6 +922,13 @@ def of_packet(
         elif sided and kind != "source":
             unknown = True
         levels.append(level_of_record(store, cfg, kind, stored, found))
+    for named in (request.get("about"), request.get("stage_start")):
+        key = (named["kind"], named.get("record") or named.get("id")) if named else (None, None)
+        stored = view.get(*key) if key[1] and key[0] not in (*_ITEM_KINDS, "signal") else None
+        if stored is not None:  # what the work is about, when it is a person, a business, a rule or the like
+            found = sides_about(view, cfg, stored)[0]
+            sides |= found
+            levels += [side_level(cfg, s) for s in found]
     if request.get("source"):
         found = sides_of_source(view, cfg, request["source"])
         sides |= found or frozenset()
@@ -697,6 +967,51 @@ def of_packet(
         levels.append("restricted")
     ordered = tuple(s for s in sides_module.side_ids(view, cfg) if s in sides)
     return Provenance(ordered, _top(levels), unknown, bound=scope is not None)
+
+
+def _folded(text: str) -> str:
+    return " ".join(text.replace("&lt;", "<").split()).casefold()
+
+
+#: How far a record's own words stand from its id in a packet, at most: a line or an entry of a list.
+_NEAR = 400
+
+
+def _shows(text: str, record_id: str, words: str) -> bool:
+    """Whether a text shows a record: its id with the start of its own words beside it."""
+    spots = (m.start() for m in re.finditer(rf"\b{re.escape(record_id)}\b", text))
+    return any(words in text[max(0, at - _NEAR) : at + _NEAR] for at in spots)
+
+
+def shown_from_another_side(
+    store: Any, scope: Scope | None, packet: Any, shown: Iterable[tuple[str, str]], request: Mapping[str, Any]
+) -> list[str]:
+    """The ids of the records a finished packet shows that its own side hides: an item, a project, a draft, an input or
+    something learned, among `shown` (every record whose id is in the packet) and what the knowledge log says it gave.
+    One is shown when its id stands beside the start of its own words, unless the input or the person's note says so
+    itself, so mail that mentions one never stops the work. The input itself, and one a shown item was
+    made from, belong to the work whether or not their side can be told."""
+    if scope is None:
+        return []
+    from engine.id_words import title_of
+
+    view = store.read()
+    carried = _folded(f"{packet.task.stable}\n{packet.task.request}")
+    said = _folded(f"{packet.cleaned.text}\n{packet.note}")
+    given = getattr(packet.knowledge, "given", None) or []
+    learned = {(kind, i) for i in given for kind in _KNOWLEDGE_KINDS if view.get(kind, i) is not None}
+    records = [(key, r) for key in dict.fromkeys([*shown, *learned]) if (r := view.get(*key)) is not None]
+    origins = {request.get("source")}
+    origins |= {r.data.get("source") for (kind, _), r in records if kind != "source" and not scope.hides_record(r)}
+    found = []
+    for key, stored in records:
+        if (key[0] == "source" and key[1] in origins) or not scope.hides_record(stored):
+            continue
+        words = _folded(title_of(stored.data) or str(stored.data.get("term") or ""))[:40]
+        shows = [bool(words) and _shows(text, key[1].casefold(), words) for text in (carried, said)]
+        if key in learned or shows == [True, False]:
+            found.append(key[1])
+    return found
 
 
 def fold_hits(store: Any, cfg: Any, kept: Mapping[str, Any] | None, hits: list[Any]) -> dict[str, Any]:
@@ -792,7 +1107,7 @@ def own_items(view: Any, cfg: Any, mine: frozenset[str] | None) -> Any:
     if not _has_sides(view, cfg):
         return lambda record: True
 
-    side_of = _project_side_lookup(view, cfg)
+    side_of = project_sides(view, cfg)
 
     def keep(record: Any) -> bool:
         theirs = sides_of_data(view, cfg, record.data, side_of)
@@ -806,5 +1121,5 @@ def kept_to(view: Any, cfg: Any, mine: frozenset[str] | None, kind: str) -> Any:
     item's is not one. With no known side for the item, every record is."""
     if not mine or not _has_sides(view, cfg):
         return lambda record: True
-    side_of = _project_side_lookup(view, cfg)
+    side_of = project_sides(view, cfg)
     return lambda record: not elsewhere(mine, _sides_of_record(view, cfg, kind, record, side_of))

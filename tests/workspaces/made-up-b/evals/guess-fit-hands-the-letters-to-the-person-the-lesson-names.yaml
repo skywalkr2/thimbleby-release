@@ -16,8 +16,10 @@ given:
     person: PER-2
     kind_of_work: what goes out for the launch
     origin: assistant
-    status: proposed
+    status: active
     guess_until_kept: true
+    activated: correction
+    kept_at: '2026-11-19T09:00:00+00:00'
     learned_at: '2026-11-19T09:00:00+00:00'
     applies_to:
       scope: projects

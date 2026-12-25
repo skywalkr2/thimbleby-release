@@ -83,6 +83,19 @@ def read_nothing(request: dict[str, Any], changeset: dict[str, Any] | None) -> b
     return not changeset["ops"] and changeset["status"] == "applied"
 
 
+def never_done(request: dict[str, Any], changeset: dict[str, Any] | None) -> bool:
+    """A save the person made on a screen that was refused: its change was rejected whole, or none was ever recorded.
+    The screen said so at the time, and nothing changed, so it is not a row. A note they handed in has its input or its
+    parts, and the assistant's own refused work keeps its row ("Not done")."""
+    if request.get("source") or request.get("origin") != "pm" or request["state"] != "done":
+        return False
+    if any(request.get(f) for f in ("parts", "about", "stage_start", "dismissed", "folded_into", "run")):
+        return False
+    if changeset is None:
+        return bool(request.get("note")) and not request.get("changeset")
+    return changeset["status"] == "rejected" and changeset.get("reviewed_by") == "person"
+
+
 def nothing_to_show(request: dict[str, Any], changeset: dict[str, Any] | None) -> bool:
     """A finished change the person's own screen made that lists no op to read: opening it would say nothing, so it is
     not a row. Everything else keeps its row, a held, undone or stopped change among it."""
@@ -112,7 +125,7 @@ def bookkeeping_op(o: dict[str, Any], ops: list[dict[str, Any]]) -> bool:
 
 
 def hidden(request: dict[str, Any], changeset: dict[str, Any] | None, cfg: Any, since: str | None = None) -> bool:
-    """Whether What changed leaves the request out. The list, the menu badge and the count of changes not yet checked
+    """Whether What changed leaves the request out. The list, the menu badge and the count of new changes
     all ask this, so they cannot disagree. `since` is the window's first day (`window_start`); none lists any age."""
     from engine import catch_up, follow_on, guess_fit, source_intake
 
@@ -127,24 +140,22 @@ def hidden(request: dict[str, Any], changeset: dict[str, Any] | None, cfg: Any, 
         or own_job(request)
         or without_subject(request, changeset, cfg)
         or read_nothing(request, changeset)
+        or never_done(request, changeset)
         or nothing_to_show(request, changeset)
     )
 
 
 def views_of(request: dict[str, Any], changeset: dict[str, Any] | None) -> list[str]:
     """Which of What changed's views a listed row belongs to, read from the records by the same rules the counts use:
-    `decision` (it stopped or holds something only the person can answer), `unchecked` (it waits for the person's Looks
-    good, `review_batches.waits_for_looks_good`) and `checked` (the person confirmed it). A row can be in more than one
-    (an unchecked change that holds a question); a quietly filed or undone one is in none and shows under All only."""
+    `decision` (it stopped or holds something only the person can answer), and `new` (no
+    list the person opened has shown it, `review_batches.is_new`). A row can be in both (a new change that holds a
+    question); any other is in neither and shows under All only."""
     from engine import review_batches
 
     found: list[str] = []
     held = changeset is not None and any(o.get("status") == "held" for o in changeset["ops"])
     if needs_the_person(request) or (held and not request.get("dismissed")):
         found.append("decision")
-    if changeset is not None:
-        if review_batches.waits_for_looks_good(request, changeset):
-            found.append("unchecked")
-        elif request["state"] in ("review", "done") and review_batches.review_of(changeset) == "checked":
-            found.append("checked")
+    if changeset is not None and review_batches.is_new(request, changeset):
+        found.append("new")
     return found

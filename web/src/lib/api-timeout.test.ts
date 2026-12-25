@@ -72,3 +72,27 @@ test("a read of older mail waits as long as the long wait, since it pages and ma
   await vi.advanceTimersByTimeAsync(59_000);
   expect(settled).toBe(false);
 });
+
+test("adding a source, changing one and Read now have the long wait, since the server reads the mailbox before it answers (S-1455)", async () => {
+  silent();
+  const body = { id: "m" } as never;
+  for (const call of [() => api.addSource(body), () => api.changeSource("m", body), () => api.readSource("m")]) {
+    let settled = false;
+    void outcome(call).then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(settled).toBe(false);
+  }
+});
+
+test("sending an act and an Undo of one have the long wait, and one that runs out says it may still finish", async () => {
+  silent();
+  for (const call of [() => api.sendAct("XACT-1", { fingerprint: "f", acknowledged: [] }), () => api.takeBackAct("XACT-1")]) {
+    let settled = false;
+    const sent = outcome(call);
+    void sent.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(299_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(problemText(await sent, (key) => key)).toBe("error.may_still_finish");
+  }
+});

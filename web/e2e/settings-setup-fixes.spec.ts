@@ -79,7 +79,7 @@ test.describe.serial("setup and settings fixes", () => {
     test.setTimeout(240_000);
     collectProblems(page, problems);
     await page.goto(`?token=${info.token}`);
-    await expect(page.getByRole("heading", { level: 2, name: "Welcome", exact: true })).toBeVisible(FIRST_SCREEN);
+    await expect(page.getByRole("heading", { level: 2, name: "You", exact: true })).toBeVisible(FIRST_SCREEN);
     await pressStart(page);
     const main = page.locator("main#main");
 
@@ -101,12 +101,13 @@ test.describe.serial("setup and settings fixes", () => {
     // The guide of the chosen service is titled "Connect <service>"; the step's own line, "Connect an AI account", is not it.
     const guide = main.getByText(/^Connect (?!an AI account)/);
     await expect(guide.first()).toBeVisible();
+    await main.getByRole("button", { name: "Choose a different service" }).click();
     await main.getByRole("radio", { name: /Something else/ }).click();
     await expect(guide).toHaveCount(0);
     await expect(main.getByRole("radio", { name: /Something else/ })).toBeChecked();
     expect(await main.locator('input[type="radio"][name^="ai-kind"]:checked').count()).toBe(1);
     await main.getByRole("button", { name: /^Another service/ }).click();
-    await main.getByLabel(/^Another service/).check();
+    await main.getByLabel(/^Another service/).click();
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
@@ -173,17 +174,15 @@ test.describe.serial("setup and settings fixes", () => {
     const main = page.locator("main#main");
     await expect(main.getByRole("heading", { level: 2, name: "Backups" })).toBeVisible(LOADED);
     // Making a new folder in the chooser and choosing it replaces the folder backups went to.
-    const where = main.getByRole("region", { name: "Where backups go" });
+    const where = main.getByRole("region", { name: "Your backups" });
     // The folders backups go to are the rows with a Remove; the region's other lists (the last backup, the copies) are not them.
     const folders = where.locator("ul.plain-list li").filter({ has: page.getByRole("button", { name: /^Remove / }) });
     await expect(folders.first()).toContainText("offsite");
-    await where.getByRole("radio", { name: /Choose another folder/ }).check();
     const made = await page.request.post("api/setup/folders/new", { headers: { Authorization: `Bearer ${info.token}` }, data: { inside: info.backup_folder, name: "second" } });
     expect(made.ok()).toBe(true);
-    // The folder is picked from the list; the check runs as it is picked, and the person reads that it works, and then presses.
+    // One Choose a folder button: the folder is picked from the list, checked as it is picked and kept when it works (S-1344).
+    await expect(where.getByRole("textbox")).toHaveCount(0);
     await pickFolder(page, where, ["offsite", "second"]);
-    await expect(where.getByText(/That folder works/)).toBeVisible(LOADED);
-    await where.getByRole("button", { name: /Use this folder for backups/ }).first().click();
     await expect(folders).toHaveCount(1, LOADED);
     await expect(folders.first()).toContainText("second", LOADED);
     // Every copy is listed once.
@@ -191,7 +190,7 @@ test.describe.serial("setup and settings fixes", () => {
     const paths = await copies.getByRole("listitem").allTextContents();
     expect(new Set(paths).size).toBe(paths.length);
     // Restore shows no command and no developer steps.
-    const restore = main.getByRole("group", { name: "Restore from a backup" });
+    const restore = main.getByRole("group", { name: "Restore" });
     await expect(restore).not.toContainText(/cockpit|--backup/);
     await expect(restore.locator("details")).toHaveCount(0);
     // Remove asks first; Cancel keeps it; going on stops backing up there, and leaves the copies.
@@ -229,7 +228,7 @@ test.describe.serial("setup and settings fixes", () => {
     const copies = main.getByRole("list", { name: "Copies you can restore from" });
     await expect(copies.getByRole("listitem").first()).toBeVisible(LOADED);
     // The words say it can be done here, and no longer that it can't.
-    const restore = main.getByRole("group", { name: "Restore from a backup" });
+    const restore = main.getByRole("group", { name: "Restore" });
     await expect(restore).toContainText("set aside, not deleted");
     await expect(restore).not.toContainText(/isn't a button|cockpit|--backup/);
     // Restore asks first and says plainly what happens; the copy is locked, so its key is asked for in the same dialog.
@@ -262,6 +261,10 @@ test.describe.serial("setup and settings fixes", () => {
     test.setTimeout(120_000);
     await page.goto(`?token=${info.token}`);
     await go(page, "settings/backups");
+    // Backup key and Synced folder are closed folds marked optional (S-1344).
+    const fold = page.locator("summary", { hasText: "Synced folder (optional)" });
+    await expect(fold.locator("xpath=..")).not.toHaveAttribute("open", /.*/, LOADED);
+    await fold.click();
     const sync = page.getByRole("region", { name: "Synced folder" });
     await expect(sync).toBeVisible(LOADED);
     await sync.getByRole("button", { name: "Choose a folder" }).click();
@@ -286,8 +289,9 @@ test.describe.serial("setup and settings fixes", () => {
     await expect(page.getByRole("heading", { level: 2, name: "Connections" })).toBeVisible(LOADED);
     await page.getByRole("button", { name: "Add mail, calendar or folder" }).click();
     const drawer = page.getByRole("dialog");
-    await drawer.getByRole("radio", { name: /A calendar/ }).check();
-    await drawer.getByRole("button", { name: "Continue" }).click();
+    await drawer.getByRole("radio", { name: /A calendar/ }).click();
+    // Choosing a card is the step; Continue is only there for a kind that was already chosen.
+    if ((await drawer.getByRole("button", { name: "Continue" }).count()) > 0) await drawer.getByRole("button", { name: "Continue" }).click();
     // The cursor is in the new step's first field, and every box in the form has a label.
     await expect(drawer.getByLabel("Name")).toBeFocused();
     await expect(drawer.getByLabel("Calendar link", { exact: true })).toHaveAttribute("type", "password");
@@ -302,15 +306,17 @@ test.describe.serial("setup and settings fixes", () => {
     await expect(page.getByRole("dialog")).toHaveCount(0);
     // And so does the close button, on the second step.
     await page.getByRole("button", { name: "Add mail, calendar or folder" }).click();
-    await page.getByRole("dialog").getByRole("radio", { name: /A calendar/ }).check();
-    await page.getByRole("dialog").getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("dialog").getByRole("radio", { name: /A calendar/ }).click();
+    // Choosing a card is the step; Continue is only there for a kind that was already chosen.
+    if ((await page.getByRole("dialog").getByRole("button", { name: "Continue" }).count()) > 0) await page.getByRole("dialog").getByRole("button", { name: "Continue" }).click();
     await page.getByRole("dialog").getByRole("button", { name: /^Close/ }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
 
     // The add-on cards: a name, a line, a status pill, one action, the rest under Details.
     await go(page, "settings/addons");
     await expect(page.getByRole("heading", { level: 2, name: "Add-ons" })).toBeVisible(LOADED);
-    const first = page.getByRole("tabpanel").getByRole("listitem").first();
+    // Every add-on is one list with the installed ones marked (S-1349): there are no tabs, so the first card is the list's first row.
+    const first = page.getByRole("listitem").filter({ has: page.locator("details[data-pack-details]") }).first();
     await expect(first).toBeVisible(LOADED);
     await expect(first.getByText(/^(On|Off|Not installed|Needs a restart)$/)).toBeVisible();
     await expect(first.locator("details[data-pack-details] summary")).toHaveText("Details");
@@ -332,7 +338,7 @@ test.describe.serial("setup and settings fixes", () => {
     // An amount typed as 0.0000001 is never written as an exponent.
     await go(page, "settings/ai");
     const main = page.locator("main#main");
-    await expect(main.getByRole("heading", { level: 2, name: /^AI accounts/ })).toBeVisible(LOADED);
+    await expect(main.getByRole("heading", { level: 2, name: /^AI and spending/ })).toBeVisible(LOADED);
     const day = main.getByLabel("Most to spend in a day", { exact: true });
     await day.fill("0.0000001");
     await day.blur();

@@ -7,6 +7,7 @@
 // and wired to it for screen readers; a disabled primary still reads as a primary, and nothing is shown by opacity alone.
 // Every button names the weight it is drawn in as `data-weight` (filled, tonal, outline or plain), so a test can count the
 // filled ones in view. `ButtonLink` is the same button drawn as a link, for something that opens a page.
+import { Button as AriaButton } from "react-aria-components";
 import { useContext, useId, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type ReactNode, type Ref } from "react";
 import { Icon, type IconName } from "./Icon";
 import { InRowActions, OnlyFirstFilled, QuietActions } from "./rowContext";
@@ -98,5 +99,17 @@ export function ButtonLink(props: ButtonLinkProps) {
       {icon ? <Icon name={icon} /> : null}
       {children}
     </a>
+  );
+}
+
+/** A button that opens a menu (the trigger of a MenuButton): drawn as a Button, but pressable by the menu, which a plain Button is not. */
+export function MenuTriggerButton(props: Look & { children: ReactNode; className?: string; /** The id of the words that say what the menu does, when the button's name is what it shows (a heading's dates). */ describedBy?: string }) {
+  const { variant = "secondary", size = "md", icon, className, children } = props;
+  const inRow = useContext(InRowActions);
+  return (
+    <AriaButton className={classesOf(drawnAs(variant, inRow), size, [className])} data-variant={variant} data-weight={weightOf(variant, inRow)} aria-describedby={props.describedBy}>
+      {icon ? <Icon name={icon} /> : null}
+      {children}
+    </AriaButton>
   );
 }

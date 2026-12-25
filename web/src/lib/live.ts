@@ -3,9 +3,11 @@
 import { useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { asBackground, EVENTS_PATH } from "./api";
-import { AuthEventSource } from "./event-stream";
+import { toldByWindow } from "./external-links";
+import TABLE from "./live-table.json";
 import { leaveFetching } from "./ready";
 import { readVersionOf } from "./read-version";
+import { openLiveSource, type LiveSource } from "./shared-stream";
 
 export type LiveState = "connecting" | "live" | "offline";
 
@@ -26,73 +28,27 @@ export function servedHere(hostname: string = typeof location === "undefined" ? 
   return name === "localhost" || name.endsWith(".localhost") || name === "::1" || /^127(\.\d{1,3}){3}$/.test(name);
 }
 
-// A family is the first part of a query's key ("today"), or its first two parts ("today/queue") when only that one of the family
-// shows the kind. What an assistant's request or change touches is the queue's lines, the list of changes, what waits, the status,
-// the plugin's lines and the stage requests; Today's agenda and mail that arrived, and the stage records, don't show it.
-const CHANGES = ["changes", "waiting", "handled", "brief", "notifications-waiting", "request-accounts", "asks", "plugin-today", "stages/requests", "status", "jobs", "today/queue", "text-review", "learned"];
-// A source's own record also shows as mail that arrived, and its pages and records.
-const SOURCES = ["changes", "waiting", "source", "handled", "request-accounts", "asks", "plugin-today", "stages", "status", "jobs", "today", "text-review", "learned"];
-/** What was learned: the card lines, the review lists and Today's lines for them. */
-const LEARNING = ["learned", "proposals", "catch-up", "changes", "today", "record"];
-const FOLLOWUPS = ["followups", "open-items", "brief", "notifications-waiting", "record-page", "waiting", "today", "status", "plugin-today", "changes"];
-const FILES = ["files", "text", "working-copies", "text-review", "file-kinds", "changes", "record", "plugin-today"];
-const PLUGIN = ["plugin-today", "panels", "panel-rows", "panel-document", "record", "kind", "stages", "plugin-actions", "text", "working-copies", "today", "changes"];
+// A family is the first part of a query's key ("people"), or its first two parts ("today/queue") when only that one of the family
+// shows the kind.
+//
+// `live-table.json` says, for each family, the kinds of record its answer is made from (`reads`; "add-on" is every kind an add-on
+// brings). It is held against the code by `tests/test_live_table.py`: the test finds each family's address, watches which kinds the
+// server reads to answer it, and refuses a family that misses one. A family it names nothing for reads again after every change,
+// which is always safe: that is where a new screen starts, and where one that shows any kind of record (a record's own page) stays.
+// `reads_its_own_kind` is for queries that name a record: ["record", "action", id] reads again when an action is written.
+// Nearly every press writes a request, a change and a signal. Where only a few of those reach a screen, the server names the screen
+// beside the kinds (`change_news` in `api/routes.py`) and the table leaves the kind out; the test keeps each with its reason.
+const ADD_ON = "add-on";
+const OWN_KIND: readonly string[] = TABLE.reads_its_own_kind;
 
-// The week ahead's card reads again only after a kind of record the week is made from: a to-do, a dated fact, a person's days
-// away, a kept routine (a glossary entry), a calendar snapshot, the person's record for the week, or a setting. Never after a
-// change that cannot touch it (a reviewed change kept, a signal, a run, a request of another kind). The assistant's own
-// request to read the week is named by the live stream (`touched_families` in `engine/week_ahead.py`), not by its kind.
-const WEEK = "week-ahead";
-
-/** The query families each kind of record affects (the first part of their keys). */
-const AFFECTS: Record<string, string[]> = {
-  // The note about learning from older mail (today/learning) follows the requests that read it: one finishing ends the batch.
-  request: [...CHANGES, "today/learning"],
-  changeset: CHANGES,
-  run: CHANGES,
-  source: SOURCES,
-  // A snooze or put-off is a signal: it takes an item off Follow-ups' Waiting and Today's chase (Today's lines, in CHANGES) until
-  // its day (engine/deferral.py), and taking it back brings the item back. The stream names Follow-ups and the people views
-  // for those signals alone (`touched_families` in `engine/deferral.py`), so a signal of any other kind, such as a kept review,
-  // does not read them.
-  signal: CHANGES,
-  lesson: LEARNING,
-  glossary_entry: [...LEARNING, WEEK],
-  routing_entry: LEARNING,
-  style_note: LEARNING,
-  rule: LEARNING,
-  question: FOLLOWUPS,
-  action: [...FOLLOWUPS, WEEK],
-  fact: ["notes", "changes", "today", "record", "record-page", "projects", WEEK],
-  note: ["notes", "changes", "today", "record", "record-page", "projects"],
-  person: ["people", "side-people", "person-memberships", "followups", "waiting", "today", "me", "setup", "organizations", "teams", "record", "record-page", WEEK],
-  team: ["people", "organizations", "teams", "followups", "record", "record-page"],
-  organization: ["organizations", "people", "record", "record-page"],
-  project: ["projects", "side-holidays", "business", "followups", "waiting", "today", "stages", "panels", "setup", "record", "record-page", "notes"],
-  // What waits to go out (a message, an entry, a file): its screen, Today's lines for it and what changed.
-  act: ["acts", "changes", "status"],
-  file: FILES,
-  working_copy: FILES,
-  text_version: FILES,
-  answer: ["asks", "status", "changes"],
-  setting_proposal: ["asks", "status"],
-  report: ["asks", "status"],
-  job_run: ["jobs", "watch", "today", "status", "setup", "sync"],
-  // "full-read" is the counts behind a source's full-read choice: only a source's own read (answered, started, finished) asks again.
-  watch_run: ["watch", "watch-kinds", "waiting", "today", "status", "sign-ins", "jobs", "full-read"],
-  tool_run: ["jobs", "status", "files", "working-copies"],
-  snapshot: ["status", "sync", "setup", "waiting", WEEK],
-  // The person's record for a week: the assistant's reading, the rows set aside and the goals the briefing shows.
-  week_plan: [WEEK, "brief", "changes"],
-  setting_change: ["settings", "status", "setup", "panels", "today", "lists", "ai-accounts", "ai-endpoints", "watch", "packs", "runtime-config", "reminder-where", "notifications-waiting", "brief", WEEK],
-  value_list: ["lists", "settings", "people", "projects"],
-  // The audit trail has no screen yet, so writing an entry refreshes nothing.
-  audit_entry: [],
-  // Opening the list of what changed since yesterday clears Today's line for it. The list itself is kept as it was drawn.
-  look: ["today"],
-  // Opening a screen with a count of what is new there clears that count.
-  screen_look: ["waiting"],
-};
+/** The query families each kind of record affects. A kind only ever read by screens that always read again names none. */
+const AFFECTS: ReadonlyMap<string, string[]> = (() => {
+  const found = new Map<string, string[]>(TABLE.named_by_no_screen.map((kind) => [kind, []]));
+  for (const [family, kinds] of Object.entries(TABLE.reads)) {
+    for (const kind of kinds) found.set(kind, [...(found.get(kind) ?? []), family]);
+  }
+  return found;
+})();
 
 /** Whether a query belongs to one of the families: by the first part of its key, or by its first two ("today/queue"). */
 export function inFamilies(key: readonly unknown[], wanted: ReadonlySet<string>): boolean {
@@ -100,15 +56,15 @@ export function inFamilies(key: readonly unknown[], wanted: ReadonlySet<string>)
   return wanted.has(first) || (key.length > 1 && wanted.has(`${first}/${String(key[1])}`));
 }
 
-/** Every family some kind of record names. */
-const MAPPED: ReadonlySet<string> = new Set(Object.values(AFFECTS).flat().concat(PLUGIN));
+/** Every family the table says something of. */
+const MAPPED: ReadonlySet<string> = new Set([...Object.keys(TABLE.reads), ...OWN_KIND]);
 
-/** Whether no kind of record names this query's family, so a write can't say whether it changed what the query shows. */
+/** Whether the table says nothing of this query's family, so a write can't say whether it changed what the query shows. */
 export function unmapped(key: readonly unknown[]): boolean {
   return !inFamilies(key, MAPPED);
 }
 
-/** Whether a query reads again after a change to these families: one of them, or a query no kind of record names, which
+/** Whether a query reads again after a change to these families: one of them, or a query the table says nothing of, which
  * reads again after every change rather than staying stale. */
 export function readsAgain(key: readonly unknown[], wanted: ReadonlySet<string>): boolean {
   return inFamilies(key, wanted) || unmapped(key);
@@ -116,14 +72,14 @@ export function readsAgain(key: readonly unknown[], wanted: ReadonlySet<string>)
 
 /** The query keys' first parts to refresh for the kinds of record written, or null to refresh everything: an empty list
  * means something other than a record changed (a setting, a source's state), and a kind this table doesn't know is not
- * guessed at. A plugin's own kind (it has a slash) refreshes the plugin's screens. */
+ * guessed at. An add-on's own kind (it has a slash) refreshes the screens that show add-ons' records. */
 export function familiesFor(kinds: readonly string[]): string[] | null {
   if (!kinds.length) return null;
   const families = new Set<string>();
   for (const kind of kinds) {
-    const known = AFFECTS[kind] ?? (kind.includes("/") ? PLUGIN : null);
+    const known = AFFECTS.get(kind.includes("/") ? ADD_ON : kind);
     if (!known) return null;
-    for (const family of known) families.add(family);
+    for (const family of [...known, ...OWN_KIND.map((own) => `${own}/${kind}`)]) families.add(family);
   }
   return [...families];
 }
@@ -256,11 +212,24 @@ export const READ_FIRST_HEAD_START_MS = 1500;
  * which may have begun before the round's news. */
 const owedRepeats = new WeakMap<Query, { after: Promise<unknown> | undefined; repeat: Promise<unknown> }>();
 
+/** Keeps the mark "read again" on a query whose read is out when it is marked. That read began before the news, and its answer would
+ * take the mark off: what it brings is shown, and the query stays marked. One the round leaves alone, as nobody was looking at it, is
+ * read again as soon as that read ends when it has come on screen meanwhile, because a screen that opened during the read joined it. */
+function keepMarked(client: QueryClient, query: Query, readAgain?: () => void): void {
+  if (query.state.fetchStatus !== "fetching" || !query.promise) return;
+  const mark = () => void client.invalidateQueries({ predicate: (one) => one === query, refetchType: "none" });
+  void query.promise.then(() => {
+    mark();
+    if (query.isActive()) readAgain?.();
+  }, mark);
+}
+
 /** Marks every query the predicate names as out of date, then reads the ones on screen: the lines first, the others once those have
  * answered (or after a short head start). With `joinOut`, a read already out is not cancelled: its answer is used the moment it
  * comes (a cancelled read's answer is thrown away, and under load each cancel started a read that took as long again), and the
  * query is read once more after it, so news the read began too early to see is not lost. Without it, a read out is replaced, as a
- * read that began before the person's own write has nothing of it. */
+ * read that began before the person's own write has nothing of it; a query's first read can't be replaced, so it is read once more
+ * after it too. A read that began before the mark never takes the mark off (`keepMarked`). */
 export function readInOrder(client: QueryClient, wanted: (query: Query) => boolean, joinOut = false, started?: () => void, background = false): Promise<void> {
   void client.invalidateQueries({ predicate: wanted, refetchType: "none" });
   const active = client.getQueryCache().findAll({ predicate: wanted, type: "active" });
@@ -272,8 +241,15 @@ export function readInOrder(client: QueryClient, wanted: (query: Query) => boole
     const start = () => client.refetchQueries({ predicate: (query) => query === one }, options);
     return background ? asBackground(start) : start();
   };
+  for (const query of client.getQueryCache().findAll({ predicate: wanted, fetchStatus: "fetching" })) {
+    const later = () => {
+      void fetchOne(query, { cancelRefetch: false });
+      started?.();
+    };
+    keepMarked(client, query, active.includes(query) ? undefined : later);
+  }
   const readOne = (one: Query): Promise<unknown> => {
-    if (!(joinOut && one.state.fetchStatus === "fetching")) return fetchOne(one);
+    if (one.state.fetchStatus !== "fetching" || !(joinOut || one.state.data === undefined)) return fetchOne(one);
     // A repeat already owed for this query is shared by every round that asks while the same read is out.
     const out = one.promise;
     const owedAlready = owedRepeats.get(one);
@@ -313,9 +289,9 @@ export function readInOrder(client: QueryClient, wanted: (query: Query) => boole
  * same data redraws nothing. Any other kind always reads.
  *
  * The one exception is exact: the server says where the ledger stood when it answered the write, and where an event's news
- * ends. An event that ends no later, and names only screens the write read again, announces nothing the write's reads (made
- * after its answer) missed, so even a read that has finished is not repeated. Anything past that position is another writer's
- * change and reads. */
+ * ends. An event that ends no later announces nothing the write's reads (made after its answer) missed, so a query the write
+ * read again is not repeated, even when its read has finished; only the screens the server named beside the kinds are left to
+ * read. That holds however late the news of records comes: it may have waited behind another round of reads. Anything past that position is another writer's change and reads. */
 function applyEvent(client: QueryClient, data: string, done?: Set<Query>): Promise<void> {
   const kinds = kindsOf(data) ?? [];
   const named = familiesOf(data);
@@ -329,19 +305,24 @@ function applyEvent(client: QueryClient, data: string, done?: Set<Query>): Promi
   const later = own !== undefined && own.position !== null && position !== null && position > own.position;
   const echo =
     own !== undefined && !later && kinds.length > 0 && Date.now() - own.at < OWN_WRITE_WINDOW_MS && kinds.every((k) => own.kinds.has(k));
-  const covered =
-    own !== undefined &&
-    Date.now() - own.at < OWN_WRITE_WINDOW_MS &&
-    own.position !== null &&
-    position !== null &&
-    position <= own.position &&
-    (own.families === null || (wanted !== null && [...wanted].every((f) => own.families?.has(f))));
-  if (covered) return Promise.resolve();
+  // Only news of records is placed by the ledger; a change outside it (a setting, a step of setup) moves no position, so of that
+  // only what comes at once is the write's own.
+  const recent = own !== undefined && Date.now() - own.at < OWN_WRITE_WINDOW_MS;
+  const told = own !== undefined && own.position !== null && position !== null && position <= own.position && (recent || kinds.length > 0);
+  const beside: ReadonlySet<string> = new Set(recent ? [] : named);
+  // Of such news only what the write did not read again is left: the screens the server named beside the kinds. A read of the
+  // write's that failed is not taken for one that answered.
+  const covered = (query: Query) =>
+    told &&
+    query.state.status !== "error" &&
+    !inFamilies(query.queryKey, beside) &&
+    (own.families === null || (wanted !== null && readsAgain(query.queryKey, own.families)));
   const matching = client
     .getQueryCache()
     .findAll({
       predicate: (query) => {
         if (wanted && !readsAgain(query.queryKey, wanted)) return false;
+        if (covered(query)) return false;
         if (echo && query.state.fetchStatus === "fetching") return false;
         return true;
       },
@@ -510,7 +491,7 @@ export function useLive(): { state: LiveState; lastUpdate: Date | null; hellos: 
   const gone = useRef(false);
   const [hellos, setHellos] = useState(0);
   const [attempt, setAttempt] = useState(0);
-  const source = useRef<AuthEventSource | null>(null);
+  const source = useRef<LiveSource | null>(null);
   /** Set when a stream that was working fails: the next "connecting" is a retry, with the shorter time. */
   const lost = useRef(false);
   /** Whether the stream has said hello since this page opened. */
@@ -540,7 +521,7 @@ export function useLive(): { state: LiveState; lastUpdate: Date | null; hellos: 
 
   useEffect(() => {
     if (typeof fetch === "undefined") return;
-    const stream = new AuthEventSource(EVENTS_PATH);
+    const stream = openLiveSource(EVENTS_PATH);
     source.current = stream;
     stream.addEventListener("hello", (event) => {
       lost.current = false;
@@ -560,6 +541,7 @@ export function useLive(): { state: LiveState; lastUpdate: Date | null; hellos: 
       queueEvent(client, event.data);
       arrived();
     });
+    stream.addEventListener("window", (event) => toldByWindow(event.data));
     // A lost stream is retried before the state changes: the browser reconnects by itself, and the timer below ends
     // "connecting" in the offline line when nothing comes back.
     stream.onerror = () => {

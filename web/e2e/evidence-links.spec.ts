@@ -17,7 +17,7 @@ async function openAsk(page: Page) {
   const field = page.getByRole("banner").getByRole("searchbox");
   await field.click();
   await page.getByRole("list", { name: "Results" }).getByRole("button", { name: /^Ask / }).click();
-  const dialog = page.getByRole("dialog", { name: /^Ask / });
+  const dialog = page.getByRole("dialog", { name: /^Ask / }).or(page.getByRole("complementary", { name: /^Ask / }));
   await expect(dialog).toBeVisible(LOADED);
   return dialog;
 }
@@ -130,16 +130,16 @@ test.describe("Evidence links", () => {
     await expect(line(clash.key)).toBeFocused(LOADED);
     await expect(line(clash.key)).toHaveAttribute("data-queue-line", "clash");
     await expect(line(mine.key)).toHaveCount(0);
-    // The two meetings it opens are exactly the fixture's two (the ids in the address each one opens), and no other.
-    const events = page.getByRole("link", { name: "Open the event" });
-    await expect(events).toHaveCount(2, LOADED);
-    const addresses = (await events.evaluateAll((links) => links.map((a) => decodeURIComponent(a.getAttribute("href") ?? "")))).sort();
-    expect(addresses).toHaveLength(2);
-    [clash.event_page!, clash.other_event_page!].sort().forEach((id, i) => expect(addresses[i]).toContain(id));
+    // The panel it opens holds exactly the clash's two meetings, and each can be opened from its menu.
+    const panel = page.locator("[data-clash-panel]");
+    await expect(panel.getByRole("group")).toHaveCount(2, LOADED);
+    await panel.getByRole("button", { name: "More actions for The clash" }).click();
+    await expect(page.getByRole("menuitem", { name: /^Open / })).toHaveCount(2);
+    await page.keyboard.press("Escape");
 
     // Back: the pick before the switch returns, the line that was selected is selected again, the scroll and the cursor with it.
     await page.goBack();
-    await expect(page.getByRole("button", { name: `Side: ${home}` }).or(page.getByRole("radio", { name: new RegExp(`^${home}`), checked: true }))).toBeVisible(LOADED);
+    await expect(page.getByRole("button", { name: `Filter by side: ${home}` })).toBeVisible(LOADED);
     await expect(line(mine.key)).toHaveAttribute("data-selected", "", LOADED);
     await expect(line(mine.key)).toBeFocused(LOADED);
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(scrolled - 40);
@@ -148,10 +148,11 @@ test.describe("Evidence links", () => {
     // A folded line, by keyboard alone (Tab, Enter and the browser's Back; no click and no focus call). The window is reloaded each time
     // so the fold is shut as it is when Today opens, and the cursor is taken to each control with Tab.
     await page.setViewportSize({ width: 1440, height: 900 });
+    // A control by its name and the row it stands in: two rows can each have an Answer button.
     const describe = () =>
       page.evaluate(() => {
         const at = document.activeElement as HTMLElement | null;
-        return at ? `${at.tagName}|${at.getAttribute("aria-label") ?? at.textContent?.trim().slice(0, 60) ?? ""}|${at.getAttribute("data-line-key") ?? ""}` : "none";
+        return at ? `${at.tagName}|${at.getAttribute("aria-label") ?? at.textContent?.trim().slice(0, 60) ?? ""}|${at.closest("[data-line-key]")?.getAttribute("data-line-key") ?? ""}` : "none";
       });
     const tabTo = async (control: Locator) => {
       for (let n = 0; n < 200 && !(await control.evaluate((el) => el === document.activeElement)); n++) await page.keyboard.press("Tab");
@@ -219,11 +220,10 @@ test.describe("Evidence links", () => {
     await go(page, "work/open");
     await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
     await pickSide(page, "All");
-    await page.getByRole("button", { name: /^Questions/ }).click();
-    const row = page.getByRole("list", { name: "Questions" }).getByRole("listitem").filter({ hasText: sides.questions.business }).first();
-    await expect(row).toBeVisible(LOADED);
+    // The request comes from the question's own page (its row answers in place now): the link there opens its line on Today.
     await page.evaluate((side) => window.localStorage.setItem("cockpit:side-filter", side), sides.sides.personal.id);
-    await row.getByRole("button", { name: "Answer on Today" }).click();
+    await page.goto(`?token=e2e-token#records/question/${asked.question!}`);
+    await page.getByRole("link", { name: "Answer on Today" }).click();
     await expect(page).toHaveURL(/#today$/, LOADED);
     await offer();
     await page.getByRole("button", { name: `Show ${away}` }).click();

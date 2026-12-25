@@ -17,7 +17,7 @@ from api.schemas import GuestsDone, NotNowDone, TieDone
 from api.scoped import read_scoped
 from engine import entry_guests, entry_same, entry_ties
 from engine.config import Config
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 
@@ -29,7 +29,7 @@ def build_tie_router(cfg: Config, store: Store, events: Events, worker: Worker) 
         try:
             return fn()
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
 
     @r.post("/actions/{action_id}/tie")
     def tie(action_id: str) -> TieDone:
@@ -40,7 +40,7 @@ def build_tie_router(cfg: Config, store: Store, events: Events, worker: Worker) 
                 status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
             )
         changeset = guard(lambda: entry_ties.tie(store, cfg, action_id))
-        events.changed()
+        events.wrote()
         return TieDone(changeset=changeset)
 
     @r.post("/actions/{action_id}/not-this")
@@ -51,7 +51,7 @@ def build_tie_router(cfg: Config, store: Store, events: Events, worker: Worker) 
                 status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
             )
         signal = guard(lambda: entry_ties.decline(store, cfg, action_id, worker.now()))
-        events.changed()
+        events.wrote()
         return NotNowDone(signal=signal)
 
     @r.post("/events/{event_id}/guests/confirm")
@@ -61,7 +61,7 @@ def build_tie_router(cfg: Config, store: Store, events: Events, worker: Worker) 
         if store.read().get("event", event_id) is None:
             raise HTTPException(status_code=404, detail=said("routes.event_eventid_doesnt_exist", event_id=event_id))
         changeset = guard(lambda: entry_guests.confirm(store, cfg, event_id))
-        events.changed()
+        events.wrote()
         return GuestsDone(changeset=changeset)
 
     @r.post("/events/{event_id}/guests/not-them")
@@ -71,7 +71,7 @@ def build_tie_router(cfg: Config, store: Store, events: Events, worker: Worker) 
         if store.read().get("event", event_id) is None:
             raise HTTPException(status_code=404, detail=said("routes.event_eventid_doesnt_exist", event_id=event_id))
         signal = guard(lambda: entry_guests.decline(store, cfg, event_id, worker.now()))
-        events.changed()
+        events.wrote()
         return NotNowDone(signal=signal)
 
     @r.post("/events/{event_id}/same")
@@ -81,7 +81,7 @@ def build_tie_router(cfg: Config, store: Store, events: Events, worker: Worker) 
         if store.read().get("event", event_id) is None:
             raise HTTPException(status_code=404, detail=said("routes.event_eventid_doesnt_exist", event_id=event_id))
         changeset = guard(lambda: entry_same.confirm(store, cfg, event_id, worker.now()))
-        events.changed()
+        events.wrote()
         return GuestsDone(changeset=changeset)
 
     @r.post("/events/{event_id}/not-same")
@@ -91,7 +91,7 @@ def build_tie_router(cfg: Config, store: Store, events: Events, worker: Worker) 
         if store.read().get("event", event_id) is None:
             raise HTTPException(status_code=404, detail=said("routes.event_eventid_doesnt_exist", event_id=event_id))
         signal = guard(lambda: entry_same.decline(store, cfg, event_id, worker.now()))
-        events.changed()
+        events.wrote()
         return NotNowDone(signal=signal)
 
     return r

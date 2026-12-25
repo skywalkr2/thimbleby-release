@@ -102,6 +102,8 @@
 :global([data-narrow]) .footerButtons > :global([data-reason-wrap]) > p { order: -1; flex: 1 0 100%; max-width: none; }
 @media (max-width: 1023.98px) {
   .layout { grid-template-columns: minmax(0, 680px); }
+  /* One column: the steps scroll away with the page, so they never lie over the form under them. */
+  .rail { position: static; }
   .footerInner { grid-template-columns: minmax(0, 680px); }
   .footerButtons { grid-column: 1; }
 }

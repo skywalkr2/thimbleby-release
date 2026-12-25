@@ -9,6 +9,8 @@ from typing import Literal
 
 from icalendar import Calendar, Event, vCalAddress
 
+from engine import ical
+
 type When = date | datetime
 
 PRODID = "-//Thimbleby//Invitation Reply//EN"
@@ -55,7 +57,7 @@ def read_invitation(ics_text: str) -> Invitation:
     of the organizer and transport is the caller's responsibility.
     """
     try:
-        calendar = Calendar.from_ical(ics_text)
+        calendar = ical.parse(ics_text)  # with only the zones this invitation defines
     except Exception as error:
         raise ValueError("Invalid iCalendar text") from error
     if calendar.name != "VCALENDAR" or str(calendar.get("VERSION", "")) != "2.0":

@@ -49,7 +49,7 @@ function show(accounts: S["ActAccountView"][], held: string[], extra: Routes = {
   return calls;
 }
 const body = (calls: ReturnType<typeof fakeApi>, route: string) => calls.find((c) => c.route === route)?.body;
-const switchOf = async (label: string) => within((await screen.findByText(label)).closest("li") as HTMLElement).getByRole("checkbox", { name: "Let Helper act after your yes" });
+const switchOf = async (label: string) => within((await screen.findByText(label)).closest("li") as HTMLElement).getByRole("checkbox", { name: "Let Helper send mail and change calendar entries here, each time after your yes" });
 
 test("each account has the switch, off to begin with, and the intro says what an account that is off still gets", async () => {
   show([MAIL, SIGNED], []);
@@ -61,7 +61,7 @@ test("each account has the switch, off to begin with, and the intro says what an
 test("while the assistant has no name, the switch doesn't use one", async () => {
   show([MAIL], [], {}, { unnamed: true });
   await screen.findByText("Work mail");
-  expect(screen.getByRole("checkbox", { name: "Let your assistant act after your yes" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Let your assistant send mail and change calendar entries here, each time after your yes" })).toBeInTheDocument();
 });
 
 test("an account that is on shows on", async () => {
@@ -153,7 +153,7 @@ test("turning one off on a signed-in account asks the service to drop the wider 
 test("a service with no acting access to ask for can't be switched on, and says so", async () => {
   show([account({ id: "plain:me@example.com", label: "Plain service", sign_in: "plain", can_act: false })], []);
   await screen.findByText("Plain service");
-  expect(screen.getByRole("checkbox", { name: "Let Helper act after your yes" })).toBeDisabled();
+  expect(screen.getByRole("checkbox", { name: "Let Helper send mail and change calendar entries here, each time after your yes" })).toBeDisabled();
   expect(screen.getByText("Plain service has no extra access to ask for.")).toBeInTheDocument();
 });
 

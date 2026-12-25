@@ -21,6 +21,7 @@ estimated first, held for the person's go above the configured amount, with its 
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -29,6 +30,7 @@ from typing import Any
 from engine import contact_tally, mail_headers, sides
 from engine import people_suggestions as ps
 from engine.contacts import all_values
+from engine.names import People, is_full_name
 from engine.proposals import _decisions, _norm
 from engine.storage import WriteContext
 from engine.today import zone
@@ -60,13 +62,13 @@ def _on_file(store: Any) -> dict[str, str]:
 
 
 def _already_decided(view: Any) -> set[str]:
-    """The names (normalized) the assistant has no reason to propose again: a glossary entry that is kept or waiting for
-    the person, or that the person discarded (a discard is never made again, however long ago)."""
+    """The names (normalized) the assistant has no reason to propose again: a glossary entry that is in use, or that
+    the person took out (what they took out is never learned again, however long ago)."""
     decided = _decisions(view)
     names: set[str] = set()
     for entry in view.list("glossary_entry"):
         status = entry.data.get("status")
-        said_no = status == "discarded" and (decided.get(entry.id) or ("", None))[0] == "discarded"
+        said_no = status in ("discarded", "retired") and (decided.get(entry.id) or ("",))[0] in ("discarded", "retired")
         if status in ("active", "proposed") or said_no:
             names.add(_norm(entry.data.get("term")))
     return names - {""}
@@ -78,6 +80,11 @@ def _looks(view: Any) -> list[Any]:
     return view.find("request", {"task": TASK})
 
 
+def _was_read(look: Any, own: str | None) -> bool:
+    """Whether a look is an earlier one (not `own`) that ran to its end."""
+    return look.id != own and look.data["state"] in ("done", "review")
+
+
 def _asked_before(view: Any, own: str | None) -> set[tuple[str, tuple[int, int] | None]]:
     """What an earlier look read and finished with (offered or not), as each address with the counts it showed then
     (messages from them, to them; none for a look made before counts were kept): the assistant is not asked about the
@@ -85,7 +92,7 @@ def _asked_before(view: Any, own: str | None) -> set[tuple[str, tuple[int, int] 
     `own` is the look being asked for now, whose own addresses count for nothing here."""
     found: set[tuple[str, tuple[int, int] | None]] = set()
     for r in _looks(view):
-        if r.id != own and r.data["state"] in ("done", "review"):
+        if _was_read(r, own):
             counts = r.data.get("asked_counts") or {}
             for a in r.data.get("asked_about") or []:
                 seen = counts.get(str(a).lower())
@@ -105,8 +112,8 @@ def _counts_of(lines: list[str]) -> dict[str, list[int]]:
 
 
 def _offered_addresses(view: Any) -> set[str]:
-    """The addresses a person offer was made for, whatever became of it: waiting, kept or left out."""
-    return {str(o.data["address"]).lower() for o in view.list("person_offer")}
+    """The addresses a person offer was made for, whatever became of it: waiting, kept, left out or taken back."""
+    return {str(o.data["address"]).lower() for o in view.list("person_offer", include_deleted=True)}
 
 
 #: Lines that stand in for the tally and the repeating entries (set by the evaluation harness, which has no mailbox):
@@ -123,11 +130,11 @@ def use_lines(contacts: list[str] | None, series: list[str] | None = None) -> No
 
 def shown_contacts(store: Any, cfg: Any, own: str | None = None) -> list[tuple[contact_tally.Contact, str | None]]:
     """The tally entries a run is shown with the id of the person on file for each: not kept apart, with at least
-    `person_look_min_messages` messages, at most `person_look_entries`; those the person writes to first, then those
-    no look has read, each group the most dealt with first. Someone on file is shown
-    (it is who routing may name); someone not on file is left out when a glossary entry already names them or the
-    person discarded one, or an earlier look already read their address with the counts it has now (`own` is the look
-    being made now)."""
+    `person_look_min_messages` messages, at most `person_look_entries`. Newcomers come first: those the person writes
+    to, then those no look has read, each group the most dealt with first. People on file follow (they are who routing
+    may name), at most `person_look_on_file` of them and never more than half. A newcomer is left out when a glossary
+    entry already names them or the person discarded one, or an earlier look already read their address with the
+    counts it has now (`own` is the look being made now)."""
     settings = cfg.dispatch.knowledge
     on_file = _on_file(store)
     decided = _already_decided(store.read())
@@ -147,28 +154,35 @@ def shown_contacts(store: Any, cfg: Any, own: str | None = None) -> list[tuple[c
     # before those who only write to the person, and an address no look has read before one read with other counts,
     # so the busiest senders never crowd the rest out look after look. An order only: nobody is left out by it for good.
     found.sort(key=lambda pair: (not pair[0].wrote_to, pair[0].address in read_before))
-    return found[: settings.person_look_entries]
+    most = settings.person_look_entries
+    known = [pair for pair in found if pair[1] is not None][: min(settings.person_look_on_file, most // 2)]
+    return [pair for pair in found if pair[1] is None][: most - len(known)] + known
 
 
-def _sides_shown(store: Any, cfg: Any, own: str | None = None) -> frozenset[str] | None:
+def _sides_shown(shown: list[tuple[contact_tally.Contact, str | None]]) -> frozenset[str] | None:
     """The sides of the people a look is shown (those their mail came in on): the look brings in only the lessons, rules
     and terms that are general or tied to them. When they are shown but none is on a side, the look is unplaced
     (`provenance.UNPLACED`); None when nobody is shown."""
     from engine import provenance
 
-    shown = shown_contacts(store, cfg, own)
     found = {side for c, _person in shown for side in c.sides}
     return frozenset(found) or (provenance.UNPLACED if shown else None)
 
 
-def tally_lines(store: Any, cfg: Any, own: str | None = None) -> list[str]:
+def tally_lines(
+    store: Any,
+    cfg: Any,
+    own: str | None = None,
+    shown: list[tuple[contact_tally.Contact, str | None]] | None = None,
+) -> list[str]:
     """The lines of the tally a run is shown: the address, the name, the counts each way, the first and last day, the
-    sides the sources serve, the hints the address shows and who it is on file. Headers only: no subject and no text."""
+    sides the sources serve, the hints the address shows and who it is on file. Headers only: no subject and no text.
+    `shown` is who is shown, when the caller worked it out already."""
     if _stand_in_lines is not None:
         return list(_stand_in_lines[0])
     lines = []
     names = sides.side_names(store.read(), cfg)
-    for c, person in shown_contacts(store, cfg, own):
+    for c, person in shown_contacts(store, cfg, own) if shown is None else shown:
         shown_sides = [_one_line(names.get(i) or i) for i in c.sides]
         days = f"{c.first} to {c.last}" if c.first and c.last else "no day"
         bits = [
@@ -215,7 +229,7 @@ def _decided_slots(view: Any) -> set[tuple[str, str, str]]:
         if not routine:
             continue
         status = entry.data.get("status")
-        said_no = status == "discarded" and (decided.get(entry.id) or ("", None))[0] == "discarded"
+        said_no = status in ("discarded", "retired") and (decided.get(entry.id) or ("",))[0] in ("discarded", "retired")
         if status in ("active", "proposed") or said_no:
             found |= {(day, routine["start"], routine["end"]) for day in routine["days"]}
     return found
@@ -279,8 +293,27 @@ def series_lines(store: Any, cfg: Any) -> list[str]:
     return lines[: max(0, limit)]
 
 
+def _series_key(line: str) -> str:
+    """A mark for a repeating entry's title and slot, without how often it was seen, which grows from week to week. A
+    digest: the title may name someone, and the request that keeps it needs only to know the entry again."""
+    return hashlib.sha256(line.rsplit(" | ", 1)[0].encode()).hexdigest()[:16]
+
+
+def _new_series(store: Any, cfg: Any, own: str | None = None) -> bool:
+    """Whether a repeating entry stands that no look has read."""
+    read = {k for r in _looks(store.read()) if _was_read(r, own) for k in r.data.get("asked_series") or []}
+    return any(_series_key(line) not in read for line in series_lines(store, cfg))
+
+
+def has_newcomer(store: Any, cfg: Any, own: str | None = None) -> bool:
+    """Whether the tally shows someone who is not on file."""
+    return bool(addresses_of(tally_lines(store, cfg, own)))
+
+
 def has_something_to_look_at(store: Any, cfg: Any, own: str | None = None) -> bool:
-    return bool(tally_lines(store, cfg, own)) or bool(series_lines(store, cfg))
+    """Whether there is something new to look at: someone not on file, or a repeating entry no look has read. People on
+    file alone are nothing new, so a look that would show only them is never run."""
+    return has_newcomer(store, cfg, own) or _new_series(store, cfg, own)
 
 
 def _level(store: Any, cfg: Any) -> str:
@@ -428,7 +461,7 @@ def due(store: Any, cfg: Any, now: datetime, ws: Any = None) -> bool:
             # While nobody has been offered yet, each page of the year's headers that comes in is looked at too, so the
             # first offers don't wait for the whole year to be read.
             more = settled_since(view, stamp) or (not view.list("person_offer") and headers_kept_since(view, stamp))
-            return more and bool(tally_lines(store, cfg))
+            return more and has_newcomer(store, cfg)
     return has_something_to_look_at(store, cfg)
 
 
@@ -450,6 +483,7 @@ def queue(store: Any, cfg: Any, now: datetime, ws: Any = None) -> str | None:
 
     if not person_is_set(store, cfg) or not due(store, cfg, now, ws):
         return None
+    note_likely(store, cfg)
     return _create(store, cfg, now)
 
 
@@ -467,6 +501,8 @@ def _create(store: Any, cfg: Any, now: datetime) -> str:
     lines = tally_lines(store, cfg)
     asked = addresses_of(lines)
     counts = _counts_of(lines)
+    series = [_series_key(line) for line in series_lines(store, cfg)]
+    level = _level(store, cfg)
     with store.transaction() as tx:
         made = tx.create(
             "request",
@@ -475,9 +511,10 @@ def _create(store: Any, cfg: Any, now: datetime) -> str:
                 "origin": "schedule",
                 "state": "queued",
                 "waiting": "With the assistant, starting now",
-                "sensitivity": _level(store, cfg),
+                "sensitivity": level,
                 "asked_about": asked,
                 "asked_counts": {a: counts[a] for a in asked if a in counts},
+                "asked_series": series,
                 "created_at": now.isoformat(),
             },
             _ENGINE,
@@ -502,7 +539,14 @@ def close(store: Any, request_id: str, why: str) -> None:
             tx.update(
                 "request",
                 request_id,
-                {"state": "done", "waiting": why, "cause": None, "asked_about": None, "asked_counts": None},
+                {
+                    "state": "done",
+                    "waiting": why,
+                    "cause": None,
+                    "asked_about": None,
+                    "asked_counts": None,
+                    "asked_series": None,
+                },
                 _DONE,
                 read_version=current.version,
             )
@@ -559,14 +603,41 @@ def check(ctx: Any, op: Any) -> list[str]:
     return said if op.people and not good else []
 
 
-def _counts(store: Any, cfg: Any, address: str, own: str | None) -> tuple[int, int]:
-    """The messages from them and to them the tally's line for an address shows, or none."""
-    for line in tally_lines(store, cfg, own):
-        if line.split(" | ")[0].strip().lower() == address:
-            found = re.search(r"(\d+) from them, (\d+) to them", line)
-            if found:
-                return int(found.group(1)), int(found.group(2))
-    return 0, 0
+@dataclass(frozen=True)
+class Counted:
+    """The tally as a change that adds people reads it, by address: the messages from them and to them, and the sides
+    their mail is on."""
+
+    messages: dict[str, tuple[int, int]]
+    sides: dict[str, tuple[str, ...]]
+
+
+def count(ctx: Any, ops: list[Any]) -> None:
+    """Count the mail once for a change that adds people, and keep the counts with the change. Called before anything is
+    written: counting reads every message, and nothing else could be saved meanwhile."""
+    from engine.ops import PersonKeepOfferOp, PersonOfferOp
+
+    if ctx.counted is None and any(isinstance(op, (PersonOfferOp, PersonKeepOfferOp)) for op in ops):
+        ctx.counted = _count(ctx.store, ctx.cfg)
+
+
+def _count(store: Any, cfg: Any) -> Counted:
+    """Someone kept apart, or whom a glossary entry names or the person discarded, shows no messages: a look doesn't add
+    them."""
+    if _stand_in_lines is not None:
+        return Counted({a: (f, t) for a, (f, t) in _counts_of(_stand_in_lines[0]).items()}, {})
+    decided = _already_decided(store.read())
+    contacts = contact_tally.tally(store, cfg)
+    return Counted(
+        {c.address: (c.from_them, c.to_them) for c in contacts if c.apart is None and _norm(c.name) not in decided},
+        {c.address: c.sides for c in contacts},
+    )
+
+
+def _counted(ctx: Any) -> Counted:
+    if ctx.counted is None:
+        ctx.counted = _count(ctx.store, ctx.cfg)
+    return ctx.counted
 
 
 #: Phrases of the app's own workings an offer's reason may still hold, and the plain words they become.
@@ -590,13 +661,20 @@ def plain_reason(text: str, view: Any, cfg: Any) -> str:
 
 
 def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
-    """Keep each person who stands as an offer that waits for the person: name, address, why and the counts, as of
-    now. An entry that doesn't stand (`_sorted_out`) is left out and takes no other with it."""
+    """Add each person who stands and whom the person writes with to the people on file, with the offer that says why
+    and the counts, as of now, all in the look's own change: Undo takes them back and they are never added again. Nobody
+    is asked about one who only wrote to the person: they are left out, and so is an entry that doesn't stand
+    (`_sorted_out`). One whose name may be someone's on file, or someone's this change just added, isn't added: the
+    offer keeps who they may be, and the person is asked whether they are one person (`engine/likely_same.py`)."""
     made = []
     now = ctx.store.clock()
+    people = People(ctx.store, ctx.cfg)  # as they are now, with whom an earlier step of this change added
     for person in _sorted_out(ctx, op)[0]:
         address = person.address.strip().lower()
-        from_them, to_them = _counts(ctx.store, ctx.cfg, address, ctx.inputs.request)
+        from_them, to_them = _counted(ctx).messages.get(address, (0, 0))
+        may_be = _who_they_may_be(people, person.name)
+        if to_them < 1 or may_be == people.pm:
+            continue
         offer = tx.create(
             "person_offer",
             {
@@ -608,17 +686,79 @@ def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
                 "to_them": to_them,
                 "status": "offered",
                 "offered_at": now,
+                "may_be": may_be,
             },
             w,
         )
-        made.append({"kind": "person_offer", "id": offer.id})
+        if may_be:
+            made.append({"kind": "person_offer", "id": offer.id})
+            continue
+        added = _add(tx, ctx, offer, {}, w)
+        people.add(added[0]["id"], tx.get("person", added[0]["id"]).data)
+        made += added
     return made
+
+
+def _who_they_may_be(people: Any, name: str) -> str | None:
+    """The one person on file a name may be of, the likeliest when it fits several, or None."""
+    if not people.may_be_on_file(name):
+        return None
+    found = people.resolve(name)
+    return found.person or next(iter(found.candidates), None)
+
+
+def note_likely(store: Any, cfg: Any) -> int:
+    """Keep, for the person to be asked about, each address the person writes to that isn't on file and is shown with
+    the full name of the one person who has it, or holds their first name and surname. By rule, from the tally, with no
+    AI. Returns how many."""
+    from engine.likely_same import fits
+
+    view = store.read()
+    known, before = _on_file(store), _offered_addresses(view)
+    you = cfg.workspace.user.person
+    people = [p for p in view.list("person") if p.id != you and not p.data.get("forgotten_on")]
+    found = []
+    for c in contact_tally.tally(store, cfg):
+        if c.apart is not None or not c.wrote_to or c.address in known or c.address in before:
+            continue
+        shown = _norm(c.shown)
+        named = [p for p in people if shown and is_full_name(c.shown) and _norm(p.data["full_name"]) == shown]
+        named = named or [p for p in people if not c.shown and fits(c.address, p.data["full_name"])]
+        if len(named) == 1:
+            found.append((c, named[0]))
+    if not found:
+        return 0
+    now = store.clock()
+    with store.transaction() as tx:
+        for c, person in found:
+            tx.create(
+                "person_offer",
+                {
+                    "name": " ".join(neutralize(c.name).split())[:80],
+                    "address": c.address,
+                    "why": sides.word(cfg, "same.writes_from"),
+                    "from_them": c.from_them,
+                    "to_them": c.to_them,
+                    "status": "offered",
+                    "offered_at": now,
+                    "may_be": person.id,
+                },
+                _ENGINE,
+            )
+    return len(found)
 
 
 def waiting_offers(store: Any) -> list[Any]:
     """The offers waiting for the person, the ones from the most messages first, then by name."""
     found = waiting_offers_in(store.read())
     return sorted(found, key=lambda o: (-(o.data["from_them"] + o.data["to_them"]), o.data["name"].lower(), o.id))
+
+
+def added(store: Any) -> int:
+    """How many people the look added who are still among the people on file."""
+    view = store.read()
+    kept = {o.data["person"] for o in view.list("person_offer") if o.data["status"] == "kept" and o.data.get("person")}
+    return sum(1 for p in view.shared_list("person") if p.id in kept and p.data.get("status", "active") == "active")
 
 
 def settle(store: Any, cfg: Any, address: str, status: str, person: str | None = None) -> str | None:
@@ -658,16 +798,28 @@ def _rejected(store: Any, offer_id: str) -> None:
     signal(store, "discarded", [offer_id], note="Not this one: left out of the people the assistant offered")
 
 
+def maybe_on_file(view: Any) -> list[Any]:
+    """The offers that wait to know whether they are someone on file, whose address nobody has yet."""
+    held = {v.lower() for p in view.shared_list("person") for v in all_values(p.data.get("how_to_reach"))}
+    return [
+        o
+        for o in view.list("person_offer")
+        if o.data["status"] == "offered" and o.data.get("may_be") and o.data["address"].lower() not in held
+    ]
+
+
 def find_waiting(view: Any, offer_id: str) -> Any | None:
-    """The offer with this id when it still waits for the person and its address and name are not on file."""
+    """The offer with this id when it still waits for the person and its address is not on file, nor its name unless
+    the question is whether they are the one who has it."""
     offer = view.get("person_offer", offer_id)
     if offer is None or offer.data["status"] != "offered":
         return None
-    return next((o for o in waiting_offers_in(view) if o.id == offer_id), None)
+    return next((o for o in [*waiting_offers_in(view), *maybe_on_file(view)] if o.id == offer_id), None)
 
 
 def waiting_offers_in(view: Any) -> list[Any]:
-    """The offers still waiting in a read of the records: those whose address and name are not on file."""
+    """The offers still waiting in a read of the records: those whose address and name are not on file, and that no
+    question of who they are stands about."""
     addresses: set[str] = set()
     names: set[str] = set()
     for p in view.shared_list("person"):
@@ -677,6 +829,7 @@ def waiting_offers_in(view: Any) -> list[Any]:
         o
         for o in view.list("person_offer")
         if o.data["status"] == "offered"
+        and not o.data.get("may_be")
         and o.data["address"].lower() not in addresses
         and o.data["name"].lower() not in names
     ]
@@ -706,26 +859,35 @@ def apply_keep(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
     accounts their mail came from (those the tally shows for the address; none when it shows none, which leaves the side
     not known) and their address as a way to reach them, and mark the offer kept with the person it became. One change,
     so Undo takes both back."""
-    from engine import sides
-    from engine.applier import contact_kind
     from engine.storage import StoreError
 
     offer = tx.get("person_offer", op.offer)
     if offer is None or offer.data["status"] != "offered":
         raise StoreError("That offer no longer stands.")
+    return _add(tx, ctx, offer, _placement(op), w)
+
+
+def _add(tx: Any, ctx: Any, offer: Any, chosen: dict[str, Any], w: Any) -> list[dict[str, Any]]:
+    """The person an offer names, added to the people on file, and the offer marked kept. The spelling of the name
+    counts as checked, their relation is kept and more than one side is given only when the person themselves said
+    yes to it: added by the look, they are on the one side their mail is on, or on none yet."""
+    from engine import sides
+    from engine.applier import contact_kind
+    from engine.storage import StoreError
+
     address = offer.data["address"].lower()
-    data: dict[str, Any] = {"full_name": offer.data["name"], "name_verified": True}
-    if offer.data.get("relation"):
+    yes = w.actor == "pm"
+    data: dict[str, Any] = {"full_name": offer.data["name"], "name_verified": yes}
+    if yes and offer.data.get("relation"):
         data["relation"] = offer.data["relation"]
-    chosen = _placement(op)
     if chosen:
         written, why = sides.person_write(ctx.store.read(), ctx.cfg, chosen)
         if why:
             raise StoreError(why)
         data |= written
     else:
-        served = next((c.sides for c in contact_tally.tally(ctx.store, ctx.cfg) if c.address == address), ())
-        if served:
+        served = _counted(ctx).sides.get(address, ())
+        if len(served) == 1 or (served and yes):
             written, why = sides.person_write(ctx.store.read(), ctx.cfg, {"sides": list(served)})
             if why is None:
                 data |= written
@@ -830,15 +992,12 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date, sampl
     from engine.packet import Packet, PacketRefused, _guidance, _learned, _people, _task
     from engine.prompts import render
 
-    contacts = tally_lines(store, cfg, req.id) if sample is None else sample
+    shown = shown_contacts(store, cfg, req.id) if _stand_in_lines is None else []
+    contacts = tally_lines(store, cfg, req.id, shown) if sample is None else sample
     series = series_lines(store, cfg) if sample is None else []
     if not contacts and not series:
         raise PacketRefused("there is nothing about who the person deals with to look at")
-    habits = (
-        []
-        if _stand_in_lines is not None
-        else mail_headers.habit_lines(store, cfg, {c.address for c, _ in shown_contacts(store, cfg, req.id)})
-    )
+    habits = [] if _stand_in_lines is not None else mail_headers.habit_lines(store, cfg, {c.address for c, _ in shown})
     shown_tally = neutralize("\n".join(contacts)) if contacts else "(none)"
     shown_series = neutralize("\n".join(series)) if series else "(none)"
     shown_habits = neutralize("\n".join(habits)) if habits else "(none)"
@@ -852,7 +1011,7 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date, sampl
         source=None,
         text=f"{shown_tally}\n{shown_series}\n{shown_habits}",
         today=today,
-        sides=_sides_shown(store, cfg, req.id) if sample is None else None,
+        sides=_sides_shown(shown) if sample is None else None,
     )
     instructions = render(kind.prompt, {"assistant_name": cfg.workspace.assistant_name}, ws.root, kind.prompt_file)
     stable = "\n\n".join(

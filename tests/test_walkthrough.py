@@ -130,6 +130,21 @@ def test_the_sandbox_workspaces_do_not_open_it_by_themselves(tmp_path):
     assert not _view(_open(ws))["walkthrough"]["open"]
 
 
+def test_the_first_screen_waits_for_setup_only_while_the_walkthrough_may_open(tmp_path):
+    """The runtime config says whether the walkthrough may still open, so a new workspace's first screen waits for setup
+    and is the welcome, and a workspace whose walkthrough was closed or finished, or a sandbox, draws Today at once."""
+    ws, c = _fresh(tmp_path)
+    assert c.get("/api/runtime-config").json()["walkthrough_may_open"] is True
+    c.post("/api/setup/walkthrough", json={"closed": True})
+    assert _open(ws).get("/api/runtime-config").json()["walkthrough_may_open"] is False
+    c.post("/api/setup/walkthrough", json={"closed": False})
+    assert c.get("/api/runtime-config").json()["walkthrough_may_open"] is True
+    c.post("/api/setup/walkthrough", json={"finished": True})
+    assert c.get("/api/runtime-config").json()["walkthrough_may_open"] is False
+    sandbox = init_workspace(tmp_path / "sandbox", template=DEMO_B, git=False)
+    assert _open(sandbox).get("/api/runtime-config").json()["walkthrough_may_open"] is False
+
+
 def test_skipping_every_step_and_going_to_today_stays_on_today_across_reloads(tmp_path):
     """The person's path: they skip everything (the name and the AI account too), press Go to Today, and the app is
     loaded again three times. Setup never reopens by itself; Today's setup line is where it waits."""
@@ -722,11 +737,16 @@ def test_offers_never_change_where_the_walkthrough_stands_and_a_skipped_screen_i
         )
     assert _view(c)["walkthrough"] == shut
     assert _steps(c)["people"]["skipped"] and not _steps(c)["people"]["done"]
-    # Kept on People, which is skipped, with Backups still to do: it resumes after People, never on it.
+    # Kept on People, which is skipped, with Backups still to do: People skipped after the person was on it is passed
+    # by, and it resumes after it; People opened by the person after it was skipped is where it resumes (S-1798).
     assert c.post("/api/setup/backup/reopen").status_code == 200
+    assert c.post("/api/setup/people/reopen").status_code == 200
     c.post("/api/setup/walkthrough", json={"step": "people"})
+    assert c.post("/api/setup/people/skip").status_code == 200
     walk = _view(c)["walkthrough"]
     assert walk["open"] is True and walk["step"] == "backup"
+    c.post("/api/setup/walkthrough", json={"step": "people"})
+    assert _view(c)["walkthrough"]["step"] == "people"
 
 
 def test_setup_finishes_and_today_opens_while_one_read_waits_for_the_go_and_another_for_a_paused_account(tmp_path):
@@ -772,3 +792,67 @@ def test_setup_finishes_and_today_opens_while_one_read_waits_for_the_go_and_anot
     whys = {p.source: (p.phase, p.why) for p in acquisition.snapshot(store, cfg, now).sources}
     assert whys == {"work": ("held", "go"), "home": ("held", "pause")}
     store.close()
+
+
+def test_a_skipped_step_opened_again_is_where_it_resumes_never_an_empty_wait_for_a_reading_s1798(tmp_path):
+    """The reviewer's path: AI and mail skipped on day one; the next day the person opens the AI step to add a key and
+    the page reloads. It comes back on the AI step, never on the wait for a first reading of mail nobody connected."""
+    ws, c = _fresh(tmp_path)
+    c.post("/api/setup/walkthrough", json={"step": "ai"})
+    c.post("/api/setup/ai/skip")
+    c.post("/api/setup/walkthrough", json={"step": "mail"})
+    c.post("/api/setup/mail/skip")
+    c.post("/api/setup/walkthrough", json={"step": "people"})
+    assert _view(c)["reading"]["state"] == "none"
+    # Opened by the person, after it was left out: a reload (and a restart) comes back to it.
+    assert c.post("/api/setup/walkthrough", json={"step": "ai"}).json()["step"] == "ai"
+    assert _view(c)["walkthrough"]["step"] == "ai"
+    assert _view(_open(ws))["walkthrough"]["step"] == "ai"
+    # Kept on the wait for the reading with nothing being read: it resumes on the screen after it.
+    assert c.post("/api/setup/walkthrough", json={"step": "reading"}).json()["step"] == "people"
+    assert _view(c)["walkthrough"]["step"] == "people"
+
+
+def test_a_step_left_out_after_the_person_was_on_it_is_still_passed_by(tmp_path):
+    """A screen skipped after it was kept (from Today, say) is not where it resumes: the app does not bring it back."""
+    ws, c = _fresh(tmp_path)
+    c.post("/api/setup/walkthrough", json={"step": "ai"})
+    c.post("/api/setup/ai/skip")
+    assert _view(c)["walkthrough"]["step"] == "mail"
+
+
+def test_going_back_or_opening_a_step_again_never_hides_a_later_screens_lines_s1799(tmp_path):
+    """Today showed the backup reminder once the person had got to Backups; looking at the AI step again keeps it."""
+    ws, c = _fresh(tmp_path)
+    c.post("/api/setup/walkthrough", json={"step": "backup"})
+    assert not setup.not_reached(ws, "backup")
+    c.post("/api/setup/walkthrough", json={"step": "ai"})
+    assert not setup.not_reached(ws, "backup") and not setup.not_reached(ws, "people")
+    assert setup.not_reached(ws, "done")
+    # Opening it again after it was finished keeps it finished: what Today shows of setup is unchanged.
+    c.post("/api/setup/walkthrough", json={"finished": True})
+    c.post("/api/setup/walkthrough", json={"step": "ai"})
+    assert _view(c)["walkthrough"]["finished"] and not setup.not_reached(ws, "done")
+
+
+def test_what_is_handed_in_with_no_ai_account_is_listed_with_its_first_words_and_can_be_removed_s1803(tmp_path):
+    """A person trying the app before getting a key hands in a note and pastes a message: both wait, are listed newest
+    first with their first words, and Remove (with Undo) takes one off the list so it is never read."""
+    ws, c = _fresh(tmp_path)
+    assert c.get("/api/handin/waiting").json() == []
+    note = c.post("/api/handin", json={"note": "Ring the " + "very " * 30 + "long way round"}).json()["request"]
+    pasted = c.post("/api/handin", json={"pasted": "Hello there,\n\nThe meeting moved to Thursday."}).json()["request"]
+    waiting = c.get("/api/handin/waiting").json()
+    assert {w["request"] for w in waiting} == {note, pasted}
+    by = {w["request"]: w for w in waiting}
+    assert by[pasted]["words"] == "Hello there, The meeting moved to Thursday."
+    assert (
+        by[note]["words"].startswith("Ring the very")
+        and len(by[note]["words"]) <= 80
+        and by[note]["words"].endswith("\u2026")
+    )
+    assert all(w["at"] for w in waiting)
+    gone = c.post(f"/api/requests/{note}/dismiss", json={"read_version": by[note]["version"]}).json()
+    assert [w["request"] for w in c.get("/api/handin/waiting").json()] == [pasted]
+    c.post(f"/api/requests/{note}/undismiss", json={"read_version": gone["version"]})
+    assert {w["request"] for w in c.get("/api/handin/waiting").json()} == {note, pasted}

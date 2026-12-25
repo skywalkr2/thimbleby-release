@@ -1,7 +1,9 @@
 // What changed since yesterday (design 6.32, 6.35): one row for each thing the assistant or a rule did on its own, newest first,
 // in the assistant's own words with the quote it rested on and who said it. A close nobody has seen says so in words.
+// An item changed since says so and has Open where Undo would be refused.
 // Open (the record) is the row's one action; Undo is in its menu. Opening the list is what marks it seen, as drawn: the
-// line on Today goes until something new happens. The list is kept as it was drawn while the screen is open.
+// line on Today goes until something new happens. The list is kept as it was drawn while the screen is open. From 1024px the
+// record opens in the detail beside the list, as on the screen's other tabs; below that it opens as its own page.
 import { useReviewTime } from "../lib/review-time";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -9,15 +11,19 @@ import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { clockDay, day, dayAndTime } from "../lib/dates";
 import { useWords } from "../lib/wording";
+import { revealOrKeep } from "../lib/reveal";
 import { Button, ButtonLink } from "../ui/Button";
-import { viewHref } from "../lib/views";
+import { recordView, viewHref } from "../lib/views";
+import { useMediaQuery } from "../lib/media";
+import { ListDetail } from "../ui/ListDetail";
+import { RecordPage } from "./RecordPage";
 import { Icon, type IconName } from "../ui/Icon";
 import { GroupLabel } from "../ui/GroupLabel";
 import { LoadFailed } from "../ui/LoadFailed";
 import { Row, RowItem } from "../ui/Row";
 import { StateMark } from "../ui/StateMark";
 import { Skeleton } from "../ui/Skeleton";
-import { filedWords, movesToPick, useMoveFiled } from "./Filed";
+import { filedWords, movesToPick, useMoveFiled, useWrongSide, wrongSideChoices } from "./Filed";
 import { shortTitle } from "../lib/title-dates";
 import { MissedOneLine } from "./MissedOne";
 import type { MenuGroup } from "../ui/MenuButton";
@@ -82,7 +88,7 @@ const ACT_ICON: Record<Entry["act"], IconName> = {
 
 type Drawn = { status: "loading" } | { status: "failed" } | { status: "ready"; asOf: string; entries: Entry[]; rowsShown: number };
 
-export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string) => void; onBack: () => void }) {
+export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string) => void }) {
   const { t, tn } = useWords();
   useReviewTime("since");
   const client = useQueryClient();
@@ -90,6 +96,9 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
   const [drawn, setDrawn] = useState<Drawn>({ status: "loading" });
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const [more, setMore] = useState<Record<string, number>>({});
+  const beside = useMediaQuery("(min-width: 1024px)");
+  const [opened, setOpened] = useState<{ kind: string; id: string; title: string } | null>(null);
+  const openRecord = (e: Entry) => (kind: string, id: string) => (beside ? setOpened({ kind, id, title: shortTitle(e.title) }) : props.onOpenRecord(kind, id));
   const load = useCallback(async () => {
     setDrawn({ status: "loading" });
     try {
@@ -123,8 +132,18 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
   }
   const pageRows = drawn.status === "ready" ? drawn.rowsShown : 25;
   const unseen = entries.filter((e) => !e.seen && CLOSES.has(e.act)).length;
+  // The count is the one Today's line gives: what the person hasn't seen. Rows they have seen are listed too, and said apart.
+  const waiting = entries.filter((e) => !e.seen).length;
+  const looked = entries.length - waiting;
   return (
     <section className="panel-section" aria-labelledby="since-title">
+      <ListDetail
+        title={opened?.title ?? ""}
+        titleHref={opened ? viewHref(recordView(opened.kind, opened.id)) : undefined}
+        detailKey={opened ? `${opened.kind}:${opened.id}` : undefined}
+        onClose={() => setOpened(null)}
+        detail={opened ? <RecordPage key={`${opened.kind}:${opened.id}`} kind={opened.kind} id={opened.id} embedded onBack={() => setOpened(null)} /> : null}
+      >
       <PageHeader
         id="since-title"
         headingRef={heading}
@@ -136,13 +155,18 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
             {entries.length > 0 && (
               <>
                 {" "}
-                <strong data-since-count="">{tn("since.count", entries.length)}</strong>
+                {waiting > 0 && <strong data-since-count="">{tn("since.count", waiting)}</strong>}
                 {unseen > 0 && <> · {tn("since.count_unseen", unseen)}</>}
+                {looked > 0 && (
+                  <>
+                    {waiting > 0 && " · "}
+                    <span data-since-seen="">{tn("since.count_seen", looked)}</span>
+                  </>
+                )}
               </>
             )}
           </>
         }
-        back={{ label: t("since.back"), onClick: props.onBack }}
       />
       {drawn.status === "loading" ? (
         <div aria-busy="true" aria-label={t("since.loading")}>
@@ -164,7 +188,7 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
                 title={tn("since.set_aside_row", setAside)}
                 data-since-set-aside=""
                 primary={
-                  <ButtonLink size="sm" variant="primary" href={viewHref("work/handled")}>
+                  <ButtonLink size="sm" variant="primary" href={viewHref("work/handled")} onClick={() => void revealOrKeep("handled_tab", "set_aside")}>
                     {t("since.set_aside_open")}
                   </ButtonLink>
                 }
@@ -182,7 +206,7 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
                 </GroupLabel>
                 <RowList>
                   {d.entries.slice(0, limit).map((e) => (
-                    <EntryRow key={e.ref} entry={e} onOpenRecord={props.onOpenRecord} onGone={() => setGone((g) => new Set([...g, e.ref]))} />
+                    <EntryRow key={e.ref} entry={e} onOpenRecord={openRecord(e)} onGone={() => setGone((g) => new Set([...g, e.ref]))} />
                   ))}
                   {d.entries.length > limit && (
                     <RowItem>
@@ -199,14 +223,16 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
           )}
         </>
       )}
+      </ListDetail>
     </section>
   );
 }
 
 function EntryRow(props: { entry: Entry; onOpenRecord: (kind: string, id: string) => void; onGone: () => void }) {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const act = useAct();
   const move = useMoveFiled();
+  const wrongSide = useWrongSide();
   const [moved, setMoved] = useState(false);
   const { entry: e } = props;
   // The row stays as it was drawn, but once the item is moved its filing is no longer what the row says.
@@ -259,6 +285,16 @@ function EntryRow(props: { entry: Entry; onOpenRecord: (kind: string, id: string
         },
       ]
     : [];
+  // An item the assistant filed by its own judgment: "Wrong side?" over a choice for each other side, and one that takes
+  // the rest of its message or thread along.
+  const wrong = filed && e.record ? wrongSideChoices(filed, tn, t) : [];
+  if (filed && e.record && wrong.length > 0) {
+    groups.push({
+      id: "wrong-side",
+      title: t("filed.wrong_side"),
+      entries: wrong.map((c) => ({ id: `wrong-side-${c.key}`, label: c.label, run: () => void wrongSide(e.record!.kind, e.record!.id, filed, c).then((done) => done && setMoved(true)) })),
+    });
+  }
   const record = e.record;
   const open = record ? () => props.onOpenRecord(record.kind, record.id) : undefined;
   // What the person most likely wants here is to take it back, so that is the row's one action; opening the record is in its menu.
@@ -279,6 +315,7 @@ function EntryRow(props: { entry: Entry; onOpenRecord: (kind: string, id: string
           {dayAndTime(e.when)}
           {e.detail ? ` · ${e.detail}` : ""}
           {filed ? ` · ${filedWords(filed, t)}` : ""}
+          {e.changed_since ? ` · ${t(`since.changed.${e.changed_since}`)}` : ""}
           {unseen && (
             <>
               {" · "}

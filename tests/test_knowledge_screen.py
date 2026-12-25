@@ -282,7 +282,7 @@ def test_the_line_comes_back_when_the_account_is_changed_after_it_passed(env):
     set_responder(connection_answer)
     remember(ws, cfg, account_test(cfg, {}, "second", tier="routine", store=store))
     assert account_lines(ws, cfg, store) == []
-    add_account(ws, "second", timeout_seconds=77)
+    add_account(ws, "second", json_mode=False)
     changed = hand_edit_chain(ws, "second")
     (line,) = account_lines(ws, changed, store)
     assert line.check_failed is False, "a changed account is unchecked, not failed"

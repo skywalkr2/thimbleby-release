@@ -175,15 +175,15 @@ def test_a_panel_must_name_real_fields_and_its_own_actions(tmp_path, change, rea
         store.close()
 
 
-def test_a_today_line_with_an_unknown_action_is_skipped_then_turns_the_plugin_off(tmp_path):
+def test_a_today_line_with_an_unknown_action_is_left_out_and_noted_and_the_plugin_stays_on(tmp_path):
     ws, cfg, store = workspace(tmp_path, FIXTURE.replace('action="p18/close")', 'action="p18/nope")'))
     try:
         goals(cfg, store, "Finish the map")
-        assert store.plugins.today() == []
-        assert store.plugins.active("p18") and "Today lines" in store.plugins.status["p18"].notes[-1]
-        for _ in range(cfg.workspace.plugins.failures_before_off - 1):
-            store.plugins.today()
-        assert "Today lines" in store.plugins.status["p18"].reason
+        for _ in range(cfg.workspace.plugins.failures_before_off + 1):
+            assert store.plugins.today() == []
+        assert store.plugins.active("p18") and store.plugins.feature_on("p18", "Today lines p18/open-goals")
+        assert "p18/nope isn't one of this plugin's actions" in store.plugins.status["p18"].notes[-1]
+        assert store.plugins.failures == {}
     finally:
         store.close()
 

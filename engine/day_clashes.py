@@ -17,7 +17,7 @@ from typing import Any
 
 from engine import clashes as clash_rules
 from engine import entry_same
-from engine.day_calendar import Timed, timed
+from engine.day_calendar import Timed, takes_time, timed
 from engine.same_entry import Held, code_of, same_entry
 from engine.today import zone
 
@@ -78,6 +78,20 @@ class Group:
     @property
     def at(self) -> datetime:
         return self.lead.at
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """Two entries on at the same time that make no clash, and why (`reason`): one is called off (`called_off`),
+    declined (`declined`), not accepted yet (`not_accepted`), a time window such as a booking or a delivery (`window`)
+    or shown as free in its calendar (`free`); they look like one appointment held twice and the person was asked
+    (`same_asked`) or it is known (`same`); or the person said the clash is fine (`fine`, named by the caller that
+    leaves those out). `day` is the day the later one starts, on the person's clock."""
+
+    first: Timed
+    second: Timed
+    day: date
+    reason: str
 
 
 def entry_id(entry: Timed) -> str:
@@ -154,13 +168,44 @@ def in_range(store: Any, cfg: Any, now: datetime, first_day: date, last_day: dat
     """Every clash among the entries on the days from `first_day` through `last_day`, earliest first, by the same rules
     whatever the range: ended ones are included, and the ones the person said are fine are not left out here (the
     callers choose, through `engine.suggestions.fine_clashes`)."""
+    return _scan(store, cfg, now, first_day, last_day, everything=False)[0]
+
+
+def in_range_with_left_out(
+    store: Any, cfg: Any, now: datetime, first_day: date, last_day: date
+) -> tuple[list[Found], list[LeftOut]]:
+    """The clashes `in_range` gives, and in the same pass the pairs of entries on those days that are on at the same
+    time but make no clash, each with its reason (`LeftOut`). A pair the person said is fine is still a clash here; the
+    callers that leave those out name them `fine`."""
+    return _scan(store, cfg, now, first_day, last_day, everything=True)
+
+
+def _left_reason(first: Timed, second: Timed, same: dict[frozenset[str], str]) -> str | None:
+    """Why two entries on at the same time make no clash, the first rule that holds; none when no rule left them out."""
+    pair = (first, second)
+    if any(t.item.cancelled for t in pair):
+        return "called_off"
+    if any(t.declined for t in pair):
+        return "declined"
+    if any(t.tentative for t in pair):
+        return "not_accepted"
+    if any(t.item.window for t in pair):
+        return "window"
+    if any(t.item.free for t in pair):
+        return "free"
+    return same.get(frozenset({entry_id(first), entry_id(second)}))
+
+
+def _scan(
+    store: Any, cfg: Any, now: datetime, first_day: date, last_day: date, everything: bool
+) -> tuple[list[Found], list[LeftOut]]:
     here = zone(cfg)
     view = store.read()
     settings = cfg.steward.clashes
-    # Only what the person attends can clash: a reservation, a stay or another time window shows on the schedule and is
-    # left out here.
-    entries = [t for t in timed(store, cfg, now, through=last_day, start=first_day) if not t.tentative]
-    entries = [t for t in entries if not t.item.window]
+    every = timed(store, cfg, now, through=last_day, start=first_day, everything=everything)
+    # Only what takes the person's time can clash: a reservation, a stay or an event their calendar shows as free is on
+    # the schedule and left out here, as is what is called off, declined or not accepted.
+    entries = [t for t in every if takes_time(t) and not t.tentative]
     unanswered = entry_same.asked(entry_same.candidates(view, cfg, entries))
     by_id: dict[str, Timed] = {}
     events = []
@@ -172,13 +217,17 @@ def in_range(store: Any, cfg: Any, now: datetime, first_day: date, last_day: dat
         )
     report = clash_rules.clashes(events, float(settings.travel_minutes))
     found = []
+    same: dict[frozenset[str], str] = {}
     for clash in report.blocking:
         first, second = by_id[clash.first.id], by_id[clash.second.id]
         if first.start > second.start:
             first, second = second, first
+        pair = frozenset({entry_id(first), entry_id(second)})
         if frozenset({entry_same.entry_id(first), entry_same.entry_id(second)}) in unanswered:
+            same[pair] = "same_asked"
             continue  # looks like one appointment held twice: asked about, and no clash until the person answers
         if entry_same.linked(view, first, second):
+            same[pair] = "same"
             continue  # the person said these are one appointment
         if same_entry(
             first.item.title,
@@ -188,6 +237,7 @@ def in_range(store: Any, cfg: Any, now: datetime, first_day: date, last_day: dat
             a=held_of(view, cfg, first),
             b=held_of(view, cfg, second),
         ):
+            same[pair] = "same"
             continue  # one appointment held twice (it shares an id or its input), not a clash
         later = second.start.astimezone(here)
         overlap = clash.overlap_minutes > 0
@@ -203,4 +253,21 @@ def in_range(store: Any, cfg: Any, now: datetime, first_day: date, last_day: dat
                 round(settings.travel_minutes),
             )
         )
-    return sorted(found, key=lambda f: (f.at, f.key))
+    found.sort(key=lambda f: (f.at, f.key))
+    if not everything:
+        return found, []
+    # The pairs on at the same time that make no clash: every pair of the day's entries whose times overlap and that is
+    # not one of the clashes found, with the first rule that leaves it out.
+    clashing = {frozenset({entry_id(f.first), entry_id(f.second)}) for f in found}
+    left: list[LeftOut] = []
+    ordered = sorted(every, key=lambda t: (t.start, t.item.title))
+    for n, first in enumerate(ordered):
+        for second in ordered[n + 1 :]:
+            if second.start >= first.end:
+                break
+            if entry_id(first) == entry_id(second) or frozenset({entry_id(first), entry_id(second)}) in clashing:
+                continue
+            reason = _left_reason(first, second, same)
+            if reason is not None:
+                left.append(LeftOut(first, second, second.start.astimezone(here).date(), reason))
+    return found, left

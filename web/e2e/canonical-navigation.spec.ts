@@ -21,7 +21,7 @@ async function openAsk(page: Page) {
   const field = page.getByRole("banner").getByRole("searchbox");
   await field.click();
   await page.getByRole("list", { name: "Results" }).getByRole("button", { name: /^Ask / }).click();
-  const dialog = page.getByRole("dialog", { name: /^Ask / });
+  const dialog = page.getByRole("dialog", { name: /^Ask / }).or(page.getByRole("complementary", { name: /^Ask / }));
   await expect(dialog).toBeVisible(LOADED);
   return dialog;
 }

@@ -19,7 +19,7 @@ from engine.config import load_config
 from engine.storage import Store, StoreError, WriteContext
 from engine.watch import refresh, unmatched_names
 from engine.workspace import init_workspace
-from tests.conftest import DEMO_B, fixture_records
+from tests.conftest import DEMO_A, DEMO_B, fixture_records
 
 NOW = datetime(2030, 3, 4, 9, 0, tzinfo=UTC)
 _TEST = WriteContext("pm", "trusted", "test")
@@ -196,6 +196,28 @@ def test_a_later_read_moves_the_period_and_a_called_off_entry_removes_it(env):
     assert away_of(store, FULL) == []
 
 
+@pytest.mark.parametrize(
+    "odd",
+    [("DTSTART;VALUE=DATE:20300311", "DTSTART;VALUE=DATE:soon"), ("UID:a@calendar.example.com\n", "")],
+    ids=["start", "id"],
+)
+def test_an_entry_that_cant_be_read_for_once_leaves_the_days_away_and_is_named(env, odd):
+    """S-1948: a person is never taken as back because one field of their entry couldn't be read."""
+    ws, cfg, store, put = env
+    entry = vevent("a", f"{name(FULL)} vacation")
+    put(calendar(entry))
+    (before,) = away_of(store, FULL)
+    for minutes in (10, 20):
+        put(calendar(entry.replace(*odd)), NOW + timedelta(minutes=minutes))
+        assert away_of(store, FULL) == [before]
+    asked = [
+        q for q in store.read().list("question") if (q.data.get("resolves") or {}).get("kind") == "watch_unreadable"
+    ]
+    assert len(asked) == 1 and name(FULL) not in asked[0].data["text"]
+    put(calendar(), NOW + timedelta(minutes=30))
+    assert away_of(store, FULL) == [], "one that is really gone still ends"
+
+
 def test_an_entry_outside_the_reads_window_is_not_gone_but_one_inside_it_is(env):
     ws, cfg, store, put = env
     feed = calendar(
@@ -273,3 +295,29 @@ def test_days_away_read_from_a_calendar_are_written_as_outside_content(env):
     ]
     # The calendar is outside content: what was read from it is never written as the person's own word.
     assert entries and {e["trust"] for e in entries} == {"untrusted"}
+
+
+def test_a_contact_the_person_typed_gets_the_calendars_days_and_their_own_record_waits_for_their_keep(env):
+    # Days read from a calendar of who is away only add or move the periods that calendar wrote, so a contact the person
+    # typed gets them at once; the person's own record is theirs, and a change read from outside to it waits.
+    from engine.applier import MADE_WAITS, apply_for_absence
+
+    ws, cfg, store, put = env
+    # A name from the other made-up workspace, so it is no one this workspace holds yet.
+    new_name = fixture_records(DEMO_A, "person")[0]["full_name"]
+    assert new_name not in {p.get("full_name") for p in PEOPLE.values()}
+    typed = apply_as_person(store, cfg, [{"op": "person.add", "full_name": new_name}], "Added a person")
+    contact = next(
+        r["id"] for o in store.read().get("changeset", typed).data["ops"] for r in o["records"] if r["kind"] == "person"
+    )
+    me = cfg.workspace.user.person
+    ops = [
+        {"op": "away.read", "person": who, "source": "away", "entry": who, "start": "2030-04-01", "gone": False}
+        for who in (contact, me)
+    ]
+    cs_id = apply_for_absence(store, cfg, ops, "Read who is away")
+    outcomes = store.read().get("changeset", cs_id).data["ops"]
+    assert [o["status"] for o in outcomes] == ["applied", "held"]
+    assert outcomes[1]["reason"] == MADE_WAITS
+    assert [p["start"] for p in away_of(store, contact)] == ["2030-04-01"]
+    assert not away_of(store, me)

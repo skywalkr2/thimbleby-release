@@ -34,6 +34,7 @@ BUNDLED_FOLDERS = (
     "engine/ai/adapters",
     "plugins/kit",
     "web/src/assets/brand",
+    "docs/licenses",
 )
 
 

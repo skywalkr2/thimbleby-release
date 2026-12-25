@@ -123,10 +123,10 @@ def test_a_kept_routine_is_never_offered_as_a_time_to_propose_and_the_slots_move
         start="2026-10-26T15:00:00+00:00",
         end="2026-10-26T16:00:00+00:00",
     )
-    before = spans(propose_times.slots(store.read(), cfg, NOW, event), cfg)
+    before = spans(propose_times.slots(store, cfg, NOW, event), cfg)
     assert before and before[0][0].hour == 9  # nothing keeps the first morning hours back yet
     routine(store, cfg, "Morning swim", WEEK, "09:00", "11:00")
-    after = spans(propose_times.slots(store.read(), cfg, NOW, event), cfg)
+    after = spans(propose_times.slots(store, cfg, NOW, event), cfg)
     assert after
     assert all(start.time() >= time(11, 0) or start.time() < time(9, 0) for start, _ in after)
     here = zone(cfg)

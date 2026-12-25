@@ -44,29 +44,37 @@ const OWN_PART = [
 
 /** Whether a setting is listed as a row of its own: an add-on's, or one the app places on a page or under a topic that no
  * part of a screen edits in its own way. The rest are kept in files. */
-export const isListed = (item: Pick<Item, "key" | "plugin" | "page">): boolean =>
-  !OWN_PART.includes(item.key) && (item.plugin != null || item.page != null);
+export const isListed = (item: Pick<Item, "key" | "plugin" | "page"> & Partial<Pick<Item, "editable" | "locked" | "type">>): boolean =>
+  !OWN_PART.includes(item.key) && (item.plugin != null || item.page != null) && changeableHere(item);
+
+/** Whether a row of the Settings screen can be changed on it, or says why it can't (set from outside): a setting the screen
+ * has no control for is not drawn as a row that only says it can't be changed here. */
+const changeableHere = (item: Partial<Pick<Item, "editable" | "locked" | "type">>): boolean =>
+  item.locked === true || (item.editable !== false && item.type !== "other");
 
 /** A section's settings, in the order the app lists them. */
 export const sectionItems = (items: Item[], section: SettingsSection): Item[] =>
   items.filter((i) => isListed(i) && sectionOfItem(i) === section);
 
 /** The sections to list down the side, in order: the pages of the basic settings, Quick links, Your business where there is
- * one, Lists where a list is left to show there, Connections and Add-ons, the add-on files where there are some, Advanced,
- * then one for each add-on that has settings. AI accounts, Connections and Add-ons are always there: they hold lists of
+ * one, Lists where a list is left to show there, Connections and Add-ons, Advanced,
+ * then one for each add-on that has settings, keys or files to edit (the files are a tab of its page). AI accounts, Connections, Passwords and codes and Add-ons are always there: they hold lists of
  * their own rather than settings. Quick links is there wherever the app keeps the person's list of them. */
-export function navSections(items: Item[], has: { business: boolean; lists: boolean; files: boolean; keyed?: string[]; loading?: boolean }): SettingsSection[] {
+export function navSections(items: Item[], has: { business: boolean; lists: boolean; keyed?: string[]; formed?: string[]; loading?: boolean }): SettingsSection[] {
   const present = new Set(items.filter(isListed).map(sectionOfItem));
   // An add-on that needs keys has a section for them even when it has no settings of its own.
   for (const plugin of has.keyed ?? []) present.add(`addon/${plugin}`);
+  // An add-on with files to edit has a section for them too, as a tab of its own page.
+  for (const plugin of has.formed ?? []) present.add(`addon/${plugin}`);
   const out: SettingsSection[] = [];
   for (const id of SETTINGS_SECTIONS) {
     const shown =
       id === "ai" ||
       id === "connections" ||
       id === "addons" ||
+      id === "passwords" ||
       // Until the settings have loaded the list is the one a typical install has, so it does not jump when they arrive.
-      (has.loading && id !== "lists" && id !== "files") ||
+      (has.loading && id !== "lists") ||
       (id === "links"
         ? items.some((i) => i.key === "ui.links")
         : id === "business"
@@ -74,8 +82,8 @@ export function navSections(items: Item[], has: { business: boolean; lists: bool
           : id === "lists"
             ? has.lists
             : id === "files"
-              ? has.files
-                : id === "backups"
+              ? false
+              : id === "backups"
                 ? present.has(id) || items.some((i) => i.key === "storage.sync.folder" || i.key === "storage.sync.shared")
                 : present.has(id));
     if (shown) out.push(id);
@@ -92,9 +100,16 @@ export interface Topic {
 /** A section's settings by topic: the topics of Advanced in their order, then any other group in the order it first
  * appears. A topic holds its settings in the order the app lists them. */
 export function topics(items: Item[]): Topic[] {
+  // The settings of one set sit under the topic of its first one, so the set is drawn whole even when they come from two files.
+  const keys = new Set(items.map((i) => i.key));
+  const home = new Map<string, string>();
+  for (const list of Object.values(SETS)) {
+    const first = items.find((i) => i.key === list[0]);
+    if (first && list.every((k) => keys.has(k))) for (const k of list) home.set(k, first.topic ?? first.group);
+  }
   const out = new Map<string, Item[]>();
   for (const item of items) {
-    const name = item.topic ?? item.group;
+    const name = home.get(item.key) ?? item.topic ?? item.group;
     out.set(name, [...(out.get(name) ?? []), item]);
   }
   const rank = (name: string) => {
@@ -118,15 +133,76 @@ export const MERGED_ROWS: Record<string, string[]> = {
   read_intervals: ["watch.mail_read_minutes", "watch.calendar_read_minutes"],
 };
 
-/** What a list of settings shows, in order: a setting as a row of its own, or a merged row. A row is merged only when every
- * setting of it is in the list, so a page that holds some of them shows those as they are. */
-export type Entry = { kind: "item"; item: Item } | { kind: "merged"; id: string; items: Item[] };
+/** Settings of one kind that read as one block: each keeps its own row and its own save, laid side by side under one sentence
+ * (the three spending limits). Like a merged row, a block is drawn only when every setting of it is in the list. */
+export const BLOCKS: Record<string, string[]> = {
+  spend_limits: ["ai.budgets.confirm_above_usd", "ai.budgets.per_day_usd", "ai.budgets.per_month_usd"],
+};
+
+/** Settings that answer one question and are drawn as one control: framed together under one name and one sentence that says
+ * how they work together, in this order (the working hours, the hold on what arrives outside them, the quiet hours). Like a
+ * merged row, a set is drawn only when every setting of it is in the list; inside it, merged rows stay merged. */
+export const SETS: Record<string, string[]> = {
+  hours: [...MERGED_ROWS.working_hours, "steward.hold_outside_hours", ...MERGED_ROWS.quiet_hours],
+};
+
+/** Short settings laid side by side on one row, each with its own label, help and save (Time zone beside English spelling).
+ * Drawn as a pair only when both are in the list; a narrow window stacks them. */
+export const PAIRS: Record<string, string[]> = {
+  zone_and_spelling: ["workspace.user.timezone", "workspace.language"],
+};
+
+/** What a list of settings shows, in order: a setting as a row of its own, a merged row, a block of rows side by side, a pair of
+ * short rows, or a set drawn as one control. A row is merged only when every setting of it is in the list, so a page that holds
+ * some of them shows those as they are. */
+export type Entry =
+  | { kind: "item"; item: Item }
+  | { kind: "merged"; id: string; items: Item[] }
+  | { kind: "block"; id: string; items: Item[] }
+  | { kind: "pair"; id: string; items: Item[] }
+  | { kind: "set"; id: string; entries: Entry[] };
 
 export function entriesOf(items: Item[]): Entry[] {
+  const keys = new Set(items.map((i) => i.key));
+  const whole = (group: Record<string, string[]>) => Object.entries(group).filter(([, list]) => list.every((k) => keys.has(k)));
+  const sets = whole(SETS);
+  const pairs = whole(PAIRS);
+  const inSet = new Map(sets.flatMap(([id, list]) => list.map((k) => [k, id] as const)));
+  const inPair = new Map(pairs.flatMap(([id, list]) => list.map((k) => [k, id] as const)));
+  const byKey = new Map(items.map((i) => [i.key, i]));
+  // A set or a pair sits where the first of its settings sits in the list; the rest of it is drawn there with it. Every other
+  // setting keeps its merged row or block, each at the place of its own first setting.
+  const plain = plainEntries(items.filter((i) => !inSet.has(i.key) && !inPair.has(i.key)));
+  const anchor = new Map(plain.map((e) => [e.kind === "item" ? e.item.key : e.kind === "set" ? "" : e.items[0].key, e] as const));
+  const placed = new Set<string>();
+  const out: Entry[] = [];
+  for (const item of items) {
+    const set = inSet.get(item.key);
+    const pair = inPair.get(item.key);
+    if (set !== undefined && !placed.has(set)) {
+      placed.add(set);
+      out.push({ kind: "set", id: set, entries: plainEntries(SETS[set].map((k) => byKey.get(k)!)) });
+    } else if (pair !== undefined && !placed.has(pair)) {
+      placed.add(pair);
+      out.push({ kind: "pair", id: pair, items: PAIRS[pair].map((k) => byKey.get(k)!) });
+    } else if (anchor.has(item.key)) out.push(anchor.get(item.key)!);
+  }
+  return out;
+}
+
+/** A list's merged rows, blocks and plain rows, in order. */
+function plainEntries(items: Item[]): Entry[] {
   const byKey = new Map(items.map((i) => [i.key, i]));
   const rows = Object.entries(MERGED_ROWS).filter(([, keys]) => keys.every((k) => byKey.has(k)));
   const inRow = new Map(rows.flatMap(([id, keys]) => keys.map((k) => [k, id] as const)));
+  const blocks = Object.entries(BLOCKS).filter(([, keys]) => keys.every((k) => byKey.has(k)));
+  const inBlock = new Map(blocks.flatMap(([id, keys]) => keys.map((k) => [k, id] as const)));
   return items.flatMap((item): Entry[] => {
+    const block = inBlock.get(item.key);
+    if (block !== undefined) {
+      const keys = BLOCKS[block];
+      return item.key === keys[0] ? [{ kind: "block", id: block, items: keys.map((k) => byKey.get(k)!) }] : [];
+    }
     const id = inRow.get(item.key);
     if (id === undefined) return [{ kind: "item", item }];
     const keys = MERGED_ROWS[id];

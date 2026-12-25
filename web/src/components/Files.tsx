@@ -25,7 +25,6 @@ import { AddFile } from "./AddFile";
 import { useFileEdits } from "./FileEdit";
 import { restoreFocus } from "./ModalPanel";
 import { RowMenu, type MenuAction } from "./RowMenu";
-import { SideFilter } from "./SideFilter";
 import { EmptyState } from "../ui/EmptyState";
 import { PageHeader } from "../ui/PageHeader";
 import { Pill } from "../ui/Pill";
@@ -78,14 +77,11 @@ export function Files() {
       <PageHeader
         id="files-title"
         title={t("files.title")}
-        filters={<SideFilter holds={everything.length} />}
-        // With nothing listed the empty card holds the one Add button, so it is not drawn twice.
+        // The one Add button is in the header in every state: loading, failed, empty and full.
         primary={
-          files.isSuccess && everything.length === 0 ? undefined : (
-            <Button variant="primary" ref={addButton} onClick={() => setAdding(true)}>
-              {t("files.add")}
-            </Button>
-          )
+          <Button variant="primary" ref={addButton} onClick={() => setAdding(true)}>
+            {t("files.add")}
+          </Button>
         }
       />
       <ListDetail

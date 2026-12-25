@@ -121,7 +121,7 @@ def test_what_came_in_is_newest_first_without_what_a_rule_closed(tmp_path):
         store.close()
 
 
-def test_a_sender_is_shown_as_a_name_with_the_address_kept_for_a_tooltip(tmp_path):
+def test_a_sender_is_shown_as_a_name_with_the_address_and_whether_anyone_known_has_it(tmp_path):
     from engine.today import arrived
     from engine.watch import refresh
 
@@ -149,6 +149,7 @@ def test_a_sender_is_shown_as_a_name_with_the_address_kept_for_a_tooltip(tmp_pat
             "Mail lone": (lone_address, None),
             "Mail plain": ("A Name", None),
         }
+        assert {a.title for a in arrived(store, cfg, NOW).items if a.sender_known} == {"Mail known"}
     finally:
         store.close()
 

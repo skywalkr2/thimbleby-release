@@ -37,8 +37,8 @@ test("after Copy, an edit is not marked sent, and saying it was sent asks what w
   const message = box.locator("xpath=ancestor::div[contains(@class,'message')][1]");
 
   // Copy puts the words on the clipboard, and the button under the box becomes "I've sent it".
-  // Copy waits for the recipient-and-address check (S-0956).
-  await page.getByRole("checkbox", { name: "I checked every recipient and address" }).first().check();
+  // Copy needs no tick: the person sends the copy themselves (S-1380).
+  await expect(page.getByRole("checkbox", { name: "I checked every recipient and address" })).toHaveCount(0);
   await message.getByRole("button", { name: "Copy message" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(original);
   await expect(message.getByRole("button", { name: "I've sent it" })).toBeVisible();
@@ -63,23 +63,22 @@ test("after Copy, an edit is not marked sent, and saying it was sent asks what w
   expect(await counts(page, person)).toEqual(before);
 });
 
-// A line never copies by itself (S-0956): the Follow-ups line's Copy key goes through the exact-send review, so a message seen
-// before with the same words is not copied once its recipient's address has changed. The check comes first, then Copy, and the
-// ask stays open.
+// A line never copies a message the person has not been shown (S-0956, S-1380): the Follow-ups line's Copy key shows the message in
+// the detail with its address as it stands now, and copies those words. There is no tick, and the ask stays open.
 const CHECK = "I checked every recipient and address";
 const AUTH = { Authorization: "Bearer e2e-token" };
 
-test("a Follow-ups line's Copy key copies nothing until the review is checked again after an address change with the same words", async ({ page }) => {
+test("a Follow-ups line's Copy key shows the new address after a change with the same words and copies the words, with no tick", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 800 });
   await openScreen(page, "work/followups");
   const target = (await sections(page)).find((s) => !s.is_pm && s.to_send > 0)!;
   const line = page.getByRole("listitem", { name: target.name, exact: true });
   await expect(line).toBeVisible(PAGE_LOAD);
 
-  // The message is opened and checked once, then put away.
+  // The message is opened once, then put away.
   await line.getByRole("button", { name: new RegExp(`^${target.name}`) }).click();
   let drawer = page.getByRole("dialog", { name: target.name });
-  await drawer.getByRole("checkbox", { name: CHECK }).check();
+  await expect(drawer.getByRole("checkbox", { name: CHECK })).toHaveCount(0);
   const words = await drawer.getByRole("textbox", { name: /^Message to / }).inputValue();
   await drawer.getByRole("button", { name: "Close" }).click();
   await expect(drawer).toHaveCount(0);
@@ -92,19 +91,16 @@ test("a Follow-ups line's Copy key copies nothing until the review is checked ag
   expect(after.message).toBe(words);
   await page.evaluate(() => navigator.clipboard.writeText("nothing copied yet"));
 
-  // The line's Copy key opens the review on the new address, unticked, with the cursor on its check, and copies nothing.
+  // The line's Copy key opens the message on the new address, with the cursor in it, and copies nothing yet.
   await line.focus();
   await page.keyboard.press("c");
   drawer = page.getByRole("dialog", { name: target.name });
-  const check = drawer.getByRole("checkbox", { name: CHECK });
-  await expect(check).toBeFocused(PAGE_LOAD);
-  await expect(check).not.toBeChecked();
+  await expect(drawer.getByRole("textbox", { name: /^Message to / })).toBeFocused(PAGE_LOAD);
   await expect(drawer.getByText(address)).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("nothing copied yet");
 
-  // The fresh check, then Copy: the exact words are copied, and nothing is recorded, so the ask stays open.
+  // Copy: the exact words are copied, and nothing is recorded, so the ask stays open.
   const before = await counts(page, target.person);
-  await check.check();
   await drawer.getByRole("button", { name: "Copy message" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(words);
   await expect(drawer.getByRole("button", { name: "I've sent it" })).toBeVisible();
@@ -112,10 +108,10 @@ test("a Follow-ups line's Copy key copies nothing until the review is checked ag
   expect(before.toSend).toBeGreaterThan(0);
 });
 
-// The review left open (S-0956): Copy reads the message's recipients and addresses again before the clipboard. An address
-// changed elsewhere copies nothing and shows the new address unticked; when nothing changed, the words on screen are copied,
-// the person's own edit included; and words edited and put back still need a fresh tick.
-test("with the review left open, Copy copies nothing after an address changes elsewhere, and copies the words on screen when the review still matches", async ({ page }) => {
+// The message left open (S-0956, S-1380): Copy reads the message's recipients and addresses again before the clipboard. An address
+// changed elsewhere copies nothing and shows the new address; when nothing changed, the words on screen are copied, the
+// person's own edit included. There is no tick.
+test("with the message left open, Copy copies nothing after an address changes elsewhere, and copies the words on screen when it still matches", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 800 });
   await openScreen(page, "work/followups");
   const target = (await sections(page)).find((s) => !s.is_pm && s.to_send > 0)!;
@@ -123,42 +119,32 @@ test("with the review left open, Copy copies nothing after an address changes el
   await expect(line).toBeVisible(PAGE_LOAD);
   await line.getByRole("button", { name: new RegExp(`^${target.name}`) }).click();
   const drawer = page.getByRole("dialog", { name: target.name });
-  const check = drawer.getByRole("checkbox", { name: CHECK });
   const box = drawer.getByRole("textbox", { name: /^Message to / });
   const copy = drawer.getByRole("button", { name: "Copy message" });
   const before = await counts(page, target.person);
   expect(before.toSend).toBeGreaterThan(0);
-
-  // Words edited and put back: the tick given before the edit is gone, and Copy waits for a fresh one.
-  await check.check();
+  await expect(drawer.getByRole("checkbox", { name: CHECK })).toHaveCount(0);
+  await expect(copy).toBeEnabled();
   const words = await box.inputValue();
-  await box.fill(`${words} and one more line`);
-  await box.fill(words);
-  await expect(check).not.toBeChecked();
-  await expect(copy).toBeDisabled();
   await page.evaluate(() => navigator.clipboard.writeText("nothing copied yet"));
 
-  // Ticked, then the address changes elsewhere with the review still open: Copy copies nothing and shows the new address.
-  await check.check();
+  // The address changes elsewhere with the message still open: Copy copies nothing and shows the new address.
   const address = "changed.left-open@example.com";
   const changed = await page.request.post(`api/people/${target.person}`, { headers: AUTH, data: { how_to_reach: { email: [address] } } });
   expect(changed.ok(), await changed.text()).toBe(true);
-  await expect(drawer.getByText(address)).toHaveCount(0);
+  // The screen may refresh by itself before Copy is pressed, or not yet: either way the new address is never copied under the old
+  // one. A press on a stale screen copies nothing and says so; a press on a refreshed screen copies the words shown with it.
   await copy.click();
-  await expect(page.getByText(/^Nothing was copied: the message to .*, its recipient or its address changed/)).toBeVisible(PAGE_LOAD);
   await expect(drawer.getByText(address).first()).toBeVisible(PAGE_LOAD);
-  await expect(check).not.toBeChecked();
-  await expect(check).toBeFocused();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("nothing copied yet");
+  const stale = page.getByText(/^Nothing was copied: the message to .*, its recipient or its address changed/);
+  await expect
+    .poll(async () => (await stale.count()) > 0 || (await page.evaluate(() => navigator.clipboard.readText())) === words, PAGE_LOAD)
+    .toBe(true);
 
-  // A fresh check on the new address, the person's own edit, then Copy: the words on screen are copied exactly, and nothing is
-  // recorded, so the ask stays open.
+  // The person's own edit, then Copy: the words on screen are copied exactly, and nothing is recorded, so the ask stays open.
   const edited = `${words}\n\nOne line of my own.`;
   await box.fill(edited);
-  await expect(check).not.toBeChecked();
-  await check.check();
   await copy.click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(edited);
   expect(await counts(page, target.person)).toEqual(before);
 });
-

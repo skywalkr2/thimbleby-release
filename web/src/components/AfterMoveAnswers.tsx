@@ -7,9 +7,11 @@ import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { day } from "../lib/dates";
 import { settleMove } from "../lib/moves";
+import { answerBody, saidIn, useOwnWords } from "../lib/own-words";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { useNoted } from "./NoteBox";
+import { OwnWordsArea } from "./OwnWordsArea";
 import { Actions } from "../ui/Actions";
 
 export function AfterMoveAnswers(props: { question: { id: string; title: string }; check: S["AfterMoveCheck"]; move: S["AfterMove"] | null | undefined }) {
@@ -18,7 +20,7 @@ export function AfterMoveAnswers(props: { question: { id: string; title: string 
   const noted = useNoted();
   const id = useId();
   const [changing, setChanging] = useState(false);
-  const [note, setNote] = useState("");
+  const own = useOwnWords();
   const { check, question } = props;
   const request = props.move?.request ?? "";
   const title = props.move?.title ?? question.title;
@@ -43,16 +45,20 @@ export function AfterMoveAnswers(props: { question: { id: string; title: string 
         return { edit, answered };
       },
       ({ edit, answered }) => ({ message: said(t("queue.moved.toast.moved", { date: to }), answered), undo: () => api.undo(edit.changeset) }),
+      undefined,
+      { once: `answer:${question.id}`, settle: true },
     );
-  const answer = (text: string, message: string) =>
+  const answer = (text: string, message: string, pasted = "") =>
     act(
-      () => api.answer(question.id, { text }),
+      () => api.answer(question.id, answerBody({ typed: text, pasted })),
       (answered) => ({ message: said(message, answered) }),
+      undefined,
+      { once: `answer:${question.id}`, settle: true },
     );
   const sendChange = (e: React.FormEvent) => {
     e.preventDefault();
-    const words = note.trim();
-    if (words) void answer(t("queue.moved.answered.change", { note: words }), t("queue.moved.toast.change"));
+    const { typed, pasted } = saidIn(own.box);
+    if (typed || pasted) void answer(t("queue.moved.answered.change", { note: typed }).trim(), t("queue.moved.toast.change"), pasted);
   };
 
   if (check.kind === "date") {
@@ -74,12 +80,12 @@ export function AfterMoveAnswers(props: { question: { id: string; title: string 
           <label className="hint" htmlFor={`${id}-note`}>
             {t("queue.moved.change_label")}
           </label>
-          <textarea id={`${id}-note`} className="short" autoFocus value={note} onChange={(e) => setNote(e.target.value)} />
+          <OwnWordsArea id={`${id}-note`} className="short" autoFocus words={own} />
           <Actions align="end">
             <Button size="sm" variant="quiet" onClick={() => setChanging(false)}>
               {t("action.cancel")}
             </Button>
-            <Button size="sm" variant="primary" type="submit" disabled={!note.trim()}>
+            <Button size="sm" variant="primary" type="submit" disabled={!own.box.text.trim()}>
               {t("queue.moved.change_send")}
             </Button>
           </Actions>

@@ -11,10 +11,10 @@ entry's reason. The core only moves its own records and never writes the person'
 
 from __future__ import annotations
 
-from datetime import UTC, date
+from datetime import date
 from typing import Any
 
-from engine import sides
+from engine import series, sides
 from engine.local_day import day_of, zone_of
 from engine.storage import StoreError, WriteContext
 
@@ -37,10 +37,29 @@ def is_held(data: dict[str, Any]) -> bool:
     )
 
 
+def own_day(data: dict[str, Any], changes: dict[str, Any], by_person: bool) -> dict[str, Any]:
+    """What giving a to-do a day of its own does besides the day, for every op that sets one: it no longer hangs on the
+    calendar entry it was due at, so the entry moving never writes over the day; the day is marked as the person's when
+    it is theirs; the words the old day was read from go, unless new ones came with it; and a hold that entry made ends
+    (`off_the_entry`). `data` is the to-do as it is and `changes` what the op writes."""
+    own = {"due_words": None, **changes, "due_event": None, "due_by_person": bool(changes.get("due")) and by_person}
+    return off_the_entry(data, own)
+
+
+def off_the_entry(data: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    """`changes` with the hold a called-off entry made ended, when they take the to-do off that entry: only the entry it
+    hangs on can end that hold, so it would otherwise stand for good. A hold made for any other reason stays."""
+    entry = (data.get("on_hold") or {}).get("entry")
+    if not entry or "on_hold" in changes or changes.get("due_event", entry) == entry:
+        return changes
+    return {**changes, "on_hold": None}
+
+
 def sync(tx: Any, event_id: str, w: WriteContext, cfg: Any = None) -> list[str]:
     """Bring the to-dos tied to an entry in step with what happened to it: called off, they are put on hold; with a new
     date (called off no more), the holds this entry made end. A to-do the person held for another reason is never
-    touched. Returns the to-dos changed."""
+    touched. What is open for a meeting of a series that is off goes to the series' next one
+    (`engine.series.move_on`). Returns the to-dos changed."""
     entry = tx.get("event", event_id)
     if entry is None:
         return []
@@ -63,7 +82,8 @@ def sync(tx: Any, event_id: str, w: WriteContext, cfg: Any = None) -> list[str]:
         elif not held and not dropped and hold and hold.get("entry") == event_id:
             tx.update("action", action.id, {"on_hold": None}, w, read_version=action.version)
             changed.append(action.id)
-    return changed
+    moved = series.move_on(tx, entry, since, here, w)
+    return [*changed, *(item for kind, item in moved if kind == "action" and item not in changed)]
 
 
 def _tie_siblings(tx: Any, entry: Any, w: WriteContext, cfg: Any) -> None:
@@ -90,9 +110,14 @@ def _tie_siblings(tx: Any, entry: Any, w: WriteContext, cfg: Any) -> None:
             )
 
 
-def held_entries(view: Any, today: date, here: Any = None) -> list[Any]:
-    """The called-off entries that wait for a new date and haven't passed, soonest first."""
-    found = [e for e in view.list("event") if is_held(e.data) and day_of(e.data["start"], here or UTC) >= today]
+def held_entries(view: Any, today: date, here: Any) -> list[Any]:
+    """The called-off entries that wait for a new date, soonest first: one that hasn't passed, or one whose day has
+    passed while a to-do is still held for it (that hold has no end of its own, so the question stays)."""
+    found = [
+        e
+        for e in view.list("event")
+        if is_held(e.data) and (day_of(e.data["start"], here) >= today or held_todos(view, e.id))
+    ]
     return sorted(found, key=lambda e: (str(e.data["start"]), e.id))
 
 

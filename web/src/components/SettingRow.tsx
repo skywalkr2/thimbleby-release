@@ -18,6 +18,7 @@ import { TimeZoneSelect } from "./TimeZoneSelect";
 import { restoreFocus } from "./ModalPanel";
 import { SecretField, type SecretInput } from "./SecretField";
 import { Button } from "../ui/Button";
+import { SegmentedControl } from "../ui/SegmentedControl";
 import { Select } from "../ui/Select";
 export function SettingRow(props: {
   item: Item;
@@ -51,6 +52,10 @@ export function SettingRow(props: {
   secret?: SecretInput;
   /** The words a search matched: they are marked in the label. */
   mark?: string;
+  /** A choice of two or three values is drawn as buttons side by side, never a list to open; four values too on Appearance. */
+  buttons?: boolean;
+  /** Leaves out the help column: the block the row sits in says it once (the three spending limits). */
+  noHelp?: boolean;
   /** A note about this setting set against another (an amount above a limit that stops the work first); it changes nothing. */
   cross?: string;
 }) {
@@ -81,7 +86,7 @@ export function SettingRow(props: {
   const problem = props.problem || null;
   const waiting = props.gate ? t(props.gate.type === "yes_no" ? "settings.needs_on" : "settings.needs_value", { label: labelOf(props.gate, t, has) }) : null;
   const describedBy = [
-    hint && `${id}-hint`,
+    hint && !props.noHelp && `${id}-hint`,
     waiting && `${id}-waiting`,
     props.reason && `${id}-reason`,
     props.cross && `${id}-cross`,
@@ -189,6 +194,21 @@ export function SettingRow(props: {
         }}
       />
     );
+  } else if (item.type === "choice" && !mayBeEmpty && choices.length >= 2 && choices.length <= (props.buttons ? 4 : item.choices ? 0 : 3)) {
+    control = (
+      <div id={id} aria-describedby={describedBy} className="choice-buttons" data-choice-buttons="">
+        <SegmentedControl
+          label={label}
+          options={choices.map((c) => ({ value: c.tag, label: c.label }))}
+          value={String(draft)}
+          disabled={off}
+          onChange={(next) => {
+            props.onChange(next);
+            props.commit?.(next);
+          }}
+        />
+      </div>
+    );
   } else if (item.type === "choice") {
     control = (
       <Select
@@ -261,6 +281,7 @@ export function SettingRow(props: {
       <input
         id={id}
         type="text"
+        className={item.type === "number" || item.type === "integer" ? "short-field" : item.type === "text" && item.max_length && item.max_length <= 16 ? "short-field wide" : undefined}
         inputMode={item.type === "text" ? undefined : "decimal"}
         maxLength={item.type === "text" && item.max_length ? item.max_length : undefined}
         value={String(draft)}
@@ -396,7 +417,7 @@ export function SettingRow(props: {
         )}
       </div>
       <div className="setting-help" data-help>
-        {hint && <ClampedHint id={`${id}-hint`} text={hint} />}
+        {hint && !props.noHelp && <ClampedHint id={`${id}-hint`} text={hint} mark={props.mark} />}
         {showDefault && (
           <span className="sr" id={`${id}-default`}>
             {t("settings.default", { value: valueWords(item.default) })}

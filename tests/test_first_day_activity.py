@@ -32,7 +32,7 @@ def _first_day(c):
 
 
 def _lines(page):
-    return [(e["name"], e["made"], e["field"]) for e in page["activity"]]
+    return [(e["name"], e["made"], ", ".join(e["fields"]) or None) for e in page["activity"]]
 
 
 @pytest.fixture
@@ -59,7 +59,7 @@ def test_the_person_made_by_setup_reads_as_set_up_and_their_link_to_the_business
 def test_the_organization_made_with_the_business_is_one_added_line(made_with_a_name):
     c = made_with_a_name
     side, project, me, org = _first_day(c)
-    assert all(e["field"] is None and e["made"] for e in _page(c, "organization", org)["activity"])
+    assert all(e["fields"] == [] and e["made"] for e in _page(c, "organization", org)["activity"])
 
 
 def test_a_person_named_in_setup_after_the_business_has_no_change_lines_either(tmp_path):

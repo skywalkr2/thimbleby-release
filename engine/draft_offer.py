@@ -194,6 +194,15 @@ def offered_to(view: Any, request: Any) -> tuple[Any, dict[str, Any]] | None:
     return found, offer
 
 
+def redone(tx: Any, earlier: Any, request_id: str, w: Any) -> None:
+    """The drafting run an offer queued is done again: the offer is the new run's now, with no draft yet."""
+    held = offered_to(tx, earlier)
+    if held is not None:
+        found, offer = held
+        now = {**offer, "state": "drafting", "request": request_id, "act": None}
+        tx.update("action", found.id, {"draft_offer": now}, w, read_version=found.version)
+
+
 def draft_problem(ctx: Any, view: Any, op: Any, ops: Any = ()) -> str | None:
     """Why a message drafted by the run an offer queued is refused, or none: it is one message, to the person offered
     and to no one else. `ops` is the whole change the message is in: a second message in it, or any message once the

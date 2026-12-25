@@ -10,7 +10,7 @@ tidy one. Made up throughout; nothing here is read from a real service.
   empty day;
 - reviews waiting on Today (endings read from an input, held for the person) under more than one side;
 - for the screens beside Today (`seed_tier3`): files of several kinds (a long name, an odd kind, on a side and on none),
-  knowledge that is proposed, kept and discarded (words, a routine, routing and style, long wording, many rows), teams
+  knowledge the person said, learned and discarded (words, a routine, routing and style, long wording, many rows), teams
   of several people (one person on two), organizations, and items in every stage with a stage check that fails.
 """
 
@@ -343,15 +343,22 @@ def seed_tier3(store, cfg, homes: list[str], people: list[str]) -> dict:
             add_file(store, cfg, data, name=name, media_type=media, project=home, preserve_generic=True, context=ctx).id
         )
 
-    # Knowledge: kept, proposed (some from the weekly look, with counts as evidence) and discarded.
+    # Knowledge: what the person said, what the assistant learned on its own (some from the weekly look, with counts as
+    # evidence) and what was discarded.
     kept = {"origin": "person", "learned_at": now.isoformat(), "kept_by": me, "kept_at": now.isoformat()}
-    proposed = {"origin": "assistant", "learned_at": now.isoformat(), "status": "proposed"}
+    learned = {
+        "origin": "assistant",
+        "learned_at": now.isoformat(),
+        "status": "active",
+        "activated": "input",
+        "kept_at": now.isoformat(),
+    }
     long_text = (
         "When a supplier writes about a late delivery, ask for the new date in the same reply and put it on the "
         "calendar, because waiting for a second message has cost a week more than once on every side"
     )
     with store.transaction() as tx:
-        made["knowledge"] = {"active": [], "proposed": [], "discarded": []}
+        made["knowledge"] = {"active": [], "learned": [], "discarded": []}
         for n in range(3):
             made["knowledge"]["active"].append(
                 tx.create("lesson", {"text": f"{long_text} (kept {n + 1})", "status": "active", **kept}, ctx).id
@@ -384,19 +391,19 @@ def seed_tier3(store, cfg, homes: list[str], people: list[str]) -> dict:
             ).id
         )
         for n in range(14):
-            made["knowledge"]["proposed"].append(
+            made["knowledge"]["learned"].append(
                 tx.create(
                     "lesson",
                     {
-                        "text": f"Proposed lesson {n + 1}: " + long_text,
+                        "text": f"Learned lesson {n + 1}: " + long_text,
                         "guard": "Check the reply names a date before it goes out",
                         "evidence": {"quote": "The truck will be late again"},
-                        **proposed,
+                        **learned,
                     },
                     ctx,
                 ).id
             )
-        made["knowledge"]["proposed"].append(
+        made["knowledge"]["learned"].append(
             tx.create(
                 "glossary_entry",
                 {
@@ -405,12 +412,12 @@ def seed_tier3(store, cfg, homes: list[str], people: list[str]) -> dict:
                     "meaning": "Tuesdays 7 to 8 AM, the person's own slot",
                     "routine": {"days": ["tuesday"], "start": "07:00", "end": "08:00"},
                     "evidence": {"quote": "Gym (seen 4 weeks running)"},
-                    **proposed,
+                    **learned,
                 },
                 ctx,
             ).id
         )
-        made["knowledge"]["proposed"].append(
+        made["knowledge"]["learned"].append(
             tx.create(
                 "glossary_entry",
                 {
@@ -418,12 +425,12 @@ def seed_tier3(store, cfg, homes: list[str], people: list[str]) -> dict:
                     "term": "Marisol Vandenberg",
                     "meaning": "writes to you weekly; likely your accountant",
                     "evidence": {"quote": "11 messages in 4 weeks"},
-                    **proposed,
+                    **learned,
                 },
                 ctx,
             ).id
         )
-        made["knowledge"]["proposed"].append(
+        made["knowledge"]["learned"].append(
             tx.create(
                 "routing_entry",
                 {
@@ -431,7 +438,21 @@ def seed_tier3(store, cfg, homes: list[str], people: list[str]) -> dict:
                     "topic": "invoices",
                     "person": people[1],
                     "evidence": {"quote": "Tobias replied to 6 invoice questions"},
-                    **proposed,
+                    **learned,
+                },
+                ctx,
+            ).id
+        )
+        # A second entry of the same kind, on another topic, so each browser test that takes one out finds its own.
+        made["knowledge"]["learned"].append(
+            tx.create(
+                "routing_entry",
+                {
+                    "text": f"{PEOPLE[2 % len(PEOPLE)]} answers questions about shipping dates",
+                    "topic": "shipping dates",
+                    "person": people[2 % len(people)],
+                    "evidence": {"quote": "Replied to 4 questions about shipping dates"},
+                    **learned,
                 },
                 ctx,
             ).id

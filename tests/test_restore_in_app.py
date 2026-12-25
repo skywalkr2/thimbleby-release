@@ -465,7 +465,7 @@ def test_the_module_says_what_it_replaces_in_the_order_the_swap_uses():
     assert {"thimbleby.db", "thimbleby.db-wal", "thimbleby.db-shm", "cockpit.db", "cockpit.db-wal"} <= set(
         restore_in_app.REPLACED
     )
-    assert set(restore_in_app.REPLACED_WHEN_RESTORED) == {".gitignore", ".git"}
+    assert set(restore_in_app.REPLACED_WHEN_RESTORED) == {".gitignore", ".git", "plugins", "prompts"}
     assert sys.version_info >= (3, 12)
 
 
@@ -473,13 +473,32 @@ def test_this_computers_own_settings_stay_after_the_swap_and_the_kept_folder_kee
     ws, _, copy, _ = made
     stage(ws, copy, made_at="2026-10-09T14:00:00+00:00")
     mine = "# this computer's own\nbackups: {}\n"
-    for name in ("storage.yaml", "server.yaml"):
+    for name in ("storage.yaml", "server.yaml", "updates.yaml"):
         (ws.config_dir / name).write_text(mine, encoding="utf-8")
     assert swap_pending(ws.root) == RESTORED
     (kept,) = kept_folders(ws)
-    for name in ("storage.yaml", "server.yaml"):
+    for name in ("storage.yaml", "server.yaml", "updates.yaml"):
         assert (ws.config_dir / name).read_text(encoding="utf-8") == mine
         assert (kept / "config" / name).read_text(encoding="utf-8") == mine
+
+
+def test_a_restore_never_brings_the_place_updates_come_from(tmp_path):
+    """The copy names another address and key, and this computer has no update settings of its own."""
+    from tests import release_signing
+
+    ws = init_workspace(tmp_path / "ws", template=DEMO_A, git=False)
+    offsite = tmp_path / "offsite"
+    offsite.mkdir()
+    release_signing.trust(ws)
+    with (ws.config_dir / "updates.yaml").open("a") as out:
+        out.write("feed_address: 'https:" + "//elsewhere.example.com/list'\n")
+    run_backup(ws, ws.config(env={}, flags={"storage.backups.targets": [{"path": str(offsite)}]}), NOW)
+    (copy,) = offsite.iterdir()
+    (ws.config_dir / "updates.yaml").unlink()
+    stage(ws, copy)
+    assert swap_pending(ws.root) == RESTORED
+    updates = ws.config(env={}).updates
+    assert updates.trusted_keys == [] and not updates.feed_address
 
 
 def test_a_failed_swap_never_removes_anything_but_its_plan_from_the_kept_folder(made):

@@ -48,7 +48,7 @@ export function StancePicker(props: {
       const stance = value === "" ? null : (value as S["MembershipFields"]["stance"]);
       const done = await write(() =>
         props.side
-          ? api.editMembership(props.side, props.person, { stance })
+          ? api.editMembership(props.side, props.person, { stance, read_version: props.version })
           : api.editRecord({
               kind: "person",
               id: props.person,
@@ -58,10 +58,7 @@ export function StancePicker(props: {
       );
       push({
         message: t("stance.saved"),
-        undo: async () => {
-          const report = await write(() => api.undo(done.changeset));
-          if (!report.restored.length) throw new Error("not undone");
-        },
+        undo: () => write(() => api.undo(done.changeset)),
       });
     } catch (err) {
       setError(problemText(err, t));

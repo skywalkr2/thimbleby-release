@@ -5,30 +5,33 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useAct } from "../lib/act";
+import { saidIn, useOwnWords, type Said } from "../lib/own-words";
 import { useWords } from "../lib/wording";
 import { useNoted } from "./NoteBox";
+import { OwnWordsArea } from "./OwnWordsArea";
 import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
-export function CaptureForm(props: { event: string; title: string; onClose: () => void }) {
+import { undone } from "../lib/undo-outcome";
+export function CaptureForm(props: { event: string; /** The date of a repeating entry it is about. */ occurrence?: string | null; title: string; onClose: () => void }) {
   const { t } = useWords();
   const act = useAct();
   const noted = useNoted();
   const id = useId();
   const area = useRef<HTMLTextAreaElement>(null);
-  const [text, setText] = useState("");
+  const own = useOwnWords();
   const [busy, setBusy] = useState(false);
   useEffect(() => area.current?.focus(), []);
-  const words = text.trim();
+  const words = own.box.text.trim();
 
-  const save = async (said: string) => {
+  const save = async (said?: Said) => {
     if (busy) return;
     setBusy(true);
     const done = await act(
-      () => api.captureMeeting(props.event, said),
+      () => api.captureMeeting(props.event, said, props.occurrence),
       (result) => ({
         message: noted(t(said ? "meeting.capture.saved" : "meeting.capture.nothing_saved", { title: props.title }), result.request),
         // Saying there is nothing to note is taken back by asking again; words that made a run are undone where that run's changes are.
-        undo: said ? undefined : () => api.undoCapture(props.event, result.captured_at),
+        undo: said ? undefined : () => undone(api.undoCapture(props.event, result.captured_at)),
       }),
     );
     if (done === undefined) setBusy(false);
@@ -41,26 +44,25 @@ export function CaptureForm(props: { event: string; title: string; onClose: () =
       data-capture={props.event}
       onSubmit={(e) => {
         e.preventDefault();
-        if (words) void save(words);
+        if (words) void save(saidIn(own.box));
       }}
     >
       <label className="hint" htmlFor={id}>
         {t("meeting.capture.label", { title: props.title })}
       </label>
-      <textarea
+      <OwnWordsArea
         id={id}
         ref={area}
         className="short"
-        value={text}
+        words={own}
         aria-describedby={`${id}-hint`}
-        onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.stopPropagation();
             props.onClose();
           } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            if (words) void save(words);
+            if (words) void save(saidIn(own.box));
           }
         }}
       />
@@ -71,7 +73,7 @@ export function CaptureForm(props: { event: string; title: string; onClose: () =
         <Button variant="quiet" onClick={props.onClose}>
           {t("action.cancel")}
         </Button>
-        <Button disabled={busy} onClick={() => void save("")}>
+        <Button disabled={busy} onClick={() => void save()}>
           {t("meeting.capture.nothing")}
         </Button>
         <Button variant="primary" type="submit" disabled={!words || busy}>

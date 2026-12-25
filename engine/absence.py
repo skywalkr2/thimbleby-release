@@ -65,7 +65,7 @@ class Report:
 # ---- reading the entries ------------------------------------------------------------------------------------------
 
 
-def _days(details: Any, start: str, end: str | None, here: Any = UTC) -> tuple[date, date | None] | None:
+def _days(details: Any, start: str, end: str | None, here: Any) -> tuple[date, date | None] | None:
     """The first day and the last day (None for one day) of a date of an entry; None when the times can't be read."""
     try:
         if details.all_day:
@@ -85,7 +85,7 @@ def _days(details: Any, start: str, end: str | None, here: Any = UTC) -> tuple[d
         return None
 
 
-def entries_of(items: list[SourceItem], here: Any = UTC) -> list[Entry]:
+def entries_of(items: list[SourceItem], here: Any) -> list[Entry]:
     """The entries a read lists, one for each date of a repeating one."""
     found: list[Entry] = []
     for item in items:
@@ -266,7 +266,7 @@ def apply(tx: Any, op: Any, w: WriteContext) -> bool:
 # ---- the read -----------------------------------------------------------------------------------------------------
 
 
-def window_of(settings: Any, now: datetime, here: Any = UTC) -> tuple[date, date] | None:
+def window_of(settings: Any, now: datetime, here: Any) -> tuple[date, date] | None:
     """The days a read of this calendar looks at, when its settings say (`days_back`, `days_ahead`); None otherwise."""
     back, ahead = getattr(settings, "days_back", None), getattr(settings, "days_ahead", None)
     if not isinstance(back, int) or not isinstance(ahead, int):
@@ -286,6 +286,7 @@ def read(
     """Read an absence calendar's entries into the days people are away. Never raises: a read that can't be written
     leaves the periods as they were. Returns what was done, with the names that matched nobody."""
     from engine.applier import apply_for_absence
+    from engine.connectors.calendar import kept_back_of
     from engine.names import People
 
     report = Report()
@@ -330,9 +331,10 @@ def read(
             if removed_by_person(view, person, source.id, entry.key):
                 continue
         ops.append(_op(person, source.id, entry, days, gone=entry.gone))
+    unread = {u.key for u in poll.unreadable} | set(kept_back_of(poll.state))
     for key, (person, period) in held.items():
-        if key in listed or edited(period):
-            continue
+        if key in listed or edited(period) or _series_of(period, key) in unread:
+            continue  # listed, the person's own, or an entry this read couldn't work out, which says nothing of it
         if _gone_for_sure(period, key, poll, window):
             read_period = period["read"]
             ops.append(
@@ -397,10 +399,15 @@ def _changes(op: dict[str, Any], held: dict[str, tuple[str, dict[str, Any]]]) ->
     )
 
 
+def _series_of(period: dict[str, Any], key: str) -> str:
+    """The entry of the calendar a period was read from: for a date of a repeating one, the whole of it."""
+    return (period.get("read") or {}).get("series") or key
+
+
 def _gone_for_sure(period: dict[str, Any], key: str, poll: Any, window: tuple[date, date] | None) -> bool:
     """Whether an entry missing from a read is gone: the service said so, or the read lists everything, or the read's
     window covers every day of the period (an entry outside the window is not treated as gone)."""
-    series = (period.get("read") or {}).get("series") or key
+    series = _series_of(period, key)
     if key in poll.removed or series in poll.removed:
         return True
     if poll.complete:

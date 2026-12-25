@@ -203,5 +203,70 @@ def test_a_forget_on_one_computer_is_replayed_on_the_other_with_no_divergence(tm
     assert not blob_path_in(b.root, digest).exists(), "the loading computer deleted its own copy"
     assert blob_path_in(b.root, other.data["sha256"]).is_file()
     assert NAME not in repr(_local_ledger(b)) and NAME not in _everything_stored(b)
-    assert compare(_local_ledger(b), _folder_ledger(folder)) == "same"
+    assert compare(_local_ledger(b), _folder_ledger(folder, cfg_b)) == "same"
     assert compare(_local_ledger(b), _local_ledger(a)) == "same"
+
+
+# ---- the copy opened for the person goes too (S-2288) ----
+
+
+def _open(ws, store, file_id):
+    from engine import kept_files
+
+    opened = []
+    kept_files.open_kept(store, ws.private_dir, file_id, opened.append, opened.append)
+    return opened[0]
+
+
+def test_forgetting_a_file_deletes_the_copy_opened_from_it_edited_or_not(env):
+    from engine.files import forget_file
+
+    ws, cfg, store = env
+    for edit in (None, b"edited by the person"):
+        file = add_file(store, cfg, PNG, name=NAME, media_type="image/png")
+        path = _open(ws, store, file.id)
+        if edit:
+            path.write_bytes(edit)
+        forget_file(ws, store, cfg, file.id, read_version=file.version, summary="Forgot a file")
+        assert not path.exists() and not path.parent.exists()
+
+
+def test_an_opened_copy_another_program_holds_is_said_on_today_and_goes_at_the_next_start(env, monkeypatch):
+    from datetime import UTC, datetime
+
+    from api.app import create_app
+    from engine import forget_cleanup, today_queue
+    from engine.files import forget_file
+    from tests.test_forget_cleanup import _locked
+
+    ws, cfg, store = env
+    file = add_file(store, cfg, PNG, name=NAME, media_type="image/png")
+    path = _open(ws, store, file.id)
+
+    def lines():
+        return [x for x in today_queue.queue(ws, store, cfg, datetime.now(UTC)) if x.kind == "forget_unfinished"]
+
+    with monkeypatch.context() as patched:
+        _locked(patched, path)
+        forget_file(ws, store, cfg, file.id, read_version=file.version, summary="Forgot a file")
+        assert path.is_file() and not blob_path(store, file.data["sha256"]).exists()
+        assert [line.count for line in lines()] == [1]
+        assert forget_cleanup.finish(ws, store) == [path.relative_to(ws.root).as_posix()], "still held"
+    store.close()
+
+    create_app(ws, cfg, "test-token", start_worker=False)
+
+    assert not path.exists() and forget_cleanup.read(ws) == []
+
+
+def test_a_stop_between_the_forget_and_the_delete_is_finished_at_the_next_start(env):
+    from api.app import create_app
+    from engine.applier import apply_as_person
+
+    ws, cfg, store = env
+    file = add_file(store, cfg, PNG, name=NAME, media_type="image/png")
+    path = _open(ws, store, file.id)
+    apply_as_person(store, cfg, [{"op": "file.forget", "file": file.id, "read_version": file.version}], "Forgot")
+    store.close()
+    create_app(ws, cfg, "test-token", start_worker=False)
+    assert not path.exists()

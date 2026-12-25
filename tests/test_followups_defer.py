@@ -153,6 +153,29 @@ def test_only_something_sent_can_be_put_off_and_only_to_a_later_day(env):
     assert not [s for s in store.read().list("signal") if s.data["kind"] == "suggestion_dismissed"]
 
 
+def test_a_promise_someone_made_can_be_put_off_though_nobody_was_ever_written_to(env):
+    """They said they would send it: it is waited on from the start, so Put off works on its row and Undo takes it
+    back. A promise of the person's own is not waited on, and stays refused."""
+    _, cfg, store = env
+    pm = cfg.workspace.user.person
+    ids = [(a.id, a.data["owners"]) for a in store.read().list("action") if a.data["status"] == "open"]
+    theirs, owners = next((i, o) for i, o in ids if o and o[0]["person"] != pm)
+    owner = owners[0]["person"]
+    words = {"told": {}, "promised_to": [pm], "basis": "said", "due": (TODAY - timedelta(days=1)).isoformat()}
+    _set(store, "action", theirs, **words)
+    assert promises.is_promise(store.read().get("action", theirs).data)
+    assert theirs in [a["id"] for a in section(env, owner).actions]
+    made = defer(env, "action", theirs)
+    later = next(a for a in section(env, owner).later_actions if a["id"] == theirs)
+    assert later["held_until"] and theirs not in [a["id"] for a in section(env, owner).actions]
+    assert theirs not in [w.action for w in promises.waiting_on(store, cfg, TODAY)]
+    assert suggestions.take_back(store, made)
+    assert theirs in [a["id"] for a in section(env, owner).actions]
+    _set(store, "action", theirs, owners=[{"person": pm}], promised_to=[owner])
+    with pytest.raises(deferral.DeferError):
+        defer(env, "action", theirs)
+
+
 # ---- B6b.2: Today, Follow-ups and the record agree ----
 
 

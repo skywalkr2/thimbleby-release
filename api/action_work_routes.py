@@ -11,7 +11,7 @@ from api.schemas import HandedActionView, HandedOver, HandOverIn
 from api.scoped import read_scoped
 from engine import action_work, conversation
 from engine.config import Config
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -36,8 +36,8 @@ def build_action_work_router(ws: Workspace, cfg: Config, store: Store, events: E
             else:
                 request = action_work.hand_over(store, action_id, body.note)
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         worker.poke()
         return HandedOver(request=request)
 

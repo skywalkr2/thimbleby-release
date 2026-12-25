@@ -1,26 +1,27 @@
 """The times to offer when the person proposes another time for an invitation: the free gaps in their working week.
 
-Every calendar entry kept in the workspace blocks its time, except one the person declined or one called off; a
-tentative one blocks too. The gaps are found by `engine.free_slots` inside the working hours and days of
+What takes the person's time is `engine.day_calendar.busy`, the same reading the day's capacity uses, with all-day
+entries taking their days: every date of what is on their calendars, the routines they keep, holidays and days away. A
+tentative entry blocks too. The gaps are found by `engine.free_slots` inside the working hours and days of
 `steward.reminders`, in the person's time zone. Each gap offers one slot: its start, as long as the invitation itself.
-A routine the person kept blocks its slot too (`engine.routines`). Nothing here writes."""
+Nothing here writes."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from engine import routines
-from engine.free_slots import Busy, free_slots
-from engine.local_day import maybe_day
+from engine import meeting_dates
+from engine.day_calendar import busy
+from engine.free_slots import free_slots
 from engine.reminder_lines import rules
 from engine.reminders import crosses_midnight
 from engine.today import zone
 
-#: Length given to a timed entry that names no end, in minutes, when working out what it blocks.
-_OPEN_ENDED_MINUTES = 30
+#: How long to offer when the invitation names no end or is a day, in minutes.
 _DEFAULT_MINUTES = 30
 
 
@@ -41,35 +42,6 @@ def _moment(text: str, tz: Any) -> datetime | None:
     return value if value.tzinfo is not None else value.replace(tzinfo=tz)
 
 
-def _day(text: str) -> date | None:
-    return maybe_day(text, UTC)
-
-
-def busy_of(entries: list[Any], tz: Any, *, skip: str | None = None) -> list[Busy]:
-    """What the calendar entries block: all-day ones (their last day included) and timed ones."""
-    found: list[Busy] = []
-    for entry in entries:
-        data = entry.data
-        if entry.id == skip or data.get("cancelled") or data.get("response") == "declined":
-            continue
-        show_as = "tentative" if data.get("response") == "tentative" else "busy"
-        start_text, end_text = str(data["start"]), str(data.get("end") or "")
-        if len(start_text) <= 10:
-            first = _day(start_text)
-            last = _day(end_text) if end_text else first
-            if first is not None and last is not None and last >= first:
-                found.append(Busy(first, last + timedelta(days=1), show_as, all_day=True))
-            continue
-        start = _moment(start_text, tz)
-        if start is None:
-            continue
-        end = _moment(end_text, tz) if end_text else None
-        if end is None or end <= start:
-            end = start + timedelta(minutes=_OPEN_ENDED_MINUTES)
-        found.append(Busy(start, end, show_as))
-    return found
-
-
 def length_of(entry: Any, tz: Any) -> timedelta:
     """How long the invitation lasts; half an hour when it names no end or is a day."""
     start = _moment(str(entry.data["start"]), tz)
@@ -79,9 +51,23 @@ def length_of(entry: Any, tz: Any) -> timedelta:
     return end - start
 
 
-def slots(view: Any, cfg: Any, now: datetime, about: str) -> list[Slot]:
+def _the_invitation(view: Any, entry: Any, tz: ZoneInfo) -> frozenset[str]:
+    """The entry being answered and its copies on the person's other calendars: none of them blocks its own time."""
+    mine = meeting_dates.identity(view, entry)
+    if mine is None:
+        return frozenset({entry.id})
+    at = meeting_dates.window(entry.data, tz)
+    return frozenset(
+        e.id
+        for e in view.list("event")
+        if meeting_dates.identity(view, e) == mine and meeting_dates.window(e.data, tz) == at
+    )
+
+
+def slots(store: Any, cfg: Any, now: datetime, about: str) -> list[Slot]:
     """Up to `watch.propose_slots` free slots in the next `watch.propose_days` days, earliest first, each as long as the
     entry `about`. Empty when the entry doesn't exist or nothing is free."""
+    view = store.read()
     entry = view.get("event", about)
     if entry is None:
         return []
@@ -96,9 +82,9 @@ def slots(view: Any, cfg: Any, now: datetime, about: str) -> list[Slot]:
     # A slot never starts at an odd moment: the window opens at the next round time after now.
     step = timedelta(minutes=cfg.watch.propose_round_minutes)
     opens = datetime.fromtimestamp(math.ceil(now.timestamp() / step.total_seconds()) * step.total_seconds(), UTC)
+    first, last = opens.astimezone(tz).date(), until.astimezone(tz).date()
     found = free_slots(
-        # A routine the person kept is a slot of their week: never offered as free.
-        [*busy_of(view.list("event"), tz, skip=about), *routines.busy(routines.kept(view), tz, opens, until)],
+        busy(store, cfg, now, first, last, all_day=True, skip=_the_invitation(view, entry, tz)),
         working.start,
         working.end,
         working.days,

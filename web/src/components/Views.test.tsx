@@ -4,10 +4,11 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { person, project } from "../lib/records-fixtures";
 import { onSide, setSideChoice, viewChoice } from "../lib/sides";
-import { waitingUnder } from "../lib/waiting";
-import { besidePane, fakeApi, renderApp, type Routes } from "../test-utils";
-import { OpenItems } from "./OpenItems";
-import { SideFilter } from "./SideFilter";
+import { useSideCounts } from "../lib/side-counts";
+import { useTabCounts, waitingUnder } from "../lib/waiting";
+import { SideControl } from "../shell/SideControl";
+import { besidePane, fakeApi, findSideControl, pickSide, renderApp, sideChoices, type Routes } from "../test-utils";
+import { OpenItems as OpenItemsScreen } from "./OpenItems";
 import { Views } from "./Views";
 
 // Views (design 6.32): the side filter lists the person's views under their side, a view's choice shows what is in its
@@ -89,25 +90,35 @@ const todos: Routes = {
 
 // A choice may carry the count of what the open tab holds ("All, 3 waiting"): it is found by its name first.
 const named = (name: RegExp | string) => (typeof name === "string" ? new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(,|$)`) : name);
-// More than four choices are one "Side" button with a sheet of them: open it, then read or pick a choice in it.
+// The choices are the header's "Filter by side": open its list, then read or pick a choice in it.
 const openSheet = async () => {
-  await userEvent.setup().click(await screen.findByRole("button", { name: /^Side: / }));
-  return within(await screen.findByRole("dialog"));
+  await userEvent.setup().click(await findSideControl());
+  return within(await screen.findByRole("dialog", { name: "Choose a side" }));
 };
-const choices = (sheet: ReturnType<typeof within>): HTMLElement[] => sheet.getAllByRole("button").filter((b: HTMLElement) => b.hasAttribute("data-side-option"));
-const choose = async (name: RegExp | string) => userEvent.setup().click((await openSheet()).getByRole("button", { name: named(name) }));
+const choose = async (name: RegExp | string) => pickSide(userEvent.setup(), named(name));
+/** To-dos as the app draws it, with "Filter by side" in the header above it. */
+const OpenItems = () => (
+  <>
+    <SideControl />
+    <OpenItemsScreen />
+  </>
+);
 
 test("the filter lists the person's views under their side, each named with its side", async () => {
   fakeApi(routes);
-  renderApp(<SideFilter />);
+  renderApp(<SideControl />);
+  // A view sits a step in under its side, by its own name; a screen reader hears it with its side's.
+  expect(await sideChoices(userEvent.setup())).toEqual(["All", "Personal", WORK_NAME, "Manager's portfolio", "My projects"]);
   const sheet = await openSheet();
-  expect(choices(sheet).map((b) => b.textContent)).toEqual(["All", "Personal", WORK_NAME, `${WORK_NAME}: Manager's portfolio`, `${WORK_NAME}: My projects`]);
+  expect(sheet.getByRole("radio", { name: `${WORK_NAME}: Manager's portfolio` })).toBeInTheDocument();
+  expect(sheet.getByRole("radio", { name: `${WORK_NAME}: My projects` })).toBeInTheDocument();
 });
 
 test("without a side there are no views to choose, whatever the server holds", async () => {
   fakeApi({ ...routes, "GET setup/business": () => ({ business: false, name: null, personal: PERSONAL, sides: [], chosen: "me" }) });
-  renderApp(<SideFilter />);
-  await waitFor(() => expect(screen.queryByRole("button", { name: /^Side: / })).toBeNull());
+  const shown = renderApp(<SideControl />);
+  await waitFor(() => expect(shown.client.isFetching()).toBe(0));
+  expect(screen.queryByRole("button", { name: /^Filter by side/ })).toBeNull();
 });
 
 test("a view's choice shows what is in its projects, what is on no project and what is on no side, and none disappear on the other view", async () => {
@@ -155,11 +166,17 @@ test("a stored choice that names a view that is gone falls back to All, and one 
   setSideChoice(viewChoice("VIEW-gone"));
   renderApp(<OpenItems />);
   expect(await screen.findByText("Book the dentist")).toBeInTheDocument();
-  expect(await screen.findByRole("button", { name: "Side: All" })).toBeInTheDocument();
+  expect(await findSideControl()).toHaveAccessibleName("Filter by side: All");
   await choose("Personal");
-  expect(await screen.findByRole("button", { name: "Side: Personal" })).toBeInTheDocument();
+  expect(await findSideControl()).toHaveAccessibleName("Filter by side: Personal");
   expect(screen.queryByText("Draft the shared plan")).toBeNull();
 });
+
+/** A screen that counts what waits on To-dos by the server's answer. */
+function CountsOpen() {
+  useSideCounts(useTabCounts("open"));
+  return null;
+}
 
 test("what a view's count adds up to is the server's, and a view's choice reads its own count", async () => {
   const counts: S["WaitingCount"] = {
@@ -179,15 +196,20 @@ test("what a view's count adds up to is the server's, and a view's choice reads 
     ...routes,
     "GET waiting": () => ({ changed: counts, followups: counts, open: counts, handled: counts }),
   });
-  renderApp(<SideFilter waiting="open" />);
+  renderApp(
+    <>
+      <SideControl />
+      <CountsOpen />
+    </>,
+  );
   const sheet = await openSheet();
-  expect(sheet.getByRole("button", { name: `${WORK_NAME}: Manager's portfolio, 4 waiting` })).toBeInTheDocument();
-  expect(sheet.getByRole("button", { name: `${WORK_NAME}: My projects, 2 waiting` })).toBeInTheDocument();
+  expect(await sheet.findByRole("radio", { name: `${WORK_NAME}: Manager's portfolio, 4 waiting` })).toBeInTheDocument();
+  expect(sheet.getByRole("radio", { name: `${WORK_NAME}: My projects, 2 waiting` })).toBeInTheDocument();
 });
 
 test("onSide reads a view's choice by the side the filter last read for it", async () => {
   fakeApi(routes);
-  renderApp(<SideFilter />);
+  renderApp(<SideControl />);
   await openSheet();
   const choice = viewChoice(OWN);
   expect(onSide(WORK, choice, [OWN], true)).toBe(true);

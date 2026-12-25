@@ -1,7 +1,7 @@
 """Which suggestion lines show on Today and which wait for the brief (design 6.32, the attention budget).
 
 A suggestion is a line the assistant offers rather than something that is due: a follow-up that has gone unanswered,
-to-dos nobody has touched, items filed under no project, what the assistant learned. `engine.attention` decides,
+to-dos nobody has touched, items filed under no project. `engine.attention` decides,
 from explicit inputs, which of them interrupt: held back when put off ("Not now") and unchanged, or below the
 importance threshold; saved for the brief in quiet hours or past the day's cap; the most important first. This module
 gathers those inputs from the settings (`steward.attention`, the quiet hours under `steward.reminders`) and the
@@ -12,10 +12,9 @@ something about the suggestion changes (its change key), and taking it back make
 what shows and what the person put off or chose something about today. A pattern line and a stale line carry choices
 (`engine.patterns`); "Leave it" keeps a line off the way "Not now" does.
 
-what shows and what the person put off today.
-
 A snooze is the same signal with a day in its note (`until`): the line it names stays off until that day, whatever
-changes, and taking it back makes it show again. A snooze is not a "Not now": it does not count toward the day's cap.
+changes, and taking it back makes it show again. A snooze is not a "Not now" on a suggestion: it does not count toward
+the day's cap. "Not now" on a question (`QUESTIONS`) is a snooze, so the question comes back by itself.
 """
 
 from __future__ import annotations
@@ -30,7 +29,11 @@ from engine.storage import WriteContext
 from engine.today import zone
 
 #: The kinds of Today line that are suggestions, in the settings' own names (`steward.attention.importance`).
-KINDS = ("escalate", "stale", "unfiled", "learned", "catch_up", "area", "pattern")
+KINDS = ("escalate", "stale", "unfiled", "area", "pattern")
+#: The kinds of line that ask the person something and that Not now takes off Today for `question_again_days`: a step
+#: that waits for their yes, who something is from, and whether two are one person. They
+#: come back by themselves, and nothing changes meanwhile.
+QUESTIONS = ("held", "whose", "same_person")
 TAKEN_BACK = "taken back"
 
 
@@ -160,6 +163,9 @@ def split(cfg: Any, view: Any, lines: list[Any], now: datetime) -> Split:
     """The lines with the suggestions among them sorted by the attention rules. A line that isn't a suggestion is shown;
     a suggestion put off, or below the threshold, is dropped; one saved for the brief goes to the digest."""
     settings = cfg.steward.attention
+    if any(line.kind in QUESTIONS for line in lines):
+        off = snoozed(view, now.astimezone(zone(cfg)).date())
+        lines = [line for line in lines if line.kind not in QUESTIONS or line.key not in off]
     taught = attention_learning.verdicts(cfg)
     # What the person chose after being asked: a kind is kept for the brief, or not offered at all.
     stopped = [line for line in lines if line.kind in KINDS and taught.get(line.kind) == attention_learning.STOPPED]

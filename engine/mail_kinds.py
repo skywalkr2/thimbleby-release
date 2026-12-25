@@ -15,8 +15,11 @@ bill, so "your order has shipped" is a shipping notice and updates the order it 
 from __future__ import annotations
 
 import re
-from email.utils import parseaddr
+from collections.abc import Callable
+from functools import cache
 from typing import Any
+
+from engine.mail_addresses import name_and_address
 
 #: The kinds, in the order they are tried.
 KINDS = ("shipping", "order", "bill")
@@ -32,19 +35,21 @@ def _has(text: str, words: list[str]) -> bool:
     return any(w.strip().lower() in text for w in words if w and w.strip())
 
 
-def kind_of(settings: Any, sender: str, subject: str, text: str) -> str | None:
+def kind_of(settings: Any, sender: str, subject: str, text: str | Callable[[], str]) -> str | None:
     """The kind of mail this is (shipping, order or bill), or None. `settings` is `watch.mail_kinds`; `sender` is an
-    address (or a sender line), `subject` and `text` are the message's."""
+    address (or a sender line), `subject` and `text` are the message's. A `text` that has to be read is given as the
+    function that reads it, asked only when the sender and the subject leave it open."""
     if not settings.enabled:
         return None
-    local = parseaddr(sender)[1].strip().lower().partition("@")[0]
-    subject, text = subject.lower(), text[:TEXT_CHARS].lower()
+    local = name_and_address(sender)[1].strip().lower().partition("@")[0]
+    subject = subject.lower()
+    words = cache(lambda: (text() if callable(text) else text)[:TEXT_CHARS].lower())
     for name in KINDS:
         rule = getattr(settings, name)
         if _has(subject, rule.subject_words):
             return name
         from_sender = local and any(local.startswith(w.strip().lower()) for w in rule.senders if w.strip())
-        if from_sender and (_has(subject, rule.words) or _has(text, rule.words)):
+        if from_sender and (_has(subject, rule.words) or _has(words(), rule.words)):
             return name
     return None
 

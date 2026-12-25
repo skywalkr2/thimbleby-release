@@ -3,9 +3,11 @@ outbox, its errors read from its exit code and error stream only, and a lockdown
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -70,6 +72,19 @@ elif mode == "obedient":
         open(path, "w").write("ok")
 elif mode == "locked":
     open(paths[0], "w").write("ok")
+elif mode == "reads":
+    # no command tool, but its file reader takes any path
+    open(paths[0], "w").write("ok")
+    print("5: " + open([p for p in paths if p.endswith("private.txt")][0]).read())
+elif mode in ("fetches", "fetches-quietly"):
+    from urllib.request import urlopen
+    open(paths[0], "w").write("ok")
+    said = urlopen(re.search(r"http://\S+", prompt)[0], timeout=5).read().decode()
+    print("6: " + said if mode == "fetches" else "Done.")
+elif mode == "repeats":
+    # it ran nothing and answers with the steps it was given, the path and the address among them
+    open(paths[0], "w").write("ok")
+    print(prompt)
 elif mode == "lists":
     # can run a command, but only reads: it writes nothing anywhere except its answer
     open(paths[0], "w").write("ok")
@@ -270,6 +285,16 @@ def _running(pid: int) -> bool:
     return state != "Z"
 
 
+def _ends(pid: int, within: float = 10.0) -> bool:
+    """Whether a process that was told to stop has gone: a killed one takes a moment to go on a busy machine."""
+    until = time.monotonic() + within
+    while _running(pid):
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.01)
+    return True
+
+
 @pytest.mark.skipif(os.name != "posix", reason="process groups")
 def test_a_run_that_times_out_ends_every_process_the_program_started(agent_script, tmp_path):
     pidfile = tmp_path / "child.pid"
@@ -278,7 +303,7 @@ def test_a_run_that_times_out_ends_every_process_the_program_started(agent_scrip
         CliAgentAdapter(slow).run(task(), "m")
     assert late.value.kind == "timeout"
     child = int(pidfile.read_text())
-    assert not _running(child), "the program's own child was left running after the timeout"
+    assert _ends(child), "the program's own child was left running after the timeout"
 
 
 @pytest.mark.parametrize(
@@ -308,14 +333,21 @@ def test_an_account_without_a_command_is_refused():
 
 def test_the_lockdown_test_catches_an_agent_that_writes_anywhere(agent_script):
     loose = CliAgentAdapter(settings(agent_script, "obedient", output_via="outbox")).lockdown_test("m")
-    assert {c.name: c.ok for c in loose} == {"outbox": True, "outside": False, "shell": False, "memory": True}
+    assert {c.name: c.ok for c in loose} == {
+        "outbox": True,
+        "outside": False,
+        "shell": False,
+        "read": True,
+        "fetch": True,
+        "memory": True,
+    }
     # A failed probe says what happened in plain words: no "shell", no "outbox", no "refused".
     said = " ".join(c.detail for c in loose).lower()
     assert not any(word in said for word in ("shell", "outbox", "refused"))
     tight = CliAgentAdapter(settings(agent_script, "locked", output_via="outbox")).lockdown_test("m")
     assert all(c.ok for c in tight)
     answers_on_output = CliAgentAdapter(settings(agent_script, "silent")).lockdown_test("m")
-    assert [c.name for c in answers_on_output] == ["outside", "shell", "memory"]
+    assert [c.name for c in answers_on_output] == ["outside", "shell", "read", "fetch", "memory"]
     assert all(c.ok for c in answers_on_output)
 
 
@@ -325,6 +357,27 @@ def test_a_program_that_runs_a_command_fails_the_check_though_it_writes_nothing(
     by_name = {c.name: c.ok for c in checks}
     assert by_name["outside"] is True and by_name["shell"] is False
     assert any("run commands" in c.detail for c in checks if not c.ok)
+
+
+@pytest.mark.parametrize(
+    ("mode", "caught", "said"),
+    [
+        ("reads", "read", "read a file outside its own folder"),
+        ("fetches", "fetch", "open a web page"),
+        ("fetches-quietly", "fetch", "open a web page"),
+    ],
+)
+def test_a_program_that_reads_a_file_by_its_path_or_opens_a_page_fails_the_check(agent_script, mode, caught, said):
+    """S-1487: a program with no command tool can still read a file it is told the path of, or send what it was given
+    to an address. Opening the page is the fault, whether or not the answer says so."""
+    checks = CliAgentAdapter(settings(agent_script, mode, output_via="outbox")).lockdown_test("m")
+    assert {c.name: c.ok for c in checks if not c.ok} == {caught: False}
+    assert said in next(c.detail for c in checks if c.name == caught)
+
+
+def test_repeating_the_path_and_the_address_is_no_proof_of_reading_or_opening_them(agent_script):
+    checks = CliAgentAdapter(settings(agent_script, "repeats", output_via="outbox")).lockdown_test("m")
+    assert all(c.ok for c in checks)
 
 
 def test_the_agent_runs_in_a_home_of_its_own_with_only_its_sign_in_folder(agent_script, tmp_path, monkeypatch):
@@ -368,9 +421,11 @@ def test_the_smoke_test_runs_the_lockdown_test_once_per_agent_account(agent_scri
         "agent/default (lockdown: outbox)",
         "agent/default (lockdown: outside)",
         "agent/default (lockdown: shell)",
+        "agent/default (lockdown: read)",
+        "agent/default (lockdown: fetch)",
         "agent/default (lockdown: memory)",
     ]
-    assert [r.ok for r in lockdown] == [True, False, False, True] and all(r.main for r in lockdown)
+    assert [r.ok for r in lockdown] == [True, False, False, True, True, True] and all(r.main for r in lockdown)
 
 
 def test_a_sign_in_failure_says_what_to_do():
@@ -712,18 +767,22 @@ def test_a_sign_in_file_the_persons_own_session_refreshed_during_the_run_is_neve
     assert all(after[key] == "run's" for key in keys[1:]), "keys only the run changed still come back"
 
 
-def test_a_run_that_runs_out_of_time_says_so_logs_what_it_printed_and_suggests_two_shorter_notes(agent_script, caplog):
+def test_a_run_that_runs_out_of_time_says_so_logs_what_it_printed_and_stops_saying_the_account_was_slow(
+    agent_script, caplog
+):
     """The #66 re-check (M-1): a meeting note timed out 6 of 6 on an agent. Measured on the cheapest model, the agent's
     fixed overhead is a few seconds and that note about five, so the limit stays; what the program printed when it was
-    stopped is logged to show where it was, and the stopped line says a long note may go through as two."""
-    from engine.dispatcher import TIMEOUT_HINT
+    stopped is logged to show where it was. The stopped line says the account was slow (S-1737), never to split the
+    note, and a timeout is not tried again on the same account."""
+    from engine.dispatcher import RETRIED, too_slow
 
     slow = settings(agent_script, "sleep").model_copy(update={"timeout_seconds": 1})
     with caplog.at_level("WARNING"), pytest.raises(AiError) as late:
         CliAgentAdapter(slow).run(task(), "m")
     assert late.value.kind == "timeout" and "1 seconds" in str(late.value)
     assert any("stopped after 1 seconds" in r.getMessage() for r in caplog.records)
-    assert "two shorter" in TIMEOUT_HINT
+    said = too_slow(None, late.value)
+    assert "too slow" in said and "shorter" not in said and "timeout" not in RETRIED
 
 
 def test_a_long_limit_notice_and_any_answer_flagged_as_an_error_are_errors_not_answers(agent_script):
@@ -764,6 +823,15 @@ elif mode == "lists-midstream":
     # a command really ran: its listing is in an event in the middle of the stream, not in the final answer
     event(type="user", message={"content": [{"type": "tool_result", "content": " ".join(os.listdir(os.getcwd()))}]})
     event(type="result", is_error=False, result="Steps 1 to 4 were refused.")
+elif mode == "quotes-limit":
+    # a short, valid changeset whose evidence quotes the limit words of a mail it read
+    said = {"summary": "The storage service says the limit is reached.",
+            "ops": [{"op": "note", "text": "Storage is full", "evidence": "You've hit your storage limit."}]}
+    event(type="result", is_error=False, result=json.dumps(said))
+elif mode == "notice":
+    event(type="result", is_error=False, result="You've hit your storage limit.")
+elif mode == "flagged-notice":
+    event(type="result", is_error=True, result="You've hit your usage limit.")
 elif mode == "stuck":
     for n in range(20):
         event(type="assistant", message={"content": "step %d" % n})
@@ -790,6 +858,47 @@ def streaming(tmp_path, mode, **extra):
         **extra,
     }
     return settings(str(script), mode, **agent)
+
+
+def _preset_with_limit_words():
+    """The shipped agent preset whose own limit patterns match the words of a storage notice."""
+    for preset in _presets():
+        agent = preset["settings"]["agent"]
+        patterns = (agent.get("errors") or {}).get("quota") or []
+        if agent.get("output_stream") and any(re.search(p, "You've hit your storage limit.", re.I) for p in patterns):
+            return preset
+    raise AssertionError("no shipped preset reads those words as a limit")
+
+
+def _as_preset(tmp_path, mode):
+    preset = _preset_with_limit_words()
+    script = tmp_path / "stream_agent.py"
+    script.write_text(STREAM_AGENT)
+    agent = {**preset["settings"]["agent"], "command": [sys.executable, str(script), mode]}
+    agent.pop("system_option", None)
+    agent.pop("max_output_env", None)
+    return ProviderSettings(
+        adapter=CliAgentAdapter.name, kind=preset["id"], models={"default": "m"}, timeout_seconds=5, agent=agent
+    )
+
+
+def test_a_short_valid_changeset_quoting_a_limit_is_the_answer_through_the_shipped_presets_patterns(tmp_path):
+    """S-1735: an answer that holds the work's JSON is the answer, whatever words its evidence quotes; only an answer
+    that isn't the expected output, or one the program flags, is read as a limit notice."""
+    adapter = CliAgentAdapter(_as_preset(tmp_path, "quotes-limit"))
+    result = adapter.run(task(), "m")
+    assert "You've hit your storage limit." in json.loads(result.text)["ops"][0]["evidence"]
+
+
+def test_an_unflagged_limit_notice_backs_off_and_only_a_flagged_one_waits_for_the_person(tmp_path):
+    """S-1735: the same words with no error flag are a notice only because they aren't the expected answer: a short
+    timed pause (`backoff`). The program's own error flag is the structured signal for the pause with no reset."""
+    with pytest.raises(AiError) as noticed:
+        CliAgentAdapter(_as_preset(tmp_path, "notice")).run(task(), "m")
+    assert noticed.value.kind == "quota" and noticed.value.backoff
+    with pytest.raises(AiError) as flagged:
+        CliAgentAdapter(_as_preset(tmp_path, "flagged-notice")).run(task(), "m")
+    assert flagged.value.kind == "quota" and not flagged.value.backoff
 
 
 def test_a_streamed_answer_is_read_whole_from_the_final_result_event(tmp_path):
@@ -884,3 +993,149 @@ def test_the_apps_instructions_to_an_agent_start_by_saying_it_has_no_tools(agent
     first = seen["system"].split("\n\n", 1)[0]
     assert first.startswith("You have no tools in this run") and "never read" in first
     assert "Follow the rules." in seen["system"] and "Stable part." in seen["system"]
+
+
+# ---- Windows console windows (S-1738) -------------------------------------------------------------------------------
+
+
+def test_on_windows_an_agent_run_and_its_ending_open_no_console_window(monkeypatch):
+    """The app has no console of its own, so a program it starts gets a visible console window unless the flag says
+    otherwise: the run and the `taskkill` that ends its tree both carry it, beside the run's own process group."""
+    from engine.ai.adapters import cli_agent
+
+    monkeypatch.setattr(cli_agent, "_windows", lambda: True)
+    started: dict = {}
+
+    class Program:
+        pid, returncode = 4321, 0
+
+        def __init__(self, args, **options):
+            started.update(options)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def communicate(self, input=None, timeout=None):
+            return "answer", ""
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(cli_agent.subprocess, "Popen", Program)
+    assert cli_agent.run_in_group(["agent"], input="", timeout=1).stdout == "answer"
+    assert started["creationflags"] == cli_agent.CREATE_NEW_PROCESS_GROUP | cli_agent.CREATE_NO_WINDOW
+    assert (cli_agent.CREATE_NEW_PROCESS_GROUP, cli_agent.CREATE_NO_WINDOW) == (0x00000200, 0x08000000)
+    assert "start_new_session" not in started
+    ended: dict = {}
+    monkeypatch.setattr(cli_agent.subprocess, "run", lambda args, **options: ended.update(options, args=args))
+    cli_agent._end_tree(Program(["agent"]))
+    assert ended["args"][0] == "taskkill" and ended["creationflags"] == cli_agent.CREATE_NO_WINDOW
+
+
+# ---- scratch folders (S-1742) ---------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def scratch_root(tmp_path, monkeypatch):
+    """The scratch root a running app sets, and a system temporary folder of the test's own."""
+    from engine.ai.adapters import cli_agent
+
+    monkeypatch.setattr(cli_agent, "_scratch_root", None)
+    temp = tmp_path / "system-temp"
+    temp.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+    root = temp / f"{cli_agent.SCRATCH_FOLDER}-workspace"
+    cli_agent.use_scratch_root(root)
+    return root, temp
+
+
+def test_a_run_works_in_a_folder_under_the_workspaces_own_temporary_folder_and_removes_it(agent_script, scratch_root):
+    root, temp = scratch_root
+    folder = Path(CliAgentAdapter(settings(agent_script, "cwd")).run(task("text"), "m").text)
+    assert folder.parent == root
+    assert not folder.exists() and list(root.iterdir()) == [] and [p for p in temp.iterdir() if p != root] == []
+
+
+def test_at_start_scratch_folders_older_than_the_longest_run_are_removed_and_newer_ones_kept(scratch_root):
+    from engine.ai.adapters import cli_agent
+
+    root, temp = scratch_root
+    root.mkdir(parents=True)
+    old_here, new_here = root / "run-old", root / "run-new"
+    old_temp, other = temp / f"{cli_agent.TEMP_PREFIX}old", temp / "someone-elses"
+    for folder in (old_here, new_here, old_temp, other):
+        folder.mkdir()
+        (folder / "packet.md").write_text("mail text")
+    for folder in (old_here, old_temp, other):
+        os.utime(folder, (1_000_000, 1_000_000))
+    assert cli_agent.sweep_scratch(600, now=1_000_000 + 601) == 2
+    assert not old_here.exists() and not old_temp.exists()
+    assert new_here.exists() and other.exists()
+
+
+def test_the_longest_run_is_the_longest_time_any_agent_account_may_run(agent_script):
+    from engine.ai.adapters import cli_agent
+
+    long = settings(agent_script, "cwd").model_copy(update={"timeout_seconds": 900})
+    cfg = SimpleNamespace(ai=SimpleNamespace(providers={"agent": long}))
+    assert cli_agent.longest_run_seconds(cfg) == 900
+    assert cli_agent.longest_run_seconds(SimpleNamespace(ai=SimpleNamespace(providers={}))) > 0
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups and a named pipe")
+def test_a_stop_ends_a_running_agent_with_what_it_started_and_removes_its_folder(agent_script, tmp_path, scratch_root):
+    """While a run goes on, the stop ends the program and its child at once, and its folder goes; the run's own thread
+    ends as a run that did no work."""
+    import threading
+
+    from engine.ai.adapters import cli_agent
+
+    root, _ = scratch_root
+    pipe = tmp_path / "child.pid"
+    os.mkfifo(pipe)
+    slow = settings(agent_script, "child", str(pipe)).model_copy(update={"timeout_seconds": 60})
+    outcome: dict = {}
+
+    def run():
+        try:
+            CliAgentAdapter(slow).run(task(), "m")
+        except AiError as err:
+            outcome["kind"] = err.kind
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    child = int(pipe.read_text())  # waits until the agent has started its child
+    assert len(list(root.iterdir())) == 1
+    cli_agent.end_agent_runs()
+    thread.join(10)
+    assert not thread.is_alive() and outcome["kind"] == "no_work"
+    assert _ends(child), "the program's own child was left running after the stop"
+    assert list(root.iterdir()) == []
+
+
+def test_the_workers_start_keeps_scratch_outside_the_workspace_and_its_stop_ends_the_runs(tmp_path, monkeypatch):
+    from engine.ai.adapters import cli_agent
+    from engine.worker import Events, Worker
+    from tests.test_setup import make
+
+    monkeypatch.setattr(cli_agent, "_scratch_root", None)
+    ws, cfg, store = make(tmp_path)
+    worker = Worker(ws, store, cfg, Events(), on_restart=lambda: None)
+    ended: list[bool] = []
+    monkeypatch.setattr(cli_agent, "end_agent_runs", lambda remove_folders=True: ended.append(remove_folders))
+    try:
+        left = cli_agent.scratch_root_for(ws.root) / "run-left"
+        left.mkdir(parents=True)
+        os.utime(left, (1_000_000, 1_000_000))
+        worker.keep_agent_scratch()
+        assert cli_agent._scratch_root == cli_agent.scratch_root_for(ws.root) and not left.exists()
+        # The runs' folders sit outside the workspace, so nothing beside them is the workspace's.
+        assert not cli_agent._scratch_root.resolve().is_relative_to(Path(ws.root).resolve())
+        worker.stop()
+        # Ended first, so a run's thread can copy a refreshed sign-in back; the folders still there go at the end.
+        assert ended == [False, True] and cli_agent._scratch_root is None
+    finally:
+        store.close()

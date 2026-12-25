@@ -53,7 +53,7 @@ def env(tmp_path, monkeypatch):
     client = TestClient(app)
     client.headers["Authorization"] = "Bearer t"
     # The estimate prices a few real packets; its own test covers that, here it is a number.
-    monkeypatch.setattr(switch_check, "estimate", lambda cfg, ws, ref, env=None, ai_config=None: (0.5, 40))
+    monkeypatch.setattr(switch_check, "estimate", lambda cfg, ws, ref, **_: (0.5, 40))
     return ws, app, client
 
 
@@ -86,7 +86,9 @@ def fingerprint(client, ws):
 
 
 def switch_body(client, ws, **more):
-    return {"fingerprint": fingerprint(client, ws), "use": {"routine": "default", "deep": "harder"}, **more}
+    """A switch of both kinds of work, with the person's go for what its check costs."""
+    body = {"fingerprint": fingerprint(client, ws), "use": {"routine": "default", "deep": "harder"}, "confirmed": True}
+    return body | more
 
 
 def used(ws):
@@ -137,7 +139,8 @@ def test_only_a_tier_that_had_an_account_and_now_has_another_account_or_model_is
 # ---- offered with its cost -----------------------------------------------------------------------
 
 
-def test_a_change_that_switches_is_offered_a_check_with_its_cost_and_one_that_does_not_is_not(env):
+def test_a_change_that_switches_is_offered_a_check_with_its_cost_and_one_that_does_not_is_not(env, monkeypatch):
+    monkeypatch.setenv("SOME_KEY", "a-made-up-key")
     ws, _app, client = env
     base = api(client, ws)
     offer = client.post(f"{base}/ai/accounts/{OTHER}/switch-estimate", json=switch_body(client, ws)).json()
@@ -234,6 +237,13 @@ def test_an_estimate_whose_practice_workspace_cant_be_made_is_unknown_not_a_cras
     assert price is None and cases >= len(load_cases(DEMO_B))
 
 
+def cut_short(store):
+    """Leave the check of routine work as a stop of the app does: started, and not finished."""
+    entries = switch_check.read(store)
+    entries["routine"]["started"] = True
+    switch_check._write(store, entries)
+
+
 # ---- the person's path ---------------------------------------------------------------------------
 
 
@@ -300,7 +310,7 @@ def test_a_new_switch_supersedes_an_earlier_failed_one(env, monkeypatch):
     assert today_lines(client, ws) == []
 
 
-def test_a_change_of_a_used_accounts_model_is_a_switch_and_back_restores_the_model(env, monkeypatch):
+def test_a_change_of_a_used_accounts_model_is_a_switch_and_back_restores_it_for_that_work_alone(env, monkeypatch):
     ws, app, client = env
     stub_models = dict(load_config(ws.config_dir, env={}).ai.providers["stub"].models)
     changed = {k: f"{v}-next" for k, v in stub_models.items()}
@@ -310,14 +320,41 @@ def test_a_change_of_a_used_accounts_model_is_a_switch_and_back_restores_the_mod
     ).json()
     assert offer["offered"] is True
     monkeypatch.setattr(switch_check, "evaluate_on", failing_one(monkeypatch, CASES[0]))
-    done = client.post(f"{route}/switch-check", json={"fingerprint": fingerprint(client, ws), "models": changed})
+    body = {"fingerprint": fingerprint(client, ws), "models": changed, "confirmed": True}
+    done = client.post(f"{route}/switch-check", json=body)
     assert done.status_code == 200, done.text
     finish(app)
     assert load_config(ws.config_dir, env={}).ai.providers["stub"].models == changed
     assert today_lines(client, ws)
     back = client.post(f"{api(client, ws)}/ai/switch/routine/back", json={"fingerprint": fingerprint(client, ws)})
     assert back.status_code == 200, back.text
-    assert load_config(ws.config_dir, env={}).ai.providers["stub"].models == stub_models
+    # Harder work uses the same entry, so it keeps the new model, and the answer says so.
+    ai = load_config(ws.config_dir, env={}).ai
+    in_use = {tier: ai.providers["stub"].models[s.use.partition("/")[2]] for tier, s in ai.tiers.items()}
+    assert in_use == {"routine": stub_models["default"], "deep": changed["default"]}
+    assert len(back.json()["warnings"]) == 1 and "harder work" in back.json()["warnings"][0]
+
+
+def test_back_on_one_kind_of_work_leaves_a_model_added_later_for_the_other(env, monkeypatch):
+    """Everyday work moved to a new model and its check failed; later a stronger model was added for harder work. Back
+    on everyday work restores its own entry and nothing else."""
+    ws, app, client = env
+    route = f"{api(client, ws)}/ai/accounts/{OTHER}"
+    client.post(route, json=switch_body(client, ws))  # both kinds of work are on this account, each on its own model
+    monkeypatch.setattr(switch_check, "evaluate_on", failing_one(monkeypatch, CASES[0]))
+    models = {"default": "other-a-next", "harder": "other-b"}
+    body = {"fingerprint": fingerprint(client, ws), "models": models, "confirmed": True}
+    assert client.post(f"{route}/switch-check", json=body).status_code == 200
+    finish(app)
+    later = {"fingerprint": fingerprint(client, ws), "models": {**models, "best": "other-c"}, "use": {"deep": "best"}}
+    assert client.post(route, json=later).status_code == 200
+    assert f"{OTHER}/default" not in load_config(ws.config_dir, env={}).ai.prices, "its price went with the model"
+    back = client.post(f"{api(client, ws)}/ai/switch/routine/back", json={"fingerprint": fingerprint(client, ws)})
+    assert back.status_code == 200, back.text
+    ai = load_config(ws.config_dir, env={}).ai
+    assert ai.providers[OTHER].models == {"default": "other-a", "harder": "other-b", "best": "other-c"}
+    assert used(ws) == {"routine": f"{OTHER}/default", "deep": f"{OTHER}/best"} and back.json()["warnings"] == []
+    assert ai.prices[f"{OTHER}/default"].input_per_million == 1.0, "the model's price is back with it"
 
 
 def test_a_check_that_cannot_finish_is_a_failed_line_never_a_pass(env, monkeypatch):
@@ -335,13 +372,15 @@ def test_a_check_that_cannot_finish_is_a_failed_line_never_a_pass(env, monkeypat
     assert all(e["state"] != "passed" for e in entries.values())
 
 
-def test_a_check_cut_short_by_a_restart_runs_again_from_the_start(env, monkeypatch):
+def test_a_check_cut_short_by_a_restart_goes_on_by_itself_on_what_was_agreed(env, monkeypatch):
     ws, app, client = env
     worker = app.state.worker
     before = load_config(ws.config_dir, env={})
     after = deepcopy(before)
     after.ai.tiers["routine"].use = f"{OTHER}/default"
-    switch_check.begin(worker.store, switch_check.switches(before, after), [], check=True)
+    found = switch_check.switches(before, after)
+    switch_check.begin(worker.store, found, [], check=True, agreed={"routine": 0.5})
+    cut_short(worker.store)
     monkeypatch.setattr(switch_check, "evaluate_on", passing)
     thread = worker.check_switch_soon()
     assert thread is not None

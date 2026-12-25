@@ -20,7 +20,8 @@ from typing import Any
 from engine import learn
 from engine.cleaning import normalize
 from engine.contacts import all_values
-from engine.reply_lines import _address, _bare, _read_source, _stamp, read_message
+from engine.mail_addresses import one
+from engine.reply_lines import _bare, _stamp, read_source
 from engine.storage import WriteContext
 
 _COPY = WriteContext(actor="pm", trust="trusted", op="copy")
@@ -184,7 +185,7 @@ def _addresses_of(view: Any, person: str) -> set[str]:
     record = view.get("person", person)
     if record is None:
         return set()
-    return {a.email.casefold() for a in map(_address, all_values(record.data.get("how_to_reach"))) if a}
+    return _bare(map(one, all_values(record.data.get("how_to_reach"))))
 
 
 def match_sent(ws: Any, store: Any, cfg: Any, now: datetime | None = None) -> list[str]:
@@ -211,7 +212,7 @@ def match_sent(ws: Any, store: Any, cfg: Any, now: datetime | None = None) -> li
     made: list[str] = []
     people: dict[str, set[str]] = {}
     for source in messages:
-        sent = read_message(_read_source(ws, source), _when(source))
+        sent = read_source(ws, source, _when(source))
         if sent is None or sent.received is None:
             continue
         to = _bare(sent.to)

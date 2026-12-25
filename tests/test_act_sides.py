@@ -707,3 +707,24 @@ def test_a_job_scoped_asks_provenance_holds_only_the_jobs_side_and_its_draft_nee
     data = s.act(made)
     assert data["added_sides"] == [] and data["sides_unknown"] is False and data["home_side"] == job
     s.approve(made)  # nothing to tick
+
+
+def test_a_draft_asked_for_on_the_page_of_someone_on_two_sides_waits_until_both_are_allowed(s, four):
+    """Such a person's page is on neither side, so what the draft says from each is an added side the person allows."""
+    job, biza = four.held["job"].project, four.held["biza"].project
+    both = make(four.store, "person", full_name="Pat Twosides", sides=[job, biza], name_verified=True)
+    request = make(
+        four.store,
+        "request",
+        task="ask",
+        note="Write to my colleague about the week.",
+        about={"kind": "person", "id": both},
+        origin="pm",
+        state="queued",
+        created_at=NOW.isoformat(),
+    )
+    made = s.drafted(s.echo(), ask=request)
+    data = s.act(made)
+    assert set(data["added_sides"]) == {job, biza} and data["home_side"] is None and data["sides_unknown"]
+    with pytest.raises(StoreError):
+        s.approve(made)

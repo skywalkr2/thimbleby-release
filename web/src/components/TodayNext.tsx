@@ -26,7 +26,7 @@ export function TodayNext() {
   if (!next) return null;
   return (
     <span className={styles.nextUp} data-next-event="">
-      {" · "}
+      <span className={styles.nextDot}>{" ·\u00a0"}</span>
       <a href={viewHref("schedule")}>{t("today.next", { time: clockTime(next.start), title: keepNumber(next.title) })}</a>
     </span>
   );

@@ -25,13 +25,13 @@ from api.schemas import (
     SignInStopActing,
     SignInView,
 )
-from api.scoped import read_scoped
+from api.scoped import read_scoped, waits_outside
 from engine import act_accounts, audit
 from engine import sign_in as flow
 from engine.config import Config, load_config
 from engine.connectors import ConnectorError
 from engine.legacy_names import private_dir
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.sides import word
 from engine.sign_in_sources import not_read, refused_accounts, start_sources
 from engine.storage import Store
@@ -146,7 +146,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
             if start_sources(ws, cfg, store, s, again=True):
                 worker.read_sources_now()
         except (SettingsConflict, SettingsError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         return view(s)
 
     @r.post("/sign-ins/{name:path}/app")
@@ -204,12 +204,18 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         s = find(name)
         if acting and not s.acting_scopes:
             raise HTTPException(status_code=409, detail=said("routes.label_has_no_acting_access_to_ask", label=s.label))
+        if not acting and account and s.acting_scopes:
+            # Signing an account in again asks the acting access whenever acting is on for it, whatever its kept tokens
+            # say: a sign-in withdrawn, narrowed or left unfinished is how the person gets it back.
+            acting = act_accounts.acting_on(
+                load_config(ws.config_dir, env=dict(os.environ)), act_accounts.account_id(s.name, account)
+            )
         try:
             url = flow.start(
                 s, host.sign_in_app(s, ws.root)[0] or "", flow.redirect_uri(cfg.server), acting=acting, expected=account
             )
         except flow.SignInError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         if not away_from_app:
             return SignInStarted(url=url)
         state = (parse_qs(urlsplit(url).query).get("state") or [""])[0]
@@ -222,6 +228,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         return SignInStarted(url=url, ticket=ticket)
 
     @r.post("/sign-ins/{name:path}/stop-acting")
+    @waits_outside
     def stop_acting(name: str, account: str, away_from_app: bool = False) -> SignInStopActing:
         """Acting was turned off for an account (`account` is its id as `watch.acting` names it): ask the service to
         drop the wider access (RFC 7009, when it offers a way), forget the account's tokens so its sources wait with the
@@ -276,11 +283,15 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
 
     @r.get("/sign-ins/outcome/{ticket}")
     def outcome(ticket: str) -> SignInOutcome:
-        """How a sign-in opened in the person's own browser went: `waiting` until the service sends the browser back."""
+        """How a sign-in opened in the person's own browser went: `waiting` until the service sends the browser back,
+        and `expired` once the sign-in is too old for its answer to be taken."""
         held = outcomes.get(ticket)
         if held is None:
             return SignInOutcome(outcome="expired")
-        return held[1]
+        at, result = held
+        if result.outcome == "waiting" and time.monotonic() - at > flow.PENDING_SECONDS:
+            return SignInOutcome(outcome="expired", name=result.name)
+        return result
 
     def told(query: str, ticket: str) -> HTMLResponse:
         """Keep the outcome for the window that asked, and tell the person's browser, in plain words, how it went."""
@@ -315,6 +326,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     @r.get("/sign-ins/callback", include_in_schema=False)
+    @waits_outside
     def callback(state: str = "", code: str = "", error: str = "", error_description: str = "") -> HTMLResponse:
         """The service sends the person back here; the screen then says how it went, with the service's own code
         and words when it refused (shown as text). Served with no session (see OPEN_PATHS): only a
@@ -345,6 +357,10 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
             # Whose account this is is read with the new tokens before they are kept, so each account is kept under
             # its own address; signing in again to an account replaces its tokens.
             address = host.read_account(done, ws.root, tokens)
+            # An add-on that names its accounts but whose name couldn't be read can't say whose tokens these are: they
+            # are not kept, so they never stand in for (or replace) another account.
+            if done.account is not None and not address:
+                return back(f"sign_in=failed&name={quote(done.name)}&error=unnamed")
             # Signing in again to one account, as another: nothing is kept and the other account isn't added. The
             # person is told which address came back and which one to sign in as.
             if expected and address and not flow.same_account(address, expected):
@@ -356,7 +372,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
             refreshed = bool(address) and any(
                 a.address and flow.same_account(a.address, address) for a in flow.list_accounts(keys(done.plugin), done)
             )
-            flow.keep(keys(done.plugin), done, tokens, address)
+            flow.keep(keys(done.plugin), done, flow.carry_renewal(keys(done.plugin), done, tokens, address), address)
         except (flow.SignInError, ConnectorError):
             return back(f"sign_in=failed&name={quote(s.name)}")
         finally:
@@ -374,6 +390,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         return back(f"sign_in=done&name={quote(s.name)}{again}")
 
     @r.delete("/sign-ins/{name:path}")
+    @waits_outside
     def sign_out(name: str, account: str | None = None) -> Ok:
         """Sign out of a service: one account, by its key (`?account=`), or every account when none is named. Only the
         sources reading with a signed-out account stop, with the usual line asking to sign in again."""

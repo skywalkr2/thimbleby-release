@@ -106,6 +106,16 @@ def hold_ends(day: date, here: Any) -> str:
     return datetime.combine(day, datetime.min.time(), tzinfo=here).isoformat()
 
 
+def hold_over(hold: dict[str, Any] | None, now: datetime | None = None, today: date | None = None) -> bool:
+    """Whether a hold given a day to end on has reached it: the start of that day in the person's time zone is on or
+    before `today` (a day on their clock), or at or before `now`."""
+    if not hold or not hold.get("until"):
+        return False
+    ends = datetime.fromisoformat(str(hold["until"]))
+    # The end moment is the start of a day on the person's clock, so its day compares with `today` as it is.
+    return ends.date() <= today if today is not None else (now or datetime.now(UTC)) >= ends
+
+
 def standing_hold(
     view: Any,
     data: dict[str, Any],
@@ -125,11 +135,8 @@ def standing_hold(
     hold = data.get("on_hold")
     if not hold:
         return None
-    if hold.get("until"):
-        ends = datetime.fromisoformat(str(hold["until"]))
-        # `today` is a day on the person's clock, and the end moment is the start of a day on it too.
-        if (ends.date() <= today) if today is not None else (now or datetime.now(UTC)) >= ends:
-            return None
+    if hold_over(hold, now, today):
+        return None
     if own_wait(view, data, pm or getattr(people, "pm", None)):
         return None
     found = blocker_of(view, hold, people if people is not None else ViewNames(view), here)
@@ -184,11 +191,11 @@ def own_wait(view: Any, data: dict[str, Any], pm: str | None) -> bool:
     return bool(pm) and pm in owners and waits_on_person(view, data.get("on_hold"), pm)
 
 
-def holds_up(view: Any, people: People | None = None) -> dict[str, list[str]]:
+def holds_up(view: Any, people: People | None = None, today: date | None = None) -> dict[str, list[str]]:
     """The open actions each question and action still holds up, by the blocker's id: every open action whose hold names
-    that question or action and whose blocker hasn't ended. A person as a blocker isn't listed (it has no chase of its
-    own), and neither is a blocker that is over. The one reading of "what it holds up" that the chase, the Follow-ups
-    rows and Top priorities share."""
+    that question or action, whose own day to end hasn't come and whose blocker hasn't ended. A person as a blocker
+    isn't listed (it has no chase of its own), and neither is a blocker that is over. The one reading of "what it holds
+    up" that the chase, the Follow-ups rows and Top priorities share."""
     found: dict[str, list[str]] = {}
     names = people if people is not None else ViewNames(view)
     for stored in action_reads.open_only(view):
@@ -197,7 +204,7 @@ def holds_up(view: Any, people: People | None = None) -> dict[str, list[str]]:
             continue
         hold = data.get("on_hold") or {}
         target = hold.get("on")
-        if not target or blocker_kind(target) not in ("question", "action"):
+        if not target or blocker_kind(target) not in ("question", "action") or hold_over(hold, today=today):
             continue
         blocker = blocker_of(view, hold, names)
         if blocker is None or blocker.resolved:
@@ -227,10 +234,11 @@ class BlockedCount:
     by_project: dict[str | None, int] = field(default_factory=dict)
 
 
-def blocked_actions(source: Any, people: People | None = None) -> BlockedCount:
+def blocked_actions(source: Any, people: People | None = None, today: date | None = None) -> BlockedCount:
     """The open actions whose hold names a blocker that still blocks, counted in all and by project. A hold with only
-    words, one whose blocker is gone, answered, finished or dropped, and one that waits on the person themselves are not
-    counted (`people` says who the person is). `source` is a store or a view. Top priorities reads this."""
+    words, one whose day to end has come, one whose blocker is gone, answered, finished or dropped, and one that waits
+    on the person themselves are not counted (`people` says who the person is). `source` is a store or a
+    view. Top priorities reads this."""
     view = source.read() if hasattr(source, "read") else source
     count = BlockedCount()
     if people is None:
@@ -239,6 +247,8 @@ def blocked_actions(source: Any, people: People | None = None) -> BlockedCount:
     for stored in action_reads.open_only(view):
         data = stored.data
         if data.get("status") != "open":
+            continue
+        if hold_over(data.get("on_hold"), today=today):
             continue
         found = blocker_of(view, data.get("on_hold"), people)
         if found is None or found.resolved or waits_on_person(view, data.get("on_hold"), pm):

@@ -1,0 +1,5 @@
+/* The delivery's "no tracking number" line and the way to add one sit side by side, and wrap on a narrow window. */
+.line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+.form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
+.field { flex: 1 1 14rem; min-width: 0; }
+.field input { width: 100%; }

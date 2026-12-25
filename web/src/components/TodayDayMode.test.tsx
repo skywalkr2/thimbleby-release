@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
@@ -90,6 +90,7 @@ test("'Show N new' is a quiet control in Today's count line, so a screen waiting
   const first = await screen.findByRole("group", { name: "Close 'Send spine option 1'?" });
   (document.activeElement as HTMLElement | null)?.blur();
   await user.hover(first);
+  fireEvent.mouseMove(first, { movementX: 4 }); // a pointer that moves says how far
   lines = [held(1), held(2), held(3)];
   await refresh();
   const bar = await screen.findByRole("button", { name: "Show 1 new item" });

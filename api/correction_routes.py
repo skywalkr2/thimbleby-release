@@ -53,7 +53,7 @@ from engine.next_steps import (
     not_a_project,
 )
 from engine.origin import origins
-from engine.route_words import said
+from engine.route_words import needs_headers, refusal_words, said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -66,7 +66,7 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         try:
             return fn()
         except (StoreError, IntakeError, ValueError, KeyError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err), headers=needs_headers(err)) from None
 
     def need(kind: str, record_id: str) -> None:
         if store.read().get(kind, record_id) is None:
@@ -74,12 +74,13 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
 
     def person_op(op: dict[str, Any], summary: str) -> Applied:
         cs_id = guard(lambda: apply_as_person(store, cfg, [op], summary))
-        events.changed()
+        events.wrote()
         return Applied(changeset=cs_id)
 
     @r.post("/questions/{qid}/reword")
     def reword(qid: str, body: QuestionRewordIn) -> Applied:
-        """Reword a question, with Undo. Records a reworded correction."""
+        """Reword a question, with Undo. Records a reworded correction. Refused when the same words changed since the
+        version read."""
         need("question", qid)
         op = {"op": "question.update", "id": qid, **body.model_dump(exclude_none=True)}
         return person_op(op, "Reworded a question")
@@ -107,7 +108,7 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         done = person_op({"op": "action.drop", "id": action_id, "reason": body.reason}, "Dropped a to-do")
         drafted = note_the_drops(store, cfg, done.changeset, [action_id])
         if drafted.changesets:
-            events.changed()
+            events.wrote()
         return DropDone(changeset=done.changeset, drafts=drafted.changesets, acts=drafted.acts)
 
     @r.post("/not-mine/{kind}/{item_id}")
@@ -164,7 +165,7 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         need("changeset", cs_id)
         need("action", body.into)
         done = guard(lambda: fold_unowned(store, cfg, cs_id, index, body.into, body.read_version))
-        events.changed()
+        events.wrote()
         return Applied(changeset=done)
 
     @r.get("/questions/{qid}/new-person")
@@ -179,12 +180,18 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
     def new_person(qid: str, body: NewPersonIn) -> NewPersonDone:
         """Answer a "Who is this?" question with a new person, saved as the person's own with Undo. An organization no
         record has is added with them, the held items waiting on the name go ahead, and a routed correction is
-        recorded naming the new person. Undo the released items first, then the changes in `undo`."""
+        recorded naming the new person. Its Undo takes back the answer first
+        (`POST /questions/{qid}/answer/undo`), then the changes in `undo`."""
         need("question", qid)
         done = guard(lambda: add_new_person(store, cfg, ws, qid, NewPersonForm(**body.model_dump())))
-        events.changed()
+        events.wrote()
         return NewPersonDone(
-            person=done.person, name=done.name, undo=done.changesets, changeset=done.changeset, released=done.released
+            person=done.person,
+            name=done.name,
+            undo=done.changesets,
+            changeset=done.changeset,
+            released=done.released,
+            filled=done.filled,
         )
 
     @r.post("/changesets/{cs_id}/ops/{index}/part-of")
@@ -195,7 +202,7 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         need("changeset", cs_id)
         need("project", body.project)
         done = guard(lambda: file_under(store, cfg, cs_id, index, body.project))
-        events.changed()
+        events.wrote()
         return Applied(changeset=done)
 
     @r.post("/changesets/{cs_id}/ops/{index}/not-a-project")
@@ -204,7 +211,7 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         entry saying so, as one change with Undo. Records a declined correction."""
         need("changeset", cs_id)
         done = guard(lambda: not_a_project(store, cfg, cs_id, index))
-        events.changed()
+        events.wrote()
         return Applied(changeset=done)
 
     @r.post("/questions/{qid}/ask-again")
@@ -259,14 +266,18 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         if record_kind is None:
             raise HTTPException(status_code=404, detail=said("routes.a_change_cant_be_asked_for_on", kind=kind))
         need(record_kind, id)
-        if record_kind == "question" and guard(lambda: answer_hold.hold(store, cfg, id, body.note)) is not None:
-            # Words that put a question off to a later day hold it there: no correction, no run, no second to-do.
-            events.changed()
-            return ChangeRequested(ok=id)
-        request, signal_id = guard(lambda: request_change(ws, store, cfg, kind, id, body.note))
+        if (
+            record_kind == "question"
+            and not body.pasted.strip()
+            and (held := guard(lambda: answer_hold.hold(store, cfg, id, body.note))) is not None
+        ):
+            # Words that only put a question off to a later day hold it there: no correction, no run, no second to-do.
+            events.wrote()
+            return ChangeRequested(ok=id, held_until=held.day, held_before=held.before)
+        request, signal_id = guard(lambda: request_change(ws, store, cfg, kind, id, body.note, body.pasted))
         if request is not None:
             worker.poke()
-        events.changed()
+        events.wrote()
         return ChangeRequested(ok=id, request=request, signal=signal_id)
 
     @r.post("/missed")
@@ -274,11 +285,11 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         """ "Missed one" (design 6.32): the person says in a plain sentence what the assistant missed. Records a missed
         correction for them and hands the words in as their own note, marked as a miss, so the run adds what was
         missed. The request's own changes have their own Undo."""
-        if not body.text.strip():
+        if not body.text.strip() and not body.pasted.strip():
             raise HTTPException(status_code=400, detail=said("routes.say_what_the_assistant_missed"))
-        request, signal_id = guard(lambda: missed_one(ws, store, cfg, body.text))
+        request, signal_id = guard(lambda: missed_one(ws, store, cfg, body.text, pasted=body.pasted))
         worker.poke()
-        events.changed()
+        events.wrote()
         return MissedSent(request=request, signal=signal_id)
 
     @r.post("/lists/{name:path}/merge")

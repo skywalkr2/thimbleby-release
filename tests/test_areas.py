@@ -200,8 +200,8 @@ def test_a_private_area_is_read_only_by_the_accounts_that_take_its_level_and_the
         # The other level is taken by the hosted service and the stand-in, so reading it sends material away.
         other = make(store, "project", name="Money", area=True, parent=personal, content_levels=["other"])
         found = areas.reading(store.read(), cfg, other)
-        assert [r.account for r in found.readers] == ["stub", "hosted"] and found.state == "away"
-        assert [r.account for r in found.readers if r.leaves] == ["stub", "hosted"]
+        assert [r.account for r in found.readers] == ["hosted", "stub"] and found.state == "away"
+        assert [r.account for r in found.readers if r.leaves] == ["hosted", "stub"]
         # A level that no account takes is read by none, and the page says nothing leaves because nothing reads it.
         odd = make(store, "project", name="Papers", area=True, parent=personal)
         cfg.ai.content_levels["nobody"] = "Nobody takes this"
@@ -229,14 +229,6 @@ def test_the_projects_knows_page_carries_the_reading_line(tmp_path):
             "readers": [{"account": "localbox", "name": "localbox", "leaves": False, "unknown": False}],
             "choices": [
                 {
-                    "account": "stub",
-                    "name": "Stand-in account",
-                    "reads": False,
-                    "leaves": True,
-                    "locked": None,
-                    "unknown": True,
-                },
-                {
                     "account": "localbox",
                     "name": "localbox",
                     "reads": True,
@@ -251,6 +243,14 @@ def test_the_projects_knows_page_carries_the_reading_line(tmp_path):
                     "leaves": True,
                     "locked": None,
                     "unknown": False,
+                },
+                {
+                    "account": "stub",
+                    "name": "Stand-in account",
+                    "reads": False,
+                    "leaves": True,
+                    "locked": None,
+                    "unknown": True,
                 },
             ],
         }
@@ -442,7 +442,7 @@ def test_turning_an_offer_down_removes_its_line_for_good_never_offers_its_items_
     assert not [x for x in today_queue.queue(ws, store, cfg, NOW) if x.kind == "area"]
     # The items are never narrowed to again, and the name stays taken for any later reading.
     assert areas.narrowed(store.read(), cfg) == []
-    assert "dentist" in area_offers._taken_names(store.read())
+    assert "dentist" in area_offers._taken_names(store.read(), cfg)
     with pytest.raises(StoreError):
         areas.keep(store, cfg, offer)
     with pytest.raises(StoreError):
@@ -632,3 +632,31 @@ def test_each_fact_is_parsed_once_however_many_offers_wait(env, monkeypatch):
     with store.transaction() as tx:
         facts = len(tx.list("fact", include_deleted=True))
     assert with_eleven == with_one == facts
+
+
+def test_a_filing_that_fails_leaves_no_empty_area_and_the_offer_stands_to_be_tried_again(env, monkeypatch):
+    from engine import applier
+
+    _, cfg, store = env
+    items = _four_dentist_items(store, cfg)
+    offer = offer_for(store, items)
+    real = applier.apply_as_person
+    calls: list[str] = []
+
+    def second_fails(*args, **kwargs):
+        calls.append(args[3])
+        if len(calls) == 2:
+            raise StoreError("Something changed while you were choosing.")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(applier, "apply_as_person", second_fails)
+    with pytest.raises(StoreError, match="Something changed"):
+        areas.keep(store, cfg, offer)
+    monkeypatch.undo()
+    view = store.read()
+    assert not [p for p in view.list("project") if p.data["name"] == "Dentist" and not p.deleted]
+    assert areas.find(view, cfg, offer) is not None
+    assert view.get("area_offer", offer).data["status"] == "offered"
+    assert view.get("action", items[0]).data["project"] == personal_of(cfg)
+    kept = areas.keep(store, cfg, offer)  # and it can be tried again
+    assert store.read().get("project", kept.project).data["name"] == "Dentist"

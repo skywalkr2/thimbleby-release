@@ -55,11 +55,11 @@ export function WizardRail(props: { label: string; place: ReactNode; stepsLabel:
         {props.toggle}
       </div>
       <ol className={styles.steps} id={props.listId} data-open={props.open}>
-        {props.steps.map((step, index) => (
+        {props.steps.map((step) => (
           <li key={step.id}>
             <button type="button" className={styles.stepButton} data-screen={step.id} data-state={step.state ?? undefined} aria-current={step.current ? "step" : undefined} onClick={() => props.onGo(step.id)}>
               <span className={styles.circle} data-state={step.state ?? undefined} aria-hidden="true">
-                {step.state === "done" ? <Icon name="check" size={12} /> : step.state === "skipped" ? <Icon name="minus" size={12} /> : step.numbered === false ? <span className={styles.star}>✳</span> : <span className={styles.numeral}>{index + 1}</span>}
+                {step.state === "done" ? <Icon name="check" size={12} /> : step.state === "skipped" ? <Icon name="minus" size={12} /> : step.numbered === false ? <span className={styles.star}>✳</span> : <span className={styles.numeral}>{props.steps.filter((other) => other.numbered !== false).findIndex((other) => other.id === step.id) + 1}</span>}
               </span>
               <span className={styles.label}>
                 <span>{step.label}</span>

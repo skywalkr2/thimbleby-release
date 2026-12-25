@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from engine.secrets import own_kept
 from engine.state_file import changing, write_whole
 from engine.yaml_load import load_yaml
 
@@ -63,7 +64,7 @@ def record(ws: Any, name: str, *, owner: str | None = None, forever: bool = Fals
 
 def _kept_name(ws: Any, text: str) -> str | None:
     """The name of the kept secret a reference points at, when it is a file in this workspace's keys folder."""
-    scheme, _, where = text.partition(":")
+    scheme, _, where = own_kept(text, ws.private_dir).partition(":")
     if scheme != "file" or not where:
         return None
     try:
@@ -95,8 +96,10 @@ def referenced(ws: Any, cfg: Any) -> set[str]:
             found |= _names_in(ws, load_yaml(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             continue
-    with contextlib.suppress(AttributeError, ValueError):
-        found |= _names_in(ws, cfg.model_dump(mode="json"))
+    # The settings in use: each file's model as it was loaded, which also holds what an environment variable or a flag
+    # set. A file that can't be read out is not skipped quietly: the sweep must not call a secret unreferenced then.
+    for model in cfg.files.values():
+        found |= _names_in(ws, model.model_dump(mode="json"))
     return found
 
 
@@ -129,17 +132,18 @@ def release(
     store: Any,
     cfg: Any,
     *,
-    owner: str | None = None,
+    owner: str | tuple[str, ...] | None = None,
     before: Any = None,
     now: datetime | None = None,
 ) -> Released:
-    """A source or an account was removed: its kept secrets (the ones kept for `owner`, and the ones named in the value
-    it had before) go as soon as no setting and no Undo refers to them, without the wait for days. Returns how many."""
+    """A source or an account was removed: its kept secrets (the ones kept for `owner`, which may be several when they
+    go together, and the ones named in the value it had before) go as soon as no setting and no Undo refers to them,
+    without the wait for days. Returns how many."""
     now = now or datetime.now(UTC)
     still = referenced(ws, cfg)
     with changing(_path(ws)):
         index = _load(ws)
-        mine = {n for n, e in index.items() if owner and e.get("owner") == owner}
+        mine = _kept_for(index, owner)
         mine |= _names_in(ws, before) & set(index)
         going = sorted(n for n in mine if n in index and n not in still and not index[n].get("forever"))
         for name in going:
@@ -160,7 +164,13 @@ def held(ws: Any) -> Iterator[None]:
         yield
 
 
-def would_go(ws: Any, cfg: Any, *, owner: str | None = None, value: Any = None) -> int:
+def _kept_for(index: dict[str, dict[str, Any]], owner: str | tuple[str, ...] | None) -> set[str]:
+    """The kept secrets that were kept for this owner, or for any of several."""
+    owners = {owner} if isinstance(owner, str) else set(owner or ())
+    return {name for name, entry in index.items() if entry.get("owner") in owners}
+
+
+def would_go(ws: Any, cfg: Any, *, owner: str | tuple[str, ...] | None = None, value: Any = None) -> int:
     """How many kept secrets removing a source or an account would delete at once: 0 unless the grace period is 0,
     otherwise the ones `release` would pick (kept for `owner`, or named in `value` and in the index, never `forever`)
     that no other setting refers to. The names in `value` count as referred to only by the thing being removed, so a
@@ -170,7 +180,7 @@ def would_go(ws: Any, cfg: Any, *, owner: str | None = None, value: Any = None) 
     named = _names_in(ws, value)
     still = referenced(ws, cfg) - named
     index = _load(ws)
-    mine = {n for n, e in index.items() if owner and e.get("owner") == owner} | (named & set(index))
+    mine = _kept_for(index, owner) | (named & set(index))
     return len([n for n in mine if n not in still and not index[n].get("forever")])
 
 

@@ -638,7 +638,9 @@ def _waiting_routing(store, cfg, project_name: str) -> tuple[str, str]:
                 "person": other,
                 "kind_of_work": f"what goes out for {project_name}",
                 "origin": "assistant",
-                "status": "proposed",
+                "status": "active",
+                "activated": "correction",
+                "kept_at": "2026-10-09T09:00:00+00:00",
                 "guess_until_kept": True,
                 "learned_at": "2026-11-19T09:00:00+00:00",
                 "applies_to": {},
@@ -685,7 +687,7 @@ def test_a_to_do_of_a_waiting_guess_kind_given_to_the_user_goes_back_once_then_t
         own = {"summary": "Added the letters.", "ops": [{**mine["ops"][0], "evidence": {"quote": named}}]}
         got = _hold_answers(env, named, own, own)
         # The note names someone: whose work it is was the assistant's call, so this net never points at it.
-        assert all("not yet kept, says" not in task.request for task in got)
+        assert all("from the user's correction, says" not in task.request for task in got)
     finally:
         set_responder(None)
 

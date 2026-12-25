@@ -1,6 +1,7 @@
-"""The obvious next step from what came in, as one click (design 6.7, 6.9): a new person answers "Who is this?", an
-organization no record has is made with them, a contact detail from a signature always waits, and a project the
-workspace lacks can be added, filed under another project or set aside as not a project.
+"""The obvious next step from what came in, as one click (design 6.7, 6.9): a new person answers "Who is this?" on a
+to-do already made, an organization no record has is made with them, a contact detail from a signature waits when who
+sent it isn't proven, and a project the workspace lacks can be added, filed under another project or set aside as not a
+project, with the work of the same input made at once and filed by the answer.
 
 Names, ids and texts come from the fixtures; the invented newcomers are about no one.
 """
@@ -15,9 +16,10 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from api.app import create_app
+from engine import contact_tally
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
-from engine.applier import PROJECT_WAITS, apply_as_person, release, undo
+from engine.applier import PROJECT_WAITS, apply_as_person, release, undo, unrelease_held
 from engine.dispatcher import process
 from engine.intake import hand_in
 from engine.next_steps import (
@@ -103,12 +105,12 @@ def two_actions_for(name: str) -> list[dict]:
 
 
 def held_for_a_stranger(env, *extra: dict) -> tuple[str, str]:
-    """A run whose two actions wait on an unknown name: the changeset and its one question."""
+    """A run whose two to-dos name someone unknown: the changeset and its one question."""
     _, _, store = env
     answers(*two_actions_for(STRANGER), *extra)
     cs_id = run(env, RAW)
     first, second = outcomes(store, cs_id)[:2]
-    assert first["status"] == second["status"] == "held" and first["question"] == second["question"]
+    assert first["status"] == second["status"] == "applied" and first["question"] == second["question"]
     return cs_id, first["question"]
 
 
@@ -119,7 +121,7 @@ def people_named(store, name: str) -> list[dict]:
 # ---- a new person ----------------------------------------------------------------------------------------------------
 
 
-def test_a_new_person_answers_the_question_releases_every_held_op_records_routed_and_undo_takes_it_all_back(env):
+def test_a_new_person_goes_on_every_to_do_that_named_them_records_routed_and_undo_asks_again(env):
     ws, cfg, store = env
     cs_id, qid = held_for_a_stranger(env)
     form = NewPersonForm(
@@ -135,7 +137,7 @@ def test_a_new_person_answers_the_question_releases_every_held_op_records_routed
     assert person["first_name"] == "Jo" and person["role"] == "Sign printer"
     assert person["how_to_reach"] == {"phone": ["555 0100"]}
     assert data(store, "organization", person["org"])["name"] == NEW_ORG
-    assert done.released == [0, 1] and done.changeset == cs_id
+    assert done.released == [] and done.filled == [0, 1] and done.changeset == cs_id
     for outcome in outcomes(store, cs_id)[:2]:
         assert outcome["status"] == "applied"
         owners = data(store, "action", outcome["records"][0]["id"])["owners"]
@@ -151,8 +153,13 @@ def test_a_new_person_answers_the_question_releases_every_held_op_records_routed
     assert {e["actor"] for e in store.read().ledger() if e["kind"] == "person" and e["record_id"] == done.person} == {
         "pm"
     }
-    # Undo: the released items first, then the changes that added the person, newest first.
-    assert sorted(undo(store, cs_id, done.released).restored) == [0, 1]
+    # Undo: the answer first, which keeps both to-dos and asks again, then the changes that added the person.
+    for index in done.filled:
+        assert unrelease_held(store, cs_id, index).restored == [index]
+    assert data(store, "question", qid)["status"] == "open"
+    for outcome in outcomes(store, cs_id)[:2]:
+        action = data(store, "action", outcome["records"][0]["id"])
+        assert action["owners"] == [] and action["status"] == "held" and outcome["question"] == qid
     for change in done.changesets:
         assert undo(store, change).skipped == []
     assert people_named(store, STRANGER) == []
@@ -199,11 +206,11 @@ def _second_stranger(env, name: str) -> tuple[str, str]:
     pasted = f"{name} will book the venue. {name} will also print the signs."
     cs_id = run(env, pasted)
     first = outcomes(store, cs_id)[0]
-    assert first["status"] == "held"
+    assert first["status"] == "applied"
     return cs_id, first["question"]
 
 
-def test_a_confirmed_person_add_makes_its_unknown_organization_once_and_links_a_known_one(env):
+def test_people_added_make_their_unknown_organization_once_and_link_a_known_one(env, monkeypatch):
     ws, cfg, store = env
     one, two, three = "Robin " + "Vale", "Sky " + "Marsh", "Dale " + "Reed"
     answers(
@@ -212,10 +219,12 @@ def test_a_confirmed_person_add_makes_its_unknown_organization_once_and_links_a_
             for n, o in ((one, NEW_ORG), (two, NEW_ORG), (three, ORGS[1]["name"].lower()))
         )
     )
+    everyone = [
+        contact_tally.Contact(f"{n.split()[0].lower()}@example.com", n, n, 3, 2, None, None) for n in (one, two, three)
+    ]
+    monkeypatch.setattr(contact_tally, "tally", lambda store, cfg: everyone)
     cs_id = run(env, f"{one}, {two} and {three} joined the thread.")
-    assert [o["status"] for o in outcomes(store, cs_id)] == ["held", "held", "held"]
-    for index in range(3):
-        release(store, cfg, cs_id, index, ws=ws)
+    assert [o["status"] for o in outcomes(store, cs_id)] == ["applied", "applied", "applied"]
     orgs = {o.data["name"]: o.id for o in store.read().list("organization")}
     assert len(orgs) == len(ORGS) + 1
     by_name = {p.data["full_name"]: p.data["org"] for p in store.read().list("person")}
@@ -249,7 +258,7 @@ def test_a_new_person_needs_a_name_not_on_file_a_kind_from_the_list_and_an_open_
     before = len(store.read().list("person"))
     for form, words in (
         (NewPersonForm(full_name="  "), "Write the person's name"),
-        (NewPersonForm(full_name=PEOPLE[1]["full_name"].lower()), "already on file"),
+        (NewPersonForm(full_name=PEOPLE[1]["full_name"].lower()), "is saved already"),
         (NewPersonForm(full_name=STRANGER, contact_kind="pigeon", contact_value="coo"), "kind of contact"),
         (NewPersonForm(full_name=STRANGER, contact_value="555 0100"), "kind of contact"),
     ):
@@ -278,10 +287,11 @@ def test_the_new_person_routes_prefill_answer_and_undo_in_order(api):
     )
     assert done.status_code == 200, done.text
     body = done.json()
-    assert body["released"] == [0, 1] and body["changeset"] == cs_id and len(body["undo"]) == 2
+    assert body["filled"] == [0, 1] and body["changeset"] == cs_id and len(body["undo"]) == 2
     assert client.post(f"/api/questions/{qid}/new-person", json={"full_name": "Casey " + "Moor"}).status_code == 409
-    undone = client.post(f"/api/changesets/{cs_id}/undo", json={"ops": body["released"]})
-    assert undone.status_code == 200 and sorted(undone.json()["restored"]) == [0, 1]
+    for index in body["filled"]:
+        undone = client.post(f"/api/changesets/{cs_id}/ops/{index}/unrelease")
+        assert undone.status_code == 200 and undone.json()["restored"] == [index]
     for change in body["undo"]:
         assert client.post(f"/api/changesets/{change}/undo", json={}).json()["skipped"] == []
     assert people_named(store, STRANGER) == []
@@ -432,35 +442,49 @@ def test_add_files_the_unfiled_work_under_the_new_project_and_undo_takes_the_pro
     assert data(store, "action", other_id)["project"] == PROJECT["id"]
 
 
-def test_add_also_files_the_held_ops_that_have_not_made_their_records_yet(env):
+def question_to(name: str) -> dict:
+    """A question to someone, which waits until the person says who a name nobody knows is."""
+    return {
+        "op": "question.add",
+        "to": name,
+        "title": "Which day is the venue booked for?",
+        "text": "Which day is the venue booked for?",
+        "links": fixture_records(DEMO_B, "project")[0]["links"][:1],
+    }
+
+
+def test_work_under_a_new_project_is_made_at_once_and_goes_under_it_when_the_person_adds_it(env):
     ws, cfg, store = env
+    me = cfg.workspace.user.person
+    quote = {"evidence": {"quote": f"The {NEW_PROJECT} needs a plan"}}
     answers(
         {"op": "project.add", "name": NEW_PROJECT},
-        {
-            "op": "action.add",
-            "text": "Book the venue",
-            "owners": [STRANGER],
-            "evidence": {"quote": f"{STRANGER} will book the venue"},
-        },
+        {"op": "action.add", "text": "Write the plan", "owners": [me], "project": "$new:0", **quote},
+        {"op": "note", "text": "It needs a plan", "project": "$new:0", **quote},
     )
+    cs_id = run(env, RAW)
+    assert [o["status"] for o in outcomes(store, cs_id)] == ["held", "applied", "applied"]
+    action, note = (outcomes(store, cs_id)[i]["records"][0]["id"] for i in (1, 2))
+    assert not data(store, "action", action).get("project") and not data(store, "note", note).get("project")
+    project = add_project(store, cfg, cs_id, 0, ws=ws, now=NOW)
+    assert data(store, "action", action)["project"] == data(store, "note", note)["project"] == project
+    assert undo(store, cs_id, [0]).restored == [0]
+    assert not data(store, "action", action).get("project")
+
+
+def test_add_also_files_the_held_ops_that_have_not_made_their_records_yet(env):
+    ws, cfg, store = env
+    answers({"op": "project.add", "name": NEW_PROJECT}, question_to(STRANGER))
     cs_id = run(env, RAW)
     project_id = add_project(store, cfg, cs_id, 0, ws=ws, now=NOW)
     release(store, cfg, cs_id, 1, person=PEOPLE[1]["id"], ws=ws)
     made = outcomes(store, cs_id)[1]["records"][0]["id"]
-    assert data(store, "action", made)["project"] == project_id
+    assert data(store, "question", made)["projects"] == [project_id]
 
 
 def test_undoing_add_takes_the_project_off_the_held_ops_it_was_filed_on(env):
     ws, cfg, store = env
-    answers(
-        {"op": "project.add", "name": NEW_PROJECT},
-        {
-            "op": "action.add",
-            "text": "Book the venue",
-            "owners": [STRANGER],
-            "evidence": {"quote": f"{STRANGER} will book the venue"},
-        },
-    )
+    answers({"op": "project.add", "name": NEW_PROJECT}, question_to(STRANGER))
     cs_id = run(env, RAW)
     add_project(store, cfg, cs_id, 0, ws=ws, now=NOW)
     assert outcomes(store, cs_id)[1]["op"]["project"]
@@ -469,7 +493,7 @@ def test_undoing_add_takes_the_project_off_the_held_ops_it_was_filed_on(env):
     assert not outcomes(store, cs_id)[1]["op"].get("project")
     release(store, cfg, cs_id, 1, person=PEOPLE[1]["id"], ws=ws)
     made = outcomes(store, cs_id)[1]["records"][0]["id"]
-    assert not data(store, "action", made).get("project")
+    assert not data(store, "question", made).get("projects")
 
 
 def test_the_release_route_adds_a_held_project_and_files_the_work(api):
@@ -514,21 +538,13 @@ def test_part_of_files_the_work_under_the_project_keeps_a_confirmed_entry_record
 
 def test_part_of_also_files_the_held_ops_that_have_not_made_their_records_yet(env):
     ws, cfg, store = env
-    answers(
-        {"op": "project.add", "name": NEW_PROJECT},
-        {
-            "op": "action.add",
-            "text": "Book the venue",
-            "owners": [STRANGER],
-            "evidence": {"quote": f"{STRANGER} will book the venue"},
-        },
-    )
+    answers({"op": "project.add", "name": NEW_PROJECT}, question_to(STRANGER))
     cs_id = run(env, RAW)
     file_under(store, cfg, cs_id, 0, PROJECT["id"], now=NOW)
     assert outcomes(store, cs_id)[1]["op"]["project"] == PROJECT["id"]
     release(store, cfg, cs_id, 1, person=PEOPLE[1]["id"], ws=ws)
     made = outcomes(store, cs_id)[1]["records"][0]["id"]
-    assert data(store, "action", made)["project"] == PROJECT["id"]
+    assert data(store, "question", made)["projects"] == [PROJECT["id"]]
 
 
 def test_not_a_project_sets_the_proposal_aside_keeps_an_entry_saying_so_records_a_signal_and_undo_restores_it(env):
@@ -612,7 +628,11 @@ def test_a_golden_case_for_each_next_step_passes_with_the_ideal_answer_and_score
     assert any("held" in e for e in case["expect"])
     assert run_edited(monkeypatch, template, case_id).passed
     # Leaving the held item out fails the case, except a signature's phone: the rules offer it when the answer doesn't.
-    held = next(e["held"] for e in case["expect"] if "held" in e and e["held"] != "who-is")
+    held = next(
+        e.get("set_aside") or e["held"]
+        for e in case["expect"]
+        if e.get("held", "who-is") != "who-is" or "set_aside" in e
+    )
     without = {**case["stub_answer"], "ops": [o for o in case["stub_answer"]["ops"] if o["op"] != held]}
     result = run_edited(monkeypatch, template, case_id, stub_answer=without)
     if held == "person.contact":

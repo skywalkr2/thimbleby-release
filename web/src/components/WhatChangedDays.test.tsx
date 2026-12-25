@@ -129,7 +129,7 @@ test("what waits on Today and what was handled are one line of links, and the he
   });
   renderApp(<WhatChanged />);
   await screen.findByText("Held thing");
-  expect(await screen.findByRole("link", { name: "2 handled for you" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "2 taken care of" })).toBeInTheDocument();
   expect(document.querySelectorAll("[data-changes-summary]")).toHaveLength(1);
   expect(document.body.textContent).not.toMatch(/cockpit|code changed/i);
 });

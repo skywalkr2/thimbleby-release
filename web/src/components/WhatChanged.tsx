@@ -5,14 +5,14 @@ import { clearDraft, draftKey, getDraft, setDraft } from "../lib/correction-draf
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, type S } from "../lib/api";
-import { useAct } from "../lib/act";
-import { clockDay, clockTime, dayAndTime, day, dayLong, todayOn } from "../lib/dates";
+import { STAGE_WRITES, useAct } from "../lib/act";
+import { dayAndTime, day, dayLong, todayOn } from "../lib/dates";
 import { accountsOf, drawn, groupChanges, RUNS_SHOWN, shownRuns, useTwinWindow, type ChangeGroup } from "../lib/change-groups";
 import { useRowKeys } from "../lib/keys";
 import { useFieldLabel } from "../lib/records";
 import { useHeldAnswers } from "../lib/held-answers";
 import { useChangeDetails } from "../lib/change-details";
-import { heldEffect, heldTold, titleWords } from "../lib/queue-words";
+import { heldEffect, heldTold, spoken, titleWords } from "../lib/queue-words";
 import { useMediaQuery } from "../lib/media";
 import { useListChoice, type ListChoice } from "../lib/list-choice";
 import { CHANGES_ROW, CHANGES_VIEWS, keepView, keptView, type ChangesView } from "../lib/changes-place";
@@ -21,17 +21,18 @@ import { showRow, useReveal } from "../lib/reveal";
 import { recordView, viewHref } from "../lib/views";
 import { useEstimate, useSpent } from "../lib/money";
 import { useSetAside } from "../lib/set-aside";
-import { useWaiting, waitingUnder } from "../lib/waiting";
+import { useLookedAt, useTabCounts, useWaiting, waitingUnder } from "../lib/waiting";
 import { useActSaved } from "../lib/settings-save";
 import { useTodayCount } from "../lib/today";
 import { useFactLine } from "../lib/fact-line";
-import { plainDates } from "../lib/read";
 import { useReadable } from "../lib/readable";
 import { fullTitle, shortTitle } from "../lib/title-dates";
 import { useWords } from "../lib/wording";
 import { Button, ButtonLink } from "../ui/Button";
 import { ListDetail } from "../ui/ListDetail";
 import { AskChooser } from "./AskChooser";
+import { DefinitionList } from "../ui/DefinitionList";
+import { RewordRule, ruleWords, RuleWords } from "./HeldDecision";
 import { ProjectProposalRow } from "./NextSteps";
 import { NoteBox } from "./NoteBox";
 import { Because } from "./Because";
@@ -41,7 +42,7 @@ import { BeforeNow } from "./BeforeNow";
 import { PromiseWhy } from "./PromiseWhy";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { DialogFooter, ModalPanel } from "./ModalPanel";
-import { SideFilter } from "./SideFilter";
+import { useSideCounts } from "../lib/side-counts";
 import { onSide, useSideFilter, useSideOf, useSides } from "../lib/sides";
 import { SourceReader } from "../ui/SourceReader";
 import { useStageToday } from "./StageToday";
@@ -66,20 +67,14 @@ import { ItemList, Item } from "../ui/ItemList";
 import { ExpandableRow, RowItem } from "../ui/Row";
 import { RowBody } from "../ui/RowBody";
 import { DetailTop } from "../ui/DetailTop";
+import { undone } from "../lib/undo-outcome";
 /** The width the list needs beside the pane: a state, a title with one line under it, the primary and the menu. */
 const CHANGES_FIT = 480;
 
 type Filter = ChangesView;
 const ATTENTION = new Set(["queued", "running", "review", "needs_you"]);
 
-/** A finished change that carries Looks good: handed to review, or done with something in it still needing a look. The menu
- * badge counts exactly these rows (the engine's `waits_for_looks_good`). */
-function waitsForLook(item: S["ChangeItem"]): boolean {
-  if (item.review === "not_done") return false; // every item was refused: there is nothing to look over
-  return item.state === "review" || (item.state === "done" && item.review === "unchecked");
-}
-
-/** Still in progress, waiting for review, or holding something until the PM answers. */
+/** Still in progress, not yet seen, or holding something until the person answers. */
 export function needsAttention(c: S["ChangeItem"]): boolean {
   if (c.state === "review" && c.review === "not_done") return false; // history: it was not done, and says so
   return ATTENTION.has(c.state) || !!c.changeset?.ops.some((o) => o.ask?.status === "open");
@@ -90,6 +85,10 @@ export function needsAttention(c: S["ChangeItem"]): boolean {
 export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: string) => void }) {
   const { t, tn, has } = useWords();
   useReviewTime("changes", !props.compact);
+  // What was done counts as looked at once this screen has shown it: nothing here waits for an approval.
+  useLookedAt("changed", !props.compact);
+  // The header's "Filter by side" says how many wait here under each choice.
+  useSideCounts(useTabCounts("changed"));
   // The list is read again every time the screen opens, however fresh the cached one is: what that answer holds is what is already
   // there, so the first row is chosen from it, and what comes later waits behind "Show new". Until it answers, the cached list is
   // not drawn.
@@ -108,10 +107,10 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
   const stageToday = useStageToday();
   // What waits for the person is on Today; this screen says how much, once, and links there.
   // The count is the one Today shows under the same side choice, so the line and the screen it opens agree.
-  const waitingOnToday = useTodayCount(useSideFilter().picked, true);
+  const waitingOnToday = useTodayCount(useSideFilter().picked);
   // The number the side menu shows on this screen, said in the same words, so the badge is a number the screen names too.
   const sideChoice = useSideFilter().choice;
-  const notChecked = waitingUnder(useWaiting()?.changed, sideChoice);
+  const newChanges = waitingUnder(useWaiting()?.changed, sideChoice);
   // The view is kept for the session: leaving What changed and coming back shows the same one.
   const [filter, setFilterState] = useState<Filter>(keptView);
   const setFilter = (view: Filter) => {
@@ -286,16 +285,14 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
         id="changes-title"
         level={props.compact ? 3 : 1}
         title={t("changes.title")}
-        actions={!props.compact ? <ButtonLink href={viewHref("work/since")}>{t("changes.since")}</ButtonLink> : undefined}
         tabs={<TabStrip label={t("changes.filter")} value={filter} onChange={setFilter} options={filters.map((f) => ({ value: f, label: t(`changes.filter.${f}`) }))} />}
-        filters={<SideFilter waiting="changed" />}
       />
       <p className="sr" aria-live="polite">
         {announce}
       </p>
-      {((waitingOnToday !== null && waitingOnToday > 0) || handledCount > 0 || notChecked > 0) && (
+      {((waitingOnToday !== null && waitingOnToday > 0) || handledCount > 0 || newChanges > 0) && (
         <p className="hint summary" data-changes-summary="">
-          {notChecked > 0 && <span data-not-checked="">{tn("nav.count.changed", notChecked)}</span>}
+          {newChanges > 0 && <span data-new-changes="">{tn("nav.count.changed", newChanges)}</span>}
           {waitingOnToday !== null && waitingOnToday > 0 && (
             <span data-waiting-on-today="">
               {tn("changes.waiting_on_today", waitingOnToday)} <ButtonLink variant="quiet" size="sm" href={viewHref("today")}>{t("changes.open_today")}</ButtonLink>
@@ -380,6 +377,7 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
                     reveal={revealed?.id === item.id ? revealed.n : 0}
                     onWant={asked(item.id)}
                     onOpenGuide={props.onOpenGuide}
+                    paneBeside={beside && room && choice.chosen === item.id}
                   />
                 )}
               />
@@ -470,13 +468,21 @@ export function waitsForGo(c: S["ChangeItem"]): boolean {
   return c.approval === "required" && !c.stage_task && c.state === "needs_you" && !c.dismissed;
 }
 
+/** Whether `words` is the same sentence as `title`, ignoring case, spacing and closing punctuation. */
+function saidAlready(words: string, title: string): boolean {
+  const plain = (text: string) => text.toLowerCase().replace(/\s+/g, " ").replace(/[\s.!?…]+$/g, "").trim();
+  return plain(words) === plain(title);
+}
+
 /** What a change is called: by the rule Today uses ("Email from <person> · <topic>"), never by the first line of what came in;
  * the stored title is only the way back when the rule has nothing to say. Once the assistant has done something with what the
  * person typed, their words are shown as their note and never as the title; until then (waiting, or stopped) they are all that
  * says what the change is. */
 export function changeTitle(item: S["ChangeItem"], t: T, has: (key: string) => boolean): string {
   // The whole title: a row cuts it by its own width (two lines, then an ellipsis, the whole on hover), never by a count of characters.
-  return fullTitle(titleWords(item.title, t, has) || item.source_title || (item.changeset ? "" : firstLine(item.note)) || t("changes.untitled"));
+  // Words the person typed whose first line is too long for a topic are titled by their own first words, not "Your note".
+  const typed = item.title?.kind === "note" && !item.title.topic ? shortTitle(item.source_title || firstLine(item.note)) : "";
+  return fullTitle(typed || titleWords(item.title, t, has) || item.source_title || (item.changeset ? "" : firstLine(item.note)) || t("changes.untitled"));
 }
 
 /** What a change asks the screen to open in its detail: the note to send it back with, or the choice of another account. */
@@ -497,12 +503,6 @@ function useChangeActions(item: S["ChangeItem"], hooks: { onOpenGuide?: (step: s
   const live = cs ? cs.ops.filter((o) => o.status === "applied" || o.status === "held") : [];
   const title = changeTitle(item, t, has);
 
-  const looksGood = () =>
-    cs &&
-    act(
-      () => api.looksGood(cs.id),
-      () => ({ message: t("toast.looks_good"), many: (n) => tn("toast.looks_good_many", n), undo: () => api.reopen(cs.id) }),
-    );
   // Undo everything reverses many records at once, so it is the one undo that asks first.
   const [confirmingUndoAll, setConfirmingUndoAll] = useState(false);
   const undoAll = () =>
@@ -550,15 +550,14 @@ function useChangeActions(item: S["ChangeItem"], hooks: { onOpenGuide?: (step: s
   const dismiss = () =>
     void act(
       () => api.dismiss(item.id, item.version),
-      (result) => ({ message: t("toast.dismissed"), undo: () => api.undismiss(item.id, result.version) }),
+      (result) => ({ message: t("toast.dismissed"), undo: () => undone(api.undismiss(item.id, result.version)) }),
     );
 
   let primary: { label: string; run: () => void } | null = null;
-  if (waitsForLook(item) && cs) primary = { label: t("changes.looks_good"), run: () => void looksGood() };
   if (gated)
     primary = {
       label: t("changes.go"),
-      run: () => void act(() => api.stageGo(item.id, item.version), () => ({ message: t("toast.go") })),
+      run: () => void act(() => api.stageGo(item.id, item.version), () => ({ message: t("toast.go") }), undefined, STAGE_WRITES),
     };
   else if (allowing)
     primary = {
@@ -579,26 +578,21 @@ function useChangeActions(item: S["ChangeItem"], hooks: { onOpenGuide?: (step: s
     if (link) menu.push({ id: "read", label: t("queue.refused.read"), run: () => void window.open(link, "_blank", "noopener,noreferrer") });
     menu.push({ id: "choose", label: t("changes.send_other"), run: hooks.startChoosing });
   }
-  if (cs && item.state === "review") menu.push({ id: "sendback", label: t("changes.send_back"), run: hooks.startSendBack });
+  // What was done can be sent back whenever the person sees it is wrong; a change of their own is undone instead.
+  const canSendBack = !!cs && !item.own && live.length + cs.ops.filter((o) => o.status === "refused").length > 0 && (item.state === "review" || item.state === "done");
+  if (canSendBack) menu.push({ id: "sendback", label: t("changes.send_back"), run: hooks.startSendBack });
   if (stopped) menu.push({ id: "dismiss", label: t(gated || allowing || naming ? "changes.dismiss" : "queue.refused.skip"), run: dismiss });
-  if (cs && item.state === "done") {
-    menu.push({
-      id: "reopen",
-      label: t("changes.reopen"),
-      run: () => void act(() => api.reopen(cs.id), () => ({ message: t("toast.reopened"), undo: () => api.looksGood(cs.id) })),
-    });
-  }
   if (cs && live.length) menu.push({ id: "undoall", label: t("changes.undo_all"), run: () => setConfirmingUndoAll(true) });
   if (item.mail_item) {
     const mail = { id: item.mail_item, title };
     menu.push({ id: "aside-sales", label: t("setaside.menu_sales"), run: () => void moveToFolder(mail, "sales") });
   }
-  return { gated, cs, title, primary, menu, undoAllDialog, canSendBack: !!cs && item.state === "review" };
+  return { gated, cs, title, primary, menu, undoAllDialog, canSendBack };
 }
 
 /** What What changed offers on a row: it is the history, so nothing on the row is a button. The choice that would have been
- * its primary is the first entry of the row's menu, and the rest follow. Acting on the assistant's work is done on Today's
- * review line; Undo stays here, in each row's menu. */
+ * its primary is the first entry of the row's menu, and the rest follow. Acting on the assistant's work is done where
+ * the work is shown; Undo stays here, in each row's menu. */
 function historyMenu(primary: { label: string; run: () => void } | null, menu: MenuAction[]): MenuAction[] {
   return primary ? [{ id: "first-choice", label: primary.label, run: primary.run }, ...menu] : menu;
 }
@@ -627,20 +621,19 @@ function useChangeSub(item: S["ChangeItem"]): string {
   return waitsForGo(item) ? (estimate(item.estimate_usd) ?? t("changes.sub.go_waiting", { when: dayAndTime(item.created_at) })) : subLine(item, t, tn);
 }
 
-/** The word a row's state is written in: what happened, so a change the assistant finished and nobody has checked yet reads
- * "Unchecked" and not as an instruction. */
+/** The word a row's state is written in: what happened, never an instruction. A finished change the person hasn't been shown yet
+ * is "New". */
 function stateWord(item: S["ChangeItem"], gated: boolean): string {
   if (item.dismissed) return "changes.state.dismissed";
   if (gated) return "changes.state.cost_go";
   // Work the person took back is not done, whatever its request says.
   if (item.changeset?.status === "undone") return "changes.state.undone";
   if (item.changeset?.status === "partly_undone") return "changes.state.partly_undone";
-  // What needed no look was filed quietly; what did was checked once the person said it looks good. A change still waiting for
-  // the person's Looks good is not yet checked, whatever it holds, so "Filed" always means no Looks good and the other way round.
   if (item.review === "not_done") return "changes.history.not_done";
-  if (item.review === "filed" && item.state !== "review") return "changes.history.filed";
-  if (item.review === "checked") return "changes.history.checked";
-  return waitsForLook(item) ? "changes.history.review" : `changes.state.${item.state}`;
+  if (item.review === "filed") return "changes.history.filed";
+  if (item.review === "new") return "changes.history.new";
+  // Finished work reads as done: there is nothing in it for the person to approve.
+  return item.state === "review" ? "changes.state.done" : `changes.state.${item.state}`;
 }
 
 /** One change as a line of the list (design 7.13): its state, its title, what was done in one line, its one primary and the
@@ -715,6 +708,8 @@ interface ChangeListRowProps {
   inNeeds: boolean;
   onWant: (what: ChangeWant["what"]) => void;
   onOpenGuide?: (step: string) => void;
+  /** The row's change is open in the detail beside the list, whose menu holds the same actions. */
+  paneBeside?: boolean;
 }
 
 function ChangeListRow(props: ChangeListRowProps) {
@@ -746,11 +741,8 @@ function SingleChangeListRow(props: ChangeListRowProps) {
   useEffect(() => {
     if (props.reveal) showRow(ref.current);
   }, [props.reveal]);
-  // A change not yet checked has its likeliest next step on the row; a filed one has none (its other choices are in the menu).
-  const next = waitsForLook(item) && !gated && cs ? primary : null;
   useRowKeys(ref, {
     toggle: () => choice.enter(item.id),
-    primary: next?.run,
     send_back: canSendBack ? () => props.onWant("sendback") : undefined,
   });
   return (
@@ -774,16 +766,10 @@ function SingleChangeListRow(props: ChangeListRowProps) {
         ),
       )}
       expand={{ expanded: choice.chosen === item.id, inert: choice.chosen === item.id, onToggle: () => choice.choose(item.id) }}
-      primary={
-        next ? (
-          <Button variant="primary" data-key="primary" onClick={next.run}>
-            {next.label}
-          </Button>
-        ) : undefined
-      }
       menu={
         <>
-          <RowMenu label={title} actions={next ? menu : historyMenu(primary, menu)} />
+          {/* The chosen change's detail beside the list holds the same actions in its own menu, so its row draws no second one. */}
+          {!props.paneBeside && <RowMenu label={title} actions={historyMenu(primary, menu)} />}
           {undoAllDialog}
         </>
       }
@@ -900,14 +886,16 @@ export function ChangeRow(props: {
       {undoAllDialog}
     </Actions>
   );
-  const statusWord = t(props.history || item.changeset?.status === "undone" || item.changeset?.status === "partly_undone" ? stateWord(item, gated) : item.dismissed ? "changes.state.dismissed" : gated ? "changes.state.cost_go" : `changes.state.${item.state}`);
+  const statusWord = t(stateWord(item, gated));
   const status = { tone: TONE[item.state], word: statusWord };
   const secondOpinion = light?.second_opinion ? <span className="second-opinion">{t(`changes.second.${light.second_opinion}`)}</span> : null;
   // The assistant's own sentence leads the card, and the list of what it did folds behind it until opened; a change that
   // holds a question or a held item, or was opened to be sent back, shows the list at once.
   // Until the details are in, the change's items are only what its row names, so none of them is drawn as if it were read.
   const full = !details.pending && !details.failed;
-  const account = full && cs && cs.ops.length > 0 ? cs.summary.trim() : "";
+  // A sentence the row's own title already says is not said again under "You" or as "Your note".
+  const said = (words: string) => !!words && saidAlready(words, title);
+  const account = full && cs && cs.ops.length > 0 && !said(cs.summary) ? cs.summary.trim() : "";
   const foldOpen = !!props.sendBack || !!props.want || asks || !!light?.ops.some((o) => o.status === "held");
   const list = full && cs && cs.ops.length > 0 && (
             <ItemList pane={props.pane} aria-label={tn(item.own ? "changes.did_own" : "changes.did", cs.ops.length)}>
@@ -927,10 +915,15 @@ export function ChangeRow(props: {
   );
   const opened = (
     <>
-          {full && cs && cs.ops.length > 0 && account && <AssistantAccount summary={account} untrusted={cs.trust === "untrusted"} />}
+          {full && cs && cs.ops.length > 0 && account && <AssistantAccount summary={account} untrusted={cs.trust === "untrusted"} you={item.own === true} typed={item.title?.kind === "note" || item.title?.kind === "answer"} />}
           {/* The first line of why it stopped is on the row's own line under the title; the card's body holds only what follows it (the detail pane has no such line, so it holds the whole), so no sentence is said twice in one card. */}
           {item.waiting && item.state !== "review" && (props.pane ? item.waiting : restOf(item.waiting)) && <p data-waiting-reason="">{props.pane ? item.waiting : restOf(item.waiting)}</p>}
-          {item.note?.trim() && (
+          {item.unread_parts?.map((part, n) => (
+            <p key={n} className="hint" data-unread-part="">
+              {part.line}
+            </p>
+          ))}
+          {item.note?.trim() && !said(item.note) && (
             <div className="your-note">
               <span className="what">{item.title?.kind === "answer" ? t("queue.title.answer") : t("changes.your_note")}</span>
               <p>{item.note}</p>
@@ -945,7 +938,7 @@ export function ChangeRow(props: {
           {full && cs && <Because cs={cs} />}
           {full && cs && cs.ops.length === 0 && <p className="hint">{t("changes.nothing_done")}</p>}
           {full && cs && !history && cs.ops.filter((o) => o.status === "held").length > 1 && <ReleaseAll cs={cs} />}
-          {full && cs && cs.ops.length > 0 && (account && !foldOpen ? <Fold label={t("changes.account.fold", { n: cs.ops.length })}>{list}</Fold> : list)}
+          {full && cs && cs.ops.length > 0 && (account && !foldOpen && !item.own ? <Fold label={t("changes.account.fold", { n: cs.ops.length })}>{list}</Fold> : list)}
           {sendingBack && cs && <SendBackForm cs={cs.id} onDone={() => setSendingBack(false)} />}
           {choosing && <AccountChooser request={item.id} onDone={() => setChoosing(false)} />}
     </>
@@ -1000,13 +993,13 @@ export function ChangeRow(props: {
 
 /** The assistant's own sentence about a change: what it did and what it could not confirm, said as its words under its name,
  * and marked as from outside when the input was outside content. */
-function AssistantAccount(props: { summary: string; untrusted: boolean }) {
+function AssistantAccount(props: { summary: string; untrusted: boolean; you?: boolean; typed?: boolean }) {
   const { t } = useWords();
   return (
     <div className="assistant-account" data-assistant-account="">
       <span className="what">
-        {t("changes.account.by")}
-        {props.untrusted && <span className="tag">{t("source.outside")}</span>}
+        {t(props.you ? "changes.account.you" : "changes.account.by")}
+        {props.untrusted && <span className="tag">{t(props.typed ? "source.beside_mail" : "source.outside")}</span>}
       </span>
       <p>{props.summary}</p>
     </div>
@@ -1094,6 +1087,8 @@ const DID: Record<string, string> = {
   "record.log": "recorded",
   "person.add": "people",
   "person.keep_offer": "people",
+  "person.same": "people",
+  "area.reader": "projects",
   "project.add": "projects",
   "text.draft": "drafts",
   "report.draft": "drafts",
@@ -1132,7 +1127,13 @@ function namedText(ops: S["OpView"][], t: T, tn: TN): { did: string; held: strin
   };
 }
 
+/** The row's second line; files handed in with it that couldn't be read are counted at its end (each is named, with why, in the row). */
 function subLine(item: S["ChangeItem"], t: T, tn: TN): string {
+  const unread = item.unread_parts?.length ?? 0;
+  return resultLine(item, t, tn) + (unread ? ` · ${tn("changes.sub.unread", unread)}` : "");
+}
+
+function resultLine(item: S["ChangeItem"], t: T, tn: TN): string {
   const when = dayAndTime(item.created_at);
   if (item.state === "queued" || item.state === "running") return t("changes.sub.waiting", { when });
   if (item.dismissed) return t("changes.sub.dismissed", { when });
@@ -1171,24 +1172,36 @@ const CHANGEABLE: ChangeKind[] = ["action", "question", "decision", "event", "fa
 const MATTER = new Set(["action", "question", "project", "person", "fact", "event", "note"]);
 
 /** A value as the words it is read in: a list joins, a day reads as a day. */
-function valueText(value: unknown): string {
-  if (Array.isArray(value)) return value.map(valueText).join(", ");
-  return value === null || value === undefined ? "" : setValue(value);
+export function valueText(value: unknown): string {
+  if (Array.isArray(value)) return value.map(valueText).filter(Boolean).join(", ");
+  // A structured value has no words of its own: it is never turned into text.
+  if (value !== null && typeof value === "object") return "";
+  return value === null || value === undefined ? "" : spoken(value);
 }
 
 /** What the field an op changed held before and holds now, when the ledger kept a previous value. */
 function beforeAndNow(op: S["OpView"]): { before: string; now: string } | null {
   const m = op.meta;
   if (m.before === null || m.before === undefined) return null;
-  return { before: valueText(m.before), now: valueText(m.after ?? m.value) };
+  const before = valueText(m.before);
+  const now = valueText(m.after ?? m.value);
+  // Nothing readable on either side (a setting, not words): no Before and Now.
+  return before || now ? { before, now } : null;
 }
 
 /** The ops about a promise: the row shows why it exists and how it ended, beside the words the op rests on. */
 const PROMISE_OPS = new Set(["action.add", "action.close", "action.drop", "action.move", "action.part", "action.news"]);
 
+/** What a list of single steps shows on each beside what it did: its own way back as a button in view (`back`; Undo unless the
+ * list names another), and how it ended when it is not simply done (`ended`). */
+export interface StepEnd {
+  back?: { label: string; named: string; run: () => void };
+  ended?: React.ReactNode;
+}
+
 /** One thing the assistant did. In the history (`history`) the row has no button and Undo is in its menu; a held item is not
- * history, it is decided in its row with the answers its line on Today has. */
-export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: string | null; history?: boolean }) {
+ * history, it is decided in its row with the answers its line on Today has. With `step` its way back is a button on the row. */
+export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: string | null; history?: boolean; step?: StepEnd }) {
   const { t, tn, has } = useWords();
   const act = useAct();
   const { op, cs, history } = props;
@@ -1196,6 +1209,8 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
   const [showSource, setShowSource] = useState(false);
   const ask = op.ask && op.ask.status === "open" ? op.ask : null;
   const needsOwner = op.meta.action_status === "held";
+  // A step closed with no answer of its own stays in the change it came from, with what it asks and a way to ask it.
+  const lapsed = op.status === "undone" && !!op.lapsed;
   const pillKey = needsOwner && ask ? "owner" : op.status;
   const pill = needsOwner && ask ? "warn" : OP_PILL[op.status];
 
@@ -1209,6 +1224,11 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
       () => api.undo(cs.id, [op.index]),
       (report) => ({ message: undoMessage(report, t, tn) }),
     );
+  // The button a step was undone with goes with it, so the cursor stays on the step and never falls to the page.
+  const undoStep = async () => {
+    const pressed = document.activeElement;
+    if ((await undoThis()) && (document.activeElement === pressed || document.activeElement === document.body)) ref.current?.focus();
+  };
   // A held change the line on Today asks as a question has the same two answers here, in the same words.
   const heldWords = useHeldAnswers(cs.id, op.index, op.status === "held" && !ask ? op.held : null, () => ref.current?.focus());
   const told = op.held ? heldTold(op.held, t) : "";
@@ -1217,6 +1237,8 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
   const changeKind = op.record && CHANGEABLE.includes(op.record.kind as ChangeKind) ? (op.record.kind as ChangeKind) : null;
   const [undoOptionsOpen, setUndoOptionsOpen] = useState(false);
   const itemWords = shortTitle(op.title, op.meta.due);
+  // A to-do's title is shown as it is stored, with only its dates in words: a code in it ("the Q-4 report") is the person's own.
+  const aTodo = op.record?.kind === "action" || op.op.startsWith("action.");
   const labelOf = useFieldLabel();
   const beforeNow = beforeAndNow(op);
   // Correct opens beside the item and the words it rests on, so the person reads what they are correcting as they write.
@@ -1235,7 +1257,7 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
               {beforeNow && <BeforeNow before={beforeNow.before} now={beforeNow.now} />}
               {op.evidence && (
                 <div className="because">
-                  {t("correct.evidence")}: <q>{plainDates(op.evidence.quote)}</q>
+                  {t("correct.evidence")}: <q>{op.evidence.quote}</q>
                 </div>
               )}
             </>
@@ -1259,12 +1281,18 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
       : undefined,
   );
   const menu: MenuAction[] = [];
-  if (op.status === "applied") menu.push({ id: "undo", label: t("op.undo_this"), run: () => void undoThis() });
+  // In a list of single steps the way back is on the row; what was learned has its own, and Undo stays in its menu.
+  const back = props.step && op.status === "applied" ? (props.step.back ?? { label: t("handled.step.undo"), named: t("handled.step.undo_named", { title: itemWords }), run: () => void undoStep() }) : null;
+  if (op.status === "applied" && !(back && !props.step?.back)) menu.push({ id: "undo", label: t("op.undo_this"), run: () => void undoThis() });
+  // Something newer settled it, so a yes could do nothing now.
+  if (lapsed && op.lapsed !== "settled")
+    menu.push({ id: "ask-again", label: t("queue.held.ask_again"), run: () => void act(() => api.undeclineOp(cs.id, op.index), () => ({ message: t("toast.asked_again") })) });
   if (changeKind && op.status === "applied") menu.push(change.entry);
   if (op.evidence && props.source)
     menu.push({ id: "source", label: t(showSource ? "op.hide_source" : "op.show_source"), run: () => setShowSource((v) => !v) });
 
   if (heldWords && !history) for (const extra of heldWords.menu) menu.push(extra);
+  if (heldWords?.reword && !history) menu.push({ id: "reword", ...heldWords.reword });
   if (heldWords?.narrow && !history) menu.push({ id: "narrow", ...heldWords.narrow });
   useRowKeys(ref, { primary: op.status === "held" && !ask && !history ? (heldWords ? heldWords.primary.run : () => void release()) : undefined });
 
@@ -1284,15 +1312,20 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
           {opLabel(op, t, has, justMe)}
           {pill && (
             <Pill tone={pill} className="pill-gap">
-              {t(`op.status.${pillKey}`)}
+              {lapsed ? t(op.lapsed === "no_answer" ? "queue.held.lapsed" : `queue.held.${op.lapsed}`) : t(`op.status.${pillKey}`)}
             </Pill>
           )}
         </div>
-        <div className="title">{op.op === "fact" ? readable(factLine(op.title, op.meta.said_by)) : readable(shortTitle(op.title, op.meta.due))}</div>
+        <div className="title">{op.op === "fact" ? readable(factLine(op.title, op.meta.said_by, op.meta.said_by_you)) : aTodo ? itemWords : readable(itemWords)}</div>
         {heldWords && op.held && !history && (
           <div className="meta" data-effect="">
-            {t("queue.held.detail.will")}: {heldEffect(op.held, t)}
+            {t("queue.held.detail.will")}: {heldEffect(op.held, t)} {t("queue.held.stays")}
           </div>
+        )}
+        {heldWords && op.held && ruleWords(op.held) && !history && (
+          <DefinitionList>
+            <RuleWords rule={ruleWords(op.held)!} />
+          </DefinitionList>
         )}
         {meta && <div className="meta">{meta}</div>}
         {op.op === "note" && op.status === "applied" && (
@@ -1301,6 +1334,11 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
           </div>
         )}
         {op.reason && op.status !== "applied" && <div className="reason">{op.reason}</div>}
+        {props.step?.ended && (
+          <div className="meta" data-step-ended="">
+            {props.step.ended}
+          </div>
+        )}
         {op.record && op.status !== "undone" && MATTER.has(op.record.kind) && op.op !== "note" && (
           <div className="matter" data-matter="">
             <a href={viewHref(recordView(op.record.kind, op.record.id))}>{t(`changes.matter.${op.record.kind}`)}</a>
@@ -1327,11 +1365,21 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
             </Button>
           )
         )}
-        <RowMenu label={shortTitle(op.title, op.meta.due)} actions={menu} />
+        {back && (
+          <Button size="sm" data-key="primary" aria-label={back.named} onClick={back.run}>
+            {back.label}
+          </Button>
+        )}
+        {(menu.length > 0 || !props.step) && <RowMenu label={shortTitle(op.title, op.meta.due)} actions={menu} />}
       </Actions>
       {heldWords?.noting && heldWords.other && (
         <div className="full">
           <NoteBox sends={[{ label: heldWords.other.label, run: heldWords.declineWithNote }]} onClose={heldWords.closeNote} />
+        </div>
+      )}
+      {heldWords?.rewording && !history && op.held && (
+        <div className="full">
+          <RewordRule words={op.held.item} answers={heldWords} />
         </div>
       )}
       {heldWords?.narrowing && !history && (
@@ -1341,13 +1389,13 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
       )}
       {op.read_back && op.status !== "undone" && op.status !== "refused" && (
         <div className="full">
-          <ReadBack back={op.read_back} />
+          <ReadBack back={op.read_back} asked={!!heldWords && op.held?.ask === "typed_rule" && !history} />
         </div>
       )}
       {beforeNow && op.status !== "refused" && <BeforeNow before={beforeNow.before} now={beforeNow.now} />}
       {op.evidence && (
         <div className="because">
-          {t("op.because")} <q>{plainDates(op.evidence.quote)}</q>{" "}
+          {t("op.because")} <q>{op.evidence.quote}</q>{" "}
           {props.source && (
             <button type="button" aria-expanded={showSource} onClick={() => setShowSource(!showSource)}>
               {t(showSource ? "op.hide_source" : "op.show_source")}
@@ -1459,14 +1507,9 @@ function opLabel(op: S["OpView"], t: T, has: (key: string) => boolean, alone = f
     // With nothing beside Personal, "not in a project" says nothing: a note is simply filed in Personal.
     return op.meta.side_name ? t(`${word}.note.${alone ? "in_personal" : "in_side"}`, { side: op.meta.side_name }) : t(`${word}.note.none`);
   }
+  // An entry of what was learned that the person brought back into use says so; any other edit says what it changed on its row.
+  if (op.op === "record.edit" && op.meta.edited?.includes("kept_at")) return t("changes.record_edit_used");
   return t(`${word}.${op.op}`);
-}
-
-/** A value an op sets, as words: a date as elsewhere in the app, never as it is stored. */
-function setValue(value: unknown): string {
-  const text = String(value ?? "");
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) return `${day(clockDay(text))}, ${clockTime(text)}`;
-  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? day(text) : text;
 }
 
 function metaLine(op: S["OpView"], t: T, labelOf: (name: string) => string): string {
@@ -1478,7 +1521,9 @@ function metaLine(op: S["OpView"], t: T, labelOf: (name: string) => string): str
   if (m.due) bits.push(t("op.meta.due", { date: day(m.due) }));
   // A project shows only when the item has one: no chip says "not in a project".
   if (op.op !== "note" && m.project) bits.push(m.project);
-  if (m.field) bits.push(t("op.meta.set", { field: labelOf(m.field), value: setValue(m.value) }));
+  if (m.field) bits.push(t("op.meta.set", { field: labelOf(m.field), value: spoken(m.value) }));
+  // The fields of a person's own edit, by their labels (one brought back into use says itself in its row's heading and lists none).
+  if (op.op === "record.edit" && m.edited?.length && !m.edited.includes("kept_at")) bits.push(t("op.meta.edited", { fields: m.edited.map(labelOf).join(", ") }));
   if (m.said_by && m.as_of) bits.push(day(m.as_of));
   if (m.role) bits.push(t("op.meta.role", { role: t(`role.${m.role}`) }));
   if (m.stance) bits.push(t("op.meta.stance", { stance: t(`stance.${m.stance}`) }));
@@ -1494,7 +1539,7 @@ export function SendBackForm(props: { cs: string; onDone: (sent?: boolean) => vo
   const [note, setNoteState] = useState(() => getDraft(kept)?.note ?? "");
   const setNote = (text: string) => {
     setNoteState(text);
-    setDraft(kept, { ...(getDraft(kept) ?? { cs: props.cs, op: props.op, item: props.item ?? "" }), note: text });
+    setDraft(kept, { ...(getDraft(kept) ?? { cs: props.cs, op: props.op, item: props.item ?? "" }), note: text, marks: undefined });
   };
   // Starting again from nothing is the usual choice; keeping what it did and changing it from there is the other.
   const [undoFirst, setUndoFirst] = useState(true);

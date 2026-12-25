@@ -99,28 +99,28 @@ def test_todays_queue_reads_no_more_for_forty_batches_waiting_than_for_three(app
     assert many[1] <= few[1] + 2, f"{few[1]} statements for 3 waiting and {many[1]} for 40"
 
 
-def test_the_batches_left_out_of_todays_queue_are_still_all_listed_by_handled(app):
+def test_the_batches_left_out_of_todays_queue_are_all_listed_by_what_the_assistant_did(app):
     ws, cfg, store, client, base = app
     waiting = _wait(ws, store, 12)
     with store.read_scope():
         today = [line.request for line in queue(ws, store, cfg, NOW) if line.kind == "review"]
     assert today == []
-    listed = client.get(f"{base}/handled/batches").json()
-    assert sum(line["count"] if line["kind"] == "batches" else 1 for line in listed) == len(waiting)
+    shown = [r["id"] for d in client.get(f"{base}/handled/work").json()["days"] for r in d["items"]]
+    assert set(waiting) <= set(shown)
 
 
-def test_a_waiting_batch_with_something_held_is_still_a_line_on_today_among_many_that_are_not(app):
+def test_a_batch_with_something_refused_is_still_a_line_on_today_among_many_that_are_not(app):
     ws, cfg, store, client, base = app
     _wait(ws, store, 8)
-    held, _ = make_result(
+    refused, _ = make_result(
         store,
-        make_source(ws, store, key="held"),
+        make_source(ws, store, key="refused"),
         state="review",
-        ops=[("action.add", "applied", QUOTE), ("action.add", "held", None)],
+        ops=[("action.add", "applied", QUOTE), ("action.add", "refused", None)],
     )
     with store.read_scope():
         today = [line.request for line in queue(ws, store, cfg, NOW) if line.kind == "review"]
-    assert today == [held]
+    assert today == [refused]
 
 
 def test_a_batch_whose_change_was_confirmed_is_left_out_of_todays_read_and_listed_nowhere_as_waiting(app):

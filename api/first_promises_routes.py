@@ -13,6 +13,7 @@ from api.schemas import FirstPromisesView, IntakeStarted
 from api.scoped import read_scoped
 from engine import first_promises
 from engine.config import Config, ConfigError, load_config
+from engine.route_words import refusal_words
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -40,10 +41,10 @@ def build_first_promises_router(ws: Workspace, cfg: Config, store: Store, events
         try:
             started = first_promises.go(ws, store, current())
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         if started:
             worker.poke()
-            events.changed()
+            events.wrote()
         return IntakeStarted(started=started)
 
     return r

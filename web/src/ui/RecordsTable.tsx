@@ -25,6 +25,9 @@ export interface TableColumn<T> {
   /** How many shares of the table's width a value in this column may take before it ends in an ellipsis (default 1; a column of
    * words, such as a role or a status with its reasons, takes 2, so it is not cut while a narrow numeric column has room to spare). */
   weight?: number;
+  /** A short value that is read whole or not at all, a date or a name: it keeps its own width up to that of a short name, whatever its share,
+   * and the record's name gives way for it. */
+  whole?: boolean;
   /** Stays while a detail pane stands beside the table. When no column is marked, every column stays. */
   core?: boolean;
 }
@@ -107,7 +110,7 @@ export function RecordsTable<T>(props: {
   return (
     <div className={styles.wrap}>
       {picker && !endCell && <div className={styles.tools}>{picker}</div>}
-      <table className={styles.table} style={widths}>
+      <table className={styles.table} style={widths} data-many={visible.length >= 7 ? "" : undefined}>
         <caption className="sr">{props.label}</caption>
         <thead className={headHidden ? styles.headHidden : undefined}>
           <tr>
@@ -180,7 +183,7 @@ function TableRow<T>(props: { row: T; table: Parameters<typeof RecordsTable<T>>[
         return (
           <td key={c.id} data-label={c.header} title={typeof content === "string" && content ? content : undefined} className={[rank(c), c.numeric ? styles.num : ""].filter(Boolean).join(" ")}>
             {hasContent(content) ? (
-              <div className={styles.cellBox} style={c.weight && c.weight > 1 ? ({ "--w": c.weight } as CSSProperties) : undefined}>
+              <div className={styles.cellBox} data-whole={c.whole ? "" : undefined} style={c.weight && c.weight > 1 ? ({ "--w": c.weight } as CSSProperties) : undefined}>
                 {content}
               </div>
             ) : null}

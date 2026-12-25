@@ -5,7 +5,7 @@ import { viewHref } from "../lib/views";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
-import { todayOn, monthDay } from "../lib/dates";
+import { todayOn, monthDay, rangeOf } from "../lib/dates";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { DateField } from "../ui/DateField";
@@ -20,6 +20,7 @@ import { QualityTrend } from "./QualityTrend";
 import { Panel } from "../ui/Panel";
 import { Skeleton } from "../ui/Skeleton";
 import styles from "./Quality.module.css";
+import { undone } from "../lib/undo-outcome";
 
 type View = S["QualityView"];
 
@@ -40,8 +41,8 @@ function Section(props: { id: string; title: string; hint?: string; children: Re
           <span>{props.title}</span>
           {props.empty && <span className={styles.emptyCount}>0</span>}
           {props.empty && <span className={styles.emptySummary}>{t("quality.section.empty")}</span>}
+          {props.hint && <span className={styles.summaryHint}>{props.hint}</span>}
         </summary>
-        {props.hint && <p className="hint">{props.hint}</p>}
         <div className={styles.detailBody}>{props.children}</div>
       </details>
     );
@@ -79,7 +80,7 @@ function Days(props: { label: string; rows: string[] }) {
  * what was found is neither (finding more may only mean there was more to find). */
 type Better = "more" | "fewer" | null;
 
-function StatTile(props: { title: string; value: string; change?: string; delta?: number; better?: Better; trend?: { values: number[]; label: string }; next?: { label: string; href: string } }) {
+function StatTile(props: { title: string; caption?: string; value: string; change?: string; delta?: number; better?: Better; trend?: { values: number[]; label: string }; next?: { label: string; href: string } }) {
   const id = useId();
   const { t } = useWords();
   const dir = props.delta === undefined || props.delta === 0 ? null : props.delta > 0 ? "up" : "down";
@@ -88,6 +89,7 @@ function StatTile(props: { title: string; value: string; change?: string; delta?
     <article className={styles.tile} aria-labelledby={id}>
       <h2 id={id}>{props.title}</h2>
       <p className={styles.value}>{props.value}</p>
+      {props.caption && <p className={styles.caption}>{props.caption}</p>}
       {props.change && (
         <p className={styles.change} data-judged={judged ?? undefined}>
           {dir && (
@@ -161,7 +163,7 @@ function CountForm(props: { view: View }) {
       () => api.saveCount(day, { present: counted, missed: gone }),
       (saved) => ({
         message: t(saved.previous ? "quality.counts.corrected" : "quality.counts.saved", { day: monthDay(day), missed: gone, present: counted }),
-        undo: () => api.undoCount(day, saved.previous ?? null),
+        undo: () => undone(api.undoCount(day, saved.previous ?? null)),
       }),
     );
     setBusy(false);
@@ -263,7 +265,7 @@ function SampleRow(props: { sample: NonNullable<View["sample"]>; item: NonNullab
       () => api.readSampleMessage(sample.id, item.source, { present: counted, missed: gone }),
       (saved) => ({
         message: t("quality.sample.saved", { missed: gone, present: counted, subject }),
-        undo: () => api.undoSampleMessage(sample.id, item.source, saved.previous ?? null),
+        undo: () => undone(api.undoSampleMessage(sample.id, item.source, saved.previous ?? null)),
       }),
     );
     setBusy(false);
@@ -315,7 +317,7 @@ function Sample(props: { view: View }) {
   // The consent is the person's own setting; this is the one place it is asked for, saved with Undo like any setting.
   const allow = async () => {
     setBusy(true);
-    const saved = await edit.save(CONSENT, { changes: { [CONSENT]: true } }, t("quality.sample.allowed"));
+    const saved = await edit.save(CONSENT, true, t("quality.sample.allowed"));
     setBusy(false);
     if (saved) void client.invalidateQueries({ queryKey: ["quality"] });
   };
@@ -383,13 +385,17 @@ export function Quality(props: { onBack: () => void }) {
     label: t("quality.trend.label", { what: title, values: values.map((v) => (time ? t("quality.stat.minutes", { minutes: minutesOf(v) }) : String(v))).join(", ") }),
   });
   const alertCount = view ? view.outcome.dismissed + view.outcome.corrected : 0;
+  // The tiles are the latest week against the week before, the same figures as that row of the table; the totals are said once, above them.
   const latestAlerts = latest ? latest.dismissed + latest.corrected : undefined;
   const previousAlerts = previous ? previous.dismissed + previous.corrected : undefined;
   const missedItems = view?.missed ?? [];
   // The week still under way ends today: it reads "to now" and is marked as the current one.
   const underWay = (week: { week_end: string }) => !!view && week.week_end >= view.until;
-  const weekLabel = (week: { week: string; week_end: string }) =>
-    underWay(week) ? t("quality.weeks.range_now", { from: monthDay(week.week) }) : t("quality.weeks.range", { from: monthDay(week.week), to: monthDay(week.week_end) });
+  // The first week starts on the day the count starts, never on the Monday before it, so the table and the line above it agree.
+  const weekLabel = (week: { week: string; week_end: string }) => {
+    const from = view && week.week < view.since ? view.since : week.week;
+    return underWay(week) ? t("quality.weeks.range_now", { from: monthDay(from) }) : t("quality.weeks.range", rangeOf(from, week.week_end));
+  };
   // The measures with nothing in them: said once as a count, and kept out of the way until asked for.
   const none = view
     ? {
@@ -421,7 +427,7 @@ export function Quality(props: { onBack: () => void }) {
         headingRef={heading}
         focusable
         title={t("quality.open")}
-        back={{ label: t("quality.crumb"), name: t("quality.back"), onClick: props.onBack }}
+        back={{ label: t("quality.crumb"), name: t("quality.back"), href: viewHref("today"), onClick: props.onBack }}
       />
       {!failure.failed && page.isPending ? (
         <Skeleton />
@@ -432,7 +438,7 @@ export function Quality(props: { onBack: () => void }) {
         <div className={styles.tooEarly} data-quality-too-early="">
           <Panel title={t("quality.early.title")}>
             <p>{tn("quality.early.text", view.min_promises, { found: view.outcome.promises_found })}</p>
-            <p className={styles.windowMeta}>{t("quality.window", { from: monthDay(view.since), to: monthDay(view.until) })}</p>
+            <p className={styles.windowMeta}>{t("quality.window", { ...rangeOf(view.since, view.until) })}</p>
             <p className="hint" data-quality-next="">{t("quality.early.next")}</p>
             {/* Their own count is one fold inside this card, not a second panel under it. */}
             <OwnCount view={view} />
@@ -442,17 +448,20 @@ export function Quality(props: { onBack: () => void }) {
         <>
           <div className={styles.soWhat} data-quality-sowhat="">
             <p className={styles.soWhatMain}>
-              {view.outcome.promises_found === 0 ? t("quality.sowhat.none") : tn("quality.sowhat.kept", view.outcome.promises_found, { kept: view.outcome.promises_kept })}
+              {view.outcome.promises_found === 0
+                ? t("quality.sowhat.none", { from: monthDay(view.since) })
+                : tn("quality.sowhat.kept", view.outcome.promises_found, { kept: view.outcome.promises_kept, from: monthDay(view.since) })}
             </p>
             <p className={styles.soWhatMore}>{tn("quality.sowhat.alerts", alertCount)}</p>
           </div>
           <p className={styles.window} data-quality-window="">
-            {t("quality.window", { from: monthDay(view.since), to: monthDay(view.until) })}
+            {t("quality.window", { ...rangeOf(view.since, view.until) })}
           </p>
           <div className={styles.tiles} role="region" aria-label={t("quality.tiles.title")} data-quality-section="quality-outcome">
             <StatTile
               title={t("quality.stat.found")}
-              value={String(view.outcome.promises_found)}
+              caption={latest ? t(underWay(latest) ? "quality.stat.period.now" : "quality.stat.period.past", { range: weekLabel(latest) }) : undefined}
+              value={String(latest ? latest.promises_found : view.outcome.promises_found)}
               change={delta(latest?.promises_found, previous?.promises_found)}
               delta={change(latest?.promises_found, previous?.promises_found)}
               trend={trendOf(t("quality.stat.found"), weeks.map((w) => w.promises_found))}
@@ -460,7 +469,7 @@ export function Quality(props: { onBack: () => void }) {
             />
             <StatTile
               title={t("quality.stat.kept")}
-              value={String(view.outcome.promises_kept)}
+              value={String(latest ? latest.promises_kept : view.outcome.promises_kept)}
               change={delta(latest?.promises_kept, previous?.promises_kept)}
               delta={change(latest?.promises_kept, previous?.promises_kept)}
               better="more"
@@ -468,16 +477,16 @@ export function Quality(props: { onBack: () => void }) {
             />
             <StatTile
               title={t("quality.stat.alerts")}
-              value={String(alertCount)}
+              value={String(latestAlerts ?? alertCount)}
               change={delta(latestAlerts, previousAlerts)}
               delta={change(latestAlerts, previousAlerts)}
               better="fewer"
               trend={trendOf(t("quality.stat.alerts"), weeks.map((w) => w.dismissed + w.corrected))}
-              next={alertCount > 0 ? { label: t("quality.stat.alerts.next"), href: viewHref("work/changed") } : undefined}
+              next={(latestAlerts ?? alertCount) > 0 ? { label: t("quality.stat.alerts.next"), href: viewHref("work/changed") } : undefined}
             />
             <StatTile
               title={t("quality.stat.review")}
-              value={view.review.median_seconds == null ? t("quality.stat.no_days") : t("quality.stat.minutes", { minutes: minutesOf(view.review.median_seconds) })}
+              value={latest ? t("quality.stat.minutes", { minutes: minutesOf(latest.review_seconds) }) : view.review.median_seconds == null ? t("quality.stat.no_days") : t("quality.stat.minutes", { minutes: minutesOf(view.review.median_seconds) })}
               change={delta(latest?.review_seconds, previous?.review_seconds, true)}
               delta={change(latest?.review_seconds, previous?.review_seconds)}
               better="fewer"
@@ -546,7 +555,7 @@ export function Quality(props: { onBack: () => void }) {
 
             <div className={styles.side}>
               <div data-quality-section="quality-missed">
-                <Panel title={t("quality.mistakes.title")} count={missedItems.length} className={styles.mistakes}>
+                <Panel title={t("quality.mistakes.title")} count={missedItems.length}>
                   {missedItems.length === 0 ? (
                     <Empty text={t("quality.missed.empty")} />
                   ) : (
@@ -558,7 +567,7 @@ export function Quality(props: { onBack: () => void }) {
                             <div className={styles.mistakeTitle}>
                               {item.person ? <a href={`#records/person/${encodeURIComponent(item.person)}`}>{item.person_name}</a> : <span>{item.person_name}</span>}
                             </div>
-                            <p>{tn("quality.mistakes.week", item.count, { from: monthDay(item.week), to: monthDay(item.week_end) })}</p>
+                            <p>{tn("quality.mistakes.week", item.count, { ...rangeOf(item.week, item.week_end) })}</p>
                           </div>
                           {item.person && (
                             <ButtonLink size="sm" href={`#records/person/${encodeURIComponent(item.person)}`} aria-label={t("quality.mistakes.review_named", { name: item.person_name })}>
@@ -699,7 +708,7 @@ export function Quality(props: { onBack: () => void }) {
                     label={t("quality.day_list")}
                     rows={view.apart.weeks
                       .filter((w) => w.missed + w.declined + w.dropped > 0)
-                      .map((w) => t("quality.apart.week", { from: monthDay(w.week), to: monthDay(w.week_end), missed: w.missed, declined: w.declined, dropped: w.dropped }))}
+                      .map((w) => t("quality.apart.week", { ...rangeOf(w.week, w.week_end), missed: w.missed, declined: w.declined, dropped: w.dropped }))}
                   />
                 </>
               )}
@@ -718,7 +727,7 @@ export function Quality(props: { onBack: () => void }) {
                     label={t("quality.day_list")}
                     rows={view.answers.weeks
                       .filter((w) => w.helpful + w.not_helpful > 0)
-                      .map((w) => t("quality.answers.week", { from: monthDay(w.week), to: monthDay(w.week_end), helpful: w.helpful, not_helpful: w.not_helpful }))}
+                      .map((w) => t("quality.answers.week", { ...rangeOf(w.week, w.week_end), helpful: w.helpful, not_helpful: w.not_helpful }))}
                   />
                 </>
               )}

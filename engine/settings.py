@@ -32,7 +32,8 @@ from engine.config.schema import FILES
 from engine.config.yaml_edit import get_key, has_key, remove_key, set_key
 from engine.money import parse_usd
 from engine.references import join_watch_changes
-from engine.secrets import SecretHint
+from engine.route_words import said
+from engine.secrets import NotAPlace, SecretHint, checked_reference
 from engine.state_file import write_whole
 from engine.storage import StoreError, WriteContext
 from engine.yaml_load import load_yaml
@@ -608,9 +609,14 @@ def _save(
         _check_key(key, shown, cfg, allow, models)
     changes = _amounts(changes, shown)
     _lengths(changes, shown)
+    changes = _secret_places(changes, shown)
     try:
         # Records the watch settings name are held by id; a name typed here is resolved, or refused with its own words.
-        changes = join_watch_changes(store.read(), changes)
+        stored = {
+            "watch.sources": [s.model_dump(mode="json") for s in cfg.watch.sources],
+            "watch.triage": [r.model_dump(mode="json") for r in cfg.watch.triage],
+        }
+        changes = join_watch_changes(store.read(), changes, stored)
     except StoreError as err:
         raise SettingsError(str(err)) from None
     texts: dict[str, str] = {}
@@ -647,6 +653,21 @@ def _save(
                     texts[name] = set_key(texts[name], [new_name], data[old_name])
     core = {name: text for name, text in texts.items() if name not in models}
     checked = _check_whole(config_dir, core, env) if core else cfg
+    if "ai" in core:
+        # A price belongs to the model it was given for: it goes in the save that takes the model away, so one Undo
+        # brings both back.
+        texts["ai"], dropped = drop_left_prices(texts["ai"], cfg, checked, {*changes, *reset})
+        for key in dropped:
+            before[key] = (_value(key, cfg, models, texts["ai"]), False)
+        reset = [*reset, *dropped]
+        if texts["ai"] != core["ai"]:
+            core["ai"] = texts["ai"]
+            checked = _check_whole(config_dir, core, env)
+    for key, reason in checked.unusable.items():
+        # One kept from before stands aside without stopping another setting's save; one saved now is refused.
+        if key not in cfg.unusable or any(f"{key}.".startswith(f"{changed}.") for changed in changes):
+            setting = shown.get(key)
+            raise SettingsRefused(f"{screen_name(setting)} isn't allowed: {reason}", reason)
     chosen = str(changes.get("storage.sync.folder") or "").strip()
     if chosen and (problem := _synced_folder_problem(ws, checked)):
         raise SettingsError(problem)
@@ -662,6 +683,11 @@ def _save(
         if problems := chain_problems(ws, cfg, checked):
             log.warning("A save was refused: %s", problems[0])
             raise SettingsError(problems[0])
+        from engine.setup import account_address_problems
+
+        for account, _kind, words in account_address_problems(cfg, checked):
+            if not _had_address(store, account, checked.ai.providers[account].base_url):
+                raise SettingsError(words)
     for name, text in texts.items():
         if name in models:
             _check_plugin(models[name], text)
@@ -694,6 +720,40 @@ def _save(
     return saved
 
 
+def drop_left_prices(text: str, before: Any, after: Any, named: set[str]) -> tuple[str, list[str]]:
+    """The accounts file (`text`) without the prices a change leaves with a model they weren't given for (the account
+    is gone, or the short name stands for another model than before), and the settings that went. One the change itself
+    names is left to it. A short name with a dot in it can't be a setting of its own, so that price stays, marked with
+    the model it was for, which is what makes it count for no other."""
+
+    def model(cfg: Any, ref: str) -> str | None:
+        account, _, short = ref.partition("/")
+        provider = cfg.ai.providers.get(account)
+        return provider.models.get(short) if provider is not None else None
+
+    dropped: list[str] = []
+    for ref, price in ((load_yaml(text) or {}).get("prices") or {}).items():
+        key, was = f"ai.prices.{ref}", model(before, ref)
+        if key in named or was == model(after, ref):
+            continue
+        if "." not in ref:
+            text = remove_key(text, ["prices", ref])
+            dropped.append(key)
+        elif was is not None and isinstance(price, dict) and not price.get("model"):
+            text = set_key(text, ["prices", ref, "model"], was)
+    return text, dropped
+
+
+def _had_address(store: Any, account: str, address: str | None) -> bool:
+    """Whether an account had this address before, so putting it back (an Undo of its removal) is never refused."""
+    return any(
+        c.data["key"] == f"ai.providers.{account}"
+        and isinstance(c.data.get("before"), dict)
+        and c.data["before"].get("base_url") == address
+        for c in store.read().list("setting_change")
+    )
+
+
 def _synced_folder_problem(ws: Any, cfg: Any) -> str | None:
     """Why a synced folder the person just chose can't be used, in plain words, or None: it has to be a full path to a
     folder that is there, outside the app's own data and not another workspace's folder."""
@@ -719,6 +779,27 @@ def _lengths(changes: dict[str, Any], shown: dict[str, Setting]) -> None:
         if limit is not None and isinstance(value, str) and len(value) > limit:
             reason = f"Use at most {limit} characters."
             raise SettingsRefused(f"{screen_name(setting)} can have at most {limit} characters.", reason)
+
+
+def _secret_places(changes: dict[str, Any], shown: dict[str, Setting]) -> dict[str, Any]:
+    """A secret setting holds where the secret is kept, never the secret: a text that isn't a place, or names a variable
+    nothing is set under, is refused in plain words before anything is written; a bare name is the name of an
+    environment variable."""
+    out = dict(changes)
+    for key, value in changes.items():
+        setting = shown.get(key)
+        if setting is None or not setting.secret or not isinstance(value, str) or not value.strip():
+            continue
+        try:
+            out[key] = checked_reference(value)
+        except NotAPlace as refused:
+            why = (
+                said("routes.no_secret_of_that_name_is_set")
+                if refused.unset
+                else said("routes.that_looks_like_the_key_itself")
+            )
+            raise SettingsRefused(f"{screen_name(setting)}: {why}", why) from None
+    return out
 
 
 def _amounts(changes: dict[str, Any], shown: dict[str, Setting]) -> dict[str, Any]:

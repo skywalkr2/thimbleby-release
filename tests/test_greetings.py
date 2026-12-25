@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine import greetings, sides
+from engine import greetings, secrets_kept, sides
 from engine.followups import Section, compose
 from engine.names import People
 from engine.storage import Store, WriteContext
@@ -75,10 +75,11 @@ def test_the_follow_up_message_opens_with_it_and_the_workspace_can_change_it(env
     sister = person(store, f"{FIRST_NAME} Marlowe", sides=[personal], relation="my sister")
     section = Section(sister, f"{FIRST_NAME} Marlowe", False)
     section.questions = [{"status": "open", "title": "Which week suits the dentist?", "text": "", "links": []}]
-    first_line = compose(section, cfg, People(store, cfg)).splitlines()[0]
+    door = secrets_kept.door(store, cfg)
+    first_line = compose(section, cfg, People(store, cfg), door).splitlines()[0]
     assert first_line == sides.word(cfg, "greeting.relation.sister").format(first_name=FIRST_NAME)
     cfg.ui.wording["greeting.relation.sister"] = "Hi sis, {first_name}!"
-    assert compose(section, cfg, People(store, cfg)).splitlines()[0] == f"Hi sis, {FIRST_NAME}!"
+    assert compose(section, cfg, People(store, cfg), door).splitlines()[0] == f"Hi sis, {FIRST_NAME}!"
 
 
 def test_a_message_style_the_person_set_opens_every_message_and_the_shipped_one_leaves_it_to_the_relation(env):
@@ -96,4 +97,4 @@ def test_a_message_style_the_person_set_opens_every_message_and_the_shipped_one_
     assert greetings.opening(cfg, people, friend) == f"Dear {FIRST_NAME},"
     section = Section(friend, f"{FIRST_NAME} Marlowe", False)
     section.questions = [{"status": "open", "title": "Which week suits the dentist?", "text": "", "links": []}]
-    assert compose(section, cfg, people).splitlines()[0] == f"Dear {FIRST_NAME},"
+    assert compose(section, cfg, people, secrets_kept.door(store, cfg)).splitlines()[0] == f"Dear {FIRST_NAME},"

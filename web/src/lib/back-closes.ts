@@ -31,6 +31,32 @@ function holdQuiet(): void {
   window.addEventListener("popstate", lift);
 }
 
+/** Takes our own entry off, closing nothing else. The browser steps back a moment later, and a page the person opens in that moment would
+ * be where it steps back from: they would land on the screen they just left. So the page they asked for is opened again once the
+ * browser is done, in the place of our entry when that is where the browser stopped. */
+function takeOff({ id, url }: Entry): void {
+  let asked: string | null = null;
+  quiet = true;
+  const done = () => {
+    window.removeEventListener("popstate", onPop);
+    window.clearTimeout(timer);
+    window.setTimeout(() => {
+      quiet = false;
+      if (asked === null || window.location.hash === asked) return;
+      if ((window.history.state as { backCloses?: number } | null)?.backCloses === id) window.location.replace(asked);
+      else window.location.hash = asked;
+    }, 0);
+  };
+  const onPop = () => {
+    // The person's move comes first; our step back, which lands where the entry was added, is still to come. The last move counts.
+    if (window.location.href !== url) asked = window.location.hash;
+    else done();
+  };
+  const timer = window.setTimeout(done, 500);
+  window.addEventListener("popstate", onPop);
+  window.history.back();
+}
+
 /** Adds a history entry that the browser's Back takes off; `close` runs then and returns false to keep it (the entry is put back).
  * Returns the release, which takes the entry off again when it was closed some other way. */
 function register(close: () => boolean | void): () => void {
@@ -76,8 +102,7 @@ function register(close: () => boolean | void): () => void {
     const at = stack.indexOf(entry);
     if (at >= 0) stack.splice(at, 1);
     if (own && (window.history.state as { backCloses?: number } | null)?.backCloses === entry.id) {
-      holdQuiet();
-      window.history.back();
+      takeOff(entry);
     }
   };
 }

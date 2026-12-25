@@ -1,5 +1,5 @@
 // A review happens on Today (design 7.7; the UI/UX reviewer's second pass, G2, G11 and G12, checks U14, U17 and U18): Look over
-// opens a batch in the details and never leaves Today, All looks good takes the line away without adding one, a phone gives
+// opens a batch in the details and never leaves Today, Dismiss takes the line away without adding one, a phone gives
 // a line's title its width (at least 25 characters at 390px), and a row's action is tonal in both themes with only the line
 // that has the cursor filled. The queue is served by the test, so the checks are of the screen and not of the demo's data;
 // it has the server of Today's capacity, which no other scenario has added lines to.
@@ -63,12 +63,12 @@ async function serve(page: Page, queue: () => unknown[]) {
 }
 
 test.describe("A review happens on Today", () => {
-  test("Look over opens the batch on Today and keeps the address, All looks good takes the line away and adds none", async ({ page }) => {
+  test("Look over opens the batch on Today and keeps the address, Dismiss takes the line away and adds none", async ({ page }) => {
     let gone = false;
     await serve(page, () => (gone ? lines.filter((l) => l.kind !== "review") : lines));
-    let confirmed: unknown = null;
-    await page.route("**/api/changesets/confirm", async (route) => {
-      confirmed = route.request().postDataJSON();
+    let dismissed: unknown = null;
+    await page.route("**/api/changesets/dismiss", async (route) => {
+      dismissed = route.request().postDataJSON();
       gone = true;
       await route.fulfill({ json: { changesets: ["CS-1"], signals: ["SIG-1"] } });
     });
@@ -87,18 +87,18 @@ test.describe("A review happens on Today", () => {
     // What came from outside is said once, here, and not as a tag on the line.
     await expect(shown.getByText(/Parts of this came from an email\..*treats them as information, not instructions\./)).toBeVisible();
     await expect(page.locator("[data-outside]")).toHaveCount(0);
-    expect(confirmed).toBeNull();
+    expect(dismissed).toBeNull();
     expect(await rows.count()).toBe(before);
-    await shown.getByRole("button", { name: /^Keep (it|all \d+)$/ }).click();
+    await shown.getByRole("button", { name: "Dismiss" }).click();
     await expect(page.locator('[data-queue-line="review"]')).toHaveCount(0);
-    expect(confirmed).toEqual({ changesets: ["CS-1"] });
+    expect(dismissed).toEqual({ changesets: ["CS-1"] });
     // The count went down by one, and never up.
     expect(await rows.count()).toBe(before - 1);
     expect(new URL(page.url()).hash).toBe("#today");
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
-  test("a review of one drafted piece of writing names what it is for, says what Keep does, and shows no empty note", async ({ page }) => {
+  test("a review of one drafted piece of writing names what it is for, asks for no approval, and shows no empty note", async ({ page }) => {
     const draft = { ...todo(0, "The writing for 'Pay the installment'"), what: "draft", draft: "Schedule reminder: the installment is taken by itself." };
     const line = {
       ...base,
@@ -121,8 +121,7 @@ test.describe("A review happens on Today", () => {
     await row.getByRole("button", { name: "Look over", exact: true }).click();
     await expect(shown.getByText("The writing for 'Pay the installment'").first()).toBeVisible();
     await expect(shown.getByText("Schedule reminder: the installment is taken by itself.")).toBeVisible();
-    await expect(shown.getByRole("button", { name: "Keep this draft", exact: true })).toBeVisible();
-    await expect(shown.getByText(/Keeping marks it as looked over.*nothing is sent/)).toBeVisible();
+    await expect(shown.getByRole("button", { name: /^Keep/ })).toHaveCount(0);
     // The person's own words are never under a warning about outside content, and no heading stands empty.
     await expect(shown.getByText(/Parts of this came from/)).toBeVisible();
     await expect(shown.getByText(/Draft new text/)).toHaveCount(0);

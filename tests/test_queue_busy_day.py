@@ -58,8 +58,9 @@ def test_a_reply_that_waits_on_a_decision_has_no_line_until_the_decision_is_answ
         assert not any(x.question == decision for x in after)
         lines = [x for x in after if x.kind == "reply"]
         assert [x.key for x in lines] == [f"reply:{reply}"]
-        # The draft is shown for the person to approve: nothing was approved for them.
-        assert lines[0].reply == "Dec 14 works for us." and lines[0].reply_reviewed is False
+        # Nothing was approved for them, and nothing says who asked: the draft waits for the person to read it first.
+        assert lines[0].reply is None and lines[0].reply_unread == "Dec 14 works for us."
+        assert lines[0].sender_unsaid is True and lines[0].reply_reviewed is False
         assert lines[0].group == "send"
     finally:
         store.close()

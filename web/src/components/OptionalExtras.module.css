@@ -1,0 +1,3 @@
+.fold { margin-top: var(--space-4); }
+.extras { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); width: 100%; min-width: 0; }
+.extras h4 { margin: 0; }

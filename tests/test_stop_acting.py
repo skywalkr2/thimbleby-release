@@ -217,3 +217,35 @@ def test_the_sign_in_view_reads_the_saved_files_even_before_the_running_settings
     held["acting"] = []
     path.write_text(yaml.safe_dump(held))
     assert c.get(f"{api}/sign-ins").json()[0]["accounts"][0]["acting"] is False
+
+
+def test_signing_an_acting_account_in_again_asks_for_the_acting_access_while_acting_is_on(tmp_path, monkeypatch):
+    """Re-check 5, item 7: "Sign in again" starts with acting off and names the account; an account whose tokens carry
+    acting, with acting still on for it, is asked for the acting scopes too, so approved sends keep working. With acting
+    turned off, the same start asks for reading only."""
+    ws, c, api, asked = world(tmp_path, monkeypatch, revoke="ok")
+    sign_in(c, api, "wide", True)
+    set_acting(c, api, [ID])
+    again = c.post(f"{api}/sign-ins/p18/service/start", params={"account": ACCOUNT})
+    assert again.status_code == 200, again.text
+    assert asked_scopes(again.json()["url"]) == {"read", "send"}
+    state = parse_qs(urlsplit(again.json()["url"]).query)["state"][0]
+    assert "sign_in=done" in landing(c.get(f"{api}/sign-ins/callback", params={"state": state, "code": "wide"}))
+    (account,) = flow.list_accounts(ws.root / ".thimbleby" / "keys" / "p18", flow_sign_in())
+    assert account.tokens.get("acting") is True
+    acting_off(c, api)
+    reading = c.post(f"{api}/sign-ins/p18/service/start", params={"account": ACCOUNT})
+    assert asked_scopes(reading.json()["url"]) == {"read"}
+
+
+def flow_sign_in():
+    return flow.SignIn(
+        "p18",
+        "p18/service",
+        "The service",
+        f"{AUTH}/authorize",
+        f"{AUTH}/token",
+        ("read",),
+        "client-id",
+        acting_scopes=("send",),
+    )

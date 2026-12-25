@@ -5,7 +5,7 @@
 //
 // The page keeps still. The brief the person opened is the one shown until they ask for a newer one ("Show updated
 // briefing", in a slot that always holds its room), so a background update never moves what they are reading or typing.
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { api, type S } from "../lib/api";
 import { checkedWhen, gapSources, lastCheckWords, listOf, quietWords, restsOn, statusWords, whyWords } from "../lib/briefing-words";
@@ -16,18 +16,20 @@ import { shortTitle } from "../lib/title-dates";
 import { onSide, sideOfChoice, useSideFilter } from "../lib/sides";
 import { useWords } from "../lib/wording";
 import { LoadFailed } from "../ui/LoadFailed";
+import { NotShown } from "./NotShown";
 import { PageHeader } from "../ui/PageHeader";
 import { Pill } from "../ui/Pill";
 import { Skeleton } from "../ui/Skeleton";
-import { Goals, Message, WhoFor, useBrief, useLineWords } from "./BriefCard";
-import { SideFilter } from "./SideFilter";
+import { BriefWrites, Goals, Message, WhoFor, briefQuery, lineView, useBrief, useLineWords } from "./BriefCard";
 import { HoldAction } from "./HoldAction";
 import { useQueue } from "../lib/today";
-import type { View } from "../lib/views";
+import { viewHref, type BriefingForm, type View } from "../lib/views";
+import { WeekAhead } from "./WeekAhead";
 import styles from "./Briefing.module.css";
 
 type Brief = S["BriefView"];
 type Line = S["BriefLineView"];
+type Form = NonNullable<Brief["form"]>;
 
 /** Lines that say what arrived and might have been missed; the rest of a brief's lines are what matters today. */
 const MISSED = new Set(["news", "requested_action"]);
@@ -65,6 +67,8 @@ const leadOf = (lines: Line[]): Line | undefined => lines.find((l) => !isDecisio
 function useControl(line: Line, open: Open): { label: string; run: () => void } | null {
   const { t } = useWords();
   const link = line.link;
+  const list = line.kind === "carried_late" ? lineView(line) : undefined;
+  if (list) return { label: t("brief.show_lines"), run: () => list(open.view) };
   if (line.queue) return { label: isDecision(line) ? t("briefing.open.decision") : t("briefing.open.today"), run: () => open.line(line.queue as string) };
   if (line.statement === "done") return { label: t("briefing.open.handled"), run: () => open.view("work/handled") };
   const target = link ?? consequenceOf(line)?.link;
@@ -338,6 +342,8 @@ function State(props: { data: Brief; headingRef: RefObject<HTMLHeadingElement | 
 }
 
 export function Briefing(props: {
+  /** The form of the brief the address names; none shows the one that is due when the page opens. */
+  form?: BriefingForm | null;
   onBack: () => void;
   onOpenRecord: (kind: string, id: string) => void;
   onOpenView: (view: View) => void;
@@ -345,21 +351,41 @@ export function Briefing(props: {
   onOpenLine: (key: string) => void;
 }) {
   const { t } = useWords();
-  const found = useBrief(null);
   const railHeading = useRef<HTMLHeadingElement>(null);
   // Below 1024px the state of the briefing is the last part of the page, and a gap is said near the top with a way down to it.
   const stacked = useMediaQuery("(max-width: 1023.98px)");
   const filter = useSideFilter();
   const side = sideOfChoice(filter.choice) ?? "all";
-  const live = found.data;
   // The brief the person is reading stays as it is: it is the first one that settled for the side picked, and only "Show updated
-  // briefing" replaces it. A brief kept for another side is never shown under this one.
-  const [kept, setKept] = useState<{ side: string; brief: Brief } | null>(null);
-  const pinned = kept && kept.side === side ? kept.brief : null;
-  const setPinned = (brief: Brief) => setKept({ side, brief });
+  // briefing", or something the person did on this page, replaces it. A brief kept for another side is never shown under this one.
+  const named = props.form ?? null;
+  const [kept, setKept] = useState<{ named: Form | null; side: string; brief: Brief } | null>(null);
+  // An address that names no form keeps the form it opened with: saving the week's goals ends the offer of the Monday briefing, and
+  // the page must not turn into the morning's under the person.
+  const form = named ?? (kept && kept.named === named ? kept.brief.form : null);
+  const found = useBrief(form);
+  const live = found.data;
+  const pinned = kept && kept.named === named && kept.side === side ? kept.brief : null;
+  const setPinned = (brief: Brief) => setKept({ named, side, brief });
   useEffect(() => {
-    if (!pinned && live && !found.isFetching) setKept({ side, brief: live });
-  }, [pinned, live, found.isFetching, side]);
+    if (!pinned && live && !found.isFetching) setKept({ named, side, brief: live });
+  }, [pinned, live, found.isFetching, side, named]);
+  // What the person did here (the goals, the message, who it is for, or taking one back) comes onto the page with the next brief read
+  // after it. `owed` is how many reads that brief had answered when the write did, so a read from before the write never stands for it.
+  const client = useQueryClient();
+  const [owed, setOwed] = useState<{ key: string; reads: number } | null>(null);
+  const { queryKey } = briefQuery(form, sideOfChoice(filter.choice));
+  const reads = client.getQueryState(queryKey)?.dataUpdateCount ?? 0;
+  const wrote = () => {
+    setOwed({ key: JSON.stringify(queryKey), reads: client.getQueryState(queryKey)?.dataUpdateCount ?? 0 });
+    void client.refetchQueries({ queryKey, exact: true });
+  };
+  const arrived = !!owed && owed.key === JSON.stringify(queryKey) && reads > owed.reads && !found.isFetching;
+  useEffect(() => {
+    if (!arrived || !live) return;
+    setKept({ named, side, brief: live });
+    setOwed(null);
+  }, [arrived, live, named, side]);
   const data = pinned ?? live;
   const newer = !!live && !!pinned && live.revision !== pinned.revision;
   const open: Open = { record: props.onOpenRecord, line: props.onOpenLine, view: props.onOpenView };
@@ -385,8 +411,7 @@ export function Briefing(props: {
   const header = (
     <PageHeader
       title={title}
-      back={{ label: t("briefing.back"), onClick: props.onBack }}
-      actions={<SideFilter />}
+      back={{ label: t("quality.crumb"), name: t("briefing.back"), href: viewHref("today"), onClick: props.onBack }}
       subtitle={
         data ? (
           <>
@@ -436,7 +461,8 @@ export function Briefing(props: {
     if (total > 0) empty = t("sides.today.none", { side: filter.named });
     else if (preparing) empty = gaps.length > 0 ? t("briefing.coverage.waiting", { sources: listOf(gaps) }) : t("briefing.coverage.waiting_new_mail");
     else if (data.form === "morning") empty = quietWords(data.coverage, t);
-    else empty = data.form === "evening" ? t("brief.quiet.evening") : t("brief.quiet.monday");
+    // The Monday form has no lines of its own: the week ahead below is what it says, and says itself when nothing is dated.
+    else if (data.form === "evening") empty = t("brief.quiet.evening");
   }
   return (
     <div className={styles.page} data-briefing={data.form} data-revision={data.revision}>
@@ -446,9 +472,13 @@ export function Briefing(props: {
       </span>
       <div className={styles.layout}>
         <div className={styles.main}>
+          <NotShown list="brief" read={found.dataUpdatedAt} />
           {stacked && <GapSummary data={data} onDetails={toDetails} />}
-          {data.goals && <Goals goals={data.goals} />}
-          {data.message && (data.message.state === "ask" ? <WhoFor message={data.message} /> : <Message message={data.message} />)}
+          {data.form === "monday" && <WeekAhead leaveOutAgenda />}
+          <BriefWrites.Provider value={wrote}>
+            {data.goals && <Goals goals={data.goals} />}
+            {data.message && (data.message.state === "ask" ? <WhoFor message={data.message} /> : <Message message={data.message} coverage={data.coverage} />)}
+          </BriefWrites.Provider>
           <Part id="briefing-matters" name="matters" title={t("briefing.section.matters")} lines={matters} lead={lead} open={open} />
           <Part id="briefing-coming" name="coming" title={t("briefing.section.coming")} lines={shown.coming} open={open} />
           <Part id="briefing-decision" name="decision" title={t("briefing.section.decision")} lines={decisions} open={open} />

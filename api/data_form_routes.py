@@ -22,6 +22,7 @@ from api.schemas import (
 from api.scoped import read_scoped
 from engine import data_forms
 from engine.config import Config
+from engine.route_words import refusal_words
 from engine.settings import _walk
 from engine.storage import Store, StoreError
 
@@ -34,7 +35,7 @@ def build_data_form_router(store: Store, cfg: Config) -> APIRouter:
         try:
             return fn()
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
 
     @r.get("/data-forms")
     def forms() -> list[DataFormView]:

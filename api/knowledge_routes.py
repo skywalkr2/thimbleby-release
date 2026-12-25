@@ -1,6 +1,6 @@
-"""API routes for what the assistant learned (design 6.22): the entries, and the person's own acts on them. Keep makes a
-proposal active with the person as its author, Discard keeps it with the reason, Retire ends an active entry. Each acts
-at once, with Undo through the change it makes, and records a signal (6.20)."""
+"""API routes for what the assistant learned (design 6.22): the entries, and the person's own acts on them. What was
+learned is in use at once; "That's wrong" takes it out, Stop using retires it and Use again brings it back. Each acts at
+once, with Undo through the change it makes, and records a signal (6.20)."""
 
 from __future__ import annotations
 
@@ -12,10 +12,7 @@ from fastapi import APIRouter, HTTPException
 from api.schemas import (
     Applied,
     CatchUpStarted,
-    CatchUpView,
-    KnowledgeDiscard,
     KnowledgeGuesses,
-    KnowledgeKeep,
     KnowledgeNarrow,
     KnowledgeTermAdd,
     KnowledgeView,
@@ -23,10 +20,9 @@ from api.schemas import (
     LearnedTodayView,
     LearnedView,
     Ok,
-    OverlapView,
+    PeopleOffersView,
+    PersonHoldRef,
     PersonOfferView,
-    ProposalsView,
-    ProposalView,
     ReadVersion,
     RuleReviewPutOff,
     RuleReviewRule,
@@ -34,15 +30,15 @@ from api.schemas import (
     RuleView,
 )
 from api.scoped import read_scoped
-from engine import catch_up, contact_tally, knowledge, knowledge_use, person_look, proposals, sides
+from engine import catch_up, knowledge, knowledge_use, people_to_add, person_look, proposals, sides
 from engine import learned as card_learning
 from engine.applier import apply_as_person
 from engine.config import Config
 from engine.dispatcher import SAY_WHO_FIRST, signal
+from engine.id_words import title_of
 from engine.origin import origins
 from engine.records import Rule, Scope
-from engine.references import join_scope
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.rule_review import due, review, take_back_not_now
 from engine.storage import Store, StoreError
 from engine.storage.store import CONFLICT_WORDS
@@ -61,13 +57,10 @@ def _use(uses: dict[str, knowledge_use.Use], entry_id: str) -> dict[str, Any]:
 
 
 def _view(
-    stored: Any,
-    origin: dict[str, Any] | None,
-    uses: dict[str, knowledge_use.Use],
-    messages: int = 0,
-    asks: bool = False,
+    view: Any, cfg: Config, stored: Any, origin: dict[str, Any] | None, uses: dict[str, knowledge_use.Use]
 ) -> KnowledgeView:
     data = dict(stored.data)
+    side = knowledge.default_reach(view, cfg, stored)
     own = {name: data.get(name) for names in knowledge.OWN_FIELDS.values() for name in names}
     return KnowledgeView(
         id=stored.id,
@@ -86,8 +79,9 @@ def _view(
         evidence=data.get("evidence"),
         origin=origin,
         activated=data.get("activated"),
-        messages=messages,
-        asks=asks,
+        messages=proposals.corroboration(view, data, cfg),
+        reach_side=side,
+        reach_side_name=sides.side_name_of(view, cfg, side),
         **_use(uses, stored.id),
         **{
             name: value
@@ -95,15 +89,6 @@ def _view(
             if name in knowledge.OWN_FIELDS[stored.kind] and (value is not None or name == "negative")
         },
     )
-
-
-def _standing(view: Any, stored: Any, cfg: Any = None) -> tuple[int, bool]:
-    """How many different messages an entry was seen in, and whether a proposed entry is a question for the person."""
-    data = stored.data
-    asks = data["status"] == "proposed" and proposals.needs_answer(
-        proposals.Proposal(stored.kind, stored, proposals.tag_of(view, stored.kind, stored))
-    )
-    return proposals.corroboration(view, data, cfg), asks
 
 
 def _rule(stored: Any, origin: dict[str, Any] | None, uses: dict[str, knowledge_use.Use]) -> RuleView:
@@ -129,61 +114,6 @@ def _rule(stored: Any, origin: dict[str, Any] | None, uses: dict[str, knowledge_
     )
 
 
-def _proposal(
-    view: Any,
-    found: proposals.Proposal,
-    origin: dict[str, Any] | None,
-    batch: str,
-    settings: Any,
-    cfg: Any = None,
-) -> ProposalView:
-    stored = found.stored
-    data = dict(stored.data)
-    own = {name: data.get(name) for name in knowledge.OWN_FIELDS.get(found.kind, ())}
-    learned = data.get("learned_at")
-    expires = (
-        proposals.at_of(learned) + timedelta(days=settings.proposals_expire_days)
-        if found.came_from == proposals.FROM_INPUT and learned
-        else None
-    )
-    twin = proposals.duplicate_of(view, found.kind, data, own_id=stored.id, cfg=cfg)
-    return ProposalView(
-        id=stored.id,
-        kind=found.kind,
-        version=stored.version,
-        text=data["text"],
-        name=data.get("name") if found.kind == "rule" else None,
-        status=data["status"],
-        learned_from=data["origin"],
-        pack=data.get("pack"),
-        trust=data.get("trust", "trusted"),
-        learned_at=learned,
-        kept_by=data.get("kept_by"),
-        kept_at=data.get("kept_at"),
-        discard_reason=data.get("discard_reason"),
-        applies_to=data["applies_to"],
-        evidence=data.get("evidence"),
-        more_evidence=data.get("more_evidence") or [],
-        origin=origin,
-        came_from=found.came_from,
-        batch=batch,
-        just_this_time_before=proposals.just_this_time_before(view, found.kind, data, own_id=stored.id),
-        overlaps_with=(
-            OverlapView(id=twin.id, kind=found.kind, text=twin.data["text"], status=twin.data["status"])
-            if twin is not None
-            else None
-        ),
-        expires_at=expires,
-        from_changeset=card_learning.changeset_of_entry(view, stored),
-        activated=data.get("activated"),
-        messages=proposals.corroboration(view, data, cfg),
-        asks=True,
-        reach_side=(side := knowledge.default_reach(view, cfg, stored)),
-        reach_side_name=sides.side_name_of(view, cfg, side),
-        **{name: value for name, value in own.items() if value is not None or name == "negative"},
-    )
-
-
 def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
     r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
@@ -200,10 +130,25 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         try:
             changeset = apply_as_person(store, cfg, [op], summary)
         except (StoreError, ValueError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         signal(store, kind, [found.id])
-        events.changed()
+        events.wrote()
         return Applied(changeset=changeset)
+
+    def named_of(found: Any) -> str:
+        """An entry by its own words (a term, else the start of its text, at most six words)."""
+        words = " ".join(str(title_of(found.data) or "").split()).split(" ")
+        return " ".join(words[:6]) + ("…" if len(words) > 6 else "") if words != [""] else ""
+
+    def titled(what: Literal["wrong", "stopped", "used_again"], found: Any) -> str:
+        """What the person did with an entry, as its row in What changed says it, naming the entry when it has a
+        name."""
+        name = named_of(found)
+        if what == "wrong":
+            return said("routes.wrong_named", name=name) if name else said("routes.wrong_unnamed")
+        if what == "stopped":
+            return said("routes.stopped_named", name=name) if name else said("routes.stopped_unnamed")
+        return said("routes.used_again_named", name=name) if name else said("routes.used_again_unnamed")
 
     def edit(found: Any, fields: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -224,7 +169,7 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
             found += [(s, links.get(s.id)) for s in records if status is None or s.data["status"] == status]
         found.sort(key=lambda pair: (pair[0].data["learned_at"], pair[0].id), reverse=True)
         uses = knowledge_use.use_of(view) if found else {}
-        return [_view(stored, link, uses, *_standing(view, stored, cfg)) for stored, link in found]
+        return [_view(view, cfg, stored, link, uses) for stored, link in found]
 
     @r.get("/knowledge/rules")
     def rules(status: Status | None = None) -> list[RuleView]:
@@ -237,35 +182,6 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         found.sort(key=lambda s: (str(s.data.get("learned_at") or ""), s.id), reverse=True)
         links = origins(view, "rule", [s.id for s in found])
         return [_rule(stored, links.get(stored.id), uses) for stored in found]
-
-    @r.post("/knowledge/{entry_id}/keep")
-    def keep(entry_id: str, body: KnowledgeKeep) -> Applied:
-        """Keep a proposed entry: it becomes active, and the person is its author, with the wording or target they
-        changed here. Undo puts it back to proposed."""
-        found = entry(entry_id, body.read_version)
-        person = cfg.workspace.user.person
-        if person is None:
-            raise HTTPException(status_code=409, detail=SAY_WHO_FIRST)
-        try:
-            fields = knowledge.keep_fields(
-                found,
-                person,
-                store.clock(),
-                text=body.text,
-                applies_to=join_scope(
-                    store.read(), body.applies_to.model_dump(mode="json", by_alias=True), store.plugins.references()
-                )
-                if body.applies_to is not None
-                else None,
-            )
-            fields.update(
-                knowledge.keep_reach(
-                    store.read(), cfg, found, every_side=bool(body.every_side), scope_given=body.applies_to is not None
-                )
-            )
-        except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        return act(found, edit(found, fields), "Kept what was learned", "kept")
 
     @r.post("/knowledge/terms")
     def add_term(body: KnowledgeTermAdd) -> Applied:
@@ -284,30 +200,20 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         try:
             changeset = apply_as_person(store, cfg, [op], "Added a word to the glossary")
         except (StoreError, ValueError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         return Applied(changeset=changeset)
-
-    @r.post("/knowledge/{entry_id}/discard")
-    def discard(entry_id: str, body: KnowledgeDiscard) -> Applied:
-        """Discard a proposed entry. It is kept, with the reason if one is given. Undo puts it back to proposed."""
-        found = entry(entry_id, body.read_version)
-        try:
-            fields = knowledge.discard_fields(found, body.reason)
-        except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        return act(found, edit(found, fields), "Discarded what was learned", "discarded")
 
     @r.get("/knowledge/{entry_id}/guesses")
     def guesses(entry_id: str) -> KnowledgeGuesses:
-        """How many open to-dos still carry a guess this entry made, for "Take back its guesses" beside its discard."""
+        """How many open to-dos still carry a guess this entry made, for "Take back its guesses"."""
         with store.read_scope():
             return KnowledgeGuesses(entry=entry_id, count=len(knowledge.guessed_by(store.read(), entry_id)))
 
     @r.post("/knowledge/{entry_id}/take-back-guesses")
     def take_back_guesses(entry_id: str) -> Applied:
         """Take back every guess the entry made at once: each open to-do it marked gets the owners it would have had
-        and loses the mark, as one change with one Undo. It teaches nothing new: discarding the entry already did."""
+        and loses the mark, as one change with one Undo. It teaches nothing new."""
         with store.read_scope():
             marked = knowledge.guessed_by(store.read(), entry_id)
         if not marked:
@@ -318,14 +224,14 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
                 store, cfg, ops, "Took back what was guessed", all_or_nothing=True, corrections=False
             )
         except (StoreError, ValueError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         return Applied(changeset=done)
 
     @r.post("/knowledge/{entry_id}/reuse")
     def reuse(entry_id: str, body: ReadVersion) -> Applied:
-        """Bring a retired or set-aside entry or standing rule back into use, as the person's own Keep. Undo puts it
-        back as it was."""
+        """Bring a retired, set-aside or never-used entry or standing rule back into use, as the person's own.
+        Undo puts it back as it was."""
         found = entry(entry_id, body.read_version, rules=True)
         person = cfg.workspace.user.person
         if person is None:
@@ -333,8 +239,8 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         try:
             fields = knowledge.reuse_fields(found, person, store.clock())
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        return act(found, edit(found, fields), "Brought back what was learned", "kept")
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        return act(found, edit(found, fields), titled("used_again", found), "kept")
 
     @r.post("/knowledge/{entry_id}/retire")
     def retire(entry_id: str, body: ReadVersion) -> Applied:
@@ -342,31 +248,28 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         signal for both. Undo makes it active again."""
         found = entry(entry_id, body.read_version, rules=True)
         op = "rule.retire" if found.kind == "rule" else "knowledge.retire"
-        return act(found, {"op": op, "id": found.id}, "Retired what was learned", "retired")
-
-    def views(view: Any, found: list[proposals.Proposal], batch: str) -> list[ProposalView]:
-        links = {kind: origins(view, kind, [p.stored.id for p in found if p.kind == kind]) for kind in proposals.KINDS}
-        return [_proposal(view, p, links[p.kind].get(p.stored.id), batch, cfg.dispatch.knowledge, cfg) for p in found]
+        return act(found, {"op": op, "id": found.id}, titled("stopped", found), "retired")
 
     def person_offers() -> list[PersonOfferView]:
-        view = store.read()
-        served = {c.address: c.sides for c in contact_tally.tally(store, cfg)}
-        out = []
-        for o in person_look.waiting_offers(store):
-            names = [str(p.data["name"]) for s in served.get(o.data["address"], ()) if (p := view.get("project", s))]
-            out.append(
-                PersonOfferView(
-                    id=o.id,
-                    version=o.version,
-                    name=o.data["name"],
-                    address=o.data["address"],
-                    why=o.data["why"],
-                    relation=o.data.get("relation"),
-                    sides=names,
-                    count=o.data["from_them"] + o.data["to_them"],
-                )
+        return [
+            PersonOfferView(
+                id=row.id,
+                version=row.version,
+                name=row.name,
+                address=row.address,
+                why=row.why,
+                relation=row.relation,
+                sides=row.sides,
+                count=row.count,
+                offered=row.offer is not None,
+                hold=PersonHoldRef(changeset=row.holds[0].changeset, op=row.holds[0].index) if row.holds else None,
+                copies=len(row.holds),
+                messages=row.messages,
+                group=row.group,
+                business=row.business,
             )
-        return out
+            for row in people_to_add.rows(store, cfg)
+        ]
 
     @r.post("/knowledge/people/{offer_id}/keep")
     def keep_person(offer_id: str) -> Applied:
@@ -375,46 +278,38 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         try:
             changeset = person_look.keep(store, cfg, offer_id)
         except (StoreError, ValueError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        # Messages that name the same person are answered with it: none is left waiting.
+        people_to_add.settle_named(
+            store,
+            cfg,
+            store.read().get("person_offer", offer_id).data["name"],
+            made=people_to_add.person_made(store.read(), changeset),
+            address=store.read().get("person_offer", offer_id).data["address"],
+        )
+        events.wrote()
         return Applied(changeset=changeset)
 
     @r.post("/knowledge/people/{offer_id}/not-this-one")
     def leave_person_out(offer_id: str) -> Applied:
         """ "Not this one": the offer is left out, never made again, and a signal records it; Undo puts it back."""
+        offer = store.read().get("person_offer", offer_id)
         changeset = person_look.dismiss(store, cfg, offer_id)
         if changeset is None:
             raise HTTPException(status_code=409, detail=said("routes.that_offer_no_longer_stands"))
-        events.changed()
+        people_to_add.settle_named(store, cfg, offer.data["name"], made=None, address=offer.data["address"])
+        events.wrote()
         return Applied(changeset=changeset)
 
-    @r.get("/knowledge/proposals")
-    def waiting_proposals() -> ProposalsView:
-        """What the assistant learned that waits for the person, oldest first, each tagged by where it came from
-        (an input or one of the person's corrections) with its evidence and what it applies to. The catch-up list is
-        separate."""
-        view = store.read()
-        listed = catch_up.proposal_ids(view, catch_up.load(store))
-        found = [
-            p
-            for p in proposals.proposals(view, alike=cfg.dispatch.knowledge.discard_similarity, cfg=cfg)
-            if p.stored.id not in listed
-        ]
-        origins_count: dict[str, int] = {}
-        for p in found:
-            origins_count[p.came_from] = origins_count.get(p.came_from, 0) + 1
-        return ProposalsView(
-            people=person_offers(),
-            proposals=views(view, found, "daily"),
-            origins=origins_count,
-            expired=proposals.expired_since(view, proposals.last_reviewed(view)),
-            tentative=len(proposals.tentative(view, alike=cfg.dispatch.knowledge.discard_similarity, cfg=cfg)),
-        )
+    @r.get("/knowledge/people")
+    def people_offers() -> PeopleOffersView:
+        """The people the assistant offers to add to the people on file."""
+        return PeopleOffersView(people=person_offers())
 
     @r.get("/knowledge/learned-today")
     def learned_today() -> LearnedTodayView:
-        """What the assistant learned on its own today: entries made active with no Keep, from the person's typed words,
-        a correction or agreeing messages, newest first, with what each means and how many messages it was seen in."""
+        """What the assistant learned on its own today: entries in use since today, from the person's typed words, a
+        correction or something that came in, newest first, with what each means and how many messages said it."""
         view = store.read()
         today = local_day(worker.now(), zone(cfg))
         found = []
@@ -433,7 +328,7 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         out = []
         for s in found:
             links = origins(view, s.kind, [s.id])
-            out.append(_view(s, links.get(s.id), uses, proposals.corroboration(view, s.data, cfg)))
+            out.append(_view(view, cfg, s, links.get(s.id), uses))
         return LearnedTodayView(count=len(out), items=out)
 
     @r.post("/knowledge/{entry_id}/wrong")
@@ -445,25 +340,18 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         if found.data["status"] != "active":
             raise HTTPException(status_code=409, detail=said("routes.that_isnt_in_use"))
         if found.kind == "rule":
-            return act(found, {"op": "rule.retire", "id": found.id}, "Said what was learned is wrong", "retired")
+            return act(found, {"op": "rule.retire", "id": found.id}, titled("wrong", found), "retired")
         fields = {"status": "discarded", "discard_reason": WRONG_REASON}
-        return act(found, edit(found, fields), "Said what was learned is wrong", "discarded")
+        return act(found, edit(found, fields), titled("wrong", found), "discarded")
 
     @r.get("/knowledge/learned")
     def learned_lines() -> LearnedView:
         """What the assistant is learning or has learned from each correction that has something to show, for the line
-        under that correction's card: still being learned (with why it waits), a proposal to keep, or the person's own
-        words already kept, with the change that undoes them. What the catch-up list holds is left out."""
+        under that correction's card: still being learned (with why it waits), or what it learned, in use."""
         view = store.read()
-        hidden = catch_up.proposal_ids(view, catch_up.load(store))
         out: list[LearnedLine] = []
-        for line in card_learning.lines(view, hidden=hidden):
+        for line in card_learning.lines(view):
             signal_data = view.get("signal", line.signal).data
-            proposal = None
-            if line.entry is not None:
-                kind = line.kind or ""
-                found = proposals.Proposal(kind, line.entry, proposals.tag_of(view, kind, line.entry))
-                proposal = views(view, [found], "daily")[0]
             out.append(
                 LearnedLine(
                     signal=line.signal,
@@ -472,53 +360,20 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
                     refs=list(signal_data.get("refs") or []),
                     state=line.state,
                     waiting=line.waiting,
-                    proposal=proposal,
-                    undo=line.undo,
+                    entry=_view(view, cfg, line.entry, None, {}) if line.entry is not None else None,
                 )
             )
         return LearnedView(lines=out)
 
-    @r.get("/knowledge/catch-up")
-    def catch_up_list() -> CatchUpView:
-        """What the assistant learned from corrections made before it could learn from them: one list, the most
-        repeated kinds of correction first, cut at the configured number."""
-        view = store.read()
-        state = catch_up.load(store)
-        listed = catch_up.proposal_ids(view, state)
-        found = [
-            p
-            for p in proposals.proposals(view, alike=cfg.dispatch.knowledge.discard_similarity, cfg=cfg)
-            if p.stored.id in listed
-        ]
-        return CatchUpView(
-            proposals=views(view, found, "catch_up"),
-            made_at=state.made_at if state is not None else None,
-            waiting=len(catch_up.waiting(view, state)),
-            left_out=state.left_out if state is not None else 0,
-            most=cfg.dispatch.knowledge.catch_up_max,
-        )
-
     @r.post("/knowledge/catch-up/go")
     def catch_up_go() -> CatchUpStarted:
-        """The person's go for the learning runs held for the catch-up list: every one starts, and the list fills as
-        they finish."""
+        """The person's go for the learning runs held for the catch-up list: every one starts, and what each learns
+        is in use as it finishes."""
         started = catch_up.grant_go(store)
         if started:
             worker.poke()
-            events.changed()
+            events.wrote()
         return CatchUpStarted(started=started)
-
-    @r.post("/knowledge/{entry_id}/just-this-time")
-    def just_this_time(entry_id: str, body: ReadVersion) -> Applied:
-        """Set a proposal aside as right for this case but not a pattern: it is discarded with that as its reason,
-        a `just_this_time` signal is recorded, and the same correction proposed again is shown with how many times
-        this was said before. Undo puts it back to proposed."""
-        found = entry(entry_id, body.read_version)
-        try:
-            fields = knowledge.just_this_time_fields(found)
-        except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        return act(found, edit(found, fields), "Set aside what was learned, just this time", "just_this_time")
 
     @r.get("/knowledge/rules/review")
     def rule_review() -> RuleReviewView:
@@ -558,7 +413,7 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         settings = cfg.dispatch.knowledge
         flagged = review(store.read(), settings, now).flagged
         made = signal(store, "not_now", [f.id for f in flagged], now=now)
-        events.changed()
+        events.wrote()
         return RuleReviewPutOff(until=now + timedelta(days=settings.rule_review_every_days), signal=made)
 
     @r.post("/knowledge/rules/review/not-now/{signal_id}/undo")
@@ -566,26 +421,20 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         """Undo "Not now": the line is back on Today at once."""
         if not take_back_not_now(store, signal_id):
             raise HTTPException(status_code=404, detail=said("routes.there_is_no_not_now_to_take"))
-        events.changed()
+        events.wrote()
         return Ok(ok=signal_id)
-
-    @r.post("/knowledge/{entry_id}/keep-rule")
-    def keep_rule(entry_id: str, body: ReadVersion) -> Applied:
-        """Keep a standing rule as it is in the review: the clock for its next review starts now. Undo puts the old
-        clock back."""
-        found = entry(entry_id, body.read_version, rules=True)
-        if found.kind != "rule" or found.data["status"] != "active":
-            raise HTTPException(status_code=409, detail=said("routes.entryid_isnt_an_active_rule", entry_id=entry_id))
-        return act(found, edit(found, {"reviewed_at": store.clock()}), "Kept a standing rule", "kept")
 
     @r.post("/knowledge/{entry_id}/narrow")
     def narrow(entry_id: str, body: KnowledgeNarrow) -> Applied:
-        """Narrow what an active rule or entry applies to. It is the person's own change of its scope, so Undo puts the
-        old scope back."""
+        """Change what an active rule or entry applies to: some projects, or every side for one learned on one side. It
+        is the person's own change of its scope, so Undo puts the old scope back."""
         found = entry(entry_id, body.read_version, rules=True)
         if found.data["status"] != "active":
             raise HTTPException(status_code=409, detail=said("routes.entryid_isnt_active", entry_id=entry_id))
         scope = body.applies_to.model_dump(mode="json", by_alias=True)
-        return act(found, edit(found, {"applies_to": scope}), "Narrowed what was learned", "narrowed")
+        fields: dict[str, Any] = {"applies_to": scope}
+        if body.every_side is not None:
+            fields["every_side"] = body.every_side
+        return act(found, edit(found, fields), "Changed where what was learned applies", "narrowed")
 
     return r

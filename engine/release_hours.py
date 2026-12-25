@@ -86,7 +86,7 @@ def causes(
 
     found_mine: set[str] | None = None
     found: dict[str, datetime] = {}
-    for line in lines:
+    for line in (one for each in lines for one in (each, *sides.asked_with(each))):
         if line.kind not in HELD_KINDS:
             continue
         request = requests.get(line.request or "") or by_changeset.get(line.changeset or "")
@@ -128,6 +128,18 @@ def hours_of(view: Any, cfg: Any, side: str | None) -> str:
     return entry.hours if entry is not None else "working"
 
 
+def _wait(
+    cause: datetime | None, line: Any, reader: Any | None, cfg: Any, working: Any, any_time: Any
+) -> tuple[datetime, datetime, str | None] | None:
+    """When a line that came in at `cause` is let through by the hours of its side, with that cause and side; None for
+    a line that never waits."""
+    if cause is None:
+        return None
+    side = sides.side_alone(reader, cfg, line) if reader is not None else None
+    rules = any_time if reader is not None and hours_of(reader, cfg, side) == "any" else working
+    return release_at(cause, rules.tz, rules.quiet, rules.working), cause, side
+
+
 def keep_hours(
     lines: list[Any],
     caused: dict[str, datetime],
@@ -143,7 +155,8 @@ def keep_hours(
     is given, the release moment of each line still held is added to it. The row's `at` is when the first of them came
     in, so the screen can show what came in from then until the hours began. Each line keeps the hours of its side
     (`reader` finds it; `held_sides` gets the side of each line added to `held`, in the same order): Personal's by
-    default any time outside quiet hours, a work side's the working hours."""
+    default any time outside quiet hours, a work side's the working hours. A line that asks for several messages at once
+    (`sides.asked_with`) shows as soon as the first of them would alone, each by its own side's hours."""
     r = reminder_lines.rules(cfg)
     own = replace(r, working=None)
     today = now.astimezone(r.tz).date()
@@ -152,13 +165,11 @@ def keep_hours(
     causes_in: list[datetime] = []
     groups: list[str] = []
     for line in lines:
-        cause = caused.get(line.key)
-        if cause is None:
+        waits = [_wait(caused.get(one.key), one, reader, cfg, r, own) for one in (line, *sides.asked_with(line))]
+        if None in waits:
             shown.append(line)
             continue
-        side = sides.side_of_line(reader, cfg, line) if reader is not None else None
-        rules = own if reader is not None and hours_of(reader, cfg, side) == "any" else r
-        released = release_at(cause, rules.tz, rules.quiet, rules.working)
+        released, cause, side = min((w for w in waits if w is not None), key=lambda w: w[:2])
         if released > now:
             if held is not None:
                 held.append(released)

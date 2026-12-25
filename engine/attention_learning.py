@@ -21,9 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from engine import patterns
-from engine.config.yaml_edit import has_key, set_key
+from engine.config.yaml_edit import names_key, set_key, show_default
 from engine.state_file import write_whole
-from engine.yaml_load import load_yaml
 
 QUIET = "quiet"
 STOPPED = "stopped"
@@ -147,18 +146,19 @@ def choose(ws: Any, cfg: Any, store: Any, kind: str, state: str | None) -> None:
 
 def keep_earlier_choices(ws: Any, view: Any, cfg: Any, now: datetime) -> None:
     """Once, for a workspace from before the question: the kinds the counts had already quieted or stopped for the
-    person stay so, kept as their own choice in their settings. The settings key itself is the mark that this was done,
-    so later dismissals only ever raise the question."""
+    person stay so, kept as their own choice in their settings. The settings file naming the key, as a value or as the
+    default it shows, is the mark that this was done, so later dismissals only ever raise the question."""
     path: Path = ws.config_dir / "steward.yaml"
     text = path.read_text(encoding="utf-8") if path.exists() else "version: 1\n"
-    if has_key(load_yaml(text) or {}, ["attention", "quieted_kinds"]):
+    if names_key(text, ["attention", "quieted_kinds"]):
         return
     taught = _taught(counts(view, cfg, now), cfg)
     quiet = sorted({*cfg.steward.attention.quieted_kinds, *(k for k, v in taught.items() if v == QUIET)})
     stop = sorted({*cfg.steward.attention.stopped_kinds, *(k for k, v in taught.items() if v == STOPPED)})
     quiet = [k for k in quiet if k not in stop]
-    text = set_key(text, ["attention", "quieted_kinds"], quiet)
-    text = set_key(text, ["attention", "stopped_kinds"], stop)
+    for key, kinds in (("quieted_kinds", quiet), ("stopped_kinds", stop)):
+        # None is the default, not a choice: the file only shows it.
+        text = set_key(text, ["attention", key], kinds) if kinds else show_default(text, ["attention", key], [])
     path.parent.mkdir(parents=True, exist_ok=True)
     write_whole(path, text)
     cfg.steward.attention.quieted_kinds = quiet

@@ -138,3 +138,34 @@ test("no screen draws its own bare Back in a header's crumb: the way back is the
   }
   expect(found).toEqual([]);
 });
+
+test("a header with no tabs has its filters on the title's row, before the primary; with tabs they stand at the right end of the tab row", () => {
+  const { container, rerender } = render(<PageHeader id="t" title="Files" filters={<span>chips</span>} primary={<button type="button">Add</button>} />);
+  const top = container.querySelector("[data-page-header] > div:not([data-banner-slot])") as HTMLElement;
+  expect(top.querySelector("[data-header-filters]")).not.toBeNull();
+  expect(container.querySelector("[data-header-tabs]")).toBeNull();
+  rerender(<PageHeader id="t" title="Files" tabs={<span>tabs</span>} filters={<span>chips</span>} primary={<button type="button">Add</button>} />);
+  const bar = container.querySelector("[data-header-tabs]")!.parentElement!;
+  expect(bar.querySelector("[data-header-filters]")).not.toBeNull();
+});
+
+test("a page's title keeps to two lines; cut, it says the whole of itself in a tip and is a stop for the keyboard (S-1985)", () => {
+  const whole = "The first sentence of a long note. The second one, which does not fit. The third, which no one would see.";
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(100);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(50);
+  try {
+    render(<PageHeader title={whole} />);
+    const words = screen.getByRole("heading", { level: 1 }).querySelector<HTMLElement>("[data-clamp]")!;
+    expect(words.style.getPropertyValue("--clamp-lines")).toBe("2");
+    expect(words).toHaveAttribute("tabindex", "0");
+    expect(words).toHaveAccessibleDescription(whole);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+test("a title that fits takes no stop of its own and has no tip (S-1985)", () => {
+  render(<PageHeader title="People" />);
+  expect(screen.getByRole("heading", { level: 1, name: "People" }).querySelector("[tabindex]")).toBeNull();
+  expect(document.querySelector("[data-full-text]")).toBeNull();
+});

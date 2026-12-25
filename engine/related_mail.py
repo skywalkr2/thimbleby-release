@@ -18,13 +18,40 @@ from engine.triage import sender_address
 from engine.untrusted import outside_block, quoted_attribute
 from engine.workspace import Workspace
 
-#: A code a booking or an order carries: letters and digits together, six or more long. It is matched on the text in
-#: upper case, so a code written in lower case is the same code. A number alone (a phone number, a date, an amount) is
-#: never one.
-_REFERENCE = re.compile(r"\b(?=[A-Z0-9-]{6,}\b)(?=[A-Z-]*\d)(?=[0-9-]*[A-Z])[A-Z0-9-]+\b")
+#: A run of capital letters, digits and dashes: where a code a booking or an order carries is looked for (letters and
+#: digits together, six to `_CODE_MAX` long, `_code`). It is matched on the text in upper case, so a code written in
+#: lower case is the same code. A number alone (a phone number, a date, an amount) is never one. Each run is found
+#: once, so a search takes time in line with the text's length.
+_RUN = re.compile(r"[A-Z0-9-]+")
+#: The longest code: a longer run of letters and digits is a token or a hash, not a booking's code.
+_CODE_MAX = 40
+#: How much of a text is searched for codes: a booking's code is near its start, and a longer text is junk.
+_TEXT_MAX = 100_000
 #: Letters and digits that aren't a code: a word with a small number after it ("COVID19", "COVID-19"), a year's quarter
 #: or half, or a fiscal year ("2026-Q4", "Q4-2026", "H1-2026", "FY2026").
 _NOT_A_CODE = re.compile(r"[A-Z]{4,}-?\d{1,2}|(?:19|20)\d\d-?[QH][1-4]|[QH][1-4]-?(?:19|20)\d\d|FY-?(?:19|20)?\d\d")
+
+
+def _glued(char: str) -> bool:
+    """Whether a character next to a run makes it part of a longer word (a letter, a digit or `_`)."""
+    return char.isalnum() or char == "_"
+
+
+def _code(text: str, start: int, end: int) -> str | None:
+    """The code a run of capitals, digits and dashes (`text[start:end]`) holds, without leading and trailing dashes:
+    six to `_CODE_MAX` long, with a letter and a digit, and a word of its own. A run against another letter (one
+    outside A to Z) keeps only what lies past its first or last dash on that side. None when it holds none."""
+    run = text[start:end]
+    if start > 0 and _glued(text[start - 1]) and not run.startswith("-"):
+        run = run.partition("-")[2]
+    if end < len(text) and _glued(text[end]) and not run.endswith("-"):
+        run = run.rpartition("-")[0]
+    code = run.strip("-")
+    if not 6 <= len(code) <= _CODE_MAX:
+        return None
+    if not any(c.isdigit() for c in code) or not any(c.isalpha() for c in code):
+        return None
+    return code
 
 
 def references_in(text: str, language: Any = None) -> set[str]:
@@ -39,13 +66,12 @@ def references_in(text: str, language: Any = None) -> set[str]:
         return [str(w).upper() for w in found or []]
 
     labels = words("code_label_words")
-    upper = (text or "").upper()
-    found = {code.strip("-") for code in _REFERENCE.findall(upper)}
+    upper = (text or "")[:_TEXT_MAX].upper()
+    found = {code for run in _RUN.finditer(upper) if (code := _code(upper, run.start(), run.end()))}
     codes = {
         code
         for code in found
-        if len(code) >= 6
-        and not _NOT_A_CODE.fullmatch(code)
+        if not _NOT_A_CODE.fullmatch(code)
         and not any(re.fullmatch(re.escape(label) + r"-?\d{1,6}", code) for label in labels)
     }
     leads = words("code_lead_words")

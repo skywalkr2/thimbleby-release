@@ -31,6 +31,13 @@ ME_ADDRESS = ME["full_name"].lower().replace(" ", ".") + "@example.com"
 ORGANIZER_ADDRESS = ORGANIZER["how_to_reach"]["email"]
 
 
+@pytest.fixture(autouse=True)
+def named_places(monkeypatch):
+    """The variables these tests name as the place a password is kept: a name nothing is set under is refused."""
+    monkeypatch.setenv("CAL_ADDRESS", "made-up-value")
+    monkeypatch.setenv("X", "made-up-value")
+
+
 def text_of(name: str) -> str:
     return (
         (ICS / name)
@@ -524,3 +531,258 @@ def test_an_event_detail_with_an_attendee_that_is_not_text_is_refused():
     bad = EventDetails("2030-03-04T09:00:00+00:00", attendees=("a@example.com",))  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="attendees"):
         checked_poll(Poll([SourceItem("k", "t", "x", event=bad)]))
+
+
+# ---- events that stop being listed, and series that are re-timed or ended (S-1722, S-1724) --------------------------
+
+
+def calendar_of(*events: str) -> str:
+    return "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Fictional//Calendar//EN\n" + "".join(events) + "END:VCALENDAR\n"
+
+
+def single(uid: str, start: str, end: str, title: str) -> str:
+    return (
+        f"BEGIN:VEVENT\nUID:{uid}\nDTSTAMP:20300301T080000Z\nDTSTART:{start}\nDTEND:{end}\nSUMMARY:{title}\n"
+        "END:VEVENT\n"
+    )
+
+
+def weekly(start: str, end: str, rule: str = "FREQ=WEEKLY;BYDAY=TU;COUNT=3") -> str:
+    return (
+        f"BEGIN:VEVENT\nUID:{SYNC}\nDTSTAMP:20300301T080000Z\nDTSTART:{start}\nDTEND:{end}\nRRULE:{rule}\n"
+        "SUMMARY:Weekly sync\nEND:VEVENT\n"
+    )
+
+
+BUDGET = "budget-1@calendar.example.com"
+SUPPLIER = "supplier-1@calendar.example.com"
+SYNC = "sync-1@calendar.example.com"
+BUDGET_EVENT = single(BUDGET, "20300306T150000Z", "20300306T160000Z", "Budget review")
+SUPPLIER_EVENT = single(SUPPLIER, "20300305T140000Z", "20300305T150000Z", "Supplier call")
+
+
+def gone_of(store):
+    return {s.data["key"]: s.data["gone"] for s in store.read().find("snapshot", {"source": "calendar"})}
+
+
+def test_the_connector_names_an_event_it_listed_before_and_lists_no_more_inside_its_window(tmp_path):
+    path = tmp_path / "calendar.ics"
+    settings = CalendarSettings(file=str(path), days_ahead=30)
+    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT))
+    first = read_calendar(settings, {}, context(tmp_path))
+    assert first.removed == [] and first.complete is False
+    path.write_text(calendar_of(BUDGET_EVENT))
+    second = read_calendar(settings, first.state, context(tmp_path))
+    assert second.removed == [SUPPLIER]
+    checked_poll(second)
+    # Still named on a later read while its date is in the window, so a hold on it can stand; never once listed again.
+    third = read_calendar(settings, second.state, context(tmp_path))
+    assert third.removed == [SUPPLIER]
+    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT))
+    assert read_calendar(settings, third.state, context(tmp_path)).removed == []
+
+
+def test_an_event_that_aged_out_of_the_window_is_not_named_as_removed(tmp_path):
+    path = tmp_path / "calendar.ics"
+    settings = CalendarSettings(file=str(path), days_ahead=30, days_back=1)
+    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT))
+    first = read_calendar(settings, {}, context(tmp_path))
+    later = ConnectorContext(tmp_path, now=NOW + timedelta(days=3), timezone=ZONE)
+    poll = read_calendar(settings, first.state, later)
+    assert [i.key for i in poll.items] == [BUDGET] and poll.removed == []
+    assert SUPPLIER not in poll.state["listed"], "what aged out is forgotten, so the state doesn't grow"
+
+
+def test_a_shorter_window_setting_removes_nothing(tmp_path):
+    path = tmp_path / "calendar.ics"
+    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT))
+    first = read_calendar(CalendarSettings(file=str(path), days_ahead=30), {}, context(tmp_path))
+    poll = read_calendar(CalendarSettings(file=str(path), days_ahead=2), first.state, context(tmp_path))
+    assert [i.key for i in poll.items] == [SUPPLIER] and poll.removed == []
+
+
+@pytest.mark.parametrize(
+    "without",
+    [
+        calendar_of(BUDGET_EVENT),  # deleted by its organizer
+        calendar_of(BUDGET_EVENT, SUPPLIER_EVENT.replace("20300305T", "20300610T")),  # postponed past the window
+    ],
+    ids=["deleted", "postponed"],
+)
+def test_a_meeting_that_leaves_the_calendar_comes_off_and_a_promise_due_at_it_is_told(source, without):
+    ws, cfg, store, put = source
+    put(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT))
+    (call,) = entries(store, key=SUPPLIER)
+    promise = promise_due_at(store, call, "2030-03-05")
+    put(without, NOW + timedelta(hours=1))
+    put(without, NOW + timedelta(hours=2))
+    assert gone_of(store) == {BUDGET: False, SUPPLIER: True}
+    assert store.read().get("event", call.id).data["cancelled"] is True
+    (budget,) = entries(store, key=BUDGET)
+    assert budget.data["cancelled"] is False
+    news = action_data(store, promise)["news"]
+    assert len(news) == 1 and "Supplier call" in news[0]["text"] and "called off" in news[0]["text"]
+    assert action_data(store, promise)["due"] == "2030-03-05", "the date stays; the person decides"
+    cfg.ui.today.agenda_days_ahead = 10
+    titles = [r.title for r in agenda(store, cfg, NOW + timedelta(hours=2))]
+    assert "Supplier call" not in titles and "Budget review" in titles
+    from engine.day_calendar import busy
+
+    at = NOW + timedelta(hours=2)
+    taken = busy(store, cfg, at, at.date(), at.date() + timedelta(days=10), all_day=True)
+    assert len(taken) == 1, "free-time search no longer avoids the call"
+
+
+def test_a_calendar_that_suddenly_lists_nothing_is_held_and_the_person_decides(source):
+    ws, cfg, store, put = source
+    put(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT))
+    put(calendar_of(), NOW + timedelta(hours=1))
+    put(calendar_of(), NOW + timedelta(hours=2))
+    assert gone_of(store) == {BUDGET: False, SUPPLIER: False}
+    assert not any(e.data["cancelled"] for e in entries(store))
+    from engine.watch import confirm_removals, removal_hold
+
+    source_cfg = next(s for s in cfg.watch.sources if s.id == "calendar")
+    held = removal_hold(store.read(), source_cfg)
+    assert held is not None and (held.count, held.known) == (2, 2)
+    from engine.today_queue import queue
+
+    (line,) = [x for x in queue(ws, store, cfg, NOW + timedelta(hours=3)) if x.kind == "source_gone"]
+    assert (line.source, line.count, line.file_kind) == ("calendar", 2, "event"), "asked about events, not files"
+    confirm_removals(ws, store, cfg, "calendar", NOW + timedelta(hours=3))
+    assert gone_of(store) == {BUDGET: True, SUPPLIER: True}
+    assert all(e.data["cancelled"] for e in entries(store))
+
+
+def test_a_deleted_series_calls_off_its_dates_from_now_on(source):
+    ws, cfg, store, put = source
+    # The calendar goes on past the series' next date, so its absence says it was deleted.
+    later = single("review-1@calendar.example.com", "20300327T150000Z", "20300327T160000Z", "Quarter review")
+    put(
+        calendar_of(BUDGET_EVENT, later, weekly("20300304T080000Z", "20300304T083000Z", "FREQ=WEEKLY;BYDAY=MO;COUNT=3"))
+    )
+    first = entries(store, series=entries(store, key=f"{SYNC}#2030-03-04T08:00:00+00:00")[0].data["series"])
+    assert len(first) == 3
+    put(calendar_of(BUDGET_EVENT, later), NOW + timedelta(hours=1))
+    put(calendar_of(BUDGET_EVENT, later), NOW + timedelta(hours=2))
+    assert gone_of(store)[SYNC] is True
+    cancelled = {e.data["start"]: e.data["cancelled"] for e in entries(store, series=first[0].data["series"])}
+    assert cancelled == {
+        "2030-03-04T08:00:00+00:00": False,  # it already happened
+        "2030-03-11T08:00:00+00:00": True,
+        "2030-03-18T08:00:00+00:00": True,
+    }
+
+
+def test_a_series_re_timed_for_every_date_updates_its_entries_in_place(source):
+    ws, cfg, store, put = source
+    put(calendar_of(weekly("20300305T100000Z", "20300305T110000Z")))
+    before = entries(store)
+    assert [e.data["start"] for e in before] == [
+        "2030-03-05T10:00:00+00:00",
+        "2030-03-12T10:00:00+00:00",
+        "2030-03-19T10:00:00+00:00",
+    ]
+    promise = promise_due_at(store, before[1], "2030-03-12")
+    moved = calendar_of(weekly("20300305T110000Z", "20300305T120000Z"))
+    put(moved, NOW + timedelta(hours=1))
+    put(moved, NOW + timedelta(hours=2))
+    after = entries(store)
+    assert [e.id for e in after] == [e.id for e in before], "no second entry for a date"
+    assert [(e.data["start"], e.data["cancelled"]) for e in after] == [
+        ("2030-03-05T11:00:00+00:00", False),
+        ("2030-03-12T11:00:00+00:00", False),
+        ("2030-03-19T11:00:00+00:00", False),
+    ]
+    # The key still gives the date's original start in the series as it is now, which a channel acting on it uses.
+    assert after[1].data["key"] == f"{SYNC}#2030-03-12T11:00:00+00:00"
+    assert action_data(store, promise)["due"] == "2030-03-12" and action_data(store, promise)["news"] == []
+    from engine.day_calendar import busy
+
+    taken = busy(store, cfg, NOW, NOW.date(), NOW.date() + timedelta(days=30), all_day=True)
+    assert [b.start.astimezone(UTC).hour for b in taken] == [11, 11, 11], "only the new hour is blocked"
+
+
+def test_a_series_re_timed_across_midnight_for_the_person_moves_the_promise_due_at_its_date(source):
+    ws, cfg, store, put = source
+    put(calendar_of(weekly("20300305T100000Z", "20300305T110000Z")))
+    before = entries(store)
+    promise = promise_due_at(store, before[1], "2030-03-12")
+    # Three in the morning in the series' own zone: the same date of the series, the evening before where the person is.
+    early = calendar_of(weekly("20300305T030000Z", "20300305T040000Z"))
+    put(early, NOW + timedelta(hours=1))
+    put(early, NOW + timedelta(hours=2))
+    assert [e.id for e in entries(store)] == [e.id for e in before]
+    assert store.read().get("event", before[1].id).data["start"] == "2030-03-12T03:00:00+00:00"
+    found = action_data(store, promise)
+    assert (found["due_event"], found["due"], found["news"]) == (before[1].id, "2030-03-11", [])
+
+
+def test_a_series_ended_early_calls_off_its_later_dates_and_tells_their_promises(source):
+    ws, cfg, store, put = source
+    put(calendar_of(weekly("20300305T100000Z", "20300305T110000Z")))
+    before = entries(store)
+    promise = promise_due_at(store, before[2], "2030-03-19")
+    ended = calendar_of(weekly("20300305T100000Z", "20300305T110000Z", "FREQ=WEEKLY;BYDAY=TU;UNTIL=20300305T235959Z"))
+    put(ended, NOW + timedelta(hours=1))
+    put(ended, NOW + timedelta(hours=2))
+    assert [(e.data["start"], e.data["cancelled"]) for e in entries(store)] == [
+        ("2030-03-05T10:00:00+00:00", False),
+        ("2030-03-12T10:00:00+00:00", True),
+        ("2030-03-19T10:00:00+00:00", True),
+    ]
+    news = action_data(store, promise)["news"]
+    assert len(news) == 1 and "Weekly sync" in news[0]["text"] and "called off" in news[0]["text"]
+
+
+def test_a_series_that_stops_repeating_calls_off_its_other_dates(source):
+    ws, cfg, store, put = source
+    put(calendar_of(weekly("20300305T100000Z", "20300305T110000Z")))
+    first = entries(store)[0]
+    promise = promise_due_at(store, first, "2030-03-05")
+    once = calendar_of(single(SYNC, "20300305T100000Z", "20300305T110000Z", "Weekly sync"))
+    put(once, NOW + timedelta(hours=1))
+    put(once, NOW + timedelta(hours=2))
+    live = [(e.id, e.data["start"]) for e in entries(store) if not e.data["cancelled"]]
+    assert live == [(first.id, "2030-03-05T10:00:00+00:00")], "one meeting, as the calendar now says, on its entry"
+    assert store.read().get("event", first.id).data["key"] == SYNC
+    assert action_data(store, promise)["news"] == [], "the meeting a promise is due at still happens"
+
+
+def test_entries_left_twice_by_an_earlier_re_timing_become_one_per_date(source):
+    ws, cfg, store, put = source
+    put(calendar_of(weekly("20300305T110000Z", "20300305T120000Z")))
+    kept = entries(store)
+    # Entries an earlier version made under the old hour, before a date was matched by its place in the series.
+    with store.transaction() as tx:
+        for entry in kept:
+            data = {k: v for k, v in entry.data.items() if k not in ("id",)}
+            old_start = entry.data["start"].replace("T11:", "T10:")
+            tx.create(
+                "event",
+                {
+                    **data,
+                    "start": old_start,
+                    "end": entry.data["end"].replace("T12:", "T11:"),
+                    "key": f"{SYNC}#{old_start}",
+                },
+                _TEST,
+            )
+    put(calendar_of(weekly("20300305T110000Z", "20300305T120000Z")), NOW + timedelta(hours=1))
+    put(calendar_of(weekly("20300305T110000Z", "20300305T120000Z")), NOW + timedelta(hours=2))
+    live = [e.data["start"] for e in entries(store) if not e.data["cancelled"]]
+    assert live == ["2030-03-05T11:00:00+00:00", "2030-03-12T11:00:00+00:00", "2030-03-19T11:00:00+00:00"]
+    assert {e.id for e in entries(store) if not e.data["cancelled"]} == {e.id for e in kept}
+
+
+def test_a_calendar_file_cut_short_takes_nothing_off(source):
+    ws, cfg, store, put = source
+    whole = calendar_of(BUDGET_EVENT, SUPPLIER_EVENT)
+    put(whole)
+    cut = whole[: whole.index(f"UID:{SUPPLIER}") + 20]
+    put(cut, NOW + timedelta(hours=1))
+    put(cut, NOW + timedelta(hours=2))
+    assert gone_of(store) == {BUDGET: False, SUPPLIER: False}
+    assert not any(e.data["cancelled"] for e in entries(store))
+    put(whole, NOW + timedelta(hours=3))
+    assert gone_of(store) == {BUDGET: False, SUPPLIER: False}

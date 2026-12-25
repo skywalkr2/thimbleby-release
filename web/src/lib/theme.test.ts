@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { accentContrast, applyAppearanceChanges, applyBrand, applyDensity, applyTheme, brandTokens, contrast, initAppearance, parseHex, setDensity, setTheme, useAppearance } from "./theme";
+import { accentContrast, applyAppearanceChanges, applyBrand, applyDensity, applyTheme, brandTokens, contrast, initAppearance, parseHex, setDensity, setTextSize, setTheme, stepTextSize, textSizeKey, useAppearance } from "./theme";
 
 const root = () => document.documentElement;
 
@@ -7,6 +7,10 @@ afterEach(() => {
   root().removeAttribute("style");
   root().removeAttribute("data-theme");
   root().removeAttribute("data-density");
+  root().removeAttribute("data-text-size");
+  delete (window as unknown as { pywebview?: unknown }).pywebview;
+  delete (window as unknown as { webkit?: unknown }).webkit;
+  delete (window as unknown as { chrome?: unknown }).chrome;
   window.localStorage.clear();
   vi.restoreAllMocks();
 });
@@ -98,10 +102,10 @@ test("a saved value that isn't one of the choices is ignored", () => {
 test("choices are remembered on this device and reach whoever is watching", () => {
   initAppearance({ brand_color: null, theme: "system", density: "comfortable" });
   const { result } = renderHook(() => useAppearance());
-  expect(result.current).toEqual({ theme: "system", density: "comfortable" });
+  expect(result.current).toEqual({ theme: "system", density: "comfortable", textSize: "normal" });
   act(() => setTheme("dark"));
   act(() => setDensity("compact"));
-  expect(result.current).toEqual({ theme: "dark", density: "compact" });
+  expect(result.current).toEqual({ theme: "dark", density: "compact", textSize: "normal" });
   expect(window.localStorage.getItem("cockpit:theme")).toBe("dark");
   expect(window.localStorage.getItem("cockpit:density")).toBe("compact");
   expect(root()).toHaveAttribute("data-theme", "dark");
@@ -139,4 +143,119 @@ test("a saved theme or spacing is this device's choice at once, and other settin
   expect(root().getAttribute("data-theme")).toBe("dark");
   expect(root().getAttribute("data-density")).toBe("compact");
   expect(window.localStorage.getItem("cockpit:theme")).toBe("dark");
+});
+
+// ---------------------------------------------------------------- Text size (S-1852)
+
+/** The installed Mac window as the app's page really gets it: the library's functions are missing (the page's script
+ * policy refuses how they are built) and only the window's message channel is there. Each zoom asked for is recorded. */
+function inTheWindow() {
+  const zoom = vi.fn();
+  const postMessage = (body: string) => {
+    const message = JSON.parse(body) as { funcName: string; params: unknown[] };
+    if (message.funcName === "zoom") zoom(...message.params);
+  };
+  (window as unknown as { pywebview: unknown }).pywebview = { api: {} };
+  (window as unknown as { webkit: unknown }).webkit = { messageHandlers: { jsBridge: { postMessage } } };
+  return zoom;
+}
+
+const press = (key: string, extra: KeyboardEventInit = {}) => {
+  const event = new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true, cancelable: true, ...extra });
+  window.dispatchEvent(event);
+  return event;
+};
+
+test("a step goes one size up or down and stops at the ends; Actual size is normal", () => {
+  expect(stepTextSize("normal", "bigger")).toBe("larger");
+  expect(stepTextSize("larger", "bigger")).toBe("largest");
+  expect(stepTextSize("largest", "bigger")).toBe("largest");
+  expect(stepTextSize("normal", "smaller")).toBe("normal");
+  expect(stepTextSize("largest", "smaller")).toBe("larger");
+  expect(stepTextSize("largest", "actual")).toBe("normal");
+});
+
+test("Cmd or Ctrl with plus, minus or zero is a step; the same keys alone, or with Alt, are not", () => {
+  const key = (k: string, mods: Partial<KeyboardEvent> = { metaKey: true }) => textSizeKey({ key: k, code: "", metaKey: false, ctrlKey: false, altKey: false, ...mods });
+  expect(key("=")).toBe("bigger");
+  expect(key("+", { ctrlKey: true })).toBe("bigger");
+  expect(key("-")).toBe("smaller");
+  expect(key("_", { ctrlKey: true })).toBe("smaller");
+  expect(key("0")).toBe("actual");
+  expect(textSizeKey({ key: "", code: "NumpadAdd", metaKey: false, ctrlKey: true, altKey: false })).toBe("bigger");
+  expect(key("=", {})).toBeNull();
+  expect(key("=", { metaKey: true, altKey: true })).toBeNull();
+  expect(key("9")).toBeNull();
+});
+
+test("in the installed window the keys step the size, draw the window at it and keep it for this device", () => {
+  const zoom = inTheWindow();
+  initAppearance({ brand_color: null, theme: "system", density: "comfortable", text_size: "normal" });
+  expect(zoom).toHaveBeenLastCalledWith(1);
+  const event = press("=");
+  expect(event.defaultPrevented).toBe(true);
+  expect(root().getAttribute("data-text-size")).toBe("larger");
+  expect(zoom).toHaveBeenLastCalledWith(1.5);
+  press("+", { metaKey: false, ctrlKey: true });
+  press("=");
+  expect(zoom).toHaveBeenLastCalledWith(2);
+  expect(window.localStorage.getItem("cockpit:text-size")).toBe("largest");
+  press("0");
+  expect(root().hasAttribute("data-text-size")).toBe(false);
+  expect(zoom).toHaveBeenLastCalledWith(1);
+});
+
+test("in the Windows window the kept size is drawn at the start and the keys step it, as on the Mac", () => {
+  const posted: unknown[] = [];
+  const postMessage = (body: unknown) => posted.push((body as unknown[]).slice(0, 2));
+  (window as unknown as { chrome: unknown }).chrome = { webview: { postMessage } };
+  window.localStorage.setItem("cockpit:text-size", "largest");
+  initAppearance({ brand_color: null, theme: "system", density: "comfortable", text_size: "normal" });
+  expect(posted.at(-1)).toEqual(["zoom", "[2]"]);
+  expect(press("-", { metaKey: false, ctrlKey: true }).defaultPrevented).toBe(true);
+  expect(posted.at(-1)).toEqual(["zoom", "[1.5]"]);
+  expect(window.localStorage.getItem("cockpit:text-size")).toBe("larger");
+});
+
+test("in a browser tab the keys are the browser's own zoom: the page leaves them alone", () => {
+  initAppearance({ brand_color: null, theme: "system", density: "comfortable", text_size: "normal" });
+  const event = press("=");
+  expect(event.defaultPrevented).toBe(false);
+  expect(root().hasAttribute("data-text-size")).toBe(false);
+});
+
+test("the View menu's lines reach the page as an event, which steps the size like the keys", () => {
+  const zoom = inTheWindow();
+  initAppearance({ brand_color: null, theme: "system", density: "comfortable", text_size: "normal" });
+  window.dispatchEvent(new CustomEvent("thimbleby:text-size", { detail: "bigger" }));
+  expect(zoom).toHaveBeenLastCalledWith(1.5);
+  window.dispatchEvent(new CustomEvent("thimbleby:text-size", { detail: "nonsense" }));
+  expect(zoom).toHaveBeenLastCalledWith(1.5);
+  window.dispatchEvent(new CustomEvent("thimbleby:text-size", { detail: "actual" }));
+  expect(zoom).toHaveBeenLastCalledWith(1);
+});
+
+test("this device's text size wins over the workspace's, and the workspace's is used when the device has none or a broken one", () => {
+  const zoom = inTheWindow();
+  initAppearance({ brand_color: null, theme: "system", density: "comfortable", text_size: "larger" });
+  expect(zoom).toHaveBeenLastCalledWith(1.5);
+  window.localStorage.setItem("cockpit:text-size", "huge");
+  initAppearance({ brand_color: null, theme: "system", density: "comfortable", text_size: "largest" });
+  expect(zoom).toHaveBeenLastCalledWith(2);
+  setTextSize("normal");
+  initAppearance({ brand_color: null, theme: "system", density: "comfortable", text_size: "largest" });
+  expect(zoom).toHaveBeenLastCalledWith(1);
+});
+
+test("a text size saved in Settings applies at once, and a value that is not a size is ignored", () => {
+  const zoom = inTheWindow();
+  expect(applyAppearanceChanges([{ key: "ui.text_size", after: "largest" }])).toBe(true);
+  expect(zoom).toHaveBeenLastCalledWith(2);
+  expect(applyAppearanceChanges([{ key: "ui.text_size", after: "enormous" }])).toBe(false);
+});
+
+test("a window bridge that fails to zoom leaves the page working", async () => {
+  (window as unknown as { pywebview: unknown }).pywebview = { api: { zoom: vi.fn(async () => { throw new Error("gone"); }) } };
+  expect(() => setTextSize("larger")).not.toThrow();
+  expect(root().getAttribute("data-text-size")).toBe("larger");
 });

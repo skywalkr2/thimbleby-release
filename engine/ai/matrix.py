@@ -27,12 +27,15 @@ from pathlib import Path
 from typing import Any, Literal
 
 from engine.ai.checked import Folder
+from engine.ai.pricing import is_flat
 from engine.config import Config
 from engine.skills import Skill, skills
 from engine.state_file import changing, write_whole
 from engine.workspace import Workspace
 
 MATRIX_FILE = "ai-skills.json"
+#: The file's version. From 2 on, `costed` says how many of an entry's passing runs its cost covers.
+VERSION = 2
 Reason = Literal["program", "age", "cases"]
 #: How long a command-line agent's program version, read from the program itself, is reused.
 VERSION_SECONDS = 600
@@ -62,8 +65,17 @@ def _read(ws: Workspace | Folder) -> dict[str, Any]:
 
 
 def _models(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The entries by model. In a file from before `VERSION` a passing run's cost could read as nothing on an account
+    that charges, so none of its costs is taken: each entry keeps its runs and passes and says no cost is known."""
     found = data.get("models")
-    return found if isinstance(found, dict) else {}
+    if not isinstance(found, dict):
+        return {}
+    if data.get("version") != VERSION:
+        for entries in found.values():
+            for entry in entries.values() if isinstance(entries, dict) else ():
+                if isinstance(entry, dict):
+                    entry["cost_passing_usd"], entry["costed"] = 0.0, 0
+    return found
 
 
 def _day(value: Any) -> date | None:
@@ -132,7 +144,7 @@ def record_report(
                             today=today,
                             stale_days=stale_days,
                         ):
-                            entry = {"passes": 0, "runs": 0, "cost_passing_usd": 0.0, "sets": {}}
+                            entry = {"passes": 0, "runs": 0, "cost_passing_usd": 0.0, "costed": 0, "sets": {}}
                     entry["program_version"] = version
                     entry["sets"] = {**entry.get("sets", {}), key: hashes[skill]}
                     entry["runs"] += 1
@@ -140,8 +152,9 @@ def record_report(
                     if result.passed:
                         entry["passes"] += 1
                         entry["cost_passing_usd"] += share
+                        entry["costed"] = entry.get("costed", 0) + 1
                     entries[skill] = entry
-        write_whole(path, json.dumps({"version": 1, "models": models}, indent=2, sort_keys=True) + "\n")
+        write_whole(path, json.dumps({"version": VERSION, "models": models}, indent=2, sort_keys=True) + "\n")
 
 
 @dataclass(frozen=True)
@@ -182,6 +195,7 @@ def standing(
     today = today or datetime.now(UTC).date()
     held = _models(_read(ws)).get(ref)
     held = held if isinstance(held, dict) else {}
+    flat = is_flat(cfg, ref.partition("/")[0])  # it charges nothing, whatever an older file knew of its cost
     found = []
     for skill in skills():
         entry = held.get(skill.id)
@@ -202,12 +216,20 @@ def standing(
                 runs,
                 passes,
                 _day(entry.get("last")),
-                float(entry.get("cost_passing_usd", 0.0)) / passes if passes else None,
+                _cost_per_pass(entry, passes, flat),
                 reason,
                 passes / runs < cfg.ai.skills.min_score,
             )
         )
     return found
+
+
+def _cost_per_pass(entry: dict[str, Any], passes: int, flat: bool) -> float | None:
+    """What a passing run cost on average, over the passing runs whose cost was counted; None when none was."""
+    costed = int(entry.get("costed", 0))
+    if costed:
+        return float(entry.get("cost_passing_usd", 0.0)) / costed
+    return 0.0 if passes and flat else None
 
 
 _VERSIONS: dict[str, tuple[float, str | None]] = {}
@@ -258,6 +280,17 @@ def _skills_of(template: Path, kind: str) -> dict[str, list[str]] | None:
         return None
     found = {c["id"]: list(c.get("skills") or []) for c in items}
     _LOADED[(str(template), kind)] = (signature, found)
+    return found
+
+
+def skills_of(template: Path, kind: str, packs_of: Path | None = None) -> dict[str, list[str]]:
+    """Each case id of one kind of set with the skills it names, the golden cases with the plugins' own: what a report
+    of that set says it covered."""
+    from engine.evaluate import load_pack_cases
+
+    found = dict(_skills_of(template, kind) or {})
+    if kind == "cases":
+        found |= {c["id"]: list(c.get("skills") or []) for c in load_pack_cases(packs_of or template)}
     return found
 
 

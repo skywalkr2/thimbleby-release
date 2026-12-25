@@ -125,6 +125,18 @@ def test_a_synced_folder_that_cannot_be_used_is_refused_when_it_is_chosen_and_on
     ):
         with pytest.raises(settings.SettingsError, match=why):
             choose(value, settings.fingerprint(ws.config_dir))
+    with pytest.raises(settings.SettingsError, match="backup key"):  # the folder is locked with it (S-1420)
+        choose(str(here), settings.fingerprint(ws.config_dir))
+    key = tmp_path / "made-up-backup-key"
+    key.write_text("made-up backup key for tests only")
+    settings.save(
+        ws,
+        cfg,
+        store,
+        changes={"storage.backups.encrypt": f"file:{key}"},
+        reset=[],
+        read_fingerprint=settings.fingerprint(ws.config_dir),
+    )
     saved = choose(str(here), settings.fingerprint(ws.config_dir))
     assert [c["key"] for c in saved.changes] == ["storage.sync.folder"]
 
@@ -136,10 +148,11 @@ def test_the_appearance_page_holds_light_or_dark_and_density_and_the_brand_is_in
     store.close()
     found = settings.describe(cfg)
     # The brand is on the page too, in its closed "More settings" fold, never listed again under Advanced.
-    # How times are written (12 or 24 hours, and the time list's step) sits beside them (section 319).
-    shown = {"ui.theme", "ui.density", "ui.time_format", "ui.time_step"}
+    # How times are written (12 or 24 hours) and the installed window's text size sit beside them; the time list's
+    # step is rarely changed.
+    shown = {"ui.theme", "ui.density", "ui.time_format", "ui.text_size"}
     assert {s.key for s in found if s.page == "appearance" and not s.advanced} == shown
-    more = {"ui.brand.color", "ui.brand.logo", "ui.schedule.day_starts", "ui.schedule.day_ends"}
+    more = {"ui.time_step", "ui.brand.color", "ui.brand.logo", "ui.schedule.day_starts", "ui.schedule.day_ends"}
     assert {s.key for s in found if s.page == "appearance" and s.advanced} == more
     assert {s.key for s in found if s.topic == "appearance"} == more
 
@@ -592,7 +605,8 @@ def test_a_service_is_picked_by_name_and_its_models_listed_with_an_unsaved_key(t
     assert seen[0].headers["authorization"] == "Bearer not-a-real-key"
     assert not (ws.private_dir / "keys").exists()  # nothing kept until the account is added
     unkeyed = c.post(f"{api}/ai/models", json={"endpoint": service["id"]}).json()
-    assert unkeyed["models"] == [] and "needs a key" in unkeyed["problem"]
+    assert unkeyed["models"] == [] and "needs a key" in unkeyed["problem"] and unkeyed["problem_kind"] == "no_key"
+    assert listed["problem_kind"] is None
     assert c.post(f"{api}/ai/models", json={"endpoint": "no-such-kind"}).status_code == 400
 
 
@@ -604,7 +618,9 @@ def test_a_key_the_service_refuses_is_said_in_plain_words(tmp_path, monkeypatch)
     c, api = client(ws, cfg, store)
     service = next(k for k in c.get(f"{api}/ai/endpoints").json() if k["needs_key"] and k["base_url"])
     listed = c.post(f"{api}/ai/models", json={"endpoint": service["id"], "key": "wrong"}).json()
-    assert listed["models"] == [] and "didn't accept the key" in listed["problem"]
+    assert listed["models"] == [] and "That key wasn't recognized" in listed["problem"]
+    # The answer names the kind of failure, so the screen marks the key box only when the key is at fault.
+    assert listed["problem_kind"] == "auth"
 
 
 def add_a_saved_account(c, api, name="saved"):
@@ -679,7 +695,7 @@ def test_a_saved_account_whose_service_refuses_it_says_why_in_plain_words(tmp_pa
     add_a_saved_account(c, api)
     monkeypatch.setitem(adapters.ADAPTERS, COMMON, a_service(status=401))
     listed = c.post(f"{api}/ai/models", json={"endpoint": "", "account": "saved"}).json()
-    assert listed["models"] == [] and "didn't accept the key" in listed["problem"]
+    assert listed["models"] == [] and "That key wasn't recognized" in listed["problem"]
 
 
 def test_a_model_server_on_this_computer_is_found_without_a_key(tmp_path, monkeypatch):
@@ -761,6 +777,7 @@ def test_the_ai_test_says_in_plain_words_whether_each_kind_of_work_answered(tmp_
         assert x["ok"] is False or x["detail"] == "answered"
 
 
+@pytest.mark.usefixtures("services_answer")
 def test_an_account_is_listed_changed_and_removed_with_undo(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -805,6 +822,7 @@ def test_an_account_is_listed_changed_and_removed_with_undo(tmp_path):
     assert c.post(f"{api}/ai/accounts/nobody/remove", json={"fingerprint": "x"}).status_code == 404
 
 
+@pytest.mark.usefixtures("services_out_of_reach")
 def test_an_account_becomes_a_backup_only_once_checked_and_says_which_work_it_backs_up(tmp_path):
     """A second account stands in when the main one can't answer: "Use as backup" adds its model to each tier's
     backups. Like any account in a chain, it must have passed its check or be accepted unchecked."""
@@ -859,6 +877,29 @@ def test_an_account_becomes_a_backup_only_once_checked_and_says_which_work_it_ba
     assert listed["main"]["used_for"] == [] and listed["main"]["backup_for"] == []
 
 
+@pytest.mark.usefixtures("services_out_of_reach")
+def test_using_an_account_anyway_and_the_work_it_gets_are_one_change_that_one_undo_takes_back(tmp_path):
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    kind = next(k for k in known_endpoints() if k["needs_key"] and k["base_url"])
+    fingerprint = _two_accounts(c, api, kind, c.get(f"{api}/settings").json()["fingerprint"])
+    backup = {"routine": "everyday", "deep": "everyday"}
+    body = {"accept_unchecked": True, "backup": backup, "fingerprint": fingerprint}
+    done = c.post(f"{api}/ai/accounts/spare", json=body)
+    assert done.status_code == 200, done.text
+    spare = next(a for a in c.get(f"{api}/ai/accounts").json() if a["name"] == "spare")
+    assert spare["accepted_unchecked"] is True and sorted(spare["backup_for"]) == ["deep", "routine"]
+    made = done.json()["changes"]
+    undo = {
+        "changes": {x["key"]: x["before"] for x in made if not x["was_default"]},
+        "reset": [x["key"] for x in made if x["was_default"]],
+        "fingerprint": done.json()["fingerprint"],
+    }
+    assert c.post(f"{api}/settings", json=undo).status_code == 200
+    spare = next(a for a in c.get(f"{api}/ai/accounts").json() if a["name"] == "spare")
+    assert spare["accepted_unchecked"] is False and spare["backup_for"] == []
+
+
 def _two_accounts(c, api, kind, fingerprint, label="Main"):
     for name in ("main", "spare"):
         body = {
@@ -877,6 +918,7 @@ def _two_accounts(c, api, kind, fingerprint, label="Main"):
     return fingerprint
 
 
+@pytest.mark.usefixtures("services_out_of_reach")
 def test_an_account_has_the_name_its_person_gave_and_its_state_for_the_row(tmp_path):
     """The label is the person's own name for the account, changed without a new check; the state says when it last
     answered, what it cost today, which work it was checked for and until when it is paused."""
@@ -895,6 +937,7 @@ def test_an_account_has_the_name_its_person_gave_and_its_state_for_the_row(tmp_p
     assert cleared.status_code == 200 and load_config(ws.config_dir, env={}).ai.providers["spare"].label == ""
 
 
+@pytest.mark.usefixtures("services_out_of_reach")
 def test_a_new_name_never_makes_a_checked_account_unchecked(tmp_path):
     from engine.ai.checked import account_fingerprint
 
@@ -907,6 +950,7 @@ def test_a_new_name_never_makes_a_checked_account_unchecked(tmp_path):
     assert account_fingerprint(load_config(ws.config_dir, env={}), "main/everyday") == before
 
 
+@pytest.mark.usefixtures("services_out_of_reach")
 def test_removing_the_main_account_hands_its_work_to_the_backup_named_or_to_nobody(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -941,6 +985,7 @@ def test_removing_the_main_account_hands_its_work_to_the_backup_named_or_to_nobo
     assert gone.status_code == 404
 
 
+@pytest.mark.usefixtures("services_out_of_reach")
 def test_a_backup_moves_to_its_harder_model_keeps_its_place_and_can_stop(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -969,6 +1014,7 @@ def test_a_backup_moves_to_its_harder_model_keeps_its_place_and_can_stop(tmp_pat
     assert listed["spare"]["backup_for"] == []
 
 
+@pytest.mark.usefixtures("services_out_of_reach")
 def test_a_check_is_priced_from_its_size_and_the_models_price_and_never_guessed(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -1072,7 +1118,9 @@ def test_built_in_agents_start_with_their_tools_off_and_say_if_installed(tmp_pat
     assert saved.ai.tiers["routine"].use.startswith("agent-two/")
 
 
-def test_an_account_says_whether_its_key_is_there_and_can_be_tested_before_it_does_work(tmp_path):
+@pytest.mark.usefixtures("services_out_of_reach")
+def test_an_account_says_whether_its_key_is_there_and_can_be_tested_before_it_does_work(tmp_path, monkeypatch):
+    monkeypatch.setenv("COCKPIT_TEST_KEY_NOT_SET", "set-while-it-is-saved")
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
     stand_in = next(name for name, p in cfg.ai.providers.items() if p.adapter == "stub")
@@ -1091,6 +1139,7 @@ def test_an_account_says_whether_its_key_is_there_and_can_be_tested_before_it_do
         },
     )
     assert made.status_code == 200, made.text
+    monkeypatch.delenv("COCKPIT_TEST_KEY_NOT_SET")  # it was there when the account was saved, and is gone since
     accounts = {a["name"]: a for a in c.get(f"{api}/ai/accounts").json()}
     assert accounts["unset-key"]["key_state"] == "missing"
     assert "COCKPIT_TEST_KEY_NOT_SET" in accounts["unset-key"]["key_where"]
@@ -1498,7 +1547,13 @@ def test_setup_state_survives_changes_made_at_the_same_time(tmp_path):
     assert not problems
     kept = setup_module._state(ws)
     assert kept["addons_decided"] == sorted(names)
-    assert kept["walkthrough"] == {"step": "ai", "started": True, "closed": False}
+    assert kept["walkthrough"] == {
+        "step": "ai",
+        "started": True,
+        "closed": False,
+        "reached": "ai",
+        "skipped_then": [],
+    }
 
 
 def test_a_step_skipped_while_the_screen_reads_the_steps_is_never_lost_or_read_as_not_skipped(tmp_path, monkeypatch):

@@ -18,6 +18,7 @@ import { Select } from "../ui/Select";
 import { DateField } from "../ui/DateField";
 import { Actions } from "../ui/Actions";
 import { clearIfUnchanged } from "../lib/clear-if-unchanged";
+import { undone } from "../lib/undo-outcome";
 type Blocker = NonNullable<S["TodoView"]["blocker"]>;
 
 /** What an action can be blocked on, for the picker: people, the other open to-dos and the questions still open or waiting
@@ -57,7 +58,7 @@ export function useHold(action: { id: string; on_hold?: string | null; blocker?:
       () => api.putOnHold(action.id, waiting, on || null, until || null),
       (result) => ({
         message: t("toast.put_on_hold", { what: named }),
-        undo: () => api.restoreHold(action.id, result.previous ?? null),
+        undo: () => undone(api.restoreHold(action.id, result.previous ?? null)),
       }),
     );
     if (done) {
@@ -70,7 +71,7 @@ export function useHold(action: { id: string; on_hold?: string | null; blocker?:
   const release = () =>
     void act(
       () => api.takeOffHold(action.id),
-      (result) => ({ message: t("toast.taken_off_hold"), undo: () => api.restoreHold(action.id, result.previous ?? null) }),
+      (result) => ({ message: t("toast.taken_off_hold"), undo: () => undone(api.restoreHold(action.id, result.previous ?? null)) }),
     );
   // An action whose blocker is over still carries the hold until it is taken off, so the menu offers that.
   const held = !!action.on_hold || (!!action.blocker && action.blocker.state !== "waiting");

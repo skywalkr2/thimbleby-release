@@ -12,7 +12,7 @@ import yaml
 from engine import watch
 from engine.config import load_config
 from engine.storage import Store
-from tests.test_watch import NOW, make
+from tests.test_watch import NOW, make, source_text
 
 
 def touch(path, text, when):
@@ -206,7 +206,10 @@ def test_a_read_that_drops_half_of_ten_files_is_held_and_a_read_that_drops_four_
         for n in range(4):
             (folder / f"note-{n}.md").unlink()
         taken = watch.refresh(ws, store, cfg, "drive", NOW + timedelta(hours=1))
-        assert len(taken.removed) == 4 and watch.removal_hold(store.read(), cfg.watch.sources[0]) is None
+        assert watch.removal_hold(store.read(), cfg.watch.sources[0]) is None
+        (request,) = taken.removed  # one input names all four
+        text = source_text(ws, store, request)[1]
+        assert [n for n in range(10) if f"note-{n}.md is no longer in Cloud drive." in text] == [0, 1, 2, 3]
         # five of the six left is more than half of what is known and at least five: held
         for n in range(4, 9):
             (folder / f"note-{n}.md").unlink()
@@ -292,7 +295,9 @@ def test_the_person_confirming_the_removal_hands_the_removals_in_once(tmp_path):
         empty(folder)
         watch.refresh(ws, store, cfg, "drive", NOW + timedelta(hours=1))
         made = watch.confirm_removals(ws, store, cfg, "drive", NOW + timedelta(hours=2))
-        assert len(made) == 2
+        (request,) = made  # one input names both
+        text = source_text(ws, store, request)[1]
+        assert all(f"note-{n}.md is no longer in Cloud drive." in text for n in range(2))
         assert watch.removal_hold(store.read(), cfg.watch.sources[0]) is None
         assert watch.confirm_removals(ws, store, cfg, "drive", NOW + timedelta(hours=3)) == []
         again = watch.refresh(ws, store, cfg, "drive", NOW + timedelta(hours=4))

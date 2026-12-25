@@ -1,5 +1,5 @@
-// Sending feedback: the person writes what happened, sees exactly what the email will say, and either opens it in
-// their own mail program or copies it. The app sends nothing, and the only facts it adds (if the person leaves them on)
+// An idea or a comment where the app has no form to send it to (with one, `ReportProblem` sends it): the person writes what
+// happened, sees exactly what the email will say, and either opens it in their own mail program or copies it. The app sends nothing, and the only facts it adds (if the person leaves them on)
 // are the name of the screen they were on and, when there were any, the last problems in plain words, with the app's
 // version and the exact lines of each problem (already masked by the server) under "Details for the makers". The preview
 // shows the plain part and that section; together they are exactly what is sent.
@@ -7,7 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { Heading } from "react-aria-components";
 import { api } from "../lib/api";
-import { monthDay } from "../lib/dates";
+import { rangeOf } from "../lib/dates";
 import { missedWeeks } from "../lib/missed-weeks";
 
 import { copyMessage } from "../lib/copy";
@@ -39,6 +39,7 @@ const VIEW_LABEL: Record<CoreView, string> = {
   settings: "nav.settings",
   "settings/ai-compare": "ai_compare.title",
   setup: "welcome.title",
+  guide: "guide.title",
   handover: "handover.title",
   quality: "quality.open",
   styleguide: "nav.styleguide",
@@ -74,7 +75,7 @@ export function Feedback(props: { onClose: () => void; view: View; version: stri
   const weeks = missedWeeks(quality.data?.missed);
   const [withMissed, setWithMissed] = useState(true);
   const hasMissed = quality.isSuccess;
-  const missedLines = weeks.length === 0 ? [t("feedback.body_missed_none")] : weeks.map((w) => tn("feedback.body_missed_week", w.count, { from: monthDay(w.week), to: monthDay(w.end) }));
+  const missedLines = weeks.length === 0 ? [t("feedback.body_missed_none")] : weeks.map((w) => tn("feedback.body_missed_week", w.count, { ...rangeOf(w.week, w.end) }));
 
   const subject = t("feedback.subject", { app: t("app.name") });
   // The message starts with what the person wrote and a plain summary in words; the technical lines (the app's version, the
@@ -95,7 +96,7 @@ export function Feedback(props: { onClose: () => void; view: View; version: stri
   const tooLong = ready && tooLongForLink(props.to, subject, body);
   const noAddress = !props.to?.trim();
   // The mail link is the main action when there is one; otherwise copying is.
-  const mailIsMain = !tooLong;
+  const mailIsMain = !tooLong && !noAddress;
 
   const copy = async () => {
     if ((await copyMessage(mailText(subject, body))) === "blocked") {
@@ -197,9 +198,9 @@ export function Feedback(props: { onClose: () => void; view: View; version: stri
           <Button variant={mailIsMain ? "secondary" : "primary"} disabled={!ready} reason={ready || mailIsMain ? undefined : t("feedback.required")} onClick={() => void copy()}>
             {t("feedback.copy")}
           </Button>
-          {mailIsMain &&
+          {!tooLong &&
             (link ? (
-              <ButtonLink variant="primary" href={link}>
+              <ButtonLink variant={mailIsMain ? "primary" : "secondary"} href={link}>
                 {t("feedback.mail")}
               </ButtonLink>
             ) : (

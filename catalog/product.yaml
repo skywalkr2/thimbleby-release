@@ -1,19 +1,30 @@
 # Facts about this build of the product, shipped with it. A release build may replace these from repository variables.
-feedback_to: null   # where the feedback button writes, unless a workspace sets ui.feedback_to
-# Where "Report a problem" sends a report, after the person has read all of it and pressed Send: the maintainers' website
-# form. A workspace may name another address in ui.report_to; with neither, the item is not offered.
+# An email address. What the page that says the app couldn't start, or couldn't update, names as where to send the copied
+# details; with none it names the site of report_to below. Also where an idea or a comment is written to when there is no
+# report_to, unless a workspace sets ui.feedback_to.
+feedback_to: null
+# Where Send feedback sends a problem report, an idea or a comment, and the numbers a person shares, after the person has
+# read all of it and pressed Send: the maintainers' website form, whose site a person can also write through. A workspace
+# may name another address in ui.report_to; with neither, only an idea or a comment is offered, to copy or email.
 report_to: "https://thimbleby.app/api/report"
 # The product's own packs catalog feed, which the Add-ons screen always reads; set by the maintainers, not a setting.
 pack_catalog: "https://raw.githubusercontent.com/skywalkr2/Thimbleby-Catalog/main/packs.yaml"
 pack_catalog_former:
   - "https://raw.githubusercontent.com/skywalkr2/PMCockpit-Catalog/main/packs.yaml"
-# The public key (base64 text) that signs the product's own catalog feed; empty here, filled in by the
-# release build. With it empty, the product's own feed is refused as unsigned.
+# The public key (base64 text) that signs the product's own catalog feed; empty here, filled in by the release build,
+# which stops on a tag without it. With a key, only what it signed is read. With it empty, a copy run from source reads
+# the feed with a warning that it isn't signed, and a built app (one with a build number) refuses it.
 pack_catalog_key: ""
+# Where a Windows computer without the engine that draws the app's window gets it: the maker's own page. The Windows setup
+# names the same page (deploy/desktop/build_support/windows.iss).
+windows_engine_page: "https://developer.microsoft.com/microsoft-edge/webview2/"
 # Where the app looks for a newer version of itself (the public release repository's list of releases, as the release
 # host's API serves it); the release build may replace it. Read once a day, with nothing in the request but the address.
 release_feed: "https://api.github.com/repos/skywalkr2/thimbleby-release/releases"
-# The public key (base64 text) that the release build signs each release's list of files with. The app offers and
-# installs a newer version only when that list's signature verifies against this key (or one the person added in
-# updates.trusted_keys). Empty in a build with no key: no newer version is offered.
+# The public key (base64 text) that the release build signs each release's list of files with, or a list of keys: the
+# release build signs with the first, and the app takes a list signed with any of them, so a lost or exposed key can be
+# replaced by a version signed with the next. The app offers and installs a newer version only when that list's signature
+# verifies against one of these keys (or one the person added in updates.trusted_keys). Empty in a build with no key: no
+# newer version is offered. Keep a list on the one line (["first", "second"]): the release build replaces that line when
+# its variable RELEASE_KEY is set, to one key or to several with a space between.
 release_key: "UQklkarE5d67QjQ52IGuTOWASmZRJ465OnIxpJNcRFE="

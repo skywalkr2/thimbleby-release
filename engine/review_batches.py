@@ -1,16 +1,16 @@
-"""The review of the assistant's work, as batches on Today (design 7.7, 6.32).
+"""What the assistant did, as the changes it made: which are new to the person, and which are a line on Today (design
+7.7, 6.32, "Act, or ask one thing" in 6.7).
 
-One input (or one read of a source) is one batch. Only what needs a look is in it: a page draft, a question, a decision
-and a new to-do, and what is held for the person's yes or was refused. Facts, sources, notes and the rest are filed
-quietly: a batch with nothing to check has no line on Today and reads "Filed" in What changed.
+What was done is done, with its Undo: nothing here waits for the person's yes, and no list is approved. One input (or
+one read of a source) is one batch. A page draft, a question and a new to-do are worth a look; facts, sources, notes and
+the rest are filed quietly.
 
-**Confirming** a batch is the person's "All looks good": each of its changesets is marked reviewed, one `confirmed`
-signal is recorded for each request (a measure of how often a look found nothing wrong, never a correction), and Undo
-reopens them and marks those signals as taken back.
+**New** is what the person has not been shown yet. Opening a list that shows the assistant's work (`shown`) counts all
+of it as looked at: each change is marked reviewed by the app, never as the person's own check, and no signal is
+recorded, since being shown something says nothing about whether it was right.
 
-**Routine batches** are the ones that need no decision (`routine`): everything in them was done, so the person only
-looks it over. They are not lines on Today; Handled lists them, where the batch review sheet opens and Keep or Dismiss
-settles them. A batch with anything held for the person's yes, refused, or answered on a line of its own stays on Today.
+**On Today** a batch is a line only while something in it was refused, which the person may correct or dismiss. What
+waits for their yes is a line of its own; the rest is in what the assistant did.
 
 **Folding** keeps batches left unopened from piling up on Today: when two or more have waited the configured number of
 days, they are one line, oldest first.
@@ -36,24 +36,27 @@ LOOK_AT: dict[str, tuple[str, str]] = {
     "text.propose": ("drafts", "draft"),
 }
 
-#: The mark on a `confirmed` signal whose confirmation was undone: it stays on record and counts for nothing.
+#: The mark on a signal whose act was undone: it stays on record and counts for nothing.
 TAKEN_BACK = "taken back"
 
 _PM = WriteContext(actor="pm", trust="trusted", op="review")
+_SHOWN = WriteContext(actor="engine", trust="trusted", op="review.shown")
 
 
 #: The words a batch counts under when what it did needs only a look, never the person's yes.
 ROUTINE_WORDS = frozenset(word for word, _kind in LOOK_AT.values())
 
 
-def routine(line: Any) -> bool:
-    """Whether a batch line (`review` or `intake_review`) is only an acknowledgement: it has something to look over,
-    and nothing in it is held for the person's yes, refused, or put to them on a line of their own. Such a line is
-    Handled's, not Today's; any other batch stays where a decision is made."""
-    if line.kind not in ("review", "intake_review") or getattr(line, "deciding", None):
-        return False
-    words = set(line.outcome or {})
+def only_done(outcome: dict[str, int] | None) -> bool:
+    """Whether the words a batch counts under are all for what was done: nothing refused, nothing held."""
+    words = set(outcome or {})
     return bool(words) and words <= ROUTINE_WORDS
+
+
+def routine(line: Any) -> bool:
+    """Whether a batch line (`review` or `intake_review`) holds only what was done: it is in what the assistant did,
+    not a line of Today. What the change asks the person is on lines of its own, so it makes no difference here."""
+    return line.kind in ("review", "intake_review") and only_done(line.outcome)
 
 
 def look_word(outcome: dict[str, Any]) -> str | None:
@@ -78,28 +81,17 @@ def item_kind(outcome: dict[str, Any]) -> str:
     return LOOK_AT.get((outcome.get("op") or {}).get("op", ""), ("", "other"))[1]
 
 
-def person_checked(changeset: dict[str, Any] | None) -> bool:
-    """Whether the person checked a change with their own Looks good. A change the app marked reviewed itself (a read
-    with nothing to do, an answer that changed nothing else) is settled but was not checked by the person; one marked
-    before the record said who counts as the person's."""
-    found = changeset or {}
-    return bool(found.get("reviewed")) and found.get("reviewed_by") != "app"
-
-
 def review_of(changeset: dict[str, Any]) -> str | None:
-    """How a change reads in What changed once the assistant has finished it: `filed` (nothing in it needed a look),
-    `checked` (the person confirmed what did) or `unchecked`; `not_done` when every item was refused, so there is
-    nothing to look over. None for a change that isn't standing as done (undone, rejected) or that did nothing."""
+    """How a change reads in What changed once the assistant has finished it: `filed` (nothing in it is worth a look),
+    `new` (the person has not been shown it) or `seen`; `not_done` when every item was refused. None for a change that
+    isn't standing as done (undone, rejected) or that did nothing."""
     if changeset.get("status") not in ("applied", "held", "partly_undone"):
         return None
     ops = changeset.get("ops") or []
     if ops and all(o.get("status") == "refused" for o in ops):
         return "not_done"
     if any(look_word(o) for o in ops):
-        if person_checked(changeset):
-            return "checked"
-        # The app closed it itself (nothing was left to look at): not the person's check, and nothing waits for one.
-        return "filed" if changeset.get("reviewed") else "unchecked"
+        return "seen" if changeset.get("reviewed") else "new"
     return "filed" if any(o.get("status") == "applied" for o in ops) else None
 
 
@@ -126,36 +118,76 @@ def applied_payload(store: Store, changeset_id: str) -> dict[str, Any]:
     }
 
 
-def waits_for_looks_good(request: dict[str, Any], changeset: dict[str, Any]) -> bool:
-    """Whether a finished change waits for the person's Looks good: a request the assistant finished and handed to
-    review (whatever its ops are, so a change that only filed quietly still shows the button), or a done one whose ops
-    still need a look; never one whose every item was refused. The count in What changed and the menu badge both use
-    this, so they match the rows that carry the button."""
+def is_new(request: dict[str, Any], changeset: dict[str, Any]) -> bool:
+    """Whether a finished change is new to the person: a request the assistant finished and handed over (whatever its
+    ops are), or a done one with something worth a look, that no opened list has shown yet; never one whose every item
+    was refused. The New view of What changed and the menu badge both use this, so they agree."""
     if changeset.get("status") not in ("applied", "held", "partly_undone") or review_of(changeset) == "not_done":
         return False
     state = request.get("state")
-    return state == "review" or (state == "done" and review_of(changeset) == "unchecked")
+    return state == "review" or (state == "done" and review_of(changeset) == "new")
 
 
-def may_wait_for_looks_good(request: dict[str, Any], reviewed: Any) -> bool:
-    """Whether a request could be one `waits_for_looks_good` says waits, knowing only whether its change is marked
-    reviewed (the person confirmed it, or the app closed it itself): a done request whose change is marked never waits.
-    For narrowing what to read; `waits_for_looks_good` still decides."""
+def may_be_new(request: dict[str, Any], reviewed: Any) -> bool:
+    """Whether a request could be one `is_new` says is new, knowing only whether its change is marked reviewed: a done
+    request whose change is marked never is. For narrowing what to read; `is_new` still decides."""
     return request.get("state") == "review" or not reviewed
 
 
+def shown(store: Store) -> list[str]:
+    """The person opened a list that shows what the assistant did: every finished change counts as looked at. Each is
+    marked reviewed by the app and its request done; one that refused something keeps its line on Today, where the
+    person corrects or dismisses it. Returns the changesets marked."""
+    view = store.read()
+    waiting = {r.data["changeset"]: r for r in view.find("request", {"state": "review"}) if r.data.get("changeset")}
+    unseen = [cs_id for cs_id, marked, _status in view.project("changeset", ("reviewed", "status")) if not marked]
+    for request in view.requests_of_changesets(unseen):
+        if request.data.get("state") == "done":
+            waiting.setdefault(request.data["changeset"], request)
+    changes = view.get_many("changeset", set(waiting))
+    ready = [
+        cs_id
+        for cs_id, request in waiting.items()
+        if (cs := changes.get(cs_id)) is not None
+        and is_new(request.data, cs.data)
+        and not request.data.get("dismissed")
+        and not any(o.get("status") == "refused" for o in cs.data.get("ops") or [])
+    ]
+    if not ready:
+        return []
+    with store.transaction() as tx:
+        for cs_id in ready:
+            cs = tx.get("changeset", cs_id)
+            if not cs.data.get("reviewed"):
+                marks = {"reviewed": True, "reviewed_by": "app"}
+                tx.update("changeset", cs_id, marks, _SHOWN, read_version=cs.version)
+            request = tx.get("request", waiting[cs_id].id)
+            if request.data["state"] == "review":
+                done = {"state": "done", "waiting": None}
+                tx.update("request", request.id, done, _SHOWN, read_version=request.version)
+    return ready
+
+
+def dismissable(changeset: dict[str, Any]) -> bool:
+    """Whether the person may dismiss a change: something in it was refused, so it has a line on Today, and nothing in
+    it still asks them for a yes, which is answered instead."""
+    statuses = {o.get("status") for o in changeset.get("ops") or []}
+    return "refused" in statuses and "held" not in statuses and not changeset.get("reviewed")
+
+
 @dataclass
-class Confirmed:
-    """What confirming a batch did, for Undo: the changesets marked reviewed and the signals recorded."""
+class Dismissed:
+    """What dismissing a batch did, for Undo: the changesets marked reviewed and the signals recorded."""
 
     changesets: list[str]
     signals: list[str]
 
 
-def confirm(store: Store, changeset_ids: list[str], now: datetime | None = None) -> Confirmed:
-    """The person's "All looks good" for a batch: each changeset not yet reviewed is marked reviewed (its request done)
-    and one `confirmed` signal is recorded for its request. A changeset that doesn't exist or is already reviewed is
-    left as it is, so pressing it twice does nothing the second time."""
+def dismiss(store: Store, changeset_ids: list[str], now: datetime | None = None) -> Dismissed:
+    """The person's "Dismiss" for a batch in which something was refused: they saw it and let it go. Each changeset is
+    marked reviewed (its request done, so the line leaves Today) and one `dismissed` signal is recorded for its request;
+    what was applied stays as it is. A changeset that still holds something for the person's yes is refused, since that
+    is answered, not dismissed; one already reviewed is left as it is. Undo is `bring_back`."""
     from engine.dispatcher import looks_good, signal
 
     now = now or datetime.now(UTC)
@@ -165,60 +197,17 @@ def confirm(store: Store, changeset_ids: list[str], now: datetime | None = None)
         found = store.read().get("changeset", changeset_id)
         if found is None or found.data.get("reviewed"):
             continue
-        looks_good(store, changeset_id)
-        signals.append(signal(store, "confirmed", [found.data["request"]], now=now, changeset=changeset_id))
-        done.append(changeset_id)
-    return Confirmed(done, signals)
-
-
-def dismiss(store: Store, changeset_ids: list[str], now: datetime | None = None, *, routine: bool = False) -> Confirmed:
-    """The person's "Dismiss" for a batch in which every item was refused: nothing was done, so there is nothing to
-    confirm. Each changeset is marked reviewed (its request done, so the line leaves Today) and one `dismissed` signal
-    is recorded for its request. A changeset that applied or holds anything is refused, since that has something to look
-    over; one already reviewed is left as it is. With `routine` (a batch in Handled that needs no decision), what was
-    applied may be dismissed unlooked-at, but a changeset that still holds something for the person's yes is refused.
-    Undo is `unconfirm`."""
-    from engine.dispatcher import looks_good, signal
-
-    now = now or datetime.now(UTC)
-    done: list[str] = []
-    signals: list[str] = []
-    for changeset_id in dict.fromkeys(changeset_ids):
-        found = store.read().get("changeset", changeset_id)
-        if found is None or found.data.get("reviewed"):
-            continue
-        kept = ("held",) if routine else ("applied", "held")
-        if any(o.get("status") in kept for o in found.data.get("ops") or []):
-            raise ValueError("this has something to look over, so it can't be dismissed")
+        if any(o.get("status") == "held" for o in found.data.get("ops") or []):
+            raise ValueError("this has something only you can answer, so it can't be dismissed")
         looks_good(store, changeset_id, "dismissed")
         signals.append(signal(store, "dismissed", [found.data["request"]], now=now, changeset=changeset_id))
         done.append(changeset_id)
-    return Confirmed(done, signals)
+    return Dismissed(done, signals)
 
 
-def take_back(store: Store, changeset_id: str) -> int:
-    """Take back the `confirmed` signals recorded for one changeset, as Undo of a Looks good on its row does: they stay
-    on record marked as taken back, in one transaction. Returns how many were marked."""
-    with store.transaction() as tx:
-        found = [
-            s
-            for s in tx.find("signal", {"kind": "confirmed", "changeset": changeset_id})
-            if s.data.get("note") != TAKEN_BACK
-        ]
-        for one in found:
-            tx.update(
-                "signal",
-                one.id,
-                {"note": TAKEN_BACK},
-                WriteContext(actor="pm", trust="trusted", op="review.take_back"),
-                read_version=one.version,
-            )
-    return len(found)
-
-
-def unconfirm(store: Store, changeset_ids: list[str], signal_ids: list[str]) -> int:
-    """Undo `confirm`: the changesets are to be looked over again, and the signals stay on record marked as taken back.
-    Returns how many changesets were reopened."""
+def bring_back(store: Store, changeset_ids: list[str], signal_ids: list[str]) -> int:
+    """Undo `dismiss`: the changesets are lines of Today again, and the signals stay on record marked as taken back.
+    Returns how many changesets were brought back."""
     reopened = 0
     for changeset_id in dict.fromkeys(changeset_ids):
         with store.transaction() as tx:
@@ -232,11 +221,7 @@ def unconfirm(store: Store, changeset_ids: list[str], signal_ids: list[str]) -> 
             reopened += 1
     for signal_id in dict.fromkeys(signal_ids):
         found = store.read().get("signal", signal_id)
-        if (
-            found is None
-            or found.data["kind"] not in ("confirmed", "dismissed")
-            or found.data.get("note") == TAKEN_BACK
-        ):
+        if found is None or found.data["kind"] != "dismissed" or found.data.get("note") == TAKEN_BACK:
             continue
         with store.transaction() as tx:
             tx.update(

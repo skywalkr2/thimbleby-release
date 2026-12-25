@@ -60,6 +60,28 @@ def of_address(address: str | None) -> DataPath:
     return DataPath(REMOTE, SERVICE, host)
 
 
+#: Endings of names only a person's own network answers to.
+OWN_NETWORK_NAMES = (".lan", ".internal", ".home.arpa")
+
+
+def unprotected(address: str | None) -> str | None:
+    """How far what is sent to an address travels without encryption: `network` for a plain `http` address on the
+    person's own network, `service` for one anywhere else, None for `https`, for this computer and for no address."""
+    if not address or urlsplit(address.strip()).scheme.lower() != "http":
+        return None
+    path = of_address(address.strip().lower())
+    host = path.host.rstrip(".")
+    if path.path == LOCAL or host == "localhost" or not host:
+        return None
+    if path.detail == NETWORK:
+        return NETWORK
+    try:
+        own = not ipaddress.ip_address(host).is_global
+    except ValueError:
+        own = "." not in host or host.endswith(OWN_NETWORK_NAMES)
+    return NETWORK if own else SERVICE
+
+
 def _declared(entry: Any) -> str | None:
     value = (entry or {}).get("data_path") if isinstance(entry, dict) else None
     return value if value in PATHS else None

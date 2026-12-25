@@ -15,12 +15,12 @@ templates ship with the product (`engine.shipped`).
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from engine.config.yaml_edit import set_key
 from engine.shipped import shipped as shipped_folder
 from engine.state_file import write_whole
 from engine.yaml_load import load_yaml
@@ -169,18 +169,13 @@ def apply(ws: Any, name_or_path: str) -> list[str]:
 
 
 def _enabled(text: str, plugins: list[str]) -> str:
-    """workspace.yaml with these plugins turned on, keeping its comments and layout where the list is written on one
-    line (`enabled: [a, b]`); otherwise rewritten."""
+    """workspace.yaml with these plugins turned on, keeping its comments and layout."""
     workspace = load_yaml(text) or {}
     enabled = list((workspace.get("plugins") or {}).get("enabled") or [])
     wanted = [*enabled, *[p for p in plugins if p not in enabled]]
     if wanted == enabled:
         return text
-    match = re.search(r"^(\s+enabled:\s*)\[[^\]\n]*\]", text, re.M)
-    if match is not None:
-        return text[: match.start()] + match.group(1) + "[" + ", ".join(wanted) + "]" + text[match.end() :]
-    workspace.setdefault("plugins", {})["enabled"] = wanted
-    return yaml.safe_dump(workspace, sort_keys=False)
+    return set_key(text, ["plugins", "enabled"], wanted)
 
 
 def _check(plugin: str, settings: dict[str, Any], ws: Any, bundled: Path) -> None:

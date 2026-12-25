@@ -3,13 +3,14 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { fakeApi, renderApp } from "../test-utils";
-import { ApiError, answeredWrites } from "./api";
+import { fakeApi, Refuse, renderApp } from "../test-utils";
+import { answeredWrites, api, type ApiError } from "./api";
 import { clearIfUnchanged } from "./clear-if-unchanged";
 import { vi } from "vitest";
 import { ActScope, NO_RECORD_ACTS, PUT_OFF_WRITES, useAct } from "./act";
 import { invalidateFor, noteOwnRefresh } from "./live";
 import { broadRefreshes, positionAnsweredSince, runWrite } from "./write";
+import { undone } from "./undo-outcome";
 
 fakeApi({});
 
@@ -67,13 +68,13 @@ test("after a write only the families it names read again; another family's scre
   const view = renderApp(
     <>
       <Reader family="people" fetches={fetches} />
-      <Reader family="today" fetches={fetches} />
+      <Reader family="projects" fetches={fetches} />
     </>,
   );
-  await waitFor(() => expect(fetches).toEqual({ people: 1, today: 1 }));
+  await waitFor(() => expect(fetches).toEqual({ people: 1, projects: 1 }));
   await runWrite(view.client, () => Promise.resolve(1), { touches: ["people"] });
   await waitFor(() => expect(fetches.people).toBe(2));
-  expect(fetches.today).toBe(1);
+  expect(fetches.projects).toBe(1);
 });
 
 test("a write that names kinds reads again the families that show them, and one that names nothing reads everything and is counted", async () => {
@@ -205,6 +206,26 @@ test("the live event of the person's own write, which names a ledger position no
   // An event that names no position (an older server) reads, as it did.
   invalidateFor(view.client, JSON.stringify({ kinds: ["look"] }));
   await waitFor(() => expect(fetches.today).toBe(3));
+});
+
+test("the news of the person's own write that waited behind other reads is not read again, however late; a change outside the ledger is", async () => {
+  const client = new QueryClient();
+  const seed = () => [["people"], ["setup"], ["today", "queue"]].forEach((key) => client.setQueryData(key, []));
+  const stale = () => client.getQueryCache().getAll().filter((query) => query.state.isInvalidated).map((query) => String(query.queryKey[0]));
+  const late = Date.now() - 60_000;
+  seed();
+  noteOwnRefresh(client, ["person"], late, 10);
+  invalidateFor(client, JSON.stringify({ kinds: ["person"], position: 10 }));
+  expect(stale()).toEqual([]);
+  // A screen the server names beside the kinds may have changed since, with no place in the ledger to tell.
+  invalidateFor(client, JSON.stringify({ kinds: ["person"], position: 10, families: ["setup"] }));
+  expect(stale()).toEqual(["setup"]);
+  seed();
+  noteOwnRefresh(client, [], late, 10, null); // the write read everything again
+  invalidateFor(client, JSON.stringify({ kinds: ["person"], position: 10 }));
+  expect(stale()).toEqual([]);
+  invalidateFor(client, JSON.stringify({ kinds: [], position: 10 })); // a setting changed since
+  expect(stale()).toHaveLength(3);
 });
 
 test("the stream's news of the person's own write that comes before the write's answer is not read again, and news past the answer's position is", async () => {
@@ -351,26 +372,79 @@ test("inside one part of a screen (an ActScope) a second action while the first 
   await waitFor(() => expect(within(screen.getByRole("region", { name: "Notifications" })).getByText("Close done.")).toBeInTheDocument());
 });
 
+const LOOK_AGAIN = "That changed since you last looked. It is up to date now, so look again and choose again.";
+
+/** Three buttons that save the same record under one name: the same words twice, and other words. */
+function Saves(props: { onError?: (err: unknown) => void }) {
+  const act = useAct();
+  const save = (text: string) => () => void act(() => api.editRecord({ kind: "action", id: "A-1", fields: { text }, read_version: 3 }), () => ({ message: "Saved it." }), props.onError, { once: "edit:A-1" });
+  return (
+    <>
+      <button type="button" onClick={save("One")}>
+        Save one
+      </button>
+      <button type="button" onClick={save("Two")}>
+        Save two
+      </button>
+    </>
+  );
+}
+/** The first save works; the ones after it rest on what was there before it, so they are refused, the third for a reason of its own when one is given. */
+const refusesTheSecond = (third?: string) => {
+  let sent = 0;
+  return fakeApi({ "POST records/edit": () => (++sent === 1 ? { changeset: "CS-1" } : sent === 3 && third ? new Refuse(409, third) : new Refuse(409, LOOK_AGAIN, { "X-Cockpit-Needs": "look-again" })) });
+};
+
 test("a refusal of 'changed since you looked' for the person's own second press just after it worked is silent, and any other refusal is said", async () => {
   const user = userEvent.setup();
-  const clash = new ApiError(409, "That changed since you last looked. It is up to date now, so look again and choose again.", "look-again");
-  const run = vi.fn<() => Promise<string>>().mockResolvedValueOnce("ok").mockRejectedValueOnce(clash).mockRejectedValueOnce(new ApiError(409, "Pick a person first."));
-  function Press() {
-    const act = useAct();
-    return (
-      <button type="button" onClick={() => void act(run, () => ({ message: "Done." }), undefined, { once: "x" })}>
-        Press
-      </button>
-    );
-  }
-  renderApp(<Press />);
-  await user.click(screen.getByRole("button", { name: "Press" }));
-  await within(screen.getByRole("region", { name: "Notifications" })).findByText("Done.");
-  await user.click(screen.getByRole("button", { name: "Press" }));
-  await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
-  expect(within(screen.getByRole("region", { name: "Notifications" })).queryByText(/didn't work/)).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Press" }));
-  expect(await within(screen.getByRole("region", { name: "Notifications" })).findByText(/Pick a person first/)).toBeInTheDocument();
+  const calls = refusesTheSecond("Pick a person first.");
+  const onError = vi.fn();
+  renderApp(<Saves onError={onError} />);
+  await user.click(screen.getByRole("button", { name: "Save one" }));
+  await within(screen.getByRole("region", { name: "Notifications" })).findByText("Saved it.");
+  await user.click(screen.getByRole("button", { name: "Save one" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST records/edit")).toHaveLength(2));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(onError).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Save one" }));
+  await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+  expect(onError.mock.calls[0][0]).toMatchObject({ detail: "Pick a person first." });
+});
+
+test("a second save that holds something new says it was refused, however soon after the first (S-2052)", async () => {
+  const user = userEvent.setup();
+  refusesTheSecond();
+  renderApp(<Saves />);
+  await user.click(screen.getByRole("button", { name: "Save one" }));
+  const said = within(screen.getByRole("region", { name: "Notifications" }));
+  await said.findByText("Saved it.");
+  await user.click(screen.getByRole("button", { name: "Save two" }));
+  // The change that came first is the person's own, so it is never said to be from somewhere else, and Try again would only be refused again.
+  expect(await said.findByText(/^Your earlier change to this was saved, so this one wasn't\./)).toBeInTheDocument();
+  expect(said.queryByRole("button", { name: "Try again" })).toBeNull();
+  // Pressed again with the same new words, it is still not what was saved, so it is said again.
+  await user.click(screen.getByRole("button", { name: "Save two" }));
+  await waitFor(() => expect(said.getAllByText(/^Your earlier change to this was saved/).length).toBeGreaterThan(0));
+});
+
+test("a refusal is the person's own doing only when a save made here changed the same field of the same record since it was read (S-2057)", async () => {
+  const edit = (id: string, fields: Record<string, unknown>, read_version: number) => api.editRecord({ kind: "action", id, fields, read_version });
+  let refuse = false;
+  fakeApi({ "POST records/edit": () => (refuse ? new Refuse(409, LOOK_AGAIN, { "X-Cockpit-Needs": "look-again" }) : { changeset: "CS-1" }) });
+  const own = async (run: () => Promise<unknown>) => {
+    refuse = true;
+    const err = await run().then(() => null, (e: unknown) => e as ApiError);
+    refuse = false;
+    return err?.own;
+  };
+  // Nothing was saved here yet: it was changed somewhere else.
+  expect(await own(() => edit("A-1", { text: "Two" }, 3))).toBe(false);
+  await edit("A-1", { text: "One" }, 3);
+  expect(await own(() => edit("A-1", { text: "Two" }, 3))).toBe(true);
+  // Another field, another record, or a read made after that save: someone else changed it.
+  expect(await own(() => edit("A-1", { due: "2026-11-04" }, 3))).toBe(false);
+  expect(await own(() => edit("A-2", { text: "Two" }, 3))).toBe(false);
+  expect(await own(() => edit("A-1", { text: "Two" }, 4))).toBe(false);
 });
 
 test("an act that changes no record reads the screens it names, even when its answer carries kinds another writer changed meanwhile", async () => {
@@ -467,7 +541,7 @@ test("putting something off and its Undo each read Follow-ups and the people vie
   function PutOff() {
     const act = useAct();
     return (
-      <button type="button" onClick={() => void act(signalWrite, () => ({ message: "Put off.", undo: signalWrite }), undefined, PUT_OFF_WRITES)}>
+      <button type="button" onClick={() => void act(signalWrite, () => ({ message: "Put off.", undo: () => undone(signalWrite()) }), undefined, PUT_OFF_WRITES)}>
         Put off
       </button>
     );
@@ -487,4 +561,19 @@ test("putting something off and its Undo each read Follow-ups and the people vie
   await user.click(within(toasts).getByRole("button", { name: /undo/i }));
   await waitFor(() => expect([fetches.followups, fetches.people]).toEqual([3, 3]));
   await waitFor(() => expect(view.client.isFetching()).toBe(0));
+});
+
+test("an owner changed on the to-do and then on its promise is the person's own earlier change, and one side's roles are never another's (S-2057, S-2056)", async () => {
+  fakeApi({
+    "POST records/edit": () => ({ changeset: "CS-1" }),
+    "POST promises/A-1/correct": () => new Refuse(409, LOOK_AGAIN, { "X-Cockpit-Needs": "look-again" }),
+    "POST sides/PRJ-a/people/P-1": () => ({ changeset: "CS-2" }),
+    "POST sides/PRJ-b/people/P-1": () => new Refuse(409, LOOK_AGAIN, { "X-Cockpit-Needs": "look-again" }),
+  });
+  const own = (call: Promise<unknown>) => call.then(() => null, (err: ApiError) => err.own);
+  await api.editRecord({ kind: "action", id: "A-1", fields: { owners: [{ person: "P-2" }] }, read_version: 3 });
+  expect(await own(api.correctPromise("A-1", { owner: "P-3", read_version: 3 }))).toBe(true);
+  expect(await own(api.correctPromise("A-1", { due: "2026-12-24", read_version: 3 }))).toBe(false);
+  await api.editMembership("PRJ-a", "P-1", { roles: [{ name: "editor" }], read_version: 4 });
+  expect(await own(api.editMembership("PRJ-b", "P-1", { roles: [{ name: "tester" }], read_version: 4 }))).toBe(false);
 });

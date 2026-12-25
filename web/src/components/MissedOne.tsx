@@ -8,7 +8,9 @@ import { Heading } from "react-aria-components";
 import { api } from "../lib/api";
 import { useAct } from "../lib/act";
 import { toHash } from "../lib/views";
+import { saidIn, useOwnWords } from "../lib/own-words";
 import { useWords } from "../lib/wording";
+import { OwnWordsArea } from "./OwnWordsArea";
 import { Button } from "../ui/Button";
 import { useAddOwnRequest } from "./HandIn";
 import { ModalPanel, restoreFocus, DialogFooter } from "./ModalPanel";
@@ -58,19 +60,19 @@ export function MissedOneProvider(props: { children: ReactNode }) {
 export function MissedOne(props: { onClose: () => void }) {
   const { t } = useWords();
   const act = useAct();
-  const own = useAddOwnRequest();
+  const addOwn = useAddOwnRequest();
   const base = useId();
   const field = useRef<HTMLTextAreaElement>(null);
-  const [text, setText] = useState("");
+  const own = useOwnWords();
   const [busy, setBusy] = useState(false);
   useEffect(() => field.current?.focus(), []);
+  const text = own.box.text.trim();
 
   const submit = async () => {
-    const words = text.trim();
-    if (!words || busy) return;
+    if (!text || busy) return;
     setBusy(true);
     const sent = await act(
-      () => api.missed(words),
+      () => api.missed(saidIn(own.box)),
       () => ({
         message: t("missed.toast"),
         action: {
@@ -83,7 +85,7 @@ export function MissedOne(props: { onClose: () => void }) {
     );
     setBusy(false);
     if (sent) {
-      own(sent.request);
+      addOwn(sent.request);
       props.onClose();
     }
   };
@@ -101,14 +103,13 @@ export function MissedOne(props: { onClose: () => void }) {
         }}
       >
         <FormField id={`${base}-text`} label={t("missed.label")}>
-          <textarea
+          <OwnWordsArea
             id={`${base}-text`}
             ref={field}
             className="short"
-            value={text}
+            words={own}
             aria-describedby={`${base}-hint`}
             placeholder={t("missed.placeholder")}
-            onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               // Enter sends; Shift+Enter starts a new line.
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -125,7 +126,7 @@ export function MissedOne(props: { onClose: () => void }) {
           <Button variant="quiet" onClick={props.onClose}>
             {t("action.cancel")}
           </Button>
-          <Button variant="primary" type="submit" disabled={busy || !text.trim()}>
+          <Button variant="primary" type="submit" disabled={busy || !text}>
             {t(busy ? "missed.sending" : "missed.go")}
           </Button>
         </DialogFooter>

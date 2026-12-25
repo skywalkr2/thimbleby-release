@@ -4,11 +4,11 @@
 //   - a question has no check box or round tick;
 //   - "Needs a date" is one line, and its button opens the list;
 //   - the counts agree: the tab, the groups with the line for those that need a date, and the line under the title;
-//   - the opened review is an inset card with "Keep all", the screen's one filled button, and Decide has none while it is open;
+//   - what the assistant did opens in place under its row, with nothing to approve in it;
 //   - neither screen scrolls sideways at 1440, 1024 or 390.
 import { expect, type Page } from "@playwright/test";
 import { serverNow, test } from "./test";
-import { pickPersonalIfSides } from "./journey-helpers";
+import { handOneIn, pickPersonalIfSides } from "./journey-helpers";
 import { screenReady } from "./open-screen";
 
 const LOADED = { timeout: 20_000 };
@@ -98,13 +98,14 @@ test.describe("To-dos", () => {
     await expect(field).toHaveValue("Typed while saving");
   });
 
-  test("the inline add row is there on a phone too, and the header's button still opens the form for details", async ({ page }) => {
+  test("the inline add row is there on a phone too, and its More options opens the day and the rest under it", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openTodos(page);
     await expect(page.getByRole("textbox", { name: "Add a to-do" })).toBeVisible();
     await page.getByRole("textbox", { name: "Add a to-do" }).fill("Call the printer");
     await page.getByRole("button", { name: "More options" }).click();
-    await expect(page.getByRole("textbox", { name: "What to do" })).toBeFocused();
+    await expect(page.locator("[data-inline-more]").getByRole("textbox", { name: "Due (optional)" })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   });
 
   test("questions have no check box or round tick", async ({ page }) => {
@@ -189,9 +190,8 @@ test.describe("To-dos", () => {
     const picker = rows.first().getByRole("textbox", { name: /^Date for / });
     await expect(picker).toHaveValue("");
     await expect(picker).toHaveAttribute("placeholder", "Pick a day");
-    const set = rows.first().getByRole("button", { name: "Set", exact: true });
-    await expect(set).toBeVisible();
-    await expect(set).toHaveAttribute("aria-disabled", "true");
+    // A day picked or read from typed words saves at once: there is no Set button.
+    await expect(rows.first().getByRole("button", { name: "Set", exact: true })).toHaveCount(0);
     // Leaving the page and coming back changes nothing: the card was left alone, so no field holds a day.
     await page.reload();
     await expect(page.locator("[data-needs-date]")).toBeVisible(LOADED);
@@ -208,13 +208,8 @@ test.describe("To-dos", () => {
     const counts = await page.locator("[data-todo-group] [data-group-count]").allInnerTexts();
     const grouped = counts.reduce((n, c) => n + Number(c), 0);
     expect(grouped + (await needsDateCount(page))).toBe(tabCount);
-    // The line under the title says how many of them need the person only when that is not all of them, never more than the tab holds.
-    const needs = page.locator("[data-need-count]");
-    if (await needs.count()) {
-      const said = /^· (\d+) yours$|^· None yours$/.exec((await needs.innerText()).trim());
-      expect(said, await needs.innerText()).not.toBeNull();
-      expect(Number(said?.[1] ?? 0)).toBeLessThanOrEqual(tabCount);
-    }
+    // The line under the title no longer says how many are the person's own: it is the open count, overdue and due today.
+    await expect(page.locator("[data-need-count]")).toHaveCount(0);
     // The groups come in the mockup's order.
     const names = (await page.locator("[data-todo-group]").allTextContents()).map((t) => t.replace(/\d+$/, "").trim());
     const order = ["Overdue", "Today", "Coming up", "Waiting on others"];
@@ -226,12 +221,16 @@ test.describe("The to-dos list's width", () => {
   test("the list is one column of at most 760px at 1440, so a title and its menu can be traced across; a phone keeps the whole width", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await openTodos(page);
-    const box = await page.getByRole("list", { name: "Open to-dos" }).boundingBox();
-    expect(box?.width ?? 0).toBeGreaterThan(400);
-    expect(box?.width ?? 0).toBeLessThanOrEqual(760);
+    const list = page.getByRole("list", { name: "Open to-dos" });
+    // Measured again until it has settled: the list is drawn before what stands beside it.
+    await expect
+      .poll(async () => {
+        const width = (await list.boundingBox())?.width ?? 0;
+        return width > 400 && width <= 760;
+      })
+      .toBe(true);
     await page.setViewportSize({ width: 390, height: 900 });
-    const narrow = await page.getByRole("list", { name: "Open to-dos" }).boundingBox();
-    expect(narrow?.width ?? 0).toBeGreaterThan(300);
+    await expect.poll(async () => (await list.boundingBox())?.width ?? 0).toBeGreaterThan(300);
   });
 });
 
@@ -272,22 +271,42 @@ test.describe("The Done tab", () => {
     await expect(row).toBeVisible(LOADED);
     await expect(row).toContainText(/Due /, LOADED);
   });
+
+  test("Undo of Not done after all puts back a to-do the assistant closed as it was: who closed it and the words it rested on (S-2182)", async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openTodos(page);
+    const me = ((await (await page.request.get("api/me")).json()) as { person: string }).person;
+    const when = new Date((await serverNow(baseURL as string)) + 3 * 86_400_000).toISOString().slice(0, 10);
+    const text = "Return the done-tab library books";
+    const made = (await (await page.request.post("api/todos", { data: { text, when, owners: [me] } })).json()) as { action: string };
+    await page.request.post("__e2e/closed-by-assistant", { data: { id: made.action, quote: "The books came back on Monday." } });
+    await openTodos(page);
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    const row = page.getByRole("list", { name: "Finished to-dos" }).locator("[data-done-item]").filter({ hasText: text });
+    await expect(row).toContainText(/Closed by .+ · /, LOADED);
+    const before = await row.innerText();
+    await row.getByRole("button", { name: `Not done after all: ${text}` }).click();
+    await expect(row).toHaveCount(0, LOADED);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect(row).toBeVisible(LOADED);
+    await expect.poll(() => row.innerText(), LOADED).toBe(before);
+    await row.getByRole("button", { name: "Show the words" }).click();
+    await expect(row).toContainText("“The books came back on Monday.”", LOADED);
+  });
 });
 
 test.describe("Today", () => {
-  test("the opened review is a sheet whose Keep all is the screen's one filled button, and Decide has none while it is open", async ({ page }) => {
-    // A batch that needs no decision is Handled's (design 7.7): its items open under its row there, with Keep all at the end.
+  test("what the assistant did opens under its own row, each step with its way back and none asking to be kept", async ({ page }) => {
+    test.setTimeout(120_000);
     await page.setViewportSize({ width: 1200, height: 900 });
     await page.goto("?token=e2e-token#work/handled");
-    const row = page.locator("[data-handled-batches] li[data-row]").first();
+    await handOneIn(page);
+    await page.getByRole("group", { name: "Which list" }).getByRole("button", { name: /^What .+ did/ }).click(LOADED);
+    const row = page.locator("[data-handled-work] [data-standing]").first();
     await expect(row).toBeVisible(LOADED);
-    await row.getByRole("button", { name: /^Look over/ }).click();
-    const card = page.locator("[data-handled-batch-sheet]");
-    await expect(card).toBeVisible(LOADED);
-    const keep = card.getByRole("button", { name: /^Keep (it|all \d+)$/ }).last();
-    await expect(keep).toBeVisible();
-    await expect(keep).toHaveAttribute("data-weight", "filled");
-    await expect(page.locator('main [data-weight="filled"]')).toHaveCount(1);
+    await row.getByRole("button", { name: /^What .+ did \(\d+\)/ }).click();
+    await expect(row.locator("[data-handled-result] [data-item]").first()).toBeVisible(LOADED);
+    await expect(page.getByRole("main").getByRole("button", { name: /^(Keep|Looks good)/ })).toHaveCount(0);
   });
 
   test("with no review open the first decision carries the one filled button", async ({ page }) => {

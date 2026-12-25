@@ -1,0 +1,2 @@
+/* A piece that is never cut while the line can hold it: as wide as its words, up to the line; wider than that, it wraps inside itself. */
+.whole { display: inline-block; max-width: 100%; vertical-align: baseline; text-decoration: inherit; }

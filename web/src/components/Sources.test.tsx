@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { whenText } from "../lib/dates";
@@ -59,14 +59,17 @@ const kind = (
   first_run: S["WatchKindView"]["first_run"] = "baseline",
 ): S["WatchKindView"] => ({ name, label, plugin, items, first_run });
 
-const KINDS = [
+const KINDS: S["WatchKindView"][] = [
   kind("folder", "A folder", null, [field("path", "text"), field("patterns", "list", { value: [], default: [] })]),
-  kind("demo/calendar", "A calendar", "demo", [
-    field("address", "text"),
-    field("days_ahead", "integer", { value: 30, default: 30 }),
-    field("options.depth", "integer", { value: 1, default: 1 }),
-  ]),
-  kind("demo/mailbox", "A mailbox", "demo", [field("folder", "text")], "recent"),
+  {
+    ...kind("demo/calendar", "A calendar", "demo", [
+      field("address", "text"),
+      field("days_ahead", "integer", { value: 30, default: 30 }),
+      field("options.depth", "integer", { value: 1, default: 1 }),
+    ]),
+    reads: ["calendar"],
+  },
+  { ...kind("demo/mailbox", "A mailbox", "demo", [field("folder", "text")], "recent"), reads: ["mail"] },
   kind("other/feed", "A feed", "other", [field("url", "text")]),
 ];
 
@@ -101,11 +104,22 @@ function open(
   return { calls, onAsk };
 }
 
-const row = async (label: string) => (await screen.findByRole("listitem", { name: label })) as HTMLElement;
+/** A connection's row. With several accounts each card is one short row that opens, so Details is pressed on the cards first. */
+const row = async (label: string) =>
+  await waitFor(async () => {
+    for (const button of screen.queryAllByRole("button", { name: /^Show details for / })) await userEvent.click(button);
+    const found = screen.queryByRole("listitem", { name: label });
+    expect(found).not.toBeNull();
+    return found as HTMLElement;
+  });
 
 async function continueAdd(user: ReturnType<typeof userEvent.setup>, form = screen.getByRole("form", { name: "Add mail, calendar or folder" })) {
+  // The kinds have loaded when a card or the second step shows.
+  await waitFor(() => expect(within(form).queryAllByRole("radio").length + within(form).queryAllByText("Step 2 of 2").length).toBeGreaterThan(0));
   const next = within(form).queryByRole("button", { name: "Continue" });
   if (next) await user.click(next);
+  // Choosing a card is the step: wait for the details to take its place.
+  await waitFor(() => expect(within(form).queryByText("Step 1 of 2")).toBeNull());
 }
 
 async function backToKinds(user: ReturnType<typeof userEvent.setup>, form = screen.getByRole("form", { name: "Add mail, calendar or folder" })) {
@@ -134,7 +148,7 @@ test("connections are cards: a folder or feed is a row in the shared card, with 
   const card = within(list).getByRole("region", { name: "Folders and feeds" });
   const item = within(card).getByRole("listitem", { name: "Source a" });
   // The privacy is plain words in the row's meta line, never a bordered tag.
-  expect(within(item).getByText("Confidential")).toBeInTheDocument();
+  expect(within(item).getByText("Privacy: Confidential")).toBeInTheDocument();
   expect(item.querySelector("[data-privacy]")).not.toBeNull();
   expect(item.querySelector("[data-pill]")).toBeNull();
   expect(item.querySelector("[data-state-mark]")).toBeInTheDocument();
@@ -151,10 +165,10 @@ test("adding a connection is a two-step drawer", async () => {
   expect(within(drawer).getByRole("heading", { name: "Add mail, calendar or folder" })).toBeInTheDocument();
   expect(within(drawer).queryByRole("heading", { name: "Choose what to read" })).toBeNull();
   expect(within(drawer).getByText("Step 1 of 2")).toBeInTheDocument();
-  // Nothing is chosen at first, so Continue waits for a choice.
-  expect(within(drawer).getByRole("button", { name: "Continue" })).toBeDisabled();
+  // The first step is only the choice: there is no Continue to wait for, and choosing a card is the step.
+  expect(within(drawer).queryByRole("button", { name: "Continue" })).toBeNull();
   await user.click(within(drawer).getByRole("radio", { name: /A folder/ }));
-  await user.click(within(drawer).getByRole("button", { name: "Continue" }));
+  expect(within(drawer).queryByRole("button", { name: "Continue" })).toBeNull();
   expect(within(drawer).getByText("Step 2 of 2")).toBeInTheDocument();
   expect(within(drawer).getByLabelText("Name")).toBeInTheDocument();
 });
@@ -174,7 +188,8 @@ test("every kind is a card with a title and a line, the groups are labels, and n
   expect(within(drawer).getByRole("radio", { name: /Example mail/ }).closest("label")).toHaveTextContent("Your mail, only read, never changed or sent.");
   expect(within(drawer).getByRole("radio", { name: /Example calendar/ }).closest("label")).toHaveTextContent("Your calendar events, only read.");
   // One group label for each group, drawn as the shared label.
-  expect(drawer.querySelectorAll("[data-group-label]")).toHaveLength(2);
+  expect(drawer.querySelectorAll("[data-group-label]")).toHaveLength(3);
+  expect([...drawer.querySelectorAll("[data-group-label]")].map((g) => g.textContent)).toEqual(["Mail", "Calendars", "Folders"]);
 });
 
 test("on the second step Escape and the close button close the drawer at once, with nothing typed to lose; typed text asks first", async () => {
@@ -184,7 +199,6 @@ test("on the second step Escape and the close button close the drawer at once, w
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
     const drawer = await screen.findByRole("dialog");
     await user.click(within(drawer).getByRole("radio", { name: /A folder/ }));
-    await user.click(within(drawer).getByRole("button", { name: "Continue" }));
     // The cursor moved to the new step's first field, not left on the page behind.
     const name = within(drawer).getByLabelText("Name");
     await waitFor(() => expect(name).toHaveFocus());
@@ -196,7 +210,6 @@ test("on the second step Escape and the close button close the drawer at once, w
   await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
   const drawer = await screen.findByRole("dialog");
   await user.click(within(drawer).getByRole("radio", { name: /A folder/ }));
-  await user.click(within(drawer).getByRole("button", { name: "Continue" }));
   await user.type(within(drawer).getByLabelText("Name"), "My notes");
   await user.keyboard("{Escape}");
   expect((await screen.findAllByText(/Keep editing|Discard/)).length).toBeGreaterThan(0);
@@ -208,7 +221,6 @@ test("each kind's fields have a short label of their own, never a sentence", asy
   await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
   const drawer = await screen.findByRole("dialog");
   await user.click(within(drawer).getByRole("radio", { name: /A folder/ }));
-  await user.click(within(drawer).getByRole("button", { name: "Continue" }));
   expect(within(drawer).getByLabelText("Folder")).toBeInTheDocument();
   expect(within(drawer).getByLabelText("Files to read")).toBeInTheDocument();
 });
@@ -427,13 +439,15 @@ describe("adding a source", () => {
     open([source("a")]);
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
     const form = await screen.findByRole("form", { name: "Add mail, calendar or folder" });
-    expect(within(form).getByRole("group", { name: "Built in" })).toHaveTextContent("A folder");
-    const demo = within(form).getByRole("group", { name: "Demo" });
-    expect(within(demo).getAllByRole("radio").map((r) => r.parentElement?.textContent)).toEqual(["A calendar", "A mailbox"]);
+    // The kinds are grouped by what they read, in this order, whoever provides them.
+    expect([...form.querySelectorAll("[data-group-label]")].map((g) => g.textContent)).toEqual(["Mail", "Calendars", "Folders", "Other"]);
+    expect(within(form).getByRole("group", { name: "Mail" })).toHaveTextContent("A mailbox");
+    expect(within(form).getByRole("group", { name: "Calendars" })).toHaveTextContent("A calendar");
+    expect(within(form).getByRole("group", { name: "Folders" })).toHaveTextContent("A folder");
     expect(within(form).getByRole("group", { name: "Other" })).toHaveTextContent("A feed");
     // No form for a kind until one is chosen.
     expect(within(form).queryByLabelText("Name")).toBeNull();
-    await user.click(within(form).getByRole("radio", { name: "A calendar" }));
+    await user.click(within(form).getByRole("radio", { name: /^A calendar/ }));
     await continueAdd(user, form);
     expect(within(form).getByLabelText("About address")).toBeInTheDocument();
     expect(within(form).getByLabelText("About days_ahead")).toHaveValue("30");
@@ -441,10 +455,33 @@ describe("adding a source", () => {
     expect(within(form).getByLabelText("How often to read")).toHaveValue("");
     // Switching kind shows that kind's form.
     await backToKinds(user, form);
-    await user.click(within(form).getByRole("radio", { name: "A mailbox" }));
-    await continueAdd(user, form);
+    await user.click(within(form).getByRole("radio", { name: /^A mailbox/ }));
     expect(within(form).queryByLabelText("About address")).toBeNull();
     expect(within(form).getByLabelText("About folder")).toBeInTheDocument();
+  });
+
+  test("a folder to read and a capture folder are one card, A folder, and whose words are in it is asked on the next step (S-1348)", async () => {
+    const user = userEvent.setup();
+    const capture = kind("capture", "A capture folder", null, [field("path", "text")]);
+    const { calls } = open([], {
+      "GET watch/kinds": () => [KINDS[0], capture],
+      "POST watch/sources": () => SAVED([], [{ id: "own" }]),
+    });
+    await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
+    const form = await screen.findByRole("form", { name: "Add mail, calendar or folder" });
+    const cards = await within(form).findAllByRole("radio");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].closest("label")).toHaveTextContent(/^A folder/);
+    expect(form).not.toHaveTextContent("A capture folder");
+    await user.click(cards[0]);
+    const own = await within(form).findByRole("group", { name: "Whose words are in this folder?" });
+    expect(within(own).getByRole("radio", { name: "Documents and notes from anywhere" })).toBeChecked();
+    await user.type(within(form).getByLabelText("Folder"), "notes");
+    await user.click(within(own).getByRole("radio", { name: /^My own notes/ }));
+    // The folder typed stays when the choice changes.
+    expect(within(form).getByLabelText("Folder")).toHaveValue("notes");
+    await user.click(within(form).getByRole("button", { name: "Add connection" }));
+    await waitFor(() => expect(post(calls, "POST watch/sources")).toMatchObject({ connector: "capture" }));
   });
 
   test("the plain mailbox offers the mail services by name: one picked shows its steps and two fields with the cursor in the address; Another mailbox shows the full form", async () => {
@@ -460,7 +497,7 @@ describe("adding a source", () => {
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
     const form = await screen.findByRole("form", { name: "Add mail, calendar or folder" });
     // Other kinds show no mail services.
-    await user.click(within(form).getByRole("radio", { name: /^A folder on this computer/ }));
+    await user.click(within(form).getByRole("radio", { name: /^A folder/ }));
     await continueAdd(user, form);
     expect(within(form).queryByLabelText("Mail service")).toBeNull();
     await backToKinds(user, form);
@@ -538,12 +575,12 @@ describe("adding a source", () => {
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
     const form = await screen.findByRole("form", { name: "Add mail, calendar or folder" });
     expect(form.querySelector("[data-first-read]")).toBeNull();
-    await user.click(within(form).getByRole("radio", { name: /^A folder on this computer/ }));
+    await user.click(within(form).getByRole("radio", { name: /^A folder/ }));
     await continueAdd(user, form);
     expect(within(form).getByText("Existing items aren't sent to the assistant. New items are. Choose Look at the last day to include recent arrivals and changes.")).toBeInTheDocument();
     // A kind that also hands in the recent past has nothing to explain.
     await backToKinds(user, form);
-    await user.click(within(form).getByRole("radio", { name: "A mailbox" }));
+    await user.click(within(form).getByRole("radio", { name: /^A mailbox/ }));
     await continueAdd(user, form);
     expect(form.querySelector("[data-first-read]")).toBeNull();
   });
@@ -554,14 +591,14 @@ describe("adding a source", () => {
     open([], { "GET watch/kinds": () => [kind("folder", "A folder", null, [field("path", "text")], "intake"), mail] });
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
     const form = await screen.findByRole("form", { name: "Add mail, calendar or folder" });
-    await user.click(within(form).getByRole("radio", { name: /^A folder on this computer/ }));
+    await user.click(within(form).getByRole("radio", { name: /^A folder/ }));
     await continueAdd(user, form);
-    expect(within(form).getByText(/What is already there is taken in quietly\. What is new or changes is read from then on/)).toBeInTheDocument();
+    expect(within(form).getByText(/What is already there is read once\. What is new or changes is read from then on/)).toBeInTheDocument();
     expect(within(form).queryByText(/Older mail/)).toBeNull();
     await backToKinds(user, form);
     await user.click(within(form).getByRole("radio", { name: /^A mailbox\s*Mail from/ }));
     await continueAdd(user, form);
-    expect(within(form).getByText(/taken in quietly: you get one list to look over, not a line for each item/)).toBeInTheDocument();
+    expect(within(form).getByText(/read once and shown as one list for you to look over, not a line for each item/)).toBeInTheDocument();
     expect(within(form).getByText(/Older mail isn't read, and Today says how far back it looked/)).toBeInTheDocument();
   });
 
@@ -570,7 +607,7 @@ describe("adding a source", () => {
     open([], { "GET watch/kinds": () => [kind("folder", "A folder", null, [field("path", "text", { default: "" , value: ""}), field("max_kb", "integer", { advanced: true, value: 512, default: 512 })])] });
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
     const form = await screen.findByRole("form", { name: "Add mail, calendar or folder" });
-    await user.click(within(form).getByRole("radio", { name: /^A folder on this computer/ }));
+    await user.click(within(form).getByRole("radio", { name: /^A folder/ }));
     await continueAdd(user, form);
     await user.type(within(form).getByLabelText("Folder"), "docs");
     await user.clear(within(form).getByLabelText("Largest file, in KB"));
@@ -585,7 +622,7 @@ describe("adding a source", () => {
     expect(within(form).getByText("Leave empty to name it after what it reads.")).toBeInTheDocument();
   });
 
-  test("how often is as set in Settings or 10, 15, 30, 60 or 240 minutes, and a new source starts at the setting", async () => {
+  test("how often is as set in Settings or 5, 10, 15, 30, 60 or 240 minutes, and a new source starts at the setting", async () => {
     const user = userEvent.setup();
     open([]);
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
@@ -595,6 +632,7 @@ describe("adding a source", () => {
     expect(every).toHaveValue("");
     expect(within(await snapshotOf(every)).getAllByRole("option").map((o) => o.textContent)).toEqual([
       "As set in Settings",
+      "every 5 minutes",
       "every 10 minutes",
       "every 15 minutes",
       "every 30 minutes",
@@ -607,7 +645,7 @@ describe("adding a source", () => {
     const user = userEvent.setup();
     const { calls } = open([], { "POST watch/sources": () => SAVED([], [{ id: "work-calendar" }]) });
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
-    await user.click(await screen.findByRole("radio", { name: "A calendar" }));
+    await user.click(await screen.findByRole("radio", { name: /^A calendar/ }));
     await continueAdd(user);
     await user.type(screen.getByLabelText("Name"), "Work calendar");
     await user.type(screen.getByLabelText("About address"), "env:WORK_ADDRESS");
@@ -625,7 +663,7 @@ describe("adding a source", () => {
       "POST settings": () => ({ changes: [], fingerprint: "fp-3", needs_restart: false }),
     });
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
-    await user.click(await screen.findByRole("radio", { name: "A calendar" }));
+    await user.click(await screen.findByRole("radio", { name: /^A calendar/ }));
     await continueAdd(user);
     await user.type(screen.getByLabelText("Name"), "Work calendar");
     await user.type(screen.getByLabelText("About address"), "env:WORK_ADDRESS");
@@ -652,7 +690,7 @@ describe("adding a source", () => {
     await waitFor(() => expect(post(calls, "POST settings")).toEqual({ changes: {}, reset: ["watch.sources"], fingerprint: "fp-2" }));
   });
 
-  test("adding a page or feed asks whose work is on it with Another group's chosen, and a calendar is not asked", async () => {
+  test("adding a page or feed asks whether new entries become to-dos with No, just keep them chosen, and a calendar is not asked", async () => {
     const user = userEvent.setup();
     const feed = { ...kind("other/feed", "A feed", "other", [field("url", "text")]), default_stance: "understand" as const };
     const calendar = { ...kind("demo/calendar", "A calendar", "demo", [field("address", "text")]), default_stance: "follow" as const };
@@ -661,16 +699,16 @@ describe("adding a source", () => {
       "POST watch/sources": () => SAVED([], [{ id: "news" }]),
     });
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
-    await user.click(await screen.findByRole("radio", { name: "A calendar" }));
+    await user.click(await screen.findByRole("radio", { name: /^A calendar/ }));
     await continueAdd(user);
-    expect(screen.queryByRole("group", { name: "Whose work is on it?" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Should new entries become to-dos for you?" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Back" }));
     await user.click(await screen.findByRole("radio", { name: "A feed" }));
     await continueAdd(user);
-    const whose = await screen.findByRole("group", { name: "Whose work is on it?" });
-    expect(within(whose).getByRole("radio", { name: "Another group's" })).toBeChecked();
+    const whose = await screen.findByRole("group", { name: "Should new entries become to-dos for you?" });
+    expect(within(whose).getByRole("radio", { name: "No, just keep them" })).toBeChecked();
     await user.type(screen.getByLabelText("About url"), "env:NEWS_ADDRESS");
-    await user.click(within(whose).getByRole("radio", { name: "Mine to track" }));
+    await user.click(within(whose).getByRole("radio", { name: "Yes" }));
     await user.click(screen.getByRole("button", { name: "Add connection" }));
     await waitFor(() => expect(post(calls, "POST watch/sources")).toBeDefined());
     expect(post(calls, "POST watch/sources")).toMatchObject({ connector: "other/feed", stance: "follow" });
@@ -712,7 +750,7 @@ describe("adding a source", () => {
     expect(await within(row).findByText("1 name in this calendar is nobody you know.")).toBeInTheDocument();
   });
 
-  test("left as it comes, a new feed is sent as Another group's", async () => {
+  test("left as it comes, a new feed is sent as only to understand", async () => {
     const user = userEvent.setup();
     const feed = { ...kind("other/feed", "A feed", "other", [field("url", "text")]), default_stance: "understand" as const };
     const { calls } = open([], { "GET watch/kinds": () => [feed], "POST watch/sources": () => SAVED([], [{ id: "news" }]) });
@@ -790,7 +828,7 @@ describe("adding a source", () => {
         }),
     });
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
-    await user.click(await screen.findByRole("radio", { name: "A calendar" }));
+    await user.click(await screen.findByRole("radio", { name: /^A calendar/ }));
     await continueAdd(user);
     await user.type(screen.getByLabelText("About address"), "https-ish");
     await user.click(screen.getByRole("button", { name: "Add connection" }));
@@ -807,7 +845,7 @@ describe("adding a source", () => {
     const user = userEvent.setup();
     open([], { "POST watch/sources": () => new Refuse(400, "address: Field required") });
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
-    await user.click(await screen.findByRole("radio", { name: "A calendar" }));
+    await user.click(await screen.findByRole("radio", { name: /^A calendar/ }));
     await continueAdd(user);
     await user.type(screen.getByLabelText("Name"), "Mine");
     await user.click(screen.getByRole("button", { name: "Add connection" }));
@@ -820,7 +858,7 @@ describe("adding a source", () => {
     const user = userEvent.setup();
     open([]);
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
-    await user.click(await screen.findByRole("radio", { name: "A calendar" }));
+    await user.click(await screen.findByRole("radio", { name: /^A calendar/ }));
     await continueAdd(user);
     await user.clear(screen.getByLabelText("About days_ahead"));
     await user.type(screen.getByLabelText("About days_ahead"), "soon");
@@ -838,6 +876,7 @@ describe("adding a source", () => {
     expect(within(form).getByLabelText("About url")).toBeInTheDocument();
     // With one add-on there is no heading to tell groups apart.
     expect(within(form).queryByRole("group", { name: "Other" })).toBeNull();
+
     await user.click(within(form).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("form", { name: "Add mail, calendar or folder" })).toBeNull();
   });
@@ -874,7 +913,7 @@ describe("adding a source", () => {
   test("an add-on with several kinds offers just those", async () => {
     open([], {}, { add: { plugin: "demo", n: 1 } });
     const form = await screen.findByRole("form", { name: "Add mail, calendar or folder" });
-    expect((await within(form).findAllByRole("radio")).map((r) => r.parentElement?.textContent)).toEqual(["A calendar", "A mailbox"]);
+    expect((await within(form).findAllByRole("radio")).map((r) => r.closest("label")?.querySelector("strong")?.textContent)).toEqual(["A mailbox", "A calendar"]);
   });
 
   test("asking to add one tells the app the request was taken up, so it isn't repeated", async () => {
@@ -889,7 +928,7 @@ describe("adding a source", () => {
     open([], { "GET watch/kinds": () => [] });
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
     expect(await screen.findByText(/Turn on a mail or calendar add-on, then sign in to add a connection/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
   });
 });
 
@@ -938,6 +977,26 @@ describe("a mailbox's folders", () => {
     const sent = await within(form).findByRole("combobox", { name: "Sent folder" });
     expect(within(await snapshotOf(sent)).getAllByRole("option").map((o) => o.textContent)).toContain("Old sent");
     expect(sent).toHaveValue("Old sent");
+  });
+
+  test("a folder saved in the encoded form is shown, and saved again, as it is spelled", async () => {
+    const user = userEvent.setup();
+    const { calls } = open([source("a", { connector: "mailbox" })], {
+      "GET watch/kinds": () => [mailboxKind],
+      "GET settings": () => stored([{ id: "a", settings: { sent_folder: "Sent", archive_folder: "&MLQw33ux-", folder: "Entw&APw-rfe" } }]),
+      "GET watch/a/folders": () => ({ folders: ["Inbox", "Sent", "Entwürfe", "ゴミ箱"], sent: "Sent", taken: ["Entwürfe"], spelled: { "Entw&APw-rfe": "Entwürfe", "&MLQw33ux-": "ゴミ箱" } }),
+      "POST watch/sources/a": () => SAVED([{ id: "a" }], [{ id: "a" }]),
+    });
+    await choose(user, "Source a", "Change");
+    const form = await screen.findByRole("form", { name: "Change Source a" });
+    const archive = await within(form).findByRole("combobox", { name: "Archive folder" });
+    expect(archive).toHaveValue("ゴミ箱");
+    expect(within(await snapshotOf(archive)).getAllByRole("option").map((o) => o.textContent)).toEqual(["Not chosen", "Inbox", "Sent", "Entwürfe", "ゴミ箱"]);
+    expect(within(form).getByRole("textbox", { name: "Folder to read" })).toHaveValue("Entwürfe");
+    await user.selectOptions(within(form).getByRole("combobox", { name: "Sent folder" }), "Entwürfe");
+    await user.click(within(form).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(body(calls, "POST watch/sources/a")).toBeDefined());
+    expect(body(calls, "POST watch/sources/a")).toMatchObject({ settings: { sent_folder: "Entwürfe", archive_folder: "ゴミ箱", folder: "Entwürfe" } });
   });
 
   test("when the folders can't be read the two settings stay text boxes", async () => {
@@ -1226,6 +1285,25 @@ describe("a source's menu", () => {
     expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
   });
 
+  test("Remove on a mailbox names the sent mail that goes with it", async () => {
+    const user = userEvent.setup();
+    open([source("a"), source("b", { mailbox: "a" })], { "POST watch/sources/a/remove": () => SAVED([{ id: "a" }, { id: "b" }], []) });
+    await choose(user, "Source a", "Remove");
+    expect(await screen.findByText("Removed Source a and Source b. What they already brought in stays.")).toBeInTheDocument();
+  });
+
+  test("a mailbox's sent mail says whose sides and privacy it has, and offers neither to change", async () => {
+    const user = userEvent.setup();
+    open([source("a", { connector: "folder" }), source("b", { connector: "folder", mailbox: "a" })]);
+    await choose(user, "Source b", "Change");
+    const form = await screen.findByRole("form");
+    expect(await within(form).findByText(/This is part of Source a\. Its sides, privacy and account are the ones Source a has\./)).toBeInTheDocument();
+    expect(within(form).queryByLabelText("Privacy")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await choose(user, "Source a", "Change");
+    expect(await within(await screen.findByRole("form")).findByLabelText("Privacy")).toBeInTheDocument();
+  });
+
   test("Undo after Remove puts the source back as it was", async () => {
     const user = userEvent.setup();
     const { calls } = open([source("a")], {
@@ -1256,6 +1334,19 @@ describe("a source's menu", () => {
     await choose(user, "Source a", "Remove");
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove it and delete the sign-in" }));
     await waitFor(() => expect(body(calls, "POST watch/sources/a/remove")).toEqual({ fingerprint: "fp-1", delete_sign_in: true }));
+  });
+
+  test("the Remove question names Delete everything as the way to delete what was read, only where the app offers it (S-1853)", async () => {
+    for (const local of [true, false]) {
+      const user = userEvent.setup();
+      open([source("a", { removal_deletes_sign_in: true })], { "GET setup": () => ({ local }) });
+      await choose(user, "Source a", "Remove");
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog).toHaveTextContent("what it already read stays in your work");
+      if (local) expect(dialog).toHaveTextContent("To delete what it read, use Delete everything in Settings, Advanced: it deletes all your work in the app, not only this.");
+      else expect(dialog).not.toHaveTextContent("Delete everything");
+      cleanup();
+    }
   });
 
   test("a screen that was out of date: the server refuses, the question opens with the cursor on Cancel, its button sends the yes, and Cancel sends nothing more", async () => {
@@ -1337,7 +1428,7 @@ describe("a secret setting typed on the screen", () => {
     const user = userEvent.setup();
     const calls = open([], routes()).calls;
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
-    await user.click(await screen.findByRole("radio", { name: "A mailbox" }));
+    await user.click(await screen.findByRole("radio", { name: /^A mailbox/ }));
     await continueAdd(user);
     await user.type(screen.getByLabelText("Name"), "Work mail");
     await user.type(screen.getByLabelText("About host"), "mail.example.com");
@@ -1358,7 +1449,7 @@ describe("a secret setting typed on the screen", () => {
     const user = userEvent.setup();
     const calls = open([], routes()).calls;
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
-    await user.click(await screen.findByRole("radio", { name: "A mailbox" }));
+    await user.click(await screen.findByRole("radio", { name: /^A mailbox/ }));
     await continueAdd(user);
     await user.type(await screen.findByLabelText("Where the password is kept, as a reference."), "typed-here");
     expect(screen.queryByRole("button", { name: "Name where it is kept" })).toBeNull();
@@ -1424,7 +1515,7 @@ describe("a secret setting typed on the screen", () => {
     const user = userEvent.setup();
     open([], routes(false));
     await user.click(await screen.findByRole("button", { name: "Add mail, calendar or folder" }));
-    await user.click(await screen.findByRole("radio", { name: "A mailbox" }));
+    await user.click(await screen.findByRole("radio", { name: /^A mailbox/ }));
     await continueAdd(user);
     const box = await screen.findByLabelText("Where the password is kept, as a reference.");
     await waitFor(() => expect(box).toHaveAttribute("type", "text"));
@@ -1551,7 +1642,7 @@ test("a connection whose add-on isn't installed names the add-on in plain words 
   expect(await within(item).findByText("Calendar add-on isn't installed, so this connection can't be read.")).toBeInTheDocument();
   expect(item).not.toHaveTextContent("gone/calendar");
   await user.click(within(item).getByRole("button", { name: "Install Calendar add-on" }));
-  await user.click(within(await screen.findByRole("dialog", { name: /^Before you install/ })).getByRole("button", { name: "Install" }));
+  await user.click(within(await screen.findByRole("dialog", { name: /^Before you add/ })).getByRole("button", { name: "Add" }));
   await waitFor(() => expect(installed).toBe(true));
   expect(calls.filter((c) => c.route === "POST packs/gone/install")).toHaveLength(1);
   // Installed, it waits for a restart the person chooses: the row says so with Restart now, and never restarts by itself.

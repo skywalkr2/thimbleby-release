@@ -164,9 +164,9 @@ def test_items_the_rules_place_under_a_project_are_one_input_for_it_and_the_rest
             set(),
             lambda tx, e: None,
         )
-        assert len(made) == 2
+        assert len(made) == 2 and {change for change, _ in made} == {"new"}
         by_project = {}
-        for rid in made:
+        for _, rid in made:
             request = store.read().get("request", rid)
             by_project[request.data.get("project")] = text_of(ws, store, request)[0]
         assert "Story 0" in by_project[home] and "Story 1" in by_project[home] and "Story 2" not in by_project[home]

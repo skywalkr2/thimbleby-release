@@ -1,10 +1,11 @@
-// To-dos and questions (design 7.5, 6.8, 6.9): every open to-do and every open question in one place each. A to-do row
+// To-dos and questions (design 7.5, 6.8, 6.9): every open to-do and every open question in one place each. The questions are
+// two tabs: Questions for you (put to the person, waiting for their answer) and Asked by you (the ones they sent). A to-do row
 // has its owners, due date, project (and the project that holds it), where it came from, and its state; a question row
 // who it waits on and since when. Both are narrowed by project, person and state, each chosen from a list. A row's one
 // primary act is the likeliest next step, and the rest are in its menu: edit, reassign, merge a near-duplicate, hold,
 // drop, a note to the assistant. Every act is the person's own, at once, with Undo; the server records its signal.
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import { useReadsFirst } from "../lib/live";
 import { useReviewTime } from "../lib/review-time";
@@ -18,6 +19,7 @@ import {
   NO_FILTERS,
   QUESTION_STATES,
   actionsShown,
+  forYou,
   groupActions,
   questionsShown,
   takeFilters,
@@ -29,12 +31,16 @@ import {
 import { useSaid } from "../lib/repeat";
 import { revealOrKeep } from "../lib/reveal";
 import { openOnToday } from "./AnswerOnToday";
+import { useAddOwnRequest } from "./HandIn";
+import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
 import { AnswerKeptOpen } from "./PointedParts";
 import { filterCanChange } from "../lib/filterbar";
 import { onSide, useSideFilter, useSides, type SideChoice } from "../lib/sides";
 import { useSideSlot } from "../lib/marks";
 import { recordView, toHash, viewHref } from "../lib/views";
+import { answerBody, saidIn, useOwnWords, type Said } from "../lib/own-words";
 import { useWords } from "../lib/wording";
+import { OwnWordsArea } from "./OwnWordsArea";
 import { Pill } from "../ui/Pill";
 import { Icon } from "../ui/Icon";
 import { GroupLabel } from "../ui/GroupLabel";
@@ -47,15 +53,16 @@ import { UndoLink } from "../ui/UndoLink";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
 import { ListState } from "../ui/ListState";
 import { AskChooser } from "./AskChooser";
-import { SideFilter } from "./SideFilter";
+import { useSideCounts } from "../lib/side-counts";
 import { useChangeThis, useNotMineToTrack, useQuestionMenu } from "./ChangeThis";
 import { closeEditorOf, useOneEditor } from "../lib/one-editor";
 import { useDropAction } from "./DropAction";
 import { useAddTodo } from "./AddTodo";
 import { useEditAction } from "./EditAction";
 import { Button } from "../ui/Button";
+import { DueEditor } from "./DueEditor";
 import { useStopRepeat } from "./StopRepeat";
-import { NoteBox, useNoted } from "./NoteBox";
+import { NoteBox, useAnswered, useNoted } from "./NoteBox";
 import { LearnedLines } from "./Learned";
 import { HoldNote, useHold } from "./OnHold";
 import styles from "./OpenItems.module.css";
@@ -63,6 +70,8 @@ import { OriginLink } from "./Origin";
 import { useHandToAssistant } from "./HandToAssistant";
 import { usePlaceText } from "../lib/place";
 import { NeedsADateLine } from "./NeedsADate";
+import { useTickedRows, type KeptRows } from "../lib/ticked-rows";
+import { useKeptCursor } from "../lib/kept-cursor";
 import { ProjectTag } from "./ProjectTag";
 import { ViewTags, useViewLabels } from "./ViewTags";
 import { NotesTitle } from "./ActionNotes";
@@ -79,8 +88,11 @@ import { RoundCheck } from "../ui/RoundCheck";
 import { TabStrip } from "../ui/TabStrip";
 import { RowList } from "../ui/RowList";
 import { ListDetail } from "../ui/ListDetail";
+import { NotShown } from "./NotShown";
 import { RecordPage } from "./RecordPage";
-type Tab = "actions" | "questions" | "done";
+import { undone } from "../lib/undo-outcome";
+// "questions" holds what waits for the person's answer ("Questions for you"); "asked" the questions they sent ("Asked by you").
+type Tab = "actions" | "questions" | "asked" | "done";
 
 /** The width the list needs beside the pane: a round check, a title with its line under it, the primary and the menu. */
 const TODOS_FIT = 480;
@@ -93,6 +105,9 @@ const OWN_ROWS = ["open-items"];
 export function OpenItems() {
   const { t, tn } = useWords();
   useReviewTime("open");
+  // The cursor stays on the list when the row that has it is ticked, taken back or answered.
+  const screen = useRef<HTMLElement>(null);
+  useKeptCursor(screen, () => document.getElementById("open-title"));
   const items = useQuery({ queryKey: ["open-items"], queryFn: api.openItems });
   // A to-do the person adds here is read back before Today's lines and the other screens' reads.
   useReadsFirst(OWN_ROWS);
@@ -102,18 +117,21 @@ export function OpenItems() {
   // The Done tab reads its own list, only while it is open; a to-do ticked or reopened anywhere reads it again.
   const finished = useQuery({ queryKey: ["open-items", "done"], queryFn: api.doneItems, enabled: tab === "done" });
   const [filters, setFilters] = useState<Filters>(takeFilters);
-  // The to-dos just ticked stay in their place, struck through, with Undo, until the person moves on (another tab or filter).
-  const [settled, setSettled] = useState<Map<string, OpenAction>>(new Map());
   const ids = useId();
   const addTodo = useAddTodo();
   // With a side beside Personal, the list can be narrowed to one side; what is on no side shows under every choice.
   const side = useSideFilter();
   const actions = (items.data?.actions ?? []).filter((a) => onSide(a.side, side.picked, a.views, !!a.project_name));
-  const questions = (items.data?.questions ?? []).filter((q) => onSide(q.side, side.picked, q.views, (q.projects ?? []).length > 0));
+  const everyQuestion = (items.data?.questions ?? []).filter((q) => onSide(q.side, side.picked, q.views, (q.projects ?? []).length > 0));
+  const questions = everyQuestion.filter(forYou);
+  const asked = everyQuestion.filter((q) => !forYou(q));
+  // The question rows of the tab showing: put to the person on Questions for you, sent by them on Asked by you.
+  const tabQuestions = tab === "asked" ? asked : questions;
 
-  // What the open tab holds under a side choice (the side filter's own counts), and before any filter: a short tab has no filter bar.
+  // What the open tab holds under a side choice: the header's "Filter by side" says it beside each choice.
   // A count beside a filter counts what the filters would show: the pills and the tabs say the number of rows the list holds under
-  // the person, project and state chosen (a state belongs to its own tab, so the other tab leaves it out).
+  // the person, project and state chosen (a state belongs to its own tab, so the other tab leaves it out). Asked by you waits on
+  // others, so it counts nothing there, as its tab has no number.
   const tabCount = (choice: SideChoice) =>
     tab === "done"
       ? (finished.data?.actions ?? []).filter((a) => onSide(a.side, choice, a.views, !!a.project_name)).length
@@ -123,16 +141,13 @@ export function OpenItems() {
             filters,
           ).length
         : questionsShown(
-            (items.data?.questions ?? []).filter((q) => onSide(q.side, choice, q.views, (q.projects ?? []).length > 0)),
+            (items.data?.questions ?? []).filter((q) => forYou(q) && onSide(q.side, choice, q.views, (q.projects ?? []).length > 0)),
             filters,
           ).length;
-  // The sides the open tab's rows are on, before any side is chosen: the side choice can change the list only with two or more.
-  const sidesHeld = new Set(
-    (tab === "done" ? (finished.data?.actions ?? []) : tab === "actions" ? (items.data?.actions ?? []) : (items.data?.questions ?? [])).map((r) => r.side).filter(Boolean),
-  ).size;
+  useSideCounts(tab === "asked" ? null : tabCount);
   // A tab's count is the number of rows the tab holds under the filters chosen (a state belongs to its own tab, so the other tab
   // leaves it out). What waits on the person is a named pair of its own: the line under the title says it after the rows (the menu's badge
-  // is every row of both tabs).
+  // is every row of the two counted tabs, To-dos and Questions for you; Asked by you waits on others and has no number).
   const mine = workCounts(actions, questions);
   const tabNumbers = {
     actions: actionsShown(actions, tab === "actions" ? filters : { ...filters, state: "" }).length,
@@ -142,42 +157,40 @@ export function OpenItems() {
   // The rows of the open tab shown now, the same rows as the list below and the tab's number: the to-dos with no day are a group of
   // their own at the top of the list.
   const narrowed = actionsShown(actions, filters);
+  // The to-dos just ticked stay in their place, dated or not, struck through, with Undo, until the person moves on (another tab or filter).
+  const { kept, rows: actionRows, ticked, clear: clearTicked } = useTickedRows(actions, (a) => actionsShown([a], filters).length > 0 && onSide(a.side, side.picked, a.views, !!a.project_name));
   const needDate = narrowed.filter((a) => a.needs_date);
   const shownActions = narrowed.filter((a) => !a.needs_date);
-  const shownQuestions = questionsShown(questions, filters);
+  const shownQuestions = questionsShown(tabQuestions, filters);
   const total = tab === "done" ? 0 : tab === "actions" ? narrowed.length : shownQuestions.length;
 
-  // "11 open: 6 overdue · 1 coming up · 4 need a date": the facts the list can be narrowed by come first, and they add up to the
-  // number before them. Then the person's own count, the number the menu's badge is made of.
+  // "11 open · 6 overdue · 2 due today": the open count, then what is overdue and what is due today; a part that is 0 is left out, and
+  // the parts do not add up to the open count (the menu's badge and the tab count every open to-do). On the questions tab, the
+  // questions that wait on the person.
   const groupCount = (g: string) => groupActions(shownActions, today).find((x) => x.group === g)?.rows.length ?? 0;
   const parts =
     tab === "actions"
       ? [
           groupCount("overdue") > 0 && t("open.subtitle.overdue", { n: groupCount("overdue") }),
           groupCount("today") > 0 && t("open.subtitle.today", { n: groupCount("today") }),
-          groupCount("coming") > 0 && tn("open.subtitle.coming", groupCount("coming")),
-          groupCount("waiting") > 0 && t("open.subtitle.waiting", { n: groupCount("waiting") }),
-          needDate.length > 0 && tn("open.subtitle.needs_date", needDate.length),
         ].filter((x): x is string => !!x)
       : [];
-  const yours = ` · ${tn("open.subtitle.need", mine.yours)}`;
-  const askedText = mine.asked > 0 ? ` · ${tn("open.subtitle.asked", mine.asked)}` : "";
+  const askedText = tab === "questions" && mine.asked > 0 && mine.asked < total ? ` · ${tn("open.subtitle.asked", mine.asked)}` : "";
   const subtitle =
     total === 0 ? undefined : (
       <>
         <strong>{tn("open.subtitle", total)}</strong>
-        {parts.length > 0 && <span data-open-parts="">{`: ${parts.join(" · ")}`}</span>}
-        {yours && <span data-need-count="">{yours}</span>}
+        {parts.length > 0 && <span data-open-parts="">{` · ${parts.join(" · ")}`}</span>}
         {askedText && <span data-asked-count="">{askedText}</span>}
       </>
     );
 
   const projectName = (id: string) => projects.data?.find((p) => p.id === id)?.name ?? actions.find((a) => a.project === id)?.project_name ?? id;
-  const projectChoices = [...new Set(tab === "actions" ? actions.filter((a) => !a.side_name).map((a) => a.project).filter((p): p is string => !!p) : questions.flatMap((q) => q.projects ?? []))]
+  const projectChoices = [...new Set(tab === "actions" ? actions.filter((a) => !a.side_name).map((a) => a.project).filter((p): p is string => !!p) : tabQuestions.flatMap((q) => q.projects ?? []))]
     .map((id) => ({ id, name: projectName(id) }))
     .sort((a, b) => a.name.localeCompare(b.name));
   const personChoices = [
-    ...new Map((tab === "actions" ? actions.flatMap((a) => a.owners.map((o) => [o.person, o.name] as const)) : questions.map((q) => [q.to, q.to_name] as const))).entries(),
+    ...new Map((tab === "actions" ? actions.flatMap((a) => a.owners.map((o) => [o.person, o.name] as const)) : tabQuestions.map((q) => [q.to, q.to_name] as const))).entries(),
   ]
     .map(([id, name]) => ({ id, name }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -187,57 +200,40 @@ export function OpenItems() {
   const states: readonly string[] = tab === "actions" ? ACTION_STATES.filter((s) => !(justMe && s === "no_owner")) : QUESTION_STATES;
   // A filter is drawn when it can change the list: the rows differ in what it narrows by, or it is on, so it can be cleared (in
   // place of a row count on To-dos). State offers the states the rows are in.
-  const rowStates = new Set((tab === "actions" ? actions.map((a) => a.state) : questions.map((q) => q.state)) as string[]);
+  const rowStates = new Set((tab === "actions" ? actions.map((a) => a.state) : tabQuestions.map((q) => q.state)) as string[]);
   const stateChoices = states.filter((s) => rowStates.has(s) || s === filters.state);
-  const loaded = !items.isPending && !items.isError && actions.length + questions.length > 0 && tab !== "done";
+  const loaded = !items.isPending && !items.isError && actions.length + everyQuestion.length > 0 && tab !== "done";
   const showWho = loaded && filterCanChange(personChoices.length, filters.person !== "");
   const showState = loaded && filterCanChange(rowStates.size, filters.state !== "") && stateChoices.length > 0;
   const showProject = loaded && filterCanChange(projectChoices.length, filters.project !== "");
-  const showSide = side.offered && filterCanChange(sidesHeld, side.picked !== "all");
-  const narrowedBy = [filters.person, filters.state, filters.project].filter(Boolean).length + (side.picked !== "all" ? 1 : 0);
+  // The side is the header's "Filter by side", for every screen: these filters, and Clear, are the list's own.
+  const narrowedBy = [filters.person, filters.state, filters.project].filter(Boolean).length;
 
   // The to-dos that need a date are a group of their own at the top of the to-dos, and not in the list below it.
   const shown = tab === "actions" ? shownActions.length : shownQuestions.length;
+  // "Show N more" opens that group as a list of its own, with a way back to every group.
+  const [only, setOnly] = useState<string | null>(null);
   const set = (patch: Partial<Filters>) => {
-    setSettled(new Map());
+    clearTicked();
+    setOnly(null);
     setFilters((now) => ({ ...now, ...patch }));
   };
   const choose = (next: Tab) => {
     setTab(next);
     set({ state: "" });
   };
-  // A to-do is shown done the moment its mark is pressed, before the save answers: its id waits here until the list stops holding it.
-  const [pressed, setPressed] = useState<Set<string>>(new Set());
-  const gone = (a: OpenAction) => setSettled((now) => new Map(now).set(a.id, a));
-  const pressedNow = (a: OpenAction) => {
-    gone(a);
-    setPressed((now) => new Set(now).add(a.id));
-  };
-  const undone = (id: string) => {
-    setSettled((now) => {
-      const next = new Map(now);
-      next.delete(id);
-      return next;
-    });
-    setPressed((now) => {
-      const next = new Set(now);
-      next.delete(id);
-      return next;
-    });
-  };
-  const listed = actions.map((a) => a.id).join("\u0000");
-  useEffect(() => {
-    const held = new Set(listed.split("\u0000"));
-    setPressed((now) => (now.size === 0 || [...now].every((id) => held.has(id)) ? now : new Set([...now].filter((id) => held.has(id)))));
-  }, [listed]);
-  const stillOpen = new Set(actions.filter((a) => !pressed.has(a.id)).map((a) => a.id));
-  const ticked = [...settled.values()].filter((a) => !stillOpen.has(a.id) && actionsShown([a], filters).length > 0);
-
   // One cap for every section: with more to-dos than the setting names, each section shows the same smaller number, each with its own
   // "Show N more"; a list that fits is not cut.
-  const sections = groupActions([...shownActions.filter((a) => !pressed.has(a.id)), ...ticked], today);
+  const allSections = groupActions(actionRows.filter((a) => !a.needs_date), today);
+  const sections = only ? allSections.filter((g) => g.group === only) : allSections;
+  // A to-do just ticked is still in the list, with its Undo, though nothing else may be: the list is empty only without one.
+  const nothingOpen = actions.length + everyQuestion.length + ticked.length === 0;
+  const nothingShown = shown + (tab === "actions" ? needDate.length + ticked.length : 0) === 0;
+  // When the list itself says nothing matches and has its own button to clear, the header does not offer the same button beside it.
+  const listSaysNothing =
+    tab !== "done" && (nothingOpen || nothingShown) && items.data !== undefined;
   const rowsShown = items.data?.rows_shown ?? 15;
-  const sectionCap = sections.reduce((n, g) => n + g.rows.length, 0) > rowsShown ? Math.max(3, Math.floor(rowsShown / 3)) : rowsShown;
+  const sectionCap = only ? Number.MAX_SAFE_INTEGER : allSections.reduce((n, g) => n + g.rows.length, 0) > rowsShown ? Math.max(3, Math.floor(rowsShown / 3)) : rowsShown;
   // The list | detail choice (design 7.13): from 1024px the first to-do is chosen as the list opens and its page shows beside the
   // list (where the pane has room); below that a row opens the to-do's own page. Questions have no page of their own to show, so that tab stays one column.
   const beside = useMediaQuery("(min-width: 1024px)");
@@ -245,13 +241,12 @@ export function OpenItems() {
   // would overlay the list, nothing is chosen until the person chooses a row.
   const [room, setRoom] = useState(false);
   const doneRows = (finished.data?.actions ?? []).filter((a) => onSide(a.side, side.picked, a.views, !!a.project_name));
-  const tickedIds = new Set(ticked.map((a) => a.id));
-  const keys = tab === "actions" ? sections.flatMap((g) => g.rows).filter((a) => !tickedIds.has(a.id)).map((a) => a.id) : tab === "done" ? doneRows.map((a) => a.id) : [];
+  const keys = tab === "actions" ? sections.flatMap((g) => g.rows).filter((a) => !kept.has(a.id)).map((a) => a.id) : tab === "done" ? doneRows.map((a) => a.id) : [];
   const choice = useListChoice({ keys, beside, wait: !room, reset: `${tab}|${filters.person}|${filters.state}|${filters.project}|${side.picked}` });
   const chosenText = [...actions, ...(finished.data?.actions ?? [])].find((a) => a.id === choice.chosen)?.text;
   const rowChoice = beside ? choice : undefined;
   return (
-    <section className="panel-section" aria-labelledby="open-title" data-open-items="">
+    <section ref={screen} className="panel-section" aria-labelledby="open-title" data-open-items="">
       <ListDetail
         title={chosenText ? plainTitle(chosenText) : ""}
         titleHref={choice.chosen ? viewHref(recordView("action", choice.chosen)) : undefined}
@@ -263,6 +258,7 @@ export function OpenItems() {
       <div className={styles.page}>
       <PageHeader
         id="open-title"
+        focusable
         title={t("open.title")}
         subtitle={subtitle}
         reserveSubtitle={items.isPending}
@@ -274,14 +270,16 @@ export function OpenItems() {
             options={[
               { value: "actions", label: t("open.tab.actions"), count: items.data === undefined ? undefined : tabNumbers.actions },
               { value: "questions", label: t("open.tab.questions"), count: items.data === undefined ? undefined : tabNumbers.questions },
+              // What the person asked waits on others: not a need of theirs, so this tab has no number (the menu's badge leaves it out too).
+              { value: "asked", label: t("open.tab.asked") },
               // A count of finished things is not a need, so this tab has none.
               { value: "done", label: t("open.tab.done") },
             ]}
           />
         }
-        filterSheet={{ shown: showWho || showState || showProject || showSide, active: narrowedBy }}
+        filterSheet={{ shown: showWho || showState || showProject, active: narrowedBy }}
         filters={
-          showWho || showState || showProject || showSide ? (
+          showWho || showState || showProject ? (
             <>
               {showWho && <Choice id={`${ids}-person`} label={t("open.filter.person")} value={filters.person} onChange={(v) => set({ person: v })} none={t("person.everyone")} options={personChoices.map((p) => [p.id, p.name])} />}
               {showState && (
@@ -293,9 +291,8 @@ export function OpenItems() {
                 />
               )}
               {showProject && <Choice id={`${ids}-project`} label={t(justMe ? "open.filter.area" : "open.filter.project")} value={filters.project} onChange={(v) => set({ project: v })} none={t(justMe ? "open.filter.all_areas" : "open.filter.all_projects")} options={projectChoices.map((p) => [p.id, p.name])} />}
-              <SideFilter counts={tabCount} canChange={sidesHeld >= 2} />
-              {narrowedBy > 0 && (
-                <Button variant="quiet" size="sm" data-clear-filters="" onClick={() => { setFilters(NO_FILTERS); side.set("all"); }}>
+              {narrowedBy > 0 && !listSaysNothing && (
+                <Button variant="quiet" size="sm" data-clear-filters="" onClick={() => setFilters(NO_FILTERS)}>
                   {t("open.filter.clear")}
                 </Button>
               )}
@@ -310,9 +307,11 @@ export function OpenItems() {
           {(data) => <DoneList rows={data.actions} days={data.days} choice={rowChoice} />}
         </ListState>
       ) : (
+      <>
+      <NotShown list="open-items" read={items.dataUpdatedAt} />
       <ListState query={items} failed={t("open.load_failed")} row={{ action: "menu", framed: true }}>
         {() =>
-          actions.length + questions.length === 0 ? (
+          nothingOpen ? (
             side.choice !== "all" ? (
               <FilteredEmpty card text={t("sides.empty.open", { side: side.named })} label={t("sides.empty.show_all")} onClear={() => side.set("all")} />
             ) : (
@@ -327,24 +326,31 @@ export function OpenItems() {
             )
           ) : (
             <>
-              {shown + (tab === "actions" ? needDate.length : 0) === 0 ? (
+              {nothingShown ? (
                 // A tab with nothing in it says so; "nothing matches" is only for rows the filters hid.
-                (tab === "actions" ? actions.length : questions.length) === 0 ? (
+                (tab === "actions" ? actions.length : tabQuestions.length) === 0 ? (
                   <EmptyState text={t(`open.empty.${tab}`)} />
                 ) : (
                   <FilteredEmpty card text={filters.state ? t(`open.none.${tab}.${filters.state}`) : t("open.none_match")} onClear={() => setFilters(NO_FILTERS)} />
                 )
               ) : tab === "actions" ? (
                 // With no row to list (every to-do waits for a date) what is left is the add row and one line, which are not a list.
-                <RowList aria-label={shownActions.length > 0 ? t("open.list.actions") : undefined} role={shownActions.length > 0 ? undefined : "presentation"}>
-                  <InlineAddTodo onDetails={(words, when) => addTodo.open(words, undefined, undefined, when)} />
+                <RowList aria-label={allSections.length > 0 ? t("open.list.actions") : undefined} role={allSections.length > 0 ? undefined : "presentation"}>
+                  <InlineAddTodo />
+                  {only && (
+                    <li className={styles.showMore} data-group-list={only}>
+                      <Button variant="quiet" size="sm" data-group-back="" onClick={() => setOnly(null)}>
+                        {t("open.group_back")}
+                      </Button>
+                    </li>
+                  )}
                   {sections.map(({ group, rows }) => (
-                    <TodoGroupRows key={group} group={group} rows={rows} limit={sectionCap} inlineOrigin={narrow} ticked={tickedIds} choice={rowChoice} onDone={gone} onPressed={pressedNow} onUndone={undone} />
+                    <TodoGroupRows key={group} group={group} rows={rows} limit={sectionCap} onOnly={setOnly} inlineOrigin={narrow} kept={kept} choice={rowChoice} />
                   ))}
-                  <NeedsADateLine rows={needDate} />
+                  {!only && <NeedsADateLine rows={actionRows.filter((a) => a.needs_date)} kept={kept} />}
                 </RowList>
               ) : shown === 0 ? null : (
-                <RowList aria-label={t("open.list.questions")}>
+                <RowList aria-label={t(tab === "asked" ? "open.list.asked" : "open.list.questions")}>
                   {shownQuestions.map((q) => (
                     <QuestionRow key={q.id} question={q} inlineOrigin={narrow} />
                   ))}
@@ -354,6 +360,7 @@ export function OpenItems() {
           )
         }
       </ListState>
+      </>
       )}
       </div>
       </div>
@@ -364,13 +371,12 @@ export function OpenItems() {
 
 /** One group of the to-dos: its label with the count, then its rows (the first `limit`, then "Show N more"; a row just ticked
  * stays where it was). The label is a part of the list, not a row of it. */
-function TodoGroupRows(props: { group: string; rows: OpenAction[]; limit: number; inlineOrigin: boolean; ticked: Set<string>; choice?: ListChoice; onDone: (a: OpenAction) => void; onPressed: (a: OpenAction) => void; onUndone: (id: string) => void }) {
+function TodoGroupRows(props: { group: string; rows: OpenAction[]; limit: number; onOnly: (group: string) => void; inlineOrigin: boolean; kept: KeptRows; choice?: ListChoice }) {
   const { t, tn } = useWords();
   const id = useId();
-  const [all, setAll] = useState(false);
-  const open = props.rows.filter((a) => !props.ticked.has(a.id));
+  const open = props.rows.filter((a) => !props.kept.has(a.id));
   // Past the limit the rest wait behind one button, except a row just ticked, which keeps its place and its Undo.
-  const hidden = all ? new Set<string>() : new Set(open.slice(props.limit).map((a) => a.id));
+  const hidden = new Set(open.slice(props.limit).map((a) => a.id));
   const rows = props.rows.filter((a) => !hidden.has(a.id));
   return (
     <>
@@ -379,16 +385,12 @@ function TodoGroupRows(props: { group: string; rows: OpenAction[]; limit: number
           {t(`open.group.${props.group}`)}
         </GroupLabel>
       </li>
-      {rows.map((a) =>
-        props.ticked.has(a.id) ? (
-          <DoneRow key={a.id} action={a} onUndone={props.onUndone} />
-        ) : (
-          <ActionRow key={a.id} action={a} inlineOrigin={props.inlineOrigin} choice={props.choice} onDone={props.onDone} onPressed={props.onPressed} onUndone={props.onUndone} />
-        ),
-      )}
+      {rows.map((a) => (
+        <ActionRow key={a.id} action={a} inlineOrigin={props.inlineOrigin} choice={props.choice} kept={props.kept} />
+      ))}
       {hidden.size > 0 && (
         <li className={styles.showMore}>
-          <Button variant="quiet" size="sm" data-show-more={props.group} onClick={() => setAll(true)}>
+          <Button variant="quiet" size="sm" data-show-more={props.group} onClick={() => props.onOnly(props.group)}>
             {tn("open.show_more_in", hidden.size, { group: t(`open.group.${props.group}`).toLowerCase() })}
           </Button>
         </li>
@@ -403,10 +405,12 @@ function Choice(props: { id: string; label: string; value: string; onChange: (v:
   return <FilterChip label={props.label} value={props.value} onChange={props.onChange} options={[["", props.none], ...props.options]} />;
 }
 
-type ActionRowProps = { action: OpenAction; inlineOrigin: boolean; "data-needs-row"?: string; /** The row's one primary, in place of the one its state gives (the date picker of a to-do that needs a date). */ primary?: ReactNode; choice?: ListChoice; onDone?: (a: OpenAction) => void; onPressed?: (a: OpenAction) => void; onUndone?: (id: string) => void };
+type ActionRowProps = { action: OpenAction; inlineOrigin: boolean; "data-needs-row"?: string; /** The row's one primary, in place of the one its state gives (the date picker of a to-do that needs a date). */ primary?: ReactNode; choice?: ListChoice; /** The list's to-dos just ticked (`useTickedRows`), which keep their row and its Undo; null for a list that keeps none, whose Undo is then in the message. */ kept: KeptRows | null };
 
-/** One to-do's row: what is done to it goes one at a time, so a second press while the first is out is ignored. */
+/** One to-do's row: what is done to it goes one at a time, so a second press while the first is out is ignored. One just ticked is
+ * drawn struck through, with its Undo. */
 export function ActionRow(props: ActionRowProps) {
+  if (props.kept?.has(props.action.id)) return <DoneRow action={props.action} onUndone={props.kept.undone} />;
   return (
     <ActScope.Provider value={`todo:${props.action.id}`}>
       <ActionRowBody {...props} />
@@ -424,6 +428,7 @@ function ActionRowBody(props: ActionRowProps) {
   const focus = () => ref.current?.focus();
   const [noting, setNoting] = useOneEditor(`${a.id}:note`);
   const [asking, setAsking] = useOneEditor(`${a.id}:owner`);
+  const [picking, setPicking] = useOneEditor(`${a.id}:due`);
   const hold = useHold(a);
   const drop = useDropAction(a, focus);
   const hand = useHandToAssistant(a, focus);
@@ -433,20 +438,20 @@ function ActionRowBody(props: ActionRowProps) {
   const stopRepeat = useStopRepeat(a);
   const said = useSaid();
   // The row reads done at once; a save that did not happen puts it back, with the failure named beside it.
-  const done = async (note?: string) => {
-    props.onPressed?.(a);
+  const done = async (note?: Said) => {
+    props.kept?.press(a);
     const result = await save(note);
-    if (result === undefined) props.onUndone?.(a.id);
+    if (result === undefined) props.kept?.undone(a.id);
     return result;
   };
-  const save = (note?: string) =>
+  const save = (note?: Said) =>
     act(
       async () => {
         const result = await api.actionStatus(a.id, "done", note);
-        props.onDone?.(a);
+        props.kept?.done(a);
         return result;
       },
-      (result) => ({ message: noted(t("toast.action_done_named", { text: plainTitle(a.text) }), result.request), undo: () => api.actionStatus(a.id, "open"), undoInRow: true }),
+      (result) => ({ message: noted(t("toast.action_done_named", { text: plainTitle(a.text) }), result.request, result.questions_closed), undo: () => undone(api.actionStatus(a.id, "open")), undoInRow: props.kept !== null }),
       undefined,
       { fail: { id: a.id, what: plainTitle(a.text) } },
     );
@@ -532,15 +537,29 @@ function ActionRowBody(props: ActionRowProps) {
       <ProjectTag name={a.project_name} side={a.side_name} parent={a.parent_name} />
     </span>
   ) : null;
+  // The day is a chip that changes in place (a day with a clock time is changed in the edit form); so is who does it, when it is someone
+  // else: both are buttons on the grey line.
+  const dueChip =
+    dueMark && a.due && a.due.length === 10 && !a.due_check ? (
+      <button key="d" type="button" className={styles.chip} aria-expanded={picking} aria-label={t("open.chip.due_change", { text: plainTitle(a.text) })} onClick={() => setPicking(!picking)}>
+        {dueMark}
+      </button>
+    ) : (
+      dueMark
+    );
   const meta = joinMeta([
-    dueMark,
+    dueChip,
     sideName && slot !== null && (
       <SideMark key={SIDE_PART} side={a.side} />
     ),
-    others.length > 0 && others.join(", "),
+    others.length > 0 && (
+      <button key="o" type="button" className={styles.chip} aria-label={t("open.chip.owner_change", { text: plainTitle(a.text) })} onClick={() => edit.entry.run?.()}>
+        <NoBreak>{others.join(", ")}</NoBreak>
+      </button>
+    ),
     a.to_send && (
       <strong key="s" className={styles.toSend} data-to-send="">
-        {t("action.to_send")}
+        <NoBreak>{t("action.to_send")}</NoBreak>
       </strong>
     ),
     a.remind_at && t("today.todo.reminder", { when: dateAndTime(a.remind_at) }),
@@ -564,6 +583,7 @@ function ActionRowBody(props: ActionRowProps) {
     <Row
       ref={ref}
       {...props.choice?.rowProps(a.id)}
+      data-cursor-row={a.id}
       data-needs-row={props["data-needs-row"]}
       onKeyDown={escape}
       failedId={a.id}
@@ -594,7 +614,11 @@ function ActionRowBody(props: ActionRowProps) {
           <Button variant="primary" data-nudge="" onClick={nudge}>
             {t("open.nudge")}
           </Button>
-        ) : undefined
+        ) : (
+          <Button variant="primary" data-mark-done="" onClick={() => void done()}>
+            {t("open.mark_done")}
+          </Button>
+        )
       }
       menu={
         <RowMenu
@@ -607,6 +631,7 @@ function ActionRowBody(props: ActionRowProps) {
         />
       }
     >
+      {picking && <DueEditor action={a} className={styles.pick} onClose={() => { setPicking(false); focus(); }} />}
       {asking && a.owner_question && <AskChooser ask={{ id: a.owner_question, about: "owner", options: [], suggestion: null }} />}
       {noting && (
         <NoteBox
@@ -681,12 +706,13 @@ function DoneRow(props: { action: OpenAction; onUndone: (id: string) => void }) 
   return (
     <Row
       data-done-row=""
+      data-cursor-row={a.id}
       failedId={a.id}
       lead={<Icon name="check" size={18} />}
       title={<span className={styles.doneTitle}>{plainTitle(a.text)}</span>}
       meta={
         <>
-          {t("open.done_just_now")} · <UndoLink onClick={undo} aria-label={t("open.undo_named", { text: a.text })} />
+          {t("open.done_just_now")} · <UndoLink data-cursor-start="" onClick={undo} aria-label={t("open.undo_named", { text: a.text })} />
         </>
       }
     />
@@ -720,14 +746,24 @@ function QuestionRow(props: { question: OpenQuestion; inlineOrigin: boolean }) {
   // answer can be changed, in place.
   const unjudged = q.state === "reading" || q.state === "answer_waiting";
   const act = useAct();
-  const noted = useNoted();
+  const answered = useAnswered();
   const [changing, setChanging] = useState(false);
-  const [again, setAgain] = useState("");
-  // The step itself is elsewhere: a question to the person is answered on Today, and the reply and the message are in
-  // Follow-ups. The row takes the person to it.
+  const again = useOwnWords();
+  // A question to the person is answered in its row, and so is the reply to one they are waiting on; only a decision (which has
+  // its own choices) is answered on Today, and a message not sent yet is sent in Follow-ups.
+  const [writing, setWriting] = useState<"answer" | "reply" | null>(null);
+  const words = useOwnWords();
+  const addOwn = useAddOwnRequest();
+  const waitsForStart = useWaitsForStart();
+  const handedToast = useHandedToast();
+  const inRow = (q.state === "yours" && q.kind !== "decision") || q.state === "waiting";
   const open = () => {
     if (unjudged) {
       if (q.state === "answer_waiting") setChanging(true);
+      return;
+    }
+    if (inRow) {
+      setWriting(q.state === "waiting" ? "reply" : "answer");
       return;
     }
     if (q.state === "yours") {
@@ -736,12 +772,46 @@ function QuestionRow(props: { question: OpenQuestion; inlineOrigin: boolean }) {
     }
     if (!revealOrKeep("person", q.to)) window.location.hash = toHash("work/followups");
   };
+  const send = async () => {
+    const text = words.box.text.trim();
+    if (!text) return;
+    if (writing === "answer") {
+      const done = await act(
+        () => api.answer(q.id, answerBody(saidIn(words.box))),
+        (made) => answered(q.id, made, t("toast.answered")),
+        undefined,
+        // One press, one answer: a second press before the first is back would hand the same words in again.
+        { once: `answer:${q.id}`, settle: true },
+      );
+      if (done) {
+        setWriting(null);
+        words.clear();
+      }
+      return;
+    }
+    let waits: Waits = false;
+    const handed = await act(
+      async () => {
+        const made = await api.reply(q.id, text);
+        waits = await waitsForStart();
+        return made;
+      },
+      () => handedToast(waits, t("toast.reply_handed_in", { name: q.to_name.split(" ")[0] }), t("toast.handed_in_waiting")),
+      undefined,
+      { once: `reply:${q.id}`, settle: true },
+    );
+    if (handed) {
+      addOwn(handed.request);
+      setWriting(null);
+      words.clear();
+    }
+  };
   useRowKeys(ref, { primary: open });
   const label = {
-    yours: "followups.answer_on_today",
+    yours: q.kind === "decision" ? "followups.answer_on_today" : "open.q.answer_here",
     reading: "open.q.change_answer",
     answer_waiting: "open.q.change_answer",
-    waiting: "followups.record_reply",
+    waiting: "open.q.write_down",
     not_sent: "open.q.to_send",
     later: "open.q.to_send",
   }[q.state];
@@ -769,6 +839,7 @@ function QuestionRow(props: { question: OpenQuestion; inlineOrigin: boolean }) {
   return (
     <Row
       ref={ref}
+      data-cursor-row={q.id}
       pill={q.state === "waiting" || q.state === "yours" ? undefined : <Pill tone={unjudged ? "need" : "neutral"}>{t(`open.qstate.${q.state}`)}</Pill>}
       title={q.title}
       meta={
@@ -789,24 +860,54 @@ function QuestionRow(props: { question: OpenQuestion; inlineOrigin: boolean }) {
       {menu.form}
       {change.form}
       <AnswerKeptOpen pointed={q.pointed} />
+      {writing && (
+        <form
+          className="answer-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send();
+          }}
+        >
+          <label className="hint" htmlFor={`write-${q.id}`}>
+            {writing === "reply" ? t("followups.reply_label", { name: q.to_name.split(" ")[0] }) : t("followups.answer_label")}
+          </label>
+          <OwnWordsArea
+            id={`write-${q.id}`}
+            className="short"
+            autoFocus
+            words={words}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setWriting(null);
+            }}
+          />
+          <Button variant="primary" type="submit" disabled={!words.box.text.trim()}>
+            {writing === "reply" ? t("open.q.save_reply") : t("open.q.send_answer")}
+          </Button>
+          <Button type="button" onClick={() => setWriting(null)}>
+            {t("action.cancel")}
+          </Button>
+        </form>
+      )}
       {changing && q.state === "answer_waiting" && (
         <form
           className="answer-form"
           onSubmit={(e) => {
             e.preventDefault();
             void act(
-              () => api.answer(q.id, { text: again }),
-              (done) => ({ message: noted(t("toast.answered"), done.request) }),
+              () => api.answer(q.id, answerBody(saidIn(again.box))),
+              (done) => answered(q.id, done, t("toast.answered")),
+              undefined,
+              { once: `answer:${q.id}`, settle: true },
             );
             setChanging(false);
-            setAgain("");
+            again.clear();
           }}
         >
           <label className="hint" htmlFor={`again-${q.id}`}>
             {t("followups.answer_label")}
           </label>
-          <textarea id={`again-${q.id}`} className="short" autoFocus value={again} onChange={(e) => setAgain(e.target.value)} />
-          <Button variant="primary" type="submit" disabled={!again.trim()}>
+          <OwnWordsArea id={`again-${q.id}`} className="short" autoFocus words={again} />
+          <Button variant="primary" type="submit" disabled={!again.box.text.trim()}>
             {t("followups.answer")}
           </Button>
           <Button type="button" onClick={() => setChanging(false)}>

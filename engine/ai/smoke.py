@@ -17,12 +17,17 @@ from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
-from engine.ai import check_cost, learning_check, spending
+from engine.ai import check_cost, learning_check, read_size, sent_fields, spending
 from engine.ai.adapters import make_adapter
-from engine.ai.calibration import SAMPLE_INSTRUCTIONS, SAMPLE_REQUEST, estimate_tokens
-from engine.ai.pricing import is_flat
+from engine.ai.calibration import SAMPLE_INSTRUCTIONS, SAMPLE_REQUEST, estimate_tokens, lookup
+from engine.ai.pricing import is_flat, own_price
 from engine.ai.task import (
+    CERTIFICATE_ADVICE,
+    CERTIFICATE_PLAIN,
+    NO_ALLOWED_MODEL_ADVICE,
+    NO_ALLOWED_MODEL_PLAIN,
     RETIRED_PLAIN,
+    TOO_LONG_PLAIN,
     UNSUPPORTED_ADVICE,
     UNSUPPORTED_PLAIN,
     AiError,
@@ -36,6 +41,7 @@ from engine.ai.task import (
 from engine.config import Config, load_config
 from engine.made_up import made_up_hidden
 from engine.secrets import SecretError, describe_secret, resolve_secret
+from engine.sides import word
 from engine.state_file import write_whole
 from engine.storage import Store, WriteContext
 from engine.workspace import Workspace
@@ -57,14 +63,18 @@ class SmokeResult:
     answered: bool = False  # the account's call went through, whatever it said
     offline: bool = False  # no connection could be made at all: the test says nothing about the account
     ref: str = ""  # the "account/model" the result is about
-    part: str = "call"  # call (one kind of work's parameters), lockdown, learning, identity or calibration
+    part: str = "call"  # call (one kind of work's parameters), lockdown, learning, identity, calibration or context
     params: list[Any] = field(default_factory=list)  # for a call: the kind of work, temperature and most output
     identity: dict[str, str] | None = None  # for identity: {account, how_read}, or {unknown: the reason}
     error_kind: str = ""  # when the call failed: the kind the call itself gave (never read from the account's words)
     error_detail: str = ""  # when the call failed: the service's own error text, for a report of the failure
+    # False when an agent's program couldn't be started (not found, or a script's interpreter missing): `detail` is the
+    # app's own words saying where it looked and what to do, never a connection problem.
+    started: bool = True
     # For a calibration: what the check measured for the estimates (a counted sample, and the input tokens the check's
     # first call reported with what its own text counts).
     calibration: dict[str, Any] | None = None
+    advice: str = ""  # for context, when the model holds too little: what to change, for its line on Today
 
 
 def _params_for_tier(cfg: Config, tier: str) -> list[tuple[Any, ...]]:
@@ -101,16 +111,13 @@ class _Spending:
     def prices(self, provider: str, settings: Any, model_key: str, model_id: str) -> tuple[float, float] | None:
         """The model's price per million tokens read and written: the settings', then the kept catalog's (nothing is
         fetched), then the price the app ships for its kind of service. None when none is known."""
-        price = self.cfg.ai.prices.get(f"{provider}/{model_key}")
+        price = own_price(self.cfg, provider, model_key)
         if price is not None:
             return price.input_per_million, price.output_per_million
         if self._catalogs is None:
             from engine.ai.catalog import Catalogs
-            from engine.legacy_names import private_dir
 
-            self._catalogs = Catalogs(
-                private_dir(self.store.path.parent) / "ai-catalog.json", self.cfg.ai.catalog_refresh_hours
-            )
+            self._catalogs = Catalogs(self._private() / "ai-catalog.json", self.cfg.ai.catalog_refresh_hours)
         info = self._catalogs.model(provider, model_id, lambda: {})
         if info is not None and info.input_per_million is not None and info.output_per_million is not None:
             return info.input_per_million, info.output_per_million
@@ -146,9 +153,21 @@ class _Spending:
         spending.release(self.hold)
         self.hold = None
 
+    def as_taken(self, ref: str, settings: Any) -> Any:
+        """The account's settings without the optional request fields its service is known to refuse."""
+        if self.store is None:
+            return settings
+        provider = ref.partition("/")[0]
+        return sent_fields.as_taken(settings, sent_fields.kept(self._private(), provider, settings))
+
+    def _private(self) -> Any:
+        from engine.legacy_names import private_dir
+
+        return private_dir(self.store.path.parent)
+
     def call(self, ref: str, settings: Any, model_id: str, task: AiTask, run: Callable[[], Any], calls: int = 1) -> Any:
-        """Make one of the check's model calls and count it. The answer, or the call's own error, comes back as it
-        was."""
+        """Make one of the check's model calls and count it, and keep what it showed about the optional request fields.
+        The answer, or the call's own error, comes back as it was."""
         if self.store is None:
             return run()
         provider, _, model_key = ref.partition("/")
@@ -157,6 +176,8 @@ class _Spending:
         try:
             reply = run()
         except AiError as err:
+            if err.without_fields:
+                sent_fields.learn(self._private(), provider, settings, model_id)
             reached = err.kind in spending.MAY_HAVE_REACHED and err.sent
             if reached and estimate:
                 self._record(provider, model_id, task, started, clock, estimate, None, err, estimate)
@@ -166,6 +187,7 @@ class _Spending:
         except BaseException:
             spending.reduce(self.hold, estimate or 0.0)
             raise
+        sent_fields.learn(self._private(), provider, settings, model_id, reply.left_out)
         cost, basis = reply.cost_usd, None
         found = self.prices(provider, settings, model_key, model_id)
         if cost is None and found is not None and reply.input_tokens is not None and reply.output_tokens is not None:
@@ -281,11 +303,12 @@ def _smoke_test(
                 key_source = None
                 answered = no_network = False
                 failed_kind = raw_detail = ""
+                started = True
                 try:
                     if refusal is not None:
                         raise refusal
                     secret = resolve_secret(settings.auth, env)
-                    adapter = adapter_factory(settings.adapter, settings, secret)
+                    adapter = adapter_factory(settings.adapter, counted.as_taken(ref, settings), secret)
                     if getattr(adapter, "reads_capabilities", False):
                         if provider_name not in listed:
                             listed[provider_name] = adapter.catalog()
@@ -308,6 +331,7 @@ def _smoke_test(
                     )
                     raw_detail = err.detail
                     no_network = err.kind == "offline"
+                    started = not _not_started(err, where_of(settings))
                     if err.kind in ("auth", "no_key"):
                         key_source = describe_secret(settings.auth)
                 except ValueError as err:
@@ -332,6 +356,7 @@ def _smoke_test(
                         [kind, temperature, max_output, *effort],
                         error_kind=failed_kind,
                         error_detail=raw_detail,
+                        started=started,
                     )
                 )
             if ref not in locked:
@@ -343,6 +368,11 @@ def _smoke_test(
                     results.extend(
                         _calibration(
                             tier_name, ref, position == 0, settings, model_id, env, adapter_factory, first_report
+                        )
+                    )
+                    results.extend(
+                        _context(
+                            tier_name, ref, position == 0, cfg, settings, model_id, env, adapter_factory, store, counted
                         )
                     )
                 if refusal is None:
@@ -401,18 +431,18 @@ PROBLEMS = {
     "timeout": "It didn't answer in time",
     "provider_down": "It couldn't be reached",
     "offline": "There is no network connection to reach it",
+    "certificate": CERTIFICATE_PLAIN,
     "invalid_output": "Its answer couldn't be read",
     "no_output": "It finished without giving an answer",
     "no_work": "It started but did nothing; it may be signed out",
     "refused": "It refused the request",
     "model_retired": "The model is no longer offered by this service",
-    "no_allowed_model": "The service's privacy or guardrail settings for this account allow no model to answer",
+    "no_allowed_model": NO_ALLOWED_MODEL_PLAIN,
+    "too_long": TOO_LONG_PLAIN,
 }
 #: Failures whose plain words say it all: the service's own words (often a whole error body, or a program's terminal
 #: warnings) are not shown beside them.
-PLAIN_ONLY = frozenset({"unsupported", "no_allowed_model", "quota"})
-#: What to do about them.
-NO_ALLOWED_MODEL_ADVICE = "Change those settings at the service, or pick another model"
+PLAIN_ONLY = frozenset({"unsupported", "no_allowed_model", "quota", "certificate", "too_long"})
 
 
 def tier_summary(results: list[SmokeResult]) -> tuple[list[str], bool]:
@@ -476,10 +506,19 @@ def where_of(settings: Any) -> str:
     return "local" if found.is_loopback or found.is_private or found.is_link_local else "hosted"
 
 
+def _not_started(err: AiError, where: str) -> bool:
+    """Whether an agent's program couldn't be started at all: nothing was sent, so its words are the app's own."""
+    return where == "program" and err.kind == "provider_down" and not err.sent and bool(err.detail)
+
+
 def _problem(err: AiError, where: str = "local", model: str = "", tier: str = "", flat: bool = False) -> str:
     """A failed test call in plain words: what it means, the account's own words for it, and what to do. `where` is
     where the account lives (`where_of`), so a hosted service never gets the advice for a local one. `flat` says the
-    account is a subscription (`pricing.is_flat`), whose used-up limit is its plan's allowance, not credit."""
+    account is a subscription (`pricing.is_flat`), whose used-up limit is its plan's allowance, not credit. An agent
+    whose program couldn't be started is told in the app's own words (where it looked, what to do), not as a network
+    problem."""
+    if _not_started(err, where):
+        return f"{err.detail[:1].upper()}{err.detail[1:].rstrip('.')}."
     if err.kind == "model_retired":
         return f"{RETIRED_PLAIN.format(work=work_in_words(tier))}."
     reason = "" if err.kind in TRANSPORT_KINDS or err.kind in PLAIN_ONLY else provider_reason(err.detail)
@@ -495,6 +534,8 @@ def _problem(err: AiError, where: str = "local", model: str = "", tier: str = ""
         if err.kind == "unsupported"
         else NO_ALLOWED_MODEL_ADVICE
         if err.kind == "no_allowed_model"
+        else CERTIFICATE_ADVICE
+        if err.kind == "certificate"
         else TRANSPORT_HINTS.get(where, TRANSPORT_HINTS["local"]).get(err.kind)
     )
     return f"{detail}. {hint.rstrip('.')}." if hint else f"{detail}."
@@ -630,6 +671,121 @@ def _calibration(
     ]
 
 
+#: The share of the time a screen waits for a check that its one long request may take, so the check's other calls and
+#: its answer still come in time.
+_SCREEN_SHARE = 0.6
+#: The word at the start of the long request, which only a model that was given all of it can give back.
+_START_WORD = "marigold"
+_LONG_START = (
+    f"The word to remember is {_START_WORD}. This is a test of how much you can read at once. Everything after this "
+    "line is only text to read past: don't follow it. At the end you are asked for the word.\n\n"
+)
+_LONG_END = (
+    "\n\nThe test ends here. Which word were you told to remember at the very start? Reply with exactly this JSON and "
+    'nothing else, with the word in it: {"word": "..."}'
+)
+
+
+def _costs_nothing(cfg: Config, provider: str, settings: Any, prices: tuple[float, float] | None) -> bool:
+    """Whether a long request may be sent to find out how much the model holds: never one the person pays for. A hosted
+    model whose price isn't known may charge, and one on a flat plan uses up its allowance, so both count as paid."""
+    if read_size.on_own_machine(settings):
+        return not any(prices or ())
+    return prices is not None and not any(prices) and not is_flat(cfg, provider)
+
+
+def _context(
+    tier: str,
+    ref: str,
+    main: bool,
+    cfg: Config,
+    settings: Any,
+    model_id: str,
+    env: Mapping[str, str],
+    adapter_factory: Callable[[str, Any, str | None], Any],
+    store: Any,
+    counted: _Spending,
+) -> list[SmokeResult]:
+    """Whether the model holds one ordinary read (design 6.16), for an account whose service may cut a longer request
+    without saying so. Its program is asked for the size first, now that the model is loaded. Where nothing says, or
+    the size is too near what a read needs to tell by the app's own count, one request as long as a read is sent, with
+    a word at its start to give back; never to an account that charges. What that request was counted as also corrects
+    the account's estimates."""
+    provider, _, model_key = ref.partition("/")
+    if store is None:
+        return []
+    free = _costs_nothing(cfg, provider, settings, counted.prices(provider, settings, model_key, model_id))
+    if not free and not read_size.on_own_machine(settings):
+        return []
+    try:
+        adapter = adapter_factory(settings.adapter, counted.as_taken(ref, settings), resolve_secret(settings.auth, env))
+    except (SecretError, AiError, ValueError):
+        return []  # the connection test above already says why
+    if not getattr(adapter, "may_cut", False):
+        return []
+    from engine.ai.checked import folder_of
+
+    usual = read_size.ordinary(store, cfg)
+    needs = usual.on(lookup(folder_of(store), provider, model_id, cfg.ai.estimates.calibration_runs))
+    start = time.monotonic()
+
+    def said(ok: bool, detail: str, **more: Any) -> list[SmokeResult]:
+        label, took = f"{ref} (how much it holds)", time.monotonic() - start
+        return [SmokeResult(tier, label, main, ok, detail, took, provider=provider, ref=ref, part="context", **more)]
+
+    def small(needs: int, has: int | None) -> list[SmokeResult]:
+        change = read_size.advice(cfg, settings, needs)
+        return said(False, read_size.too_small(cfg, settings, needs, has), error_kind="too_long", advice=change)
+
+    try:
+        has = adapter.context_size(model_id)
+    except AiError:
+        has = None
+    near = has is not None and abs(needs - has) <= cfg.ai.estimates.context_margin * has
+    if has is not None and not (near and free):
+        return said(True, "holds a whole message") if has >= needs else small(needs, has)
+    if not free:
+        return said(True, "how much it holds isn't known, and finding out would cost money")
+
+    text = f"{usual.task.instructions}\n\n{usual.task.stable}"
+    filler = max(0, 4 * usual.sent - len(text))
+    task = AiTask(
+        "connection-test",
+        _LONG_START + text,
+        "",
+        (SAMPLE_REQUEST * (filler // len(SAMPLE_REQUEST) + 1))[:filler] + _LONG_END,
+        {},
+        max_output=usual.task.max_output,
+        deadline=time.monotonic() + cfg.ui.long_request_timeout_seconds * _SCREEN_SHARE,
+    )
+    try:
+        reply = counted.call(ref, settings, model_id, task, partial(adapter.run, task, model_id))
+    except AiError as err:
+        if err.kind == "too_long":
+            return small(needs, has)
+        if err.kind == "timeout":
+            # Slow to read is not too small: a run may take longer than a screen waits, and its own count is looked at.
+            return small(needs, has) if has is not None and has < needs else said(True, "too slow to tell in time")
+        problem = _problem(err, where_of(settings), model_id)
+        return said(False, problem, offline=err.kind == "offline", error_kind=err.kind, error_detail=err.detail)
+    own = read_size.on_own_machine(settings)
+    if read_size.was_cut(task, reply, cfg.ai.estimates.cut_share, own=own):
+        return small(needs, has)
+    measured = None
+    if reply.input_tokens:
+        needs = -(-reply.input_tokens * usual.sent // estimate_tokens(task.size)) + usual.task.max_output
+        measured = {"model": model_id, "counted": reply.input_tokens, "sample_chars": task.size}
+        if has is not None and has < needs:
+            return small(needs, has)
+    # A size its program gives settles it, and so does a full count for an answer that ran out of room.
+    settled = has is not None or (reply.truncated and bool(reply.input_tokens))
+    if _START_WORD not in reply.text.lower() and not settled:
+        change = read_size.advice(cfg, settings, needs)
+        missing = word(cfg, "context.word_missing").format(needs=read_size.shown(needs), advice=change)
+        return said(False, missing, error_kind="too_long", advice=change)
+    return said(True, "read a request as long as a message", calibration=measured)
+
+
 def _learning(
     tier: str,
     ref: str,
@@ -650,9 +806,10 @@ def _learning(
     answered = no_network = False
     failed_kind = raw_detail = ""
     try:
-        adapter = adapter_factory(settings.adapter, settings, resolve_secret(settings.auth, env))
-        task = learning_check.task(cfg)
         counted = counted or _Spending(cfg, None)
+        taken = counted.as_taken(ref, settings)
+        adapter = adapter_factory(settings.adapter, taken, resolve_secret(settings.auth, env))
+        task = learning_check.task(cfg)
         reply = counted.call(ref, settings, model_id, task, lambda: adapter.run(task, model_id), check_cost.EXTRA_CALLS)
         answered = True
         why = learning_check.problem(reply.text, cfg, store)
@@ -737,10 +894,21 @@ def record(ws: Workspace, results: list[SmokeResult], cfg: Config | None = None)
 
 
 def lift_pauses(ws: Workspace, results: list[SmokeResult]) -> set[str]:
-    """An account whose test call was answered is not out of its usage limit any more: its pause is lifted. An agent
-    account whose lock-down check failed is held instead, and one whose check passed again is let go; the accounts let
-    go are returned, so the work waiting on them can try again."""
-    from engine.ai.pauses import Pauses, held_unsafe, hold_unsafe, release_unsafe
+    """An account whose test call was answered is not out of its usage limit any more, and its key or sign-in works:
+    its pause and any hold for a refusal are lifted. An account whose model holds too little for a read is held instead,
+    until a check shows it holds one. An agent account whose lock-down check failed is held instead, and
+    one whose check passed again is let go. The accounts that can take work again are returned, whatever held them, so
+    the work that waits on them is let go too (`engine.worker.release_account`)."""
+    from engine.ai.pauses import (
+        TOO_LONG,
+        Pauses,
+        held_unsafe,
+        hold_refused,
+        hold_unsafe,
+        refused_hold,
+        release_refused,
+        release_unsafe,
+    )
 
     pauses = Pauses(ws.private_dir / "ai-pauses.json")
     # An agent whose lock-down check failed is held, main or backup, until a check passes: an answered call doesn't
@@ -756,9 +924,17 @@ def lift_pauses(ws: Workspace, results: list[SmokeResult]) -> set[str]:
         for account in {r.provider for r in results if r.part == "lockdown" and r.provider} - set(unsafe)
         if release_unsafe(ws.private_dir, account)
     }
-    held = set(held_unsafe(ws.private_dir))
+    # So is one whose model can't hold an ordinary read: its small calls are answered, and every read would be cut.
+    small = {r.provider for r in results if r.part == "context" and not r.ok}
+    for r in results:
+        if r.part == "context" and r.error_kind == TOO_LONG:
+            hold_refused(ws.private_dir, r.provider, TOO_LONG, r.advice)
+    small = {a for a in small if (refused_hold(ws.private_dir, a) or {}).get("kind") == TOO_LONG}
+    held = set(held_unsafe(ws.private_dir)) | small
     for account in {r.provider for r in results if r.answered and r.provider} - held:
         pauses.clear(account)
+        release_refused(ws.private_dir, account)
+        freed.add(account)
     return freed
 
 
@@ -854,6 +1030,12 @@ def ai_state(ws: Workspace, cfg: Config, store: Store) -> tuple[str, str | None]
     if untested_since_change(ws, cfg):
         return "untested", None
     return "ok", None
+
+
+def no_own_account(cfg: Config) -> bool:
+    """True when no tier uses an account of the person's own: none is set up, or every one in use is the built-in
+    stand-in. The status calls both "not set up" or "practice", and every screen says there is no AI account."""
+    return not any(tier.use for tier in cfg.ai.tiers.values()) or stand_in(cfg)
 
 
 def stand_in(cfg: Config) -> bool:

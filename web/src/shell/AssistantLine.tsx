@@ -9,15 +9,18 @@ import { Button as AriaButton, DialogTrigger } from "react-aria-components";
 import { Popover } from "../ui/Popover";
 import { useAccountNames } from "../lib/account-names";
 import { api, type S } from "../lib/api";
+import { accountHeldWords } from "../lib/ai-accounts";
 import { noReset, wallWhen } from "../lib/dates";
 import { standingEntries } from "../lib/olderRead";
 import { listOf } from "../lib/packs";
 import { useRestart } from "../lib/restart";
 import { useWords } from "../lib/wording";
-import { Button } from "../ui/Button";
+import { Button, ButtonLink } from "../ui/Button";
+import { settingsView, viewHref } from "../lib/views";
 import { HoldAction } from "../components/HoldAction";
 import { Icon, type IconName } from "../ui/Icon";
 import { afterClose } from "../ui/afterClose";
+import { RunFailed } from "./RunFailed";
 import { aliveState, type AliveKind, type AliveTone } from "./status";
 import styles from "./AssistantLine.module.css";
 
@@ -94,6 +97,7 @@ function sayText(kind: AliveKind, a: S["AssistantStatus"], t: (key: string, vars
       return t("alive.say.carrying", { account: nameOf(account ?? "") });
     case "paused": {
       const first = a.paused[0];
+      if (first.hold_cause) return accountHeldWords(t, first.hold_cause, nameOf(first.account)).held;
       if (noReset(first.until)) return t(first.subscription ? "alive.say.paused_plan" : "alive.say.paused_credit", { account: nameOf(first.account) });
       return t("alive.say.paused", { account: nameOf(first.account), time: wallWhen(first.until) });
     }
@@ -176,6 +180,7 @@ export function AssistantLine(props: { onOpenGuide: (step?: string) => void }) {
                       {t("restart.now")}
                     </Button>
                   )}
+                  {kind === "run_failed" && <RunFailed assistant={a} className={styles.text} onGo={close} />}
                   {(kind === "failing" || kind === "not_set_up" || kind === "stand_in" || kind === "untested") && (
                     <Button size="sm" onClick={() => toGuide(close)}>
                       {t("alive.open")}
@@ -225,14 +230,19 @@ export function AssistantLine(props: { onOpenGuide: (step?: string) => void }) {
                   <ul className={styles.rows}>
                     {a.chains.map((c) => (
                       <li key={c.tier} className={styles.text}>
-                        {t("alive.chain_row", { work: work(c.tier), accounts: c.accounts.map(nameOf).join(t("alive.chain_join")) })}
+                        {t("alive.chain_row", { work: work(c.tier), accounts: c.accounts.length > 1 ? c.accounts.map(nameOf).join(t("alive.chain_join")) : t("alive.chain_no_backup") })}
                       </li>
                     ))}
                   </ul>
                 )}
+                {a.chains.some((c) => c.accounts.length <= 1) && (
+                  <ButtonLink size="sm" data-chain-add-backup="" href={viewHref(settingsView("ai"))} onClick={() => close()}>
+                    {t("alive.chain_add_backup")}
+                  </ButtonLink>
+                )}
                 {a.paused.map((p) => (
                   <p key={p.account} className={styles.note}>
-                    {noReset(p.until) ? t(p.subscription ? "alive.paused_plan" : "alive.paused_credit", { account: nameOf(p.account) }) : t("alive.paused_until", { account: nameOf(p.account), time: wallWhen(p.until) })}
+                    {p.hold_cause ? t("alive.account_held", accountHeldWords(t, p.hold_cause, nameOf(p.account))) : noReset(p.until) ? t(p.subscription ? "alive.paused_plan" : "alive.paused_credit", { account: nameOf(p.account) }) : t("alive.paused_until", { account: nameOf(p.account), time: wallWhen(p.until) })}
                   </p>
                 ))}
               </li>

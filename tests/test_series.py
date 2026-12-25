@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from engine import called_off
 from engine import series as series_module
 from engine.ai.adapters.stub import set_responder
 from engine.applier import Context, Inputs, apply_changeset, check
@@ -327,6 +328,59 @@ def test_the_roll_leaves_settled_items_future_ones_facts_and_series_with_no_late
     assert data(store, "action", upcoming)["event"] == first
 
 
+def test_the_next_instance_is_the_next_one_that_stands(env):
+    _, _, store = env
+    sid, [_, first, second, third] = make_series(store, PAST, FIRST, SECOND, THIRD)
+
+    def change(event, **fields):
+        with store.transaction() as tx:
+            tx.update("event", event, fields, _PM, read_version=tx.get("event", event).version)
+
+    change(first, cancelled=True)
+    assert series_module.next_instance(store.read(), sid, TODAY, UTC_ZONE).id == second
+    change(second, response="declined")
+    assert series_module.next_instance(store.read(), sid, TODAY, UTC_ZONE).id == third
+    change(third, cancelled=True, dropped="No longer needed")
+    assert series_module.next_instance(store.read(), sid, TODAY, UTC_ZONE) is None
+
+
+def test_an_open_item_on_a_meeting_that_no_longer_stands_rolls_to_the_next_that_does(env):
+    _, _, store = env
+    sid, [_, first, second] = make_series(store, PAST, FIRST, SECOND)
+    waiting = item(store, "action", sid, first)
+    with store.transaction() as tx:
+        tx.update("event", first, {"response": "declined"}, _PM, read_version=tx.get("event", first).version)
+    assert series_module.roll_items(store, TODAY, UTC_ZONE) == [waiting]
+    assert data(store, "action", waiting)["event"] == second
+
+
+def test_calling_a_meeting_off_moves_its_open_items_to_the_next_in_the_same_change_and_undo_brings_them_back(env):
+    _, cfg, store = env
+    soon = [(datetime.now(UTC).date() + timedelta(days=n)).isoformat() for n in (3, 10, 17)]
+    sid, [first, second, third] = make_series(store, *soon)
+    with store.transaction() as tx:
+        tx.update("event", second, {"cancelled": True}, _PM, read_version=tx.get("event", second).version)
+    action, question = item(store, "action", sid, first), item(store, "question", sid, first)
+    settled = item(store, "action", sid, first, status="done", done_by=[OWNER])
+    due_at_it = item(store, "action", sid, first, due_event=first, due=soon[0])
+    change = called_off.call_off(store, cfg, first)
+    assert data(store, "action", action)["event"] == third and data(store, "question", question)["event"] == third
+    assert data(store, "action", settled)["event"] == first
+    held = data(store, "action", due_at_it)
+    assert held["event"] == first and held["on_hold"]["entry"] == first  # it waits for this meeting's new date
+    assert undo_changeset(store, change).restored
+    assert data(store, "action", action)["event"] == first and data(store, "question", question)["event"] == first
+    assert not data(store, "event", first)["cancelled"]
+
+
+def test_calling_off_the_last_meeting_of_a_series_leaves_its_items_where_they_are(env):
+    _, cfg, store = env
+    sid, [only] = make_series(store, (datetime.now(UTC).date() + timedelta(days=3)).isoformat())
+    waiting = item(store, "action", sid, only)
+    called_off.call_off(store, cfg, only)
+    assert data(store, "action", waiting)["event"] == only
+
+
 def test_an_open_item_on_a_series_with_no_entry_yet_is_placed_when_an_instance_appears(env):
     _, _, store = env
     with store.transaction() as tx:
@@ -359,6 +413,9 @@ def test_the_worker_rolls_items_once_a_day_and_tells_the_screens(env):
     class Events:
         def changed(self):
             told.append(1)
+
+        def wrote(self):
+            pass
 
     now = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
     worker = Worker(ws, store, cfg, Events(), now=lambda: now)

@@ -29,7 +29,7 @@ from api.setup_routes import BACKUP_KEY_NAME, HOSTED_KEY, asked_reference, keep_
 from engine import notice_apps, setup
 from engine import settings as config_screens
 from engine.config import Config, ConfigError, load_config
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -62,9 +62,9 @@ def build_secret_router(ws: Workspace, cfg: Config, store: Store, events: Events
                 allow=allow,
             )
         except config_screens.SettingsConflict as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
         events.changed()
         return done
 
@@ -99,7 +99,7 @@ def build_secret_router(ws: Workspace, cfg: Config, store: Store, events: Events
         try:
             return keep_new_secret(ws, name, None if make else value, owner=owner)
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
 
     def declared() -> dict[str, list[str]]:
         """The secrets each running add-on declares, by add-on."""

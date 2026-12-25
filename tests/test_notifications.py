@@ -246,7 +246,8 @@ def test_an_address_typed_on_the_screen_is_kept_as_a_reference_and_never_sent_ba
     ]
 
 
-def test_a_reference_the_person_names_is_kept_as_it_is(tmp_path):
+def test_a_reference_the_person_names_is_kept_as_it_is(tmp_path, monkeypatch):
+    monkeypatch.setenv("NOTE_ADDRESS", ADDRESS)
     ws, cfg, store = make(tmp_path)
     c, base = client(ws, cfg, store)
     done = c.post(

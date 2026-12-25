@@ -84,6 +84,12 @@ export function groupActions(rows: OpenAction[], today: string): Array<{ group: 
 /** How many of the rows are due today, for the line under the title. */
 export const dueToday = (rows: OpenAction[], today: string): number => rows.filter((a) => a.state !== "overdue" && !!a.due && clockDay(a.due) === today).length;
 
+/** Whether a question is put to the person (its tab is "Questions for you"), not one they asked of someone else ("Asked by
+ * you"). The server marks it `yours`; a row that says it waits on the person is theirs as well. */
+export function forYou(q: Pick<OpenQuestion, "yours" | "state">): boolean {
+  return !!q.yours || q.state === "yours";
+}
+
 /** What waits on the person across To-dos: their own to-dos (the server marks each `needs_you`) and the questions put to them.
  * The tabs, the line under the title and the side menu's badge all say these numbers, so the badge is always their sum. */
 export function workCounts(actions: OpenAction[], questions: Array<{ state: string }>): { yours: number; asked: number; sum: number } {

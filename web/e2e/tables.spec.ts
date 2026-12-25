@@ -1,7 +1,7 @@
 // Tables beside the detail pane (design 7.13, 7.14; finding 3.3, check C49): with the pane open at 1440px no header or cell
 // breaks inside a word, rows carry no filled button, and the priority columns stay.
 import { expect, type Page } from "@playwright/test";
-import { test } from "./test";
+import { serverNow, test } from "./test";
 import { openScreen, screenReady } from "./open-screen";
 
 async function open(page: Page, hash: string) {
@@ -109,3 +109,52 @@ test("People at 724px wide shows every full name, none cut to an ellipsis", asyn
   expect(cut).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 });
+
+/** A picture for a review of the change, only when a folder for them is named. */
+async function shot(page: Page, name: string): Promise<void> {
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png` });
+}
+
+// S-1895: beside a long name, a short date and a person's name are read whole: the name column gives way for them.
+for (const [name, hash, api, headings, change] of [
+  [
+    "Projects",
+    "records/projects",
+    "**/api/projects",
+    ["Target", "Last updated", "Group", "Owner"],
+    (row: Record<string, unknown>, n: number) => ({ ...row, target: `2027-1${n % 3}-2${n % 10}`, group: n % 2 ? "Studio work" : "Home", owner_name: n % 2 ? "Morgan Sample" : "Dev Example" }),
+  ],
+  ["People", "records/people", "**/api/people", ["Last contact"], (row: Record<string, unknown>, n: number, now: number) => ({ ...row, last_contact: new Date(now - (n * 9 + 1) * 86_400_000).toISOString() })],
+] as const) {
+  test(`${name} at 1280px shows each date and short name whole, and the table is no wider than its room`, async ({ page, baseURL }) => {
+    const now = await serverNow(baseURL!);
+    await page.route(api, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const rows = (await response.json()) as Record<string, unknown>[];
+      await route.fulfill({ response, json: rows.map((row, n) => change(row, n, now)) });
+    });
+    for (const width of [1280, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await open(page, hash);
+      const table = page.getByRole("main").getByRole("table").first();
+      await expect(table.locator("tbody tr[data-row]").first()).toBeVisible();
+      const cells = await table.evaluate((el) =>
+        Array.from(el.querySelectorAll<HTMLElement>("tbody td[data-label]")).map((td) => {
+          const box = td.firstElementChild as HTMLElement | null;
+          return { column: td.dataset.label ?? "", text: td.textContent ?? "", needs: box?.scrollWidth ?? 0, has: box?.clientWidth ?? 0 };
+        }),
+      );
+      for (const heading of headings) {
+        const column = cells.filter((c) => c.column === heading && c.text);
+        console.log(`WHOLE ${name} ${width} ${heading}: ${column.slice(0, 4).map((c) => `${c.text} ${c.needs}/${c.has}`).join(", ")}`);
+        expect(column.length, `${heading} has values`).toBeGreaterThan(0);
+        expect(column.filter((c) => c.needs > c.has), `${heading} at ${width}px`).toEqual([]);
+      }
+      await shot(page, `table-${name}-${width}`);
+      // No column is pushed out of the table's own frame, and nothing scrolls sideways.
+      expect(await table.evaluate((el) => Math.round(el.getBoundingClientRect().right - el.parentElement!.getBoundingClientRect().right))).toBeLessThanOrEqual(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    }
+  });
+}

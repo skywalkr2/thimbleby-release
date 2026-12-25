@@ -4,6 +4,7 @@
 // cursor back on the row. Below that the detail is a drawer, which opens only when the person asks for it. When the chosen
 // row leaves the list (it was approved, sent, dismissed), the row that takes its place is chosen, or none if the list is empty.
 import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { placeCursorNextFrame } from "./cursor";
 
 const INTERACTIVE = "a, button, input, select, textarea, label, [role='menuitem'], [role='dialog']";
 
@@ -20,6 +21,7 @@ export interface ListChoice {
   rowProps: (key: string) => {
     "data-row": string;
     "data-choice": string;
+    "data-cursor-row": string;
     "aria-current": "true" | undefined;
     tabIndex: number;
     onClick: (event: MouseEvent<HTMLElement>) => void;
@@ -99,13 +101,12 @@ export function useListChoice(args: {
     if (!back) return;
     const row = choiceRow(back.key);
     row?.focus({ preventScroll: true });
-    // A drawer gives focus back to where it was opened from as it closes; the row has the last word.
-    const frame = window.requestAnimationFrame(() => {
+    // A drawer gives focus back to where it was opened from as it closes; the row has the last word, unless the person has gone on.
+    return placeCursorNextFrame(() => {
       // Only when the cursor is not already on a row: a person who has pressed Down since keeps their place.
       const now = document.activeElement;
       if (row && now !== row && !(now instanceof HTMLElement && now.hasAttribute("data-row"))) row.focus({ preventScroll: true });
     });
-    return () => window.cancelAnimationFrame(frame);
   }, [back]);
 
   // Enter moves the cursor into the pane's detail, where its keys and buttons are.
@@ -119,6 +120,7 @@ export function useListChoice(args: {
     (key) => ({
       "data-row": "",
       "data-choice": key,
+      "data-cursor-row": key,
       "aria-current": chosen === key ? "true" : undefined,
       tabIndex: -1,
       onClick: (event) => {

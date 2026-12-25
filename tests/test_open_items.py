@@ -393,15 +393,17 @@ def test_an_open_to_do_carries_its_reminder_on_the_persons_own_clock(api):
     assert rows[action]["remind_at"] is not None and rows[action]["remind_at"].startswith("2030-10-21T10:30")
 
 
-def test_the_side_menu_counts_every_open_row_the_screen_lists_whoever_it_waits_on(api):
-    """The side menu's number is the rows of the screen's two tabs; the screen's own "n of these need you" is a part."""
+def test_the_side_menu_counts_the_rows_of_to_dos_and_questions_for_you_never_a_question_the_person_sent(api):
+    """The side menu's number is the rows of the screen's two counted tabs, To-dos and Questions for you; the screen's
+    own "n of these need you" is a part, and a question waiting on someone else (Asked by you) is not counted."""
     client, store, _ = api
     mine = add_action(store, "Ring the printer")
     theirs = add_action(store, "Order the sample copies", owners=(OTHER,))
     found = client.get("/api/open-items").json()
     flagged = {a["id"] for a in found["actions"] if a["needs_you"]}
     assert mine in flagged and theirs not in flagged
-    assert len(found["actions"]) + len(found["questions"]) == client.get("/api/waiting").json()["open"]["total"]
+    for_you = [q for q in found["questions"] if q["yours"]]
+    assert len(found["actions"]) + len(for_you) == client.get("/api/waiting").json()["open"]["total"]
 
 
 def test_the_open_view_names_how_many_to_dos_a_group_shows_before_show_more(api):

@@ -1,0 +1,14 @@
+/* The user guide (design 7.1, Help): its contents, then every section, set for reading. */
+.page { display: grid; gap: var(--space-6); max-width: 72ch; min-width: 0; margin-top: var(--space-4); }
+.contents { min-width: 0; }
+.contents h2 { margin: 0 0 var(--space-2); font-size: var(--text-section); line-height: var(--lh-section); }
+.contents ol { display: grid; gap: var(--space-1); margin: 0; padding-left: var(--space-5); }
+.contents li { overflow-wrap: anywhere; }
+.section { min-width: 0; scroll-margin-top: calc(var(--header-h, 56px) + var(--space-4)); }
+.section h2 { margin: 0 0 var(--space-2); font-size: var(--text-lg); line-height: var(--lh-lg); overflow-wrap: anywhere; }
+.section h2:focus { outline: none; }
+.section h2:focus-visible { box-shadow: 0 0 0 2px var(--focus-gap), 0 0 0 4px var(--focus-ring); border-radius: var(--radius-sm); outline: var(--focus-outline); }
+.text { font-size: var(--text-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
+.text p { margin: 0 0 var(--space-3); }
+.text ul { margin: 0 0 var(--space-3); padding-left: var(--space-5); }
+.text li { margin-bottom: var(--space-1); }

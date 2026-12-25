@@ -50,7 +50,9 @@ class Notices:
         return self.env.store.read().get("changeset", cs).data["ops"][0]["records"][0]["id"]
 
     def waiting(self, title: str = "Ship the run now?", **more: Any) -> str:
-        data = {"to": self.env.pm, "title": title, "kind": "decision", "status": "open", **more}
+        # In a project, so it waits only for its answer and never for which side it is on too.
+        project = next(p.id for p in self.env.store.read().list("project"))
+        data = {"to": self.env.pm, "title": title, "kind": "decision", "status": "open", "projects": [project], **more}
         with self.env.store.transaction() as tx:
             return tx.create("question", data, _ENGINE).id
 
@@ -387,6 +389,22 @@ def test_titles_go_in_a_notice_for_items_up_to_the_allowed_level_and_restricted_
     levels = [t["level"] for t in found.data["notice"]["titles"]]
     assert "restricted" not in levels and "internal" in levels
     assert found.data["notice"]["count"] > len(levels)  # more wait than are named
+
+
+def test_a_title_with_a_stored_code_is_left_out_and_the_notice_still_goes(notices):
+    """Nothing in the title says it holds a code: only the note on file does."""
+    notices.give()
+    notices.told_the_rest()
+    notices.env.cfg.ui.notifications.mail_titles_level = "internal"
+    with notices.env.store.transaction() as tx:
+        tx.create("note", {"text": "The studio's alarm code is 90417", "trust": "trusted"}, _ENGINE)
+    notices.waiting("Do we keep 90417 for the studio?")
+    notices.waiting("An ordinary decision?")
+    assert notices.pass_.sweep() is True
+    found = notices.acts()[-1]
+    body = found.data["parts"]["body"]
+    assert "An ordinary decision?" in body and "90417" not in body
+    assert found.data["status"] in ("approved", "sending", "sent"), found.data
 
 
 def test_a_notice_the_standing_yes_does_not_cover_is_not_drafted_and_the_yes_stays_for_the_person_to_look_at(notices):

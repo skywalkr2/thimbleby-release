@@ -1,0 +1,17 @@
+/* The add row sits on top: a name, an address and the button on one line, stacking only when the window is narrow. */
+.add { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto; gap: var(--space-3); align-items: start; margin: var(--space-3) 0; }
+.add > button { margin-top: calc(var(--lh-sm) + var(--space-2)); }
+/* One line per link: its name (a button that opens the edit), its address in gray, then Remove. */
+.link { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr) auto; gap: var(--space-3); align-items: center; padding: var(--space-2) var(--row-px, var(--space-3)); border-bottom: 1px solid var(--border); background: var(--surface); list-style: none; margin: 0; }
+.link:last-child { border-bottom: 0; }
+.name { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; border: 0; padding: 0; font: inherit; font-weight: var(--weight-semibold); color: var(--text); cursor: text; text-align: left; }
+.name:hover, .name:focus-visible { text-decoration: underline; }
+.address { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
+.edit { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto; gap: var(--space-3); align-items: start; }
+.edit > div:last-child { display: flex; gap: var(--space-2); margin-top: calc(var(--lh-sm) + var(--space-2)); }
+@media (max-width: 800px) {
+  .add, .edit { grid-template-columns: minmax(0, 1fr); }
+  .add > button, .edit > div:last-child { margin-top: 0; }
+  .link { grid-template-columns: minmax(0, 1fr) auto; }
+  .link .address { grid-column: 1; grid-row: 2; }
+}

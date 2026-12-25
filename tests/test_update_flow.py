@@ -7,6 +7,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -159,6 +161,19 @@ def test_a_release_whose_signed_list_no_longer_checks_is_not_installed_and_no_st
     assert "hand_over" in log
 
 
+def test_an_unexpected_error_in_a_step_ends_on_the_failed_update_screen_with_the_other_reason(ws, cfg, caplog):
+    def broken(*_a, **_k):
+        raise RuntimeError("disk on fire")
+
+    recorded, _ = steps()
+    recorded = replace(recorded, download=broken)
+    shell = FakeShell(answers=["open"])
+    assert update_flow.install(ws, cfg, shell, "0.2.0", current="0.1.0", steps=recorded, install_at=MAC) is False
+    [failed] = [c for c in shell.calls if c[0] == "failed"]
+    assert failed[2] == shell.words["desktop.update.reason.other"] and "RuntimeError" in shell.details
+    assert any(r.exc_info for r in caplog.records)  # the traceback is in the log
+
+
 def test_a_copy_that_is_not_the_installed_app_says_so_in_words(ws, cfg):
     shell, (recorded, log) = FakeShell(answers=["open"]), steps()
     assert update_flow.install(ws, cfg, shell, "0.2.0", current="0.1.0", steps=recorded, install_at=None) is False
@@ -180,6 +195,12 @@ def test_every_way_an_update_can_fail_has_words_and_an_unknown_one_still_has_som
 
 def write_result(ws, **body):
     (ws.private_dir / app_update.RESULT_FILE).write_text(json.dumps(body))
+
+
+def new_version_opened(ws, version="0.2.0"):
+    """The version the update opened got as far as opening the workspace, before the script put the old one back."""
+    (ws.private_dir / app_update.PLAN_FILE).write_text(json.dumps({"from": "0.1.0", "version": version}))
+    app_update.note_opened(ws, version)
 
 
 def marker(ws, value=None):
@@ -205,6 +226,7 @@ def test_a_rolled_back_update_puts_the_copy_of_the_work_back_and_shows_why_once(
     marker(ws, "before")
     app_update.copy_work(ws, "0.1.0")
     marker(ws, "after the new version ran")
+    new_version_opened(ws)
     write_result(ws, status="failed", reason="no_answer", restore=True, **{"from": "0.1.0"})
     shell = FakeShell(answers=["open"])
     assert update_flow.settle(ws, cfg, shell, current="0.1.0") is True
@@ -262,6 +284,7 @@ def rolled_back(ws):
     marker(ws, "before")
     app_update.copy_work(ws, "0.1.0")
     marker(ws, "after the new version ran")
+    new_version_opened(ws)
     write_result(ws, status="failed", reason="no_answer", restore=True, **{"from": "0.1.0"})
 
 
@@ -421,6 +444,98 @@ def test_the_failed_screen_rolls_a_database_back_only_through_the_one_restore(ws
     marker(ws, "a")
     app_update.copy_work(ws, "0.1.0")
     marker(ws, "b")
+    new_version_opened(ws)
     write_result(ws, status="failed", reason="no_answer", restore=True, **{"from": "0.1.0"})
     update_flow.settle(ws, cfg, FakeShell(answers=["open"]), current="0.1.0")
     assert (ws.db_path.with_name(updating.KEPT)).is_file()
+
+
+# ---- a hand-over that slept, and the copy an update can go back to ---------------------------------------------------
+
+
+def waiting_plan(ws, made):
+    (ws.private_dir / app_update.PLAN_FILE).write_text(
+        json.dumps({"from": "0.1.0", "version": "0.2.0", "at": made.isoformat()})
+    )
+
+
+def test_a_hand_over_that_slept_for_hours_is_still_answered_by_the_new_version(ws, cfg):
+    """The script goes on where it was when the computer wakes, and puts the old version back unless it is told the new
+    one runs, however long ago the hand-over began."""
+    waiting_plan(ws, datetime.now(UTC) - timedelta(hours=9))
+    assert update_flow.settle(ws, cfg, FakeShell(), current="0.2.0") is True
+    assert update_flow.started(ws, "0.2.0") is True
+    assert app_update.read_result(ws)["status"] == "ok"
+
+
+def test_the_copy_is_put_back_only_when_the_new_version_got_as_far_as_opening_the_workspace(ws, cfg):
+    marker(ws, "before")
+    app_update.copy_work(ws, "0.1.0")
+    marker(ws, "saved while the app was closing")
+    waiting_plan(ws, datetime.now(UTC))
+    write_result(ws, status="failed", reason="no_answer", restore=True, **{"from": "0.1.0"})
+    shell = FakeShell(answers=["open"])
+    assert update_flow.settle(ws, cfg, shell, current="0.1.0") is True
+    assert any(c[0] == "failed" for c in shell.calls)
+    assert marker(ws) == "saved while the app was closing"
+    # The next update starts with no mark of this one, and the version updated from never leaves one.
+    waiting_plan(ws, datetime.now(UTC))
+    assert update_flow.settle(ws, cfg, FakeShell(), current="0.1.0") is True
+    assert not app_update.was_opened(ws)
+    assert update_flow.settle(ws, cfg, FakeShell(), current="0.2.0") is True
+    assert app_update.was_opened(ws)
+
+
+def test_the_copy_made_once_the_app_has_closed_holds_what_it_finished_while_closing(ws):
+    marker(ws, "before")
+    app_update.copy_work(ws, "0.1.0")
+    marker(ws, "read while the app was closing")
+    update_flow.last_copy(ws, "0.1.0")
+    marker(ws, "after the new version ran")
+    assert updating.note(ws)["version"] == "0.1.0"
+    assert updating.restore(ws) is True and marker(ws) == "read while the app was closing"
+
+
+def test_a_last_copy_that_cannot_be_made_leaves_the_one_before_it(ws, monkeypatch):
+    marker(ws, "before")
+    app_update.copy_work(ws, "0.1.0")
+    marker(ws, "later")
+
+    def full(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(updating.os, "replace", full)
+    update_flow.last_copy(ws, "0.1.0")  # the update goes on
+    monkeypatch.undo()
+    assert updating.restore(ws) is True and marker(ws) == "before"
+
+
+class Work:
+    """The running app's background work, as an update sees it."""
+
+    def __init__(self, log):
+        self.log = log
+
+    def finish(self):
+        self.log.append("finish")
+        return True
+
+    def go_on(self):
+        self.log.append("go on")
+
+
+def test_the_background_work_has_ended_before_the_last_copy_before_the_hand_over(ws, cfg):
+    recorded, log = steps()
+    assert update_flow.install(
+        ws, cfg, FakeShell(), "0.2.0", current="0.1.0", steps=recorded, install_at=MAC, work=Work(log)
+    )
+    assert log == ["backup", "download", "stage", "finish", "backup", "hand_over"]
+
+
+def test_the_background_work_goes_on_when_the_hand_over_did_not_happen(ws, cfg):
+    recorded, log = steps(fail="hand_over", kind="install")
+    shell = FakeShell(answers=["open"])
+    assert not update_flow.install(
+        ws, cfg, shell, "0.2.0", current="0.1.0", steps=recorded, install_at=MAC, work=Work(log)
+    )
+    assert log[-2:] == ["hand_over", "go on"]

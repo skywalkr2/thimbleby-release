@@ -64,7 +64,7 @@ const row = (kind: string) => document.querySelector<HTMLElement>(`[data-queue-l
 test("a reminder for a dated fact says what kind of day it is and opens the fact", async () => {
   const reminder = line("date_reminder", { text: "The studio plan renews", due: "2026-12-15", state: "renewal", fact: "FACT-4", at: "2026-12-01T09:00:00+00:00" });
   const { onOpenRecord } = show([reminder]);
-  expect(await screen.findByText(/^Decide on the renewal: The studio plan renews \(.*15\)$/)).toBeInTheDocument();
+  expect(await screen.findByText(/^Decide on the renewal: The studio plan renews \(.*15, 2026\)$/)).toBeInTheDocument();
   const found = row("date_reminder");
   expect(found).toHaveTextContent("Date coming");
   await userEvent.click(within(found).getByRole("button", { name: "Open it" }));
@@ -106,7 +106,8 @@ test("an area the assistant offered shows why and every item it would take as it
   show([area]);
   await screen.findByText("Start the area Dentist");
   const rows = within(within(row("area")).getByRole("list", { name: "What it would take" })).getAllByRole("listitem");
-  expect(rows.map((r) => r.textContent)).toEqual(AREA_ITEMS);
+  // The count and the first three; the rest are one press away (S-1262).
+  expect(rows.map((r) => r.textContent)).toEqual(AREA_ITEMS.slice(0, 3));
   expect(row("area")).toHaveTextContent("All four are about looking after your teeth.");
   expect(row("area")).toHaveTextContent("4 items");
   expect(row("area")).not.toHaveTextContent("Book the dentist; Ask about the crown");
@@ -115,6 +116,22 @@ test("an area the assistant offered shows why and every item it would take as it
   expect(list).toHaveAttribute("data-item-list");
   expect(row("area").contains(list)).toBe(true);
   expect(rows.every((r) => r.hasAttribute("data-item"))).toBe(true);
+});
+
+test("an area offer names three items and a press shows the rest, with dates in words and the button not repeating the title's verb (S-1262)", async () => {
+  const user = userEvent.setup();
+  const dated = line("area", { text: "Books", subject: "AREA-2", count: 5, names: ["Pay for the order by 2026-12-19", "Two", "Three", "Four", "Five"] });
+  show([dated]);
+  await screen.findByText("Start the area Books");
+  const list = () => within(row("area")).getByRole("list", { name: "What it would take" });
+  expect(within(list()).getAllByRole("listitem")).toHaveLength(3);
+  expect(list()).not.toHaveTextContent(/\d{4}-\d{2}-\d{2}/);
+  expect(row("area")).toHaveTextContent("5 items");
+  await user.click(within(row("area")).getByRole("button", { name: "Show the other 2" }));
+  expect(within(list()).getAllByRole("listitem")).toHaveLength(5);
+  expect(within(row("area")).queryByRole("button", { name: "Start the area" })).toBeNull();
+  expect(within(row("area")).getByRole("button", { name: "Start it" })).toBeInTheDocument();
+  expect(row("area").querySelector("[data-row-type]")).toHaveTextContent("Suggestion");
 });
 
 test("an area offered for items that share a word is started and filled with one press, and Undo takes both changes back", async () => {
@@ -134,7 +151,7 @@ test("an area offered for items that share a word is started and filled with one
   // The line starts with its one verb and the suggested name already in it; the box for another name is behind Rename.
   expect(await screen.findByText("Start the area Dentist")).toBeInTheDocument();
   expect(within(row("area")).queryByLabelText("Name of the area")).toBeNull();
-  await userEvent.click(within(row("area")).getByRole("button", { name: "Start the area" }));
+  await userEvent.click(within(row("area")).getByRole("button", { name: "Start it" }));
   await waitFor(() => expect(keep).toHaveBeenCalled());
   expect(calls.find((c) => c.route === "POST areas/keep")?.body).toEqual({ offer: "AREA-1", name: "Dentist" });
   expect(await screen.findByText("Started Dentist and filed 4 items under it")).toBeInTheDocument();
@@ -153,12 +170,12 @@ test("Rename in the line's menu opens the name field with the cursor in it, and 
   await waitFor(() => expect(field).toHaveFocus());
   await user.clear(field);
   await user.type(field, "Teeth and health");
-  await user.click(within(row("area")).getByRole("button", { name: "Start the area" }));
+  await user.click(within(row("area")).getByRole("button", { name: "Start it" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST areas/keep")?.body).toEqual({ offer: "AREA-1", name: "Teeth and health" }));
   expect(await screen.findByText("Started Teeth and health and filed 4 items under it")).toBeInTheDocument();
 });
 
-test("No, don't suggest this again in the area's menu turns the offer down for good, and Undo takes it back", async () => {
+test("No, don't track this in the area's menu turns the offer down for good, and Undo takes it back", async () => {
   const user = userEvent.setup();
   const undone: string[] = [];
   const { calls } = show([area], {
@@ -170,11 +187,27 @@ test("No, don't suggest this again in the area's menu turns the offer down for g
   });
   await screen.findByText("Start the area Dentist");
   await user.click(within(row("area")).getByRole("button", { name: /More|menu/i }));
-  await user.click(await screen.findByRole("menuitem", { name: "No, don't suggest this again" }));
+  await user.click(await screen.findByRole("menuitem", { name: "No, don't track this" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST areas/dismiss")?.body).toEqual({ offer: "AREA-1" }));
   expect(await screen.findByText("Won't suggest Dentist again")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(undone).toEqual(["CS-7"]));
+});
+
+test("the mail that waits with an offered area is listed on its line, and a no says how much was set aside (S-1267)", async () => {
+  const user = userEvent.setup();
+  const mail = ["New listing 1", "New listing 2", "New listing 3", "New listing 4"];
+  show([{ ...area, mail }], { "POST areas/dismiss": () => ({ changeset: "CS-7", mail: 4 }) });
+  await screen.findByText("Start the area Dentist");
+  const shown = within(row("area"));
+  expect(shown.getByText(/^4 messages wait with this\. Start it and .+ reads them; say no and they are set aside\.$/)).toBeInTheDocument();
+  const list = shown.getByRole("list", { name: "The messages that wait with it" });
+  expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+  await user.click(shown.getByRole("button", { name: "Show the other message" }));
+  expect(within(list).getAllByRole("listitem")).toHaveLength(4);
+  await user.click(shown.getByRole("button", { name: /More|menu/i }));
+  await user.click(await screen.findByRole("menuitem", { name: "No, don't track this" }));
+  expect(await screen.findByText("Won't suggest Dentist again. Its 4 messages are set aside in Handled for you")).toBeInTheDocument();
 });
 
 test("an offered area can be put off with Not now, like any suggestion", async () => {

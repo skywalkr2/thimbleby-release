@@ -105,6 +105,19 @@ def test_a_run_with_no_applied_op_goes_back_once_with_the_line_and_never_to_a_st
     assert redone(store, back.id) is None and lines(env) == []
 
 
+def test_the_line_never_quotes_a_title_a_stranger_wrote_as_if_the_person_had(env):
+    ws, cfg, store = env
+    qid = ask(store, cfg)
+    strange = "Which account gets invoice 99?"
+    with store.transaction() as tx:
+        mail = WriteContext("engine", "untrusted", "test.mail")
+        tx.update("question", qid, {"title": strange}, mail, read_version=tx.get("question", qid).version)
+    request = answer(ws, store, cfg, qid)
+    run(env, request, EMPTY)
+    note = redone(store, request).data["note"]
+    assert strange not in note and qid in note
+
+
 def test_a_second_empty_run_makes_the_line_with_the_persons_own_words_and_leave_it_ends_it(env):
     ws, cfg, store = env
     qid = ask(store, cfg)

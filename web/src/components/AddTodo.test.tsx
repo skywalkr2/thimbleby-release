@@ -94,8 +94,9 @@ test("the day and the repeat are said back, the person is the default owner, and
   renderApp(<OpenItems />);
   await user.click(await screen.findByRole("button", { name: "Add a to-do" }));
   await user.type(await screen.findByRole("textbox", { name: "What to do" }), "Send the weekly update");
-  await user.type(screen.getByRole("textbox", { name: "Due (optional)" }), "Friday");
-  expect(await screen.findByText(/^Due Fri, Nov 6/)).toBeInTheDocument();
+  // One date box: a whole day typed is taken as it is typed, and the box shows it in the app's way.
+  await user.type(screen.getByRole("textbox", { name: "Due (optional)" }), "2026-11-06");
+  await user.tab();
   await repeatsInWords(user, "every Friday");
   expect(await screen.findByText("Every Friday, starting November 6")).toBeInTheDocument();
   // Who and which project are lists to pick from.
@@ -105,20 +106,22 @@ test("the day and the repeat are said back, the person is the default owner, and
   await user.selectOptions(screen.getByRole("combobox", { name: "Where does it belong? (optional)" }), "PRJ-1");
   expect(calls.some((c) => c.route === "POST todos")).toBe(false);
   await user.click(screen.getByRole("button", { name: "Add" }));
-  await waitFor(() => expect(sent(calls)).toEqual({ text: "Send the weekly update", owners: ["P-2"], when: "Friday", project: "PRJ-1", repeat: "every Friday" }));
+  await waitFor(() => expect(sent(calls)).toEqual({ text: "Send the weekly update", owners: ["P-2"], when: "2026-11-06", project: "PRJ-1", repeat: "every Friday" }));
   expect(await screen.findByText("Added: Send the weekly update")).toBeInTheDocument();
 }, 20000);
 
-test("a day or a repeat that isn't clear is said so and Add stays off", async () => {
+test("a day that isn't clear is said once, by the date box, and nothing is kept; a repeat that isn't clear keeps Add off", async () => {
   const user = userEvent.setup();
   const calls = api();
   renderApp(<OpenItems />);
   await user.click(await screen.findByRole("button", { name: "Add a to-do" }));
   await user.type(await screen.findByRole("textbox", { name: "What to do" }), "Water the plants");
   await waitFor(() => expect(screen.getByRole("combobox", { name: "Who does it" })).toHaveValue("P-1"));
-  await user.type(screen.getByRole("textbox", { name: "Due (optional)" }), "when the moon is out");
-  expect(await screen.findByText("Not clear: try 'Friday' or 'next Tuesday', or leave it empty")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
+  await user.type(screen.getByRole("textbox", { name: "Due (optional)" }), "when the moon is out{Enter}");
+  expect(await screen.findAllByText(/That isn't a date this box can read/)).toHaveLength(1);
+  // Add does not leave the day out: pressing it keeps nothing and the box stays to be fixed.
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  expect(calls.some((c) => c.route === "POST todos")).toBe(false);
   await user.clear(screen.getByRole("textbox", { name: "Due (optional)" }));
   await repeatsInWords(user, "quarterly");
   expect(await screen.findByText("Not clear: try 'every Tuesday'")).toBeInTheDocument();
@@ -135,8 +138,8 @@ test("a repeat that doesn't fall on the day says which day it does", async () =>
   await user.click(await screen.findByRole("button", { name: "Add a to-do" }));
   await user.type(await screen.findByRole("textbox", { name: "What to do" }), "Send the weekly update");
   await waitFor(() => expect(screen.getByRole("combobox", { name: "Who does it" })).toHaveValue("P-1"));
-  await user.type(screen.getByRole("textbox", { name: "Due (optional)" }), "Friday");
-  await screen.findByText(/^Due Fri, Nov 6/);
+  await user.type(screen.getByRole("textbox", { name: "Due (optional)" }), "2026-11-06");
+  await user.tab();
   await repeatsInWords(user, "every Tuesday");
   expect(await screen.findByText(/isn't one of those days/)).toBeInTheDocument();
   // The form's button may still be settling (a check of the date or the repeat in flight), so it is waited for.
@@ -267,48 +270,20 @@ test("a to-do that is too long is said so beside the field, with a count, and Ad
   expect(calls.some((c) => c.route === "POST todos")).toBe(false);
 });
 
-test("with several sides Enter in the add row opens the form with the day read and the title without it, and the saved to-do has the day", async () => {
+test("with several sides the form starts on the side the list shows, 'Not sure' is a choice, and Add saves with no side", async () => {
   const user = userEvent.setup();
-  const existing: S["OpenActionView"] = {
-    id: "A-1", version: 1, text: "Send the weekly update", state: "open", owners: [{ person: "P-1", name: "Quinn Sample" }], due: null, project: null, project_name: "",
-    parent_name: null, notes: null, since: "2026-10-01", on_hold: null, blocker: null, duplicate: null, origin: null, untouched_days: null, owner_question: null, to_send: false,
-  };
-  const calls = api([existing], {
+  const calls = api([], {
     "GET setup/business": () => ({ business: true, name: "Orchard Press", personal: "PRJ-personal", sides: [{ project: "PRJ-side", kind: "business", name: "Orchard Press" }], chosen: "all" }),
-    "POST todos/day": (body: unknown) => ((body as { words: string }).words === "tomorrow" ? { status: "ok", day: "2026-11-14" } : { status: "unclear", day: null }),
   });
   renderApp(<OpenItems />);
-  const box = await screen.findByRole("textbox", { name: "Add a to-do" });
-  await user.type(box, "Call the plumber tomorrow ");
-  await screen.findByText(/^Due /);
-  await user.keyboard("{Enter}");
-  expect(await screen.findByRole("textbox", { name: "What to do" })).toHaveValue("Call the plumber");
-  expect(screen.getByRole("textbox", { name: "Due (optional)" })).toHaveValue("tomorrow");
-  expect(await screen.findByText(/^Due Sat, Nov 14/)).toBeInTheDocument();
-  await user.selectOptions(screen.getByRole("combobox", { name: /Where does it belong/ }), "PRJ-1");
+  await user.click(await screen.findByRole("button", { name: "Add a to-do" }));
+  await user.type(await screen.findByRole("textbox", { name: "What to do" }), "Call the plumber");
+  const place = screen.getByRole("combobox", { name: /Where does it belong/ });
+  expect(place).toHaveValue("");
+  expect(place).not.toBeRequired();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add" })).toBeEnabled());
   await user.click(screen.getByRole("button", { name: "Add" }));
-  await waitFor(() => expect(sent(calls)).toMatchObject({ text: "Call the plumber", when: "tomorrow" }));
-});
-
-// H1-10: a day typed alone in the add row is a day and no words yet: the form opens with the day read and asks for the words.
-test("'next Tuesday' alone in the add row opens the form with the day carried over and the words empty", async () => {
-  const user = userEvent.setup();
-  const existing: S["OpenActionView"] = {
-    id: "A-1", version: 1, text: "Send the weekly update", state: "open", owners: [{ person: "P-1", name: "Quinn Sample" }], due: null, project: null, project_name: "",
-    parent_name: null, notes: null, since: "2026-10-01", on_hold: null, blocker: null, duplicate: null, origin: null, untouched_days: null, owner_question: null, to_send: false,
-  };
-  api([existing], {
-    "GET setup/business": () => ({ business: true, name: "Orchard Press", personal: "PRJ-personal", sides: [{ project: "PRJ-side", kind: "business", name: "Orchard Press" }], chosen: "all" }),
-    "POST todos/day": (body: unknown) => ((body as { words: string }).words === "next Tuesday" ? { status: "ok", day: "2026-11-10" } : { status: "unclear", day: null }),
-  });
-  renderApp(<OpenItems />);
-  const box = await screen.findByRole("textbox", { name: "Add a to-do" });
-  await user.type(box, "next Tuesday");
-  await screen.findByText(/^Due /);
-  await user.keyboard("{Enter}");
-  expect(await screen.findByRole("textbox", { name: "What to do" })).toHaveValue("");
-  expect(screen.getByRole("textbox", { name: "Due (optional)" })).toHaveValue("next Tuesday");
-  expect(await screen.findByText(/^Due Tue, Nov 10/)).toBeInTheDocument();
+  await waitFor(() => expect(sent(calls)).toEqual({ text: "Call the plumber", owners: ["P-1"] }));
 });
 
 // H1-05: Enter twice fast, or a double click on Add, makes one to-do.

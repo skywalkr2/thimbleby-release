@@ -33,6 +33,7 @@ class Disclosure:
     task: str | None
     #: The side the work is bound to (the id of its top project), or None when it spans every side.
     side: str | None
+    #: The side's name; for work on several sides, theirs, and for a record on none that can be told, words that say so.
     side_name: str | None
     spans_every_side: bool
     #: The record a conversation is about.
@@ -75,7 +76,7 @@ def _level(store: Any, task: str, record: tuple[str, str] | None, sensitivity: s
 def _price_known(cfg: Any, store: Any, catalogs: Any, provider: str, model_key: str, model_id: str) -> bool:
     """Whether the model has a price: the person's own in `ai.prices`, else the service's list from the kept catalog,
     which is only read here."""
-    price = cfg.ai.prices.get(f"{provider}/{model_key}")
+    price = pricing.own_price(cfg, provider, model_key)
     if price is not None:
         return price.input_per_million is not None and price.output_per_million is not None
     info = catalogs.model(provider, model_id, lambda: {})
@@ -109,12 +110,22 @@ def disclose(
     else:
         run_as = KINDS[kind]
         about_record = record if kind == "conversation" else None
+    reads: frozenset[str] | None = None
     if (own or kind == "conversation") and record is not None and side is None:
-        side = sides.side_of_record(view, cfg, record[0], record[1])
+        # The same rule the work itself is bound by, so what is said here is what it reads.
+        reads = provenance.search_sides(store, cfg, {"task": run_as, "about": {"kind": record[0], "id": record[1]}})
+        if reads is None:
+            side = sides.side_of_record(view, cfg, record[0], record[1])
+        elif len(reads) == 1:
+            side = next(iter(reads))
     if side is None and project:
         side = sides.side_of_project(view, cfg, project)
     resolved = sides.resolve_side(view, cfg, side) if side else None
     name = sides.side_name_of(view, cfg, resolved) if resolved else None
+    if resolved is None and reads is not None:  # on several sides, or on one that can't be told
+        names = sides.side_names(view, cfg)
+        name = ", ".join(names[s] for s in sides.side_ids(view, cfg) if s in reads and s in names)
+        name = name or sides.word(cfg, "disclosure.off_every_side")
     many = len(sides.side_ids(view, cfg)) >= 2
     router = Router(cfg, store, env=os.environ)
     level = _level(store, run_as, about_record, sensitivity)
@@ -141,7 +152,7 @@ def disclose(
         task=task if own else None,
         side=resolved,
         side_name=name,
-        spans_every_side=resolved is None and many,
+        spans_every_side=resolved is None and many and reads is None,
         record=about_record,
         account=account,
         data_path=path,

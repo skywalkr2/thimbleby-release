@@ -140,10 +140,10 @@ def test_a_records_activity_leaves_out_a_pure_date_move_and_keeps_the_rest(api):
     client, base, store, cfg = api
     _update(store, "action", ACTION, due=_later(store, 5))
     quiet = client.get(f"{base}/record-pages/{ACTION}", params={"kind": "action"}).json()["activity"]
-    assert all(e["field"] != "due" for e in quiet)
+    assert all("due" not in e["fields"] for e in quiet)
     _update(store, "action", ACTION, text=f"{ACTION_TEXT} today")
     loud = client.get(f"{base}/record-pages/{ACTION}", params={"kind": "action"}).json()["activity"]
-    assert any(e["field"] == "text" for e in loud) and all(e["field"] != "due" for e in loud)
+    assert any("text" in e["fields"] for e in loud) and all("due" not in e["fields"] for e in loud)
     assert any(r["field"] == "due" for r in store.read().ledger(kind="action", record_id=ACTION))
 
 

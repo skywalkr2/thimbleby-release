@@ -5,7 +5,7 @@
 // "follow the newest model" setting, which the last line reports with Keep and Switch back.
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { api, type S } from "../lib/api";
+import { api, ApiError, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useAccountNames } from "../lib/account-names";
 import { useMoney } from "../lib/money";
@@ -15,6 +15,7 @@ import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { MenuButton } from "../ui/MenuButton";
 import { Pill } from "../ui/Pill";
+import { HeldRow } from "./HeldRow";
 import styles from "./HeldLines.module.css";
 
 type Line = S["QueueLineView"];
@@ -62,23 +63,15 @@ export function AccountMoveLine(props: { line: Line }) {
     );
   };
   return (
-    <section className={styles.line} data-row="" tabIndex={-1} aria-label={t("queue.account_move.label")} data-queue-line="account_move">
-      <Pill tone="neutral">{t("queue.account_move.label")}</Pill>
-      <div className={styles.body}>
-        <p className={styles.text}>{t("queue.account_move", { account })}</p>
-        <p className={styles.sub}>{t("queue.account_move.sub")}</p>
-        {step !== "ask" && back && (
-          <ul className={styles.places} aria-label={t("queue.account_move.readback")}>
-            <li>{!back.key_known ? t("queue.account_move.key_unknown") : back.key_differs ? t(back.key_ending ? "queue.account_move.key_other" : "queue.account_move.key_other_short", { account, ending: back.key_ending }) : t(back.key_ending ? "queue.account_move.key_same" : "queue.account_move.key_same_short", { ending: back.key_ending })}</li>
-            <li>{back.address_differs ? t("queue.account_move.address_other", { address: back.address, was: back.address_was }) : t("queue.account_move.address_same", { address: back.address })}</li>
-            <li>{t("queue.account_move.name_same", { account: back.account })}</li>
-          </ul>
-        )}
-        {step !== "ask" && !back && readback.isError && <p className={styles.sub}>{t("queue.account_move.readback_failed")}</p>}
-        {problem && <p className={styles.sub} role="status">{problem}</p>}
-      </div>
-      <div className={styles.actions}>
-        {step === "ask" ? (
+    <HeldRow
+      as="section"
+      aria-label={t("queue.account_move.label")}
+      data-queue-line="account_move"
+      pill={<Pill tone="neutral">{t("queue.account_move.label")}</Pill>}
+      title={<>{t("queue.account_move", { account })}</>}
+      meta={t("queue.account_move.sub")}
+      primary={
+        step === "ask" ? (
           <>
             <Button size="sm" variant="primary" data-key="primary" aria-label={t("queue.account_move.move_named", { account })} onClick={() => setStep("read")}>
               {t("queue.account_move.move")}
@@ -96,9 +89,19 @@ export function AccountMoveLine(props: { line: Line }) {
               {t("queue.account_move.back")}
             </Button>
           </>
+        )
+      }
+    >
+        {step !== "ask" && back && (
+          <ul className={styles.places} aria-label={t("queue.account_move.readback")}>
+            <li>{!back.key_known ? t("queue.account_move.key_unknown") : back.key_differs ? t(back.key_ending ? "queue.account_move.key_other" : "queue.account_move.key_other_short", { account, ending: back.key_ending }) : t(back.key_ending ? "queue.account_move.key_same" : "queue.account_move.key_same_short", { ending: back.key_ending })}</li>
+            <li>{back.address_differs ? t("queue.account_move.address_other", { address: back.address, was: back.address_was }) : t("queue.account_move.address_same", { address: back.address })}</li>
+            <li>{t("queue.account_move.name_same", { account: back.account })}</li>
+          </ul>
         )}
-      </div>
-    </section>
+        {step !== "ask" && !back && readback.isError && <p className={styles.note}>{t("queue.account_move.readback_failed")}</p>}
+        {problem && <p className={styles.note} role="status">{problem}</p>}
+    </HeldRow>
   );
 }
 
@@ -139,6 +142,8 @@ export function ModelWatchLine(props: { line: Line }) {
     if (reason === "check_cost") return line.estimate_usd == null ? t("queue.model_watch.sub.check_cost_unknown") : t("queue.model_watch.sub.check_cost", { cost: money(line.estimate_usd) });
     return change(line.usd_per_day, "queue.model_watch.sub.asks_more", "queue.model_watch.sub.asks_less", "queue.model_watch.sub.asks_same") ?? t("queue.model_watch.sub.price_unknown");
   })();
+  // A check whose cost this line didn't say yet: the server's own sentence is shown, and Switch then goes ahead.
+  const [asked, setAsked] = useState<string | null>(null);
   const switchNow = async (always = false) => {
     const account = accounts.data?.find((a) => a.name === accountId);
     if (!account) return;
@@ -164,7 +169,15 @@ export function ModelWatchLine(props: { line: Line }) {
       use[tier] = short;
     }
     await actSaved(
-      async () => inOrder(async () => api.switchAndCheck(accountId, { fingerprint: await fingerprint(), models, use })),
+      async () => {
+        const confirmed = line.reason === "check_cost" || asked !== null;
+        try {
+          return await inOrder(async () => api.switchAndCheck(accountId, { fingerprint: await fingerprint(), models, use, confirmed }));
+        } catch (err) {
+          if (err instanceof ApiError && err.needs === "go") setAsked(err.detail);
+          throw err;
+        }
+      },
       (done) => done.saved,
       () => ({ message: t("queue.model_watch.switched", { work }) }),
     );
@@ -180,13 +193,15 @@ export function ModelWatchLine(props: { line: Line }) {
   };
   const key = price ? "price" : "newer";
   return (
-    <section className={styles.line} data-row="" tabIndex={-1} aria-label={t(`queue.model_watch.label.${key}`)} data-queue-line="model_watch">
-      <Pill tone="neutral">{t(`queue.model_watch.label.${key}`)}</Pill>
-      <div className={styles.body}>
-        <p className={styles.text}>{t(price ? "queue.model_watch.price" : "queue.model_watch", { work, account: nameOf(accountId) })}</p>
-        <p className={styles.sub}>{sub}</p>
-      </div>
-      <div className={styles.actions}>
+    <HeldRow
+      as="section"
+      aria-label={t(`queue.model_watch.label.${key}`)}
+      data-queue-line="model_watch"
+      pill={<Pill tone="neutral">{t(`queue.model_watch.label.${key}`)}</Pill>}
+      title={<>{t(price ? "queue.model_watch.price" : "queue.model_watch", { work, account: nameOf(accountId) })}</>}
+      meta={asked === null ? sub : t("queue.model_watch.sub.go", { why: asked })}
+      primary={
+        <>
         {!price && (
           <Button size="sm" variant="primary" data-key="primary" loading={busy === "switch"} disabled={busy !== null || !accounts.data} aria-label={t("queue.model_watch.switch_named", { work })} onClick={() => void switchNow()}>
             {t("queue.model_watch.switch")}
@@ -195,14 +210,17 @@ export function ModelWatchLine(props: { line: Line }) {
         <Button size="sm" variant={price ? "primary" : "secondary"} data-key={price ? "primary" : undefined} loading={busy === "not_now"} disabled={busy !== null} aria-label={t(price ? "queue.model_watch.got_it_named" : "queue.model_watch.not_now_named", { work })} onClick={() => void notNow()}>
           {t(price ? "queue.model_watch.got_it" : "queue.model_watch.not_now")}
         </Button>
-        {!price && (
+        </>
+      }
+      menu={
+        price ? undefined : (
           <MenuButton
             groups={[{ id: "model-watch", entries: [{ id: "always", label: t("queue.model_watch.always"), note: t("queue.model_watch.always_note"), disabled: busy !== null || !accounts.data, run: () => void switchNow(true) }] }]}
             trigger={<IconButton icon="more" size="sm" label={t("menu.more", { what: t("queue.model_watch.what") })} tooltip={false} />}
           />
-        )}
-      </div>
-    </section>
+        )
+      }
+    />
   );
 }
 
@@ -238,20 +256,23 @@ export function ModelMovedLine(props: { line: Line }) {
     setBusy(null);
   };
   return (
-    <section className={styles.line} data-row="" tabIndex={-1} aria-label={t("queue.model_moved.label")} data-queue-line="model_moved">
-      <Pill tone="neutral">{t("queue.model_moved.label")}</Pill>
-      <div className={styles.body}>
-        <p className={styles.text}>{t("queue.model_moved", { work })}</p>
-        <p className={styles.sub}>{sub}</p>
-      </div>
-      <div className={styles.actions}>
+    <HeldRow
+      as="section"
+      aria-label={t("queue.model_moved.label")}
+      data-queue-line="model_moved"
+      pill={<Pill tone="neutral">{t("queue.model_moved.label")}</Pill>}
+      title={<>{t("queue.model_moved", { work })}</>}
+      meta={sub}
+      primary={
+        <>
         <Button size="sm" variant="primary" data-key="primary" loading={busy === "keep"} disabled={busy !== null} aria-label={t("queue.model_moved.keep_named", { work })} onClick={() => void keep()}>
           {t("queue.model_moved.keep")}
         </Button>
         <Button size="sm" variant="secondary" loading={busy === "back"} disabled={busy !== null} aria-label={t("queue.model_moved.back_named", { work })} onClick={() => void back()}>
           {t("queue.model_moved.back")}
         </Button>
-      </div>
-    </section>
+        </>
+      }
+    />
   );
 }

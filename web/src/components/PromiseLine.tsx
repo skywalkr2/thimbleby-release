@@ -6,11 +6,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
+import { type Said } from "../lib/own-words";
 import { useWords } from "../lib/wording";
 import { useDropAction } from "./DropAction";
 import { NoteBox, useNoted } from "./NoteBox";
-import { NewDate, useCorrectPromise } from "./PromiseWhy";
+import { NewPromiseDate } from "./PromiseWhy";
 import type { MenuAction } from "./RowMenu";
+import { undone } from "../lib/undo-outcome";
 
 type Line = S["QueueLineView"];
 
@@ -31,28 +33,27 @@ export function usePromiseChoices(line: Line, onClosed?: () => void): PromiseCho
   const [noting, setNoting] = useState(false);
   const action = line.kind === "promise" ? ((line.actions ?? [])[0] ?? "") : "";
   const drop = useDropAction({ id: action, told_names: line.told_names }, onClosed);
-  const correct = useCorrectPromise(action);
   const found = useQuery({ queryKey: ["promise", action], queryFn: () => api.promise(action), enabled: dating && !!action });
   if (line.kind !== "promise" || !action) return { primary: null, menu: [], form: null };
 
   const person = line.person ?? null;
   const first = (line.person_name ?? "").split(/\s+/)[0] ?? "";
-  const done = (note?: string) =>
+  const done = (note?: Said) =>
     act(
       () => api.actionStatus(action, "done", note),
       (result) => ({
-        message: noted(t("toast.action_done"), result.request),
-        undo: () => api.actionStatus(action, "open"),
+        message: noted(t("toast.action_done"), result.request, result.questions_closed),
+        undo: () => undone(api.actionStatus(action, "open")),
       }),
       undefined,
       { once: `followed-up:${action}`, settle: true },
     );
-  const followedUp = (note?: string) =>
+  const followedUp = (note?: Said) =>
     act(
       () => api.followedUp(person ?? "", action, note),
       (result) => ({
         message: noted(t("toast.followed_up", { name: first }), result.request),
-        undo: () => api.unfollow(person ?? "", action, { on: result.on, previous_told: result.previous_told }),
+        undo: () => undone(api.unfollow(person ?? "", action, { on: result.on, previous_told: result.previous_told })),
       }),
 undefined,
       { once: `followed-up:${action}`, settle: true },
@@ -86,14 +87,7 @@ undefined,
         />
       )}
       {showDate && found.data && (
-        <NewDate
-          label={t("promise.new_date")}
-          value={found.data.due ?? ""}
-          onSave={(due) => {
-            void correct({ due }, found.data.version).then((ok) => ok !== undefined && close());
-          }}
-          onCancel={close}
-        />
+        <NewPromiseDate label={t("promise.new_date")} view={found.data} onClose={close} />
       )}
       {drop.form}
     </>

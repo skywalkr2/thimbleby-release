@@ -11,6 +11,7 @@ import { ApiError, api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useToasts } from "../lib/toasts";
 import { day } from "../lib/dates";
+import { durationWords } from "../lib/duration";
 import { ownersAfter } from "../lib/open-items";
 import { saidRepeat, useRepeatCheck } from "../lib/repeat";
 import { plainTitle } from "../lib/title-dates";
@@ -26,132 +27,220 @@ import { Actions } from "../ui/Actions";
 import { Drawer } from "../ui/Drawer";
 import { FormField } from "../ui/FormField";
 import { RepeatField } from "./RepeatField";
-import { Select } from "../ui/Select";
+import { WhosePart } from "./WhosePart";
 import { ChangedElsewhere, type ElsewhereChange } from "../ui/ChangedElsewhere";
 import { refreshKinds } from "../lib/write";
-type Target = Pick<S["OpenActionView"], "id" | "version" | "text" | "due" | "repeat" | "effort_minutes" | "owners" | "project">;
+type Target = Pick<S["OpenActionView"], "id" | "version" | "text" | "due" | "repeat" | "effort_minutes" | "owners" | "project" | "project_name">;
 
 /** `drawer` opens the editor as a drawer from the right, with Cancel and Save pinned at its foot (a to-do's own page); without it
  * the editor opens in place under the row. */
 export function useEditAction(action: Target, onClosed?: () => void, options?: { drawer?: boolean }): { entry: MenuAction; form: ReactNode } {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const act = useAct();
   const { push } = useToasts();
   const client = useQueryClient();
   const id = useId();
   const [open, setOpen] = useOneEditor(options?.drawer ? `${action.id}:edit-page` : `${action.id}:edit`);
   const people = useQuery({ queryKey: ["people"], queryFn: api.people, enabled: open });
+  const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects, enabled: open });
   const { justMe } = useSides();
-  // The words are as the list shows them; they are sent only when the person changed them.
-  const shownText = plainTitle(action.text, action.due);
-  const [text, setText] = useState(shownText);
-  const [owner, setOwner] = useState(action.owners.length === 1 ? action.owners[0].person : "");
-  const [from, setFrom] = useState(action.owners.length === 1 ? action.owners[0].person : "");
-  const [project, setProject] = useState(action.project ?? "");
-  const [due, setDue] = useState(action.due ?? "");
-  const [repeat, setRepeat] = useState(action.repeat?.phrase ?? "");
-  const [effort, setEffort] = useState<number | null>(action.effort_minutes ?? null);
-  // What the to-do said when the editor opened, and whether a save was refused because it changed somewhere else since.
-  const opened = useRef({ text: shownText, due: action.due ?? "", project: action.project ?? "", effort: action.effort_minutes ?? null });
-  const [stale, setStale] = useState(false);
+  // What the to-do says as the screen shows it now; the words are as the list shows them, and are sent only when the person changed them.
+  const live = {
+    version: action.version,
+    text: plainTitle(action.text, action.due),
+    due: action.due ?? "",
+    project: action.project ?? "",
+    projectName: action.project_name ?? "",
+    effort: action.effort_minutes ?? null,
+    owners: action.owners,
+    repeat: action.repeat?.phrase ?? "",
+  };
+  const only = (owners: Target["owners"]) => (owners.length === 1 ? owners[0].person : "");
+  // What the to-do said when the editor opened, with its version: what the person changed is told from this, and a save rests on it, so
+  // a change made elsewhere in between is refused and said rather than written over.
+  const [opened, setOpened] = useState(live);
+  const [text, setText] = useState(live.text);
+  const [owner, setOwner] = useState(only(live.owners));
+  const [from, setFrom] = useState(only(live.owners));
+  const [project, setProject] = useState(live.project);
+  const [due, setDue] = useState(live.due);
+  const [repeat, setRepeat] = useState(live.repeat);
+  const [effort, setEffort] = useState<number | null>(live.effort);
+  // Why the last save was refused, in the server's words, until the editor closes or the person chooses.
+  const [refused, setRefused] = useState<string | null>(null);
+  // The change that came first was the person's own earlier save, not one from somewhere else.
+  const [own, setOwn] = useState(false);
+  // A save is out: the next one waits for its answer, and what is typed meanwhile stays in the editor.
+  const [saving, setSaving] = useState(false);
+  // A save worked while the person typed on: the editor rests on it as soon as it is read.
+  const [kept, setKept] = useState(false);
+  const typedNow = useRef("");
+  typedNow.current = JSON.stringify([text, owner, from, project, due, repeat, effort]);
+  // The other fields took what is saved now after a refusal, since nothing the person changed had moved.
+  const [followed, setFollowed] = useState(false);
   const close = () => {
     setOpen(false);
-    setStale(false);
+    setRefused(null);
+    setFollowed(false);
+    setKept(false);
     onClosed?.();
   };
   const start = () => {
-    opened.current = { text: shownText, due: action.due ?? "", project: action.project ?? "", effort: action.effort_minutes ?? null };
-    setStale(false);
-    setText(shownText);
-    setOwner(action.owners.length === 1 ? action.owners[0].person : "");
-    setFrom(action.owners.length === 1 ? action.owners[0].person : "");
-    setProject(action.project ?? "");
-    setDue(action.due ?? "");
-    setRepeat(action.repeat?.phrase ?? "");
-    setEffort(action.effort_minutes ?? null);
+    setOpened(live);
+    setRefused(null);
+    setFollowed(false);
+    setText(live.text);
+    setOwner(only(live.owners));
+    setFrom(only(live.owners));
+    setProject(live.project);
+    setDue(live.due);
+    setRepeat(live.repeat);
+    setEffort(live.effort);
     setOpen(true);
   };
   const words = text.trim();
   const fields: Record<string, unknown> = {};
-  if (words && words !== shownText) fields.text = words;
+  if (words && words !== opened.text) fields.text = words;
   // Who does it: with one owner the new person takes over; with several, the part that changes is picked first.
   let handOver: Array<{ person: string; team?: string }> | null = null;
   if (owner) {
-    if (action.owners.length === 0) handOver = [{ person: owner }];
-    else if (from && owner !== from) handOver = ownersAfter(action.owners, from, owner);
+    if (opened.owners.length === 0) handOver = [{ person: owner }];
+    else if (from && owner !== from) handOver = ownersAfter(opened.owners, from, owner);
   }
   if (handOver) fields.owners = handOver;
-  if (project !== (action.project ?? "")) fields.project = project || null;
-  if (due !== (action.due ?? "")) Object.assign(fields, { due: due || null, due_words: null, due_check: false });
-  if (effort !== (action.effort_minutes ?? null)) fields.effort_minutes = effort;
+  // A new person picked with nobody's part chosen can't be saved yet: it is asked beside the field, and Save waits for the answer.
+  const ask = opened.owners.length > 1 && owner && !from ? t("open.reassign.whose", { name: people.data?.find((p) => p.id === owner)?.name ?? "" }) : null;
+  if (project !== opened.project) fields.project = project || null;
+  if (due !== opened.due) Object.assign(fields, { due: due || null, due_words: null, due_check: false });
+  if (effort !== opened.effort) fields.effort_minutes = effort;
   const typed = repeat.trim();
-  const repeatChanged = typed !== (action.repeat?.phrase ?? "");
+  const repeatChanged = typed !== opened.repeat;
   const read = useRepeatCheck(repeatChanged ? typed : "", due || null);
   // A new repeat is kept only when its words are read; clearing the field stops it.
   const repeatOk = !repeatChanged || typed === "" || read?.status === "ok";
-  const changed = Object.keys(fields).length > 0 || repeatChanged;
+  const changed = Object.keys(fields).length > 0 || repeatChanged || ask !== null;
+  const ready = !!words && changed && repeatOk && ask === null;
   const save = async () => {
-    if (!words || !changed || !repeatOk) return;
+    if (!ready || saving) return;
+    const sent = typedNow.current;
+    setSaving(true);
     const done = await act(
-      async () => {
-        const made: string[] = [];
-        if (Object.keys(fields).length > 0) {
-          made.push((await api.editRecord({ kind: "action", id: action.id, fields, read_version: action.version })).changeset);
-        }
-        if (repeatChanged) {
-          const result = typed ? await api.setRepeat(action.id, { phrase: typed, ...(due ? { start: due } : {}) }) : await api.stopRepeat(action.id);
-          made.push(result.changeset);
-        }
-        return made;
-      },
-      (made) => ({
+      // The fields and the repeat are one save: one change, and one Undo that puts all of it back.
+      () =>
+        api.editRecord({
+          kind: "action",
+          id: action.id,
+          fields,
+          read_version: opened.version,
+          ...(repeatChanged ? { repeat: { phrase: typed, ...(typed && due ? { start: due } : {}) } } : {}),
+        }),
+      (result) => ({
         message: Object.keys(fields).length === 0 ? t(typed ? "repeat.saved" : "repeat.stopped") : t("open.edit.saved"),
-        undo: async () => {
-          for (const changeset of [...made].reverse()) await api.undo(changeset);
-        },
+        undo: () => api.undo(result.changeset),
       }),
       (err) => {
-        // A save refused because the to-do changed since the editor opened keeps what was typed, reads it again and shows what moved.
+        // A save refused because of what the to-do says now keeps what was typed, reads it again and shows what moved.
         if (err instanceof ApiError && err.status === 409) {
-          setStale(true);
-          void refreshKinds(client, ["action"]);
+          void refreshKinds(client, ["action"]).finally(() => {
+            setFollowed(false);
+            setOwn(err.own);
+            setRefused(err.detail);
+          });
           return;
         }
         push({ message: t("error.failed", { detail: err instanceof ApiError ? err.detail : "" }), tone: "warn" });
       },
-      { once: `edit:${action.id}` },
+      { once: `edit:${action.id}`, key: `todo:${action.id}` },
     );
-    if (done) close();
+    setSaving(false);
+    if (!done) return;
+    if (typedNow.current === sent) close();
+    else setKept(true);
   };
-  // The fields the person edited that now say something else than when the editor opened: old, new and theirs, for them to choose between.
   const empty = t("settings.empty");
-  const now = { text: shownText, due: action.due ?? "", project: action.project ?? "", effort: action.effort_minutes ?? null };
-  const moved: Array<ElsewhereChange & { take: () => void }> = !stale
-    ? []
-    : [
-        ...(words !== opened.current.text && now.text !== opened.current.text ? [{ label: t("open.edit.text"), was: opened.current.text, now: now.text, mine: words, take: () => setText(now.text) }] : []),
-        ...(due !== opened.current.due && now.due !== opened.current.due ? [{ label: t("open.edit.due"), was: opened.current.due ? day(opened.current.due) : empty, now: now.due ? day(now.due) : empty, mine: due ? day(due) : empty, take: () => setDue(now.due) }] : []),
-        ...(project !== opened.current.project && now.project !== opened.current.project ? [{ label: t("open.edit.project"), was: opened.current.project || empty, now: now.project || empty, mine: project || empty, take: () => setProject(now.project) }] : []),
-        ...(effort !== opened.current.effort && now.effort !== opened.current.effort ? [{ label: t("effort.label"), was: String(opened.current.effort ?? empty), now: String(now.effort ?? empty), mine: String(effort ?? empty), take: () => setEffort(now.effort) }] : []),
-      ];
-  const agree = () => {
-    // Either choice is made against what is saved now, so the next Save is read against the new version.
-    opened.current = now;
-    setStale(false);
+  const names = (owners: ReadonlyArray<{ person: string; name?: string }>) =>
+    owners.map((o) => o.name ?? people.data?.find((p) => p.id === o.person)?.name ?? "").filter(Boolean).join(", ") || empty;
+  const who = (owners: ReadonlyArray<{ person: string }>) => owners.map((o) => o.person).join(" ");
+  // Each field: whether the person changed it here, whether it changed somewhere else, and how to put what is saved now in it.
+  const parts: Array<ElsewhereChange & { mineChanged: boolean; nowChanged: boolean; take: () => void }> = [
+    { label: t("open.edit.text"), was: opened.text, now: live.text, mine: words, mineChanged: words !== opened.text, nowChanged: live.text !== opened.text, take: () => setText(live.text) },
+    {
+      label: t("open.edit.due"),
+      was: opened.due ? day(opened.due) : empty,
+      now: live.due ? day(live.due) : empty,
+      mine: due ? day(due) : empty,
+      mineChanged: due !== opened.due,
+      nowChanged: live.due !== opened.due,
+      take: () => setDue(live.due),
+    },
+    {
+      label: t("open.edit.project"),
+      was: opened.projectName || empty,
+      now: live.projectName || empty,
+      mine: projects.data?.find((p) => p.id === project)?.name || empty,
+      mineChanged: project !== opened.project,
+      nowChanged: live.project !== opened.project,
+      take: () => setProject(live.project),
+    },
+    {
+      label: t("effort.label"),
+      was: opened.effort === null ? empty : durationWords(opened.effort, tn),
+      now: live.effort === null ? empty : durationWords(live.effort, tn),
+      mine: effort === null ? empty : durationWords(effort, tn),
+      mineChanged: effort !== opened.effort,
+      nowChanged: live.effort !== opened.effort,
+      take: () => setEffort(live.effort),
+    },
+    {
+      label: t(justMe ? "open.edit.owner_just_me" : "open.edit.owner"),
+      was: names(opened.owners),
+      now: names(live.owners),
+      mine: names(handOver ?? (ask ? [{ person: owner }] : opened.owners)),
+      mineChanged: handOver !== null || ask !== null,
+      nowChanged: who(live.owners) !== who(opened.owners),
+      take: () => {
+        setOwner(only(live.owners));
+        setFrom(only(live.owners));
+      },
+    },
+    { label: t("repeat.label"), was: opened.repeat || empty, now: live.repeat || empty, mine: typed || empty, mineChanged: repeatChanged, nowChanged: live.repeat !== opened.repeat, take: () => setRepeat(live.repeat) },
+  ];
+  const elsewhere = refused !== null && live.version !== opened.version;
+  // The fields the person edited that now say something else than when the editor opened: old, new and theirs, for them to choose between.
+  const moved = elsewhere ? parts.filter((p) => p.mineChanged && p.nowChanged) : [];
+  /** From here on the editor rests on what is saved now: the fields the person left alone show it, and theirs are kept, or taken
+   * over by what is saved when they said so. The next Save is read against the new version. */
+  const settle = (takeNew: boolean) => {
+    for (const part of parts) if (!part.mineChanged || (takeNew && part.nowChanged)) part.take();
+    // A part handed over from someone who no longer has it is handed over from whoever does.
+    if (!takeNew && handOver && !live.owners.some((o) => o.person === from)) setFrom(only(live.owners));
+    setOpened(live);
+  };
+  // Nothing the person changed moved: there is nothing to choose, so the other fields show what is saved and Save works again.
+  if (elsewhere && moved.length === 0) {
+    setFollowed(true);
+    settle(false);
+  }
+  if (kept && live.version !== opened.version) {
+    setKept(false);
+    settle(false);
+  }
+  const agree = (takeNew: boolean) => {
+    settle(takeNew);
+    setRefused(null);
+    setFollowed(false);
   };
   const changedNote = (
     <>
       <ChangedElsewhere
         changes={moved}
-        onKeep={agree}
-        onTake={() => {
-          moved.forEach((m) => m.take());
-          agree();
-        }}
+        own={own}
+        onKeep={() => agree(false)}
+        onTake={() => agree(true)}
       />
-      {stale && moved.length === 0 && (
+      {refused !== null && moved.length === 0 && (
         <p className="problem-note" role="alert">
-          {t("record.edit_stale")}
+          {followed ? t("record.edit_stale") : refused}
         </p>
       )}
     </>
@@ -162,7 +251,7 @@ export function useEditAction(action: Target, onClosed?: () => void, options?: {
       ? saidRepeat(t, read.shape, read.start)
       : null;
   const entry: MenuAction = { id: "edit-action", label: t("open.edit"), run: start };
-  const reason = !words ? t("addtodo.reason.text") : !changed ? t("open.edit.reason.unchanged") : !repeatOk ? t("repeat.unclear") : undefined;
+  const reason = saving ? t("text.saving") : !words ? t("addtodo.reason.text") : !changed ? t("open.edit.reason.unchanged") : ask !== null ? ask : !repeatOk ? t("repeat.unclear") : undefined;
   const inside = (
     <>
       <FormField id={`${id}-text`} label={t("open.edit.text")}>
@@ -172,20 +261,9 @@ export function useEditAction(action: Target, onClosed?: () => void, options?: {
         <DateField id={`${id}-due`} value={due} onChange={(e) => setDue(e.target.value)} />
       </FormField>
       <EffortField id={id} value={effort} onChange={setEffort} />
-      {action.owners.length > 1 && (
-        <FormField id={`${id}-from`} label={t("open.reassign.from")}>
-          <Select id={`${id}-from`} value={from} onChange={(e) => setFrom(e.target.value)}>
-            <option value="">{t("person.choose")}</option>
-            {action.owners.map((o) => (
-              <option key={o.person} value={o.person}>
-                {o.name}
-              </option>
-            ))}
-          </Select>
-        </FormField>
-      )}
+      {opened.owners.length > 1 && <WhosePart id={`${id}-from`} owners={opened.owners} value={from} onChange={setFrom} ask={ask} />}
       <PersonPicker
-        label={t(action.owners.length > 1 ? "open.reassign.to" : justMe ? "open.edit.owner_just_me" : "open.edit.owner")}
+        label={t(opened.owners.length > 1 ? "open.reassign.to" : justMe ? "open.edit.owner_just_me" : "open.edit.owner")}
         value={owner}
         suggested={[]}
         people={(people.data ?? []).filter((p) => p.status !== "left" || p.id === owner)}
@@ -223,7 +301,7 @@ export function useEditAction(action: Target, onClosed?: () => void, options?: {
           <Button variant="quiet" onClick={close}>
             {t("action.cancel")}
           </Button>
-          <Button variant="primary" type="submit" form={`${id}-form`} disabled={!words || !changed || !repeatOk} reason={reason}>
+          <Button variant="primary" type="submit" form={`${id}-form`} disabled={!ready || saving} reason={reason}>
             {t("open.edit.save")}
           </Button>
         </>
@@ -240,7 +318,7 @@ export function useEditAction(action: Target, onClosed?: () => void, options?: {
         <Button variant="quiet" onClick={close}>
           {t("action.cancel")}
         </Button>
-        <Button variant="primary" type="submit" disabled={!words || !changed || !repeatOk} reason={reason}>
+        <Button variant="primary" type="submit" disabled={!ready || saving} reason={reason}>
           {t("open.edit.save")}
         </Button>
       </Actions>

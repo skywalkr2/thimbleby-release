@@ -14,17 +14,18 @@ from api.schemas import (
     PackFeedView,
     PackInstalled,
     PackLibrary,
+    PackStarted,
     PackSummary,
     PacksView,
     PackView,
 )
-from api.scoped import read_scoped
+from api.scoped import read_scoped, waits_outside
 from engine import backup, pack_install, packs
 from engine.config import Config, ConfigError, load_config
 from engine.legacy_names import addon_entry_points, private_dir
 from engine.plugin_api import PLUGIN_API_VERSION
-from engine.plugin_manifest import declared_plugins, shipped_plugins
-from engine.route_words import said
+from engine.plugin_manifest import declared_plugins, shipped_plugins, unreadable_plugins
+from engine.route_words import refusal_words, said
 from engine.shipped import is_shipped_catalog, product
 from engine.storage import Store
 from engine.worker import Worker
@@ -60,6 +61,7 @@ def entry_in(ws: Workspace, cfg: Config, pack_id: str, *, refresh: bool = False)
         settings.refresh_hours,
         refresh=refresh,
         trust=packs.trust_for(_saved(ws, cfg), product()),
+        refused_retry_minutes=settings.refused_retry_minutes,
     )
     for feed in feeds:
         for entry in feed.entries:
@@ -129,6 +131,7 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
             settings.refresh_hours,
             refresh=refresh,
             trust=packs.trust_for(now, product_facts),
+            refused_retry_minutes=settings.refused_retry_minutes,
         )
         # As saved now: an add-on just turned on shows as on (it starts after the restart the person chooses).
         try:
@@ -142,6 +145,8 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
         signed = signed_in()
         # What each running add-on calls its sign-ins, by id; a pack that isn't running has no label to read.
         labels = {name: sign_in.label for name, sign_in in host.sign_ins().items()}
+        # The secrets each running add-on's sign-ins fill with its own app registration: not keys the person gives.
+        supplied = packs.supplied_secrets(host.sign_ins().values(), host.default_app_fits)
         files = {e.id: e.release.sha256 for feed in feeds for e in feed.entries if e.release is not None}
         available = []
         for feed in feeds:
@@ -164,7 +169,11 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
                         compatible=packs.compatible(entry, PLUGIN_API_VERSION),
                         installed_version=manifest.version if manifest else None,
                         enabled=entry.id in enabled,
-                        what=PackSummary(**packs.summary(entry.provides, entry.requires, labels)),
+                        what=PackSummary(
+                            **packs.summary(
+                                entry.provides, entry.requires, labels, packs.entry_supplied(entry, supplied)
+                            )
+                        ),
                         installable=entry.release is not None and cfg.server.mode == "local" and problem is None,
                         libraries=[PackLibrary(name=n, version=v) for n, v in adds],
                         library_problem=problem,
@@ -185,7 +194,7 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
                 enabled=name in enabled,
                 state=host.status[name].state if name in host.status else "off",
                 reason=host.status[name].reason if name in host.status else None,
-                what=PackSummary(**packs.manifest_summary(manifest, labels)),
+                what=PackSummary(**packs.manifest_summary(manifest, labels, supplied.get(name, ()))),
                 removable=name in mine,
                 file=files.get(name),
                 signed_in=signed.get(name) if name in enabled else None,
@@ -194,6 +203,26 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
             # The app's own samples and kits show only when turned on, or in a sandbox workspace for trying them.
             if (name in enabled or name not in shipped or cfg.workspace.demo) and name not in gone
         ]
+        # One whose plugin.yaml can't be read is listed too, with why, so it can be turned off or removed from here.
+        listed = {item.name for item in installed}
+        for name, why in sorted(unreadable_plugins(ws.config_dir).items()):
+            if name in listed or name in gone:
+                continue
+            status = host.status.get(name)
+            installed.append(
+                InstalledPackView(
+                    name=name,
+                    version=None,
+                    description="",
+                    enabled=name in enabled,
+                    state=status.state if status is not None else "off",
+                    reason=(status.reason if status is not None else None) or why,
+                    what=PackSummary(**packs.summary({}, {}, labels)),
+                    removable=name in mine,
+                    file=files.get(name),
+                )
+            )
+        installed.sort(key=lambda item: item.name)
         return PacksView(
             enabled=settings.enabled,
             feeds=[
@@ -215,6 +244,7 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
         )
 
     @r.post("/packs/{pack_id}/install")
+    @waits_outside
     def install(pack_id: str, then_on: bool = False) -> PackInstalled:
         """Install (or update) an add-on from the release file its catalog entry names, checked against the entry's
         checksum. It isn't turned on; the app takes it in at once, in place, where this copy can swap itself, else
@@ -265,7 +295,7 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
             backup.backup_before(ws, backup.live(ws, cfg))
             done = pack_install.install(data, None, blobs)
         except backup.BackupFirstFailed as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         except SecretError:
             raise HTTPException(
                 status_code=409,
@@ -276,6 +306,11 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
             raise HTTPException(status_code=409, detail=_sentence(str(err)), headers={NEEDS: "read-token"}) from None
         except pack_install.InstallError as err:
             raise HTTPException(status_code=409, detail=_sentence(str(err))) from None
+        except OSError:
+            # Reading the add-ons folder failed before anything in it was changed (writing is taken back inside).
+            raise HTTPException(
+                status_code=409, detail=said("routes.the_addon_couldnt_be_written_nothing_changed")
+            ) from None
         # The file is in place again for every add-on it holds, so none of them reads as removed any more.
         together = pack_install.entries_in(done.name)
         pack_install.set_removed(ws.private_dir, [pack_id, *together], False)
@@ -291,6 +326,25 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
             needs_restart=not applying,
             applying=applying or None,
             libraries=[PackLibrary(name=n, version=v) for n, _, v in (item.partition(" ") for item in done.libraries)],
+        )
+
+    @r.post("/packs/{pack_id}/start-again")
+    def start_again(pack_id: str) -> PackStarted:
+        """Start again an add-on the app turned off while it runs (it kept failing), or the parts of a running one it
+        turned off. One turned off as the app started is retried by the app replacing itself in place, where this copy
+        can; otherwise after the restart the person chooses."""
+        if pack_id not in set(_saved(ws, cfg).workspace.plugins.enabled):
+            raise HTTPException(status_code=409, detail=said("routes.packid_isnt_turned_on", pack_id=pack_id))
+        if host.start_again(pack_id):
+            return PackStarted(name=pack_id, running=True, needs_restart=False)
+        applying = apply_in_place()
+        status = host.status.get(pack_id)
+        return PackStarted(
+            name=pack_id,
+            running=False,
+            needs_restart=not applying,
+            applying=applying or None,
+            reason=status.reason if status is not None else None,
         )
 
     @r.post("/packs/{pack_id}/uninstall")
@@ -320,7 +374,7 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
         try:
             backup.backup_before(ws, backup.live(ws, cfg))
         except backup.BackupFirstFailed as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         if using:
             pack_install.set_removed(ws.private_dir, [pack_id], True)
             return PackInstalled(name=name, version=version, needs_restart=False, file_kept=True, still_used_by=using)
@@ -338,10 +392,12 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
         return PackInstalled(name=name, version=version, needs_restart=not applying, applying=applying or None)
 
     @r.get("/packs")
+    @waits_outside
     def listed() -> PacksView:
         return view(refresh=False)
 
     @r.post("/packs/refresh")
+    @waits_outside
     def refreshed() -> PacksView:
         return view(refresh=True)
 

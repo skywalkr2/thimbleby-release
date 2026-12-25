@@ -4,9 +4,13 @@
 // are all shown by this; a place that shows less says so by `part` (a Today line shows the question and the first answer),
 // never by drawing its own copy. The receipt and Undo come from the answers' own run (`useAct`), the same everywhere.
 import { useState, type ReactNode, type Ref } from "react";
+import type { S } from "../lib/api";
+import type { HeldAnswers } from "../lib/held-answers";
+import { typedText } from "../lib/own-words";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Definition, DefinitionList } from "../ui/DefinitionList";
+import { NoteBox } from "./NoteBox";
 import styles from "./HeldDetail.module.css";
 import { SourceReader } from "../ui/SourceReader";
 
@@ -24,10 +28,18 @@ export interface DecisionProps {
   label: string;
   /** What happens if the person says yes, in one sentence. */
   effect?: string;
+  /** What happens if nobody answers: it waits, and nothing changes. */
+  unanswered?: string;
+  /** A rule that isn't just the whole of what the person typed: their words, the rule that would be saved, and the difference. */
+  rule?: { typed: string; saved: string; added: string[]; leftOut: string[] };
   /** Who would be told, in bold where it leads: only for a drop of something that reached people. */
   told?: string;
   /** The exact words it rests on, and who said them. */
   quote?: string | null;
+  /** When several messages made the same proposal and it is shown once: the words each rests on (the first is `quote`). */
+  quotes?: string[];
+  /** How many messages made it; more than one says that the one answer applies to every copy. */
+  copies?: number;
   reporter?: string | null;
   /** Where it came from, in words, and the saved original to open beside the words. */
   from?: string;
@@ -46,9 +58,47 @@ export interface DecisionProps {
   hideLabel?: string;
 }
 
-export function HeldDecision(props: DecisionProps) {
+/** A rule question's words: null for any other question. */
+export const ruleWords = (held: S["HeldAsk"]): DecisionProps["rule"] =>
+  held.ask === "typed_rule" && held.typed ? { typed: held.typed, saved: held.item, added: held.added ?? [], leftOut: held.left_out ?? [] } : undefined;
+
+/** What the person typed beside the rule that would be saved, with the difference named. */
+export function RuleWords(props: { rule: NonNullable<DecisionProps["rule"]> }) {
   const { t } = useWords();
+  const { typed, saved, added, leftOut } = props.rule;
+  const differs = [
+    ...added.map((words) => t("queue.held.rule.added", { words })),
+    ...leftOut.map((words) => t("queue.held.rule.left_out", { words })),
+  ];
+  return (
+    <>
+      <Definition>
+        <dt>{t("queue.held.rule.typed")}</dt>
+        <dd data-typed="">{t("queue.held.quote", { quote: typed })}</dd>
+      </Definition>
+      <Definition>
+        <dt>{t("queue.held.rule.saved")}</dt>
+        <dd data-saved="">{t("queue.held.quote", { quote: saved })}</dd>
+        {differs.map((line) => (
+          <dd key={line} data-difference="">
+            {line}
+          </dd>
+        ))}
+      </Definition>
+    </>
+  );
+}
+
+/** The words of a rule, to write over before it is saved. */
+export function RewordRule(props: { words: string; answers: HeldAnswers }) {
+  const { t } = useWords();
+  return <NoteBox initial={typedText(props.words)} label={t("queue.held.rule.label")} explain={t("queue.held.rule.hint")} sends={[{ label: t("queue.held.rule.save"), run: ({ text }) => props.answers.saveWords(text) }]} onClose={props.answers.closeWords} />;
+}
+
+export function HeldDecision(props: DecisionProps) {
+  const { t, tn } = useWords();
   const [showSource, setShowSource] = useState(false);
+  const said = (props.quotes ?? []).length > 1 ? props.quotes! : props.quote ? [props.quote] : [];
   const full = props.part !== "line";
   const canView = Boolean(props.source && props.quote);
   const toggle = (
@@ -65,13 +115,22 @@ export function HeldDecision(props: DecisionProps) {
             <dd data-effect="">{props.effect}</dd>
           </Definition>
         )}
-        {full && props.quote && (
+        {full && props.rule && <RuleWords rule={props.rule} />}
+        {full && said.length > 0 && (
           <Definition>
             <dt>{t("queue.held.detail.said")}</dt>
-            <dd>
-              {t("queue.held.quote", { quote: props.quote })}
-              {props.reporter ? ` · ${t("queue.held.e.said_by", { name: props.reporter })}` : ""}
-            </dd>
+            {said.map((quote, n) => (
+              <dd key={quote}>
+                {t("queue.held.quote", { quote })}
+                {n === 0 && props.reporter ? ` · ${t("queue.held.e.said_by", { name: props.reporter })}` : ""}
+              </dd>
+            ))}
+          </Definition>
+        )}
+        {full && (props.copies ?? 0) > 1 && (
+          <Definition>
+            <dt>{t("queue.held.detail.copies")}</dt>
+            <dd data-copies="">{tn("queue.held.copies", props.copies ?? 0)}</dd>
           </Definition>
         )}
         {full && props.told && (
@@ -105,6 +164,12 @@ export function HeldDecision(props: DecisionProps) {
           <Definition>
             <dt>{t("queue.held.detail.reason")}</dt>
             <dd>{props.why}</dd>
+          </Definition>
+        )}
+        {full && props.unanswered && (
+          <Definition>
+            <dt>{t("queue.held.detail.no_answer")}</dt>
+            <dd data-unanswered="">{props.unanswered}</dd>
           </Definition>
         )}
       </DefinitionList>

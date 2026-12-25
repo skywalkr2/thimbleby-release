@@ -22,6 +22,7 @@ FORGOTTEN_NAME = "Forgotten person"
 BLANKED: dict[str, Any] = {
     "first_name": None,
     "aliases": [],
+    "alias_sides": [],
     "role": None,
     "how_to_reach": {},
     "why_they_matter": None,
@@ -37,6 +38,7 @@ BLANKED: dict[str, Any] = {
     "facts_side": None,
     "sides": [],
     "side": None,
+    "not_same_as": [],
 }
 FORGET_FIELDS = ["full_name", *BLANKED]
 #: What of an earlier change the same redaction reaches: the values its ops set and the words that name the person.
@@ -58,7 +60,16 @@ def forgotten_problem(view: Any, kind: str, record_id: str) -> str | None:
 
 
 def forget_record(
-    tx: Tx, person_id: str, ctx: WriteContext, *, read_version: int, today: str, store: Any, root: Path
+    tx: Tx,
+    person_id: str,
+    ctx: WriteContext,
+    *,
+    read_version: int,
+    today: str,
+    store: Any,
+    root: Path,
+    you: str | None = None,
+    with_named_mail: bool = False,
 ) -> None:
     """Forget a person inside the applier's transaction: the record's values are blanked and marked forgotten, the
     ledger gives up their earlier values, every earlier change that quotes them is scrubbed, and everything else that
@@ -70,8 +81,12 @@ def forget_record(
         raise StoreError(f"there is no person {person_id}")
     if held.data.get("forgotten_on"):
         raise StoreError(f"person {person_id} was forgotten already")
-    plan = forget_reach.plan_of(tx, person_id, root)
+    plan = forget_reach.plan_of(tx, person_id, root, you=you, with_named_mail=with_named_mail)
     names = plan.ids
+
+    def weak_of(cs: Any) -> bool:
+        return forget_reach.refers_to(cs.data.get("ops", []), plan.them)
+
     # Every ledger entry the forget gives up also loses its evidence quote.
     tx.blank_evidence = True
     tx.update(
@@ -82,14 +97,16 @@ def forget_record(
         read_version=read_version,
     )
     tx.redact_ledger("person", person_id, FORGET_FIELDS)
+    _forget_joined(tx, plan.them - {person_id}, ctx, today)
     for cs in tx.list("changeset"):
-        scrubbed = _scrub_changeset(cs.data, person_id, names)
+        scrubbed = _scrub_changeset(cs.data, plan.them, names)
         if scrubbed:
             tx.update("changeset", cs.id, scrubbed, ctx, read_version=cs.version)
             tx.redact_ledger("changeset", cs.id, CHANGESET_FIELDS)
         # The request a change answered carries the same one-line summary as its note.
         request = tx.get("request", cs.data.get("request") or "")
-        if request is not None and (note := _say(request.data.get("note"), names)) != request.data.get("note"):
+        note = _say(request.data.get("note"), names, weak=weak_of(cs)) if request is not None else None
+        if request is not None and note != request.data.get("note"):
             tx.update("request", request.id, {"note": note}, ctx, read_version=request.version)
             tx.redact_ledger("request", request.id, REQUEST_FIELDS)
     forget_reach.reach(tx, store, person_id, plan, ctx, root=root)
@@ -105,50 +122,89 @@ def forget_record(
     )
 
 
-def forget_person(ws: Any, store: Store, cfg: Any, person_id: str, *, read_version: int, summary: str) -> str:
+def _forget_joined(tx: Tx, entries: frozenset[str], ctx: WriteContext, today: str) -> None:
+    """Blank the removed entries that were joined into the forgotten person's own (`person.same`): they are theirs too.
+    Each stays removed, and still says whose entry it became."""
+    for entry in sorted(entries):
+        held = tx.get("person", entry, include_deleted=True)
+        if held is None or held.data.get("forgotten_on"):
+            continue
+        tx.undelete("person", entry, ctx, read_version=held.version)
+        blank = {**BLANKED, "full_name": FORGOTTEN_NAME, "forgotten_on": today, "name_verified": True}
+        done = tx.update("person", entry, blank, ctx, read_version=held.version + 1)
+        tx.delete("person", entry, ctx, read_version=done.version)
+        tx.redact_ledger("person", entry, FORGET_FIELDS)
+
+
+def forget_person(
+    ws: Any,
+    store: Store,
+    cfg: Any,
+    person_id: str,
+    *,
+    read_version: int,
+    summary: str,
+    with_named_mail: bool = False,
+) -> str:
     """The person's own forgetting of someone: one change, then the saved texts and stored files nothing holds any
     more are deleted, the private evaluation cases that hold them are removed, and the readable export is written again
-    and its history rebuilt. Refused before anything changes when the history can't be rebuilt. Returns the changeset
-    id."""
-    from engine import forget_reach
+    and its history rebuilt (`forget_cleanup.finish`; what a locked file or a crash leaves is finished at the next
+    start). Refused before anything changes when the history can't be rebuilt. Returns the changeset id."""
+    from engine import forget_cleanup, forget_reach
     from engine.applier import apply_as_person
-    from engine.redactions import rebuild_export, rebuild_problem
+    from engine.redactions import rebuild_problem
 
     why = rebuild_problem(ws)
     if why is not None:
         raise StoreError(why)
-    view = store.read()
-    before = forget_reach.held_by(view)
-    plan = forget_reach.plan_of(view, person_id, ws.root)
-    cs_id = apply_as_person(
-        store, cfg, [{"op": "person.forget", "person": person_id, "read_version": read_version}], summary
-    )
-    forget_reach.drop_gone(ws.root, before, forget_reach.held_by(store.read()))
-    forget_reach.forget_evals(ws.root, plan)
-    rebuild_export(ws, store)
+    with forget_cleanup.one_at_a_time(ws):
+        view = store.read()
+        before = forget_reach.held_by(view)
+        plan = forget_reach.plan_of(
+            view, person_id, ws.root, you=cfg.workspace.user.person, with_named_mail=with_named_mail
+        )
+        # What is left to do once the change is saved is written down first, so a crash or a file another program holds
+        # is finished at the next start instead of leaving the person's copies behind.
+        evals = forget_reach.plan_evals(ws.root, plan, as_left=forget_cleanup.evals_as_left(ws))
+        forget_cleanup.note(ws, person_id, before, evals)
+        try:
+            with store.wiping():
+                op = {"op": "person.forget", "person": person_id, "read_version": read_version}
+                if with_named_mail:
+                    op["with_named_mail"] = True
+                cs_id = apply_as_person(store, cfg, [op], summary)
+        except BaseException:
+            forget_cleanup.drop(ws, person_id)
+            raise
+        forget_cleanup.finish(ws, store)
     return cs_id
 
 
-def _say(text: Any, ids: Any) -> Any:
-    """A text with each of the person's names, addresses and numbers replaced by its marker."""
+def _say(text: Any, ids: Any, *, weak: bool = False) -> Any:
+    """A text with the person's full name, addresses and numbers replaced by their markers (and their first name and
+    aliases, with `weak`)."""
     if not isinstance(text, str) or not text:
         return text
-    return ids.say(text)
+    return ids.say(text, weak=weak)
 
 
-def _scrub_changeset(data: dict[str, Any], person_id: str, names: Any) -> dict[str, Any]:
+def _scrub_changeset(data: dict[str, Any], them: frozenset[str], names: Any) -> dict[str, Any]:
     """The fields of an earlier change to write so it no longer holds the person, or an empty dict when it holds
     nothing of them. An op that is about the person keeps only which record it was about; every op's words (its label
     and the reason it was held) lose the person's names, and so do the change's summary and topic."""
+    from engine.forget_reach import refers_to
+
     out: dict[str, Any] = {}
     outcomes = []
+    # A change that refers to them by id is about them, so their first name and aliases in it are theirs too.
+    weak = refers_to(data.get("ops", []), them)
     for outcome in data.get("ops", []):
         op = outcome.get("op") or {}
-        about = person_id in (
-            (op.get("record") or {}).get("id"),
-            op.get("id"),
-            op.get("person"),
-        ) or any(r.get("id") == person_id for r in outcome.get("records") or [])
+        about = any(
+            i in them
+            for i in ((op.get("record") or {}).get("id"), op.get("id"), op.get("person"))
+            if isinstance(i, str)
+        ) or any(r.get("id") in them for r in outcome.get("records") or [])
         new = {**outcome}
         if about:
             new["op"] = {k: v for k, v in op.items() if k in _OP_KEEPS}
@@ -156,12 +212,12 @@ def _scrub_changeset(data: dict[str, Any], person_id: str, names: Any) -> dict[s
             if about and key == "label":
                 new[key] = None
             elif key in new:
-                new[key] = _say(new[key], names)
+                new[key] = _say(new[key], names, weak=weak)
         outcomes.append(new)
     if outcomes != data.get("ops", []):
         out["ops"] = outcomes
     for field in ("summary", "topic"):
-        said = _say(data.get(field), names)
+        said = _say(data.get(field), names, weak=weak)
         if said != data.get(field):
             out[field] = said
     return out

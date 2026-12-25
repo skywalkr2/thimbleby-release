@@ -1,12 +1,13 @@
 """The weekly look at the person (S-0529, design 6.22): a run of the `knowledge-person` kind that is given the contact
 tally's top entries (counts and names, never message text), the calendar's repeating entries and the people on file, and
-proposes through the ordinary knowledge proposals and offers people to add (`person.offer`, each with its reason; who is
-a person is the run's reading, a role address or a company-like name decides nothing). Nothing it proposes is active
-before Keep, a discard is never offered again, the run waits for the person's go above the configured amount and has
+proposes through the ordinary knowledge proposals and adds the people the person writes with (`person.offer`, each with
+its reason; who is a person is the run's reading, a role address or a company-like name decides nothing). What it adds
+is taken back with Undo and never added again, the run waits for the person's go above the configured amount and has
 its own budget. Addresses are generated; names and ids come from the fixtures."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -14,10 +15,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
-from engine import person_look, proposals, routines
+from engine import contact_tally, person_look, routines
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.dispatcher import process
+from engine.names import People
 from engine.packet import build
 from engine.storage import WriteContext
 from engine.tasks import TASKS, settings
@@ -43,9 +45,30 @@ def busy(extra=()):
     return items + list(extra)
 
 
+#: The correspondents the person writes back to, beside what the mailbox read shows of them.
+WRITTEN = {
+    "c0@example.com",
+    "c1@example.com",
+    "c3@example.com",
+    "info@example.com",
+    "hollis@example.com",
+    "pat.lee@example.com",
+    "sam.k+4f9a1c7e@example.com",
+}
+
+
 @pytest.fixture
-def env(tmp_path):
-    """A workspace that reads a mailbox, with the app's own store; the mail is read once."""
+def env(tmp_path, monkeypatch):
+    """A workspace that reads a mailbox, with the app's own store; the mail is read once, and the person has written
+    twice to each of `WRITTEN`."""
+    tally = contact_tally.tally
+    monkeypatch.setattr(
+        contact_tally,
+        "tally",
+        lambda store, cfg: [
+            dataclasses.replace(c, to_them=2) if c.address in WRITTEN else c for c in tally(store, cfg)
+        ],
+    )
     ws, cfg, store = make(tmp_path, busy(), first_run="baseline", price=0.0)
     store.close()
     without_first_go(ws.config_dir)
@@ -107,7 +130,7 @@ def test_the_packet_holds_counts_and_names_as_outside_data_and_no_message_text(e
     request = person_look.queue(store, cfg, NOW)
     packet = build(ws, store, cfg, request, NOW.date())
     text = packet.task.request
-    assert "5 from them, 0 to them" in text and "Correspondent A" in text and "Correspondent B" in text
+    assert "5 from them, 2 to them" in text and "Correspondent A" in text and "Correspondent B" in text
     first, last = (datetime(2026, 10, 12, h, m, tzinfo=UTC).astimezone(zone(cfg)) for h, m in ((9, 0), (9, 30)))
     assert f"Weekly sync | {first:%A %H:%M}-{last:%H:%M} | repeats: FREQ=WEEKLY;BYDAY=MO" in text
     assert "Words about" not in text and "Subject of" not in text  # headers' counts only, never message text
@@ -161,20 +184,53 @@ def organization_answer(env, term="Example Press"):
     return request
 
 
-def test_the_stand_in_offers_the_people_dealt_with_most_each_with_its_reason_and_adds_no_one(env):
+def test_the_stand_ins_people_are_added_at_once_with_why_and_undo_takes_them_back_for_good(env):
     _, cfg, store, client = env
-    people_before = len(store.read().list("person"))
-    look(env)
+    people_before = {p.id for p in store.read().list("person")}
+    request = look(env)
     found = entries(store, "person_offer")
     assert {o.data["address"] for o in found} == {"c0@example.com", "c1@example.com"}  # not the no-reply sender
     for o in found:
-        assert o.data["status"] == "offered" and o.data["why"] and o.data["person"] is None
+        kept = store.read().get("person", o.data["person"])
+        assert o.data["status"] == "kept" and o.data["why"]
+        assert kept.data["how_to_reach"] == {"email": [o.data["address"]]} and not kept.data["name_verified"]
     by_address = {o.data["address"]: o.data for o in found}
-    assert (by_address["c0@example.com"]["from_them"], by_address["c0@example.com"]["to_them"]) == (5, 0)
-    assert len(store.read().list("person")) == people_before  # nobody is added until the person keeps an offer
-    body = client.get("/api/setup/people-suggestions").json()
-    assert [(p["address"], p["count"]) for p in body["people"]] == [("c0@example.com", 5), ("c1@example.com", 3)]
+    assert (by_address["c0@example.com"]["from_them"], by_address["c0@example.com"]["to_them"]) == (5, 2)
+    step = client.get("/api/setup/people-suggestions").json()
+    assert (step["people"], step["added"]) == ([], 2), "nobody is left to approve, and setup says how many were added"
+    assert queue_lines(client, "people_offers") == []
     assert entries(store) == []  # a person is an offer, not a glossary entry
+
+    changeset = store.read().get("request", request).data["changeset"]
+    assert client.post(f"/api/changesets/{changeset}/undo", json={}).status_code == 200
+    assert {p.id for p in store.read().list("person")} == people_before
+    assert client.get("/api/setup/people-suggestions").json()["added"] == 0
+    again = person_look.queue(store, cfg, NOW + timedelta(days=8))
+    assert again is None or "c0@example.com" not in store.read().get("request", again).data["asked_about"]
+
+
+def test_someone_the_person_never_wrote_to_is_neither_added_nor_asked_about(env):
+    ws, cfg, store, client = env
+    people_before = len(store.read().list("person"))
+    request = person_look.queue(store, cfg, NOW)
+    offers = [{"address": "c2@example.com", "name": "Correspondent C", "why": "Wrote once."}]
+    set_responder(lambda task: json.dumps({"summary": "x", "ops": [{"op": "person.offer", "people": offers}]}))
+    process(ws, store, cfg, Router(cfg, store, env={}), request, now=NOW)
+    assert len(store.read().list("person")) == people_before and entries(store, "person_offer") == []
+    assert queue_lines(client, "people_offers") == []
+
+
+def test_two_people_who_share_a_first_name_are_two_people_and_an_initial_may_be_the_one_on_file(env):
+    _, cfg, store, _ = env
+    with store.transaction() as tx:
+        tx.create("person", {"full_name": "Hollis Marsh"}, _W)
+    people = People(store, cfg)
+    assert [people.may_be_on_file(n) for n in ("Hollis Plumbing", "Hollis M.", "Hollis", "Hollis Marsh")] == [
+        False,
+        True,
+        True,
+        True,
+    ]
 
 
 def test_an_entry_for_an_address_the_list_did_not_hold_or_one_on_file_or_a_repeat_is_left_out_and_the_rest_kept(env):
@@ -237,21 +293,15 @@ def test_a_role_address_a_company_like_name_capitals_and_a_tag_reach_the_run_as_
     assert {o.data["address"] for o in entries(store, "person_offer")} == {a for _n, a in mixed}
 
 
-def test_an_address_an_earlier_look_read_or_an_offer_left_out_is_not_shown_again(env):
-    ws, cfg, store, client = env
+def test_an_address_an_earlier_look_read_is_not_shown_again(env):
+    ws, cfg, store, _ = env
     look(env)
-    # Every address was read, offered or not (the no-reply sender was read and not offered): nothing is left to show.
-    assert person_look.shown_contacts(store, cfg) == []
-    left = next(o for o in entries(store, "person_offer") if o.data["address"] == "c0@example.com")
-    assert (
-        client.post("/api/setup/people-suggestions/leave-out", json={"addresses": [left.data["address"]]}).status_code
-        == 200
-    )
+    # Every address was read, offered or not (the no-reply sender was not offered): only people on file are shown.
+    assert all(on_file for _contact, on_file in person_look.shown_contacts(store, cfg))
     cfg.watch.sources[0].settings["items"] = busy([message(f"d{i}", who(3)) for i in range(4)])
     refresh(ws, store, cfg, "m", NOW + timedelta(days=1))
     request = person_look.queue(store, cfg, NOW + timedelta(days=8))
-    text = build(ws, store, cfg, request, (NOW + timedelta(days=8)).date()).task.request
-    assert "c3@example.com" in text and "c0@example.com" not in text and "no-reply@example.com" not in text
+    assert store.read().get("request", request).data["asked_about"] == ["c3@example.com"]
 
 
 def test_a_look_closed_without_a_call_asks_about_nothing_so_its_addresses_stay_to_be_read(env):
@@ -260,6 +310,148 @@ def test_a_look_closed_without_a_call_asks_about_nothing_so_its_addresses_stay_t
     person_look.close(store, request, "Nothing to look at.")
     assert store.read().get("request", request).data["asked_about"] is None
     assert person_look.shown_contacts(store, cfg)
+
+
+def offer_all(env, people, *, at=NOW, ops=1):
+    """A look whose answer offers these people (`(name, address)`), over so many steps. Returns the request."""
+    ws, cfg, store, _ = env
+    request = person_look.queue(store, cfg, at)
+    assert request is not None
+    offers = [{"address": a, "name": n, "why": "You write to each other."} for n, a in people]
+    size = -(-len(offers) // ops)
+    steps = [{"op": "person.offer", "people": offers[i : i + size]} for i in range(0, len(offers), size)]
+    set_responder(lambda task: json.dumps({"summary": "People.", "ops": steps}))
+    process(ws, store, cfg, Router(cfg, store, env={}), request, now=at)
+    return request
+
+
+@pytest.mark.parametrize("ops", [1, 2], ids=["one step", "two steps"])
+@pytest.mark.parametrize("second", ["Pat Lee", "Pat L."])
+def test_someone_who_writes_from_two_addresses_is_added_once_and_the_person_is_asked_about_the_other(env, second, ops):
+    from engine import likely_same
+
+    ws, cfg, store, _ = env
+    people = [("Pat Lee", "pat.lee@example.com"), (second, "hollis@example.com")]
+    cfg.watch.sources[0].settings["items"] = busy(
+        [message(f"p{n}{i}", f"{name} <{a}>") for n, (name, a) in enumerate(people) for i in range(3)]
+    )
+    refresh(ws, store, cfg, "m", NOW + timedelta(hours=1))
+    request = offer_all(env, people, ops=ops)
+    pats = [p for p in entries(store, "person") if p.data["full_name"].startswith("Pat L")]
+    assert [p.data["how_to_reach"]["email"] for p in pats] == [["pat.lee@example.com"]], "one entry, one address"
+    (ask,) = [q for q in likely_same.asks(store, cfg) if q.address == "hollis@example.com"]
+    assert ask.person == pats[0].id, "and whether the other address is theirs is the person's to say"
+    # Undo of the look takes the entry and the question back together.
+    changeset = store.read().get("request", request).data["changeset"]
+    assert env[3].post(f"/api/changesets/{changeset}/undo", json={}).status_code == 200
+    assert store.read().get("person", pats[0].id) is None
+    assert not [q for q in likely_same.asks(store, cfg) if q.address == "hollis@example.com"]
+
+
+def test_two_newcomers_with_names_of_their_own_are_both_added_and_nobody_is_asked(env):
+    _, cfg, store, _ = env
+    offer_all(env, [("Correspondent A", "c0@example.com"), ("Someone Else", "c1@example.com")])
+    offers = entries(store, "person_offer")
+    assert {(o.data["address"], o.data["status"], o.data.get("may_be")) for o in offers} == {
+        ("c0@example.com", "kept", None),
+        ("c1@example.com", "kept", None),
+    }
+
+
+def put_on_file(store, people):
+    with store.transaction() as tx:
+        return [tx.create("person", {"full_name": n, "how_to_reach": {"email": [a]}}, _W).id for n, a in people]
+
+
+def test_someone_new_is_shown_and_added_however_many_people_on_file_the_person_deals_with_more(env, monkeypatch):
+    ws, cfg, store, _ = env
+    limit = cfg.dispatch.knowledge.person_look_entries
+    known = [(f"Known Person{n}", f"known{n}@example.com") for n in range(limit)]
+    monkeypatch.setitem(globals(), "WRITTEN", WRITTEN | {address for _, address in known})
+    items = [message(f"k{n}-{i}", f"{name} <{a}>") for n, (name, a) in enumerate(known) for i in range(4)]
+    cfg.watch.sources[0].settings["items"] = items + [message(f"new{i}", who(3)) for i in range(2)]
+    refresh(ws, store, cfg, "m", NOW + timedelta(hours=1))
+    ids = put_on_file(store, known)
+    shown = person_look.shown_contacts(store, cfg)
+    assert "c3@example.com" in {c.address for c, _ in shown}
+    assert shown[0][1] is None, "newcomers come first"
+    share = cfg.dispatch.knowledge.person_look_on_file
+    assert 0 < sum(person in ids for _, person in shown) == share < limit, "people on file keep a small share"
+    look(env)
+    assert "c3@example.com" in {o.data["address"] for o in entries(store, "person_offer") if o.data["status"] == "kept"}
+
+
+def test_people_on_file_never_take_more_than_half_of_a_small_look(env):
+    _, cfg, store, _ = env
+    put_on_file(store, [("Correspondent B", "c1@example.com")])
+    cfg.dispatch.knowledge.person_look_entries = 1
+    assert [person for _, person in person_look.shown_contacts(store, cfg)] == [None]
+
+
+def test_a_look_with_nobody_new_is_not_run_and_a_queued_one_closes_without_a_call(env):
+    ws, cfg, store, _ = env
+    request = person_look.queue(store, cfg, NOW)
+    assert request is not None
+    put_on_file(
+        store,
+        [
+            ("Correspondent A", "c0@example.com"),
+            ("Correspondent B", "c1@example.com"),
+            ("A Desk", "no-reply@example.com"),
+        ],
+    )
+    set_responder(lambda task: pytest.fail("nobody new: the assistant is not asked"))
+    process(ws, store, cfg, Router(cfg, store, env={}), request, now=NOW)
+    done = store.read().get("request", request).data
+    assert (done["state"], done["waiting"]) == ("done", person_look.NOTHING_TO_LOOK_AT)
+    assert person_look.queue(store, cfg, NOW + timedelta(days=8)) is None
+    assert person_look.look_state(ws, store, cfg, NOW) != "looked", "a look that did not run is never called one"
+
+
+def test_a_repeating_entry_no_look_has_read_is_new_too_and_the_same_one_is_no_reason_a_week_later(env):
+    ws, cfg, store, _ = env
+    put_on_file(
+        store,
+        [
+            ("Correspondent A", "c0@example.com"),
+            ("Correspondent B", "c1@example.com"),
+            ("A Desk", "no-reply@example.com"),
+        ],
+    )
+    assert person_look.queue(store, cfg, NOW) is None
+    add_series(store)
+    set_responder(lambda task: json.dumps({"summary": "Nothing.", "ops": []}))
+    request = person_look.queue(store, cfg, NOW)
+    assert request is not None
+    process(ws, store, cfg, Router(cfg, store, env={}), request, now=NOW)
+    assert store.read().get("request", request).data["state"] == "done"
+    assert person_look.queue(store, cfg, NOW + timedelta(days=8)) is None
+    add_series(store, "Choir", "2026-10-13T18:00:00+00:00", "2026-10-13T19:00:00+00:00")
+    assert person_look.queue(store, cfg, NOW + timedelta(days=8)) is not None
+
+
+def test_the_mail_is_counted_once_for_a_looks_change_and_never_while_nothing_else_can_be_written(env, monkeypatch):
+    _, _cfg, store, _ = env
+    real, counted = contact_tally.tally, []
+
+    def tally(of, cfg):
+        counted.append(bool(getattr(store._local, "writing", 0)))
+        return real(of, cfg)
+
+    monkeypatch.setattr(contact_tally, "tally", tally)
+    people = [("Correspondent A", "c0@example.com"), ("Someone Else", "c1@example.com")]
+    ws, cfg, store, _ = env
+    request = person_look.queue(store, cfg, NOW)
+    offers = [{"address": a, "name": n, "why": "You write to each other."} for n, a in people]
+
+    def answer(task):
+        counted.clear()  # from here on, only the answer's change is left to make
+        return json.dumps({"summary": "x", "ops": [{"op": "person.offer", "people": offers}]})
+
+    set_responder(answer)
+    process(ws, store, cfg, Router(cfg, store, env={}), request, now=NOW)
+    assert {o.data["from_them"] for o in entries(store, "person_offer")} == {5, 3}
+    assert counted == [False]
 
 
 def test_where_the_look_stands_is_said_when_there_is_no_offer(env):
@@ -273,38 +465,24 @@ def test_where_the_look_stands_is_said_when_there_is_no_offer(env):
     assert person_look.look_state(ws, store, cfg) == "waiting"
 
 
-def test_keeping_makes_the_person_the_author_and_the_entry_active(env):
-    _, cfg, store, client = env
+def test_what_the_look_learned_is_in_use_at_once_and_marked_as_from_outside(env):
+    _, cfg, store, _ = env
     organization_answer(env)
-    first = entries(store)[0]
-    done = client.post(f"/api/knowledge/{first.id}/keep", json={"read_version": first.version})
-    assert done.status_code == 200, done.text
-    kept = store.read().get("glossary_entry", first.id).data
-    assert kept["status"] == "active" and kept["kept_by"] and kept["trust"] == "trusted"
+    learned = store.read().get("glossary_entry", entries(store)[0].id).data
+    assert (learned["status"], learned["activated"]) == ("active", "input")
+    assert learned["kept_by"] is None and learned["trust"] == "untrusted"
 
 
-def test_a_discarded_proposal_is_never_made_again_however_long_after(env):
+def test_what_the_person_says_is_wrong_is_never_learned_again_however_long_after(env):
     ws, cfg, store, client = env
     organization_answer(env)
-    discarded = entries(store)[0]
-    assert (
-        client.post(f"/api/knowledge/{discarded.id}/discard", json={"read_version": discarded.version}).status_code
-        == 200
-    )
+    wrong = entries(store)[0]
+    done = client.post(f"/api/knowledge/{wrong.id}/wrong", json={"read_version": wrong.version})
+    assert done.status_code == 200, done.text
     assert "example press" in person_look._already_decided(store.read())
 
 
-def test_the_proposals_expire_unreviewed_like_proposals_from_inputs(env):
-    ws, cfg, store, _ = env
-    organization_answer(env)
-    ids = {e.id for e in entries(store)}
-    assert all(p.came_from == proposals.FROM_INPUT for p in proposals.proposals(store.read()))
-    later = datetime.fromisoformat(store.clock()) + timedelta(days=cfg.dispatch.knowledge.proposals_expire_days + 1)
-    assert set(proposals.expire_due(store, later, cfg.dispatch.knowledge.proposals_expire_days)) == ids
-    assert {e.data["status"] for e in entries(store)} == {"expired"}
-
-
-def test_a_routing_entry_names_only_someone_on_file_and_is_a_proposal(env):
+def test_a_routing_entry_names_only_someone_on_file_and_asks_nothing(env):
     ws, cfg, store, client = env
     with store.transaction() as tx:
         on_file = tx.create(
@@ -331,12 +509,11 @@ def test_a_routing_entry_names_only_someone_on_file_and_is_a_proposal(env):
         )
     )
     process(ws, store, cfg, Router(cfg, store, env={}), request, now=NOW)
-    (routing,) = entries(store, "routing_entry")
-    assert (routing.data["status"], routing.data["person"], routing.data["trust"]) == (
-        "proposed",
-        on_file.id,
-        "untrusted",
-    )
+    # Who answers what decides where questions go, so it is on record as where it came from, never used and never
+    # asked about until an item needs it.
+    assert [e.data["status"] for e in entries(store, "routing_entry") if e.data["status"] == "active"] == []
+    (said,) = store.read().get("changeset", store.read().get("request", request).data["changeset"]).data["ops"]
+    assert said["op"]["person"] == on_file.id and said["status"] != "held"
 
 
 def test_an_answer_with_made_up_evidence_is_refused(env):
@@ -498,38 +675,28 @@ def routines_of(store, status=None):
     return [e for e in entries(store) if e.data.get("routine") and (status is None or e.data["status"] == status)]
 
 
-def test_a_weekly_entry_that_is_the_persons_own_habit_is_proposed_as_a_routine_with_its_line_and_waits_for_keep(env):
+def test_a_weekly_entry_that_is_the_persons_own_habit_is_a_routine_with_its_line_in_use_at_once(env):
     _, cfg, store, _ = env
     add_entry(store, cfg, "Morning swim", "07:00", "08:00", "FREQ=WEEKLY;BYDAY=TU")
     add_series(store)  # a weekly sync is a meeting with other people, not a habit
     look(env)
     (found,) = routines_of(store)
-    assert found.data["term"] == "Morning swim" and found.data["status"] == "proposed"
+    assert found.data["term"] == "Morning swim" and found.data["status"] == "active"
     assert found.data["routine"] == {"days": ["tuesday"], "start": "07:00", "end": "08:00"}
     assert found.data["evidence"]["quote"] == "Morning swim | Tuesday 07:00-08:00 | repeats: FREQ=WEEKLY;BYDAY=TU"
     assert found.data["trust"] == "untrusted" and found.data["kept_by"] is None
-    # Proposed, it is no part of the week yet.
-    assert routines.kept(store.read()) == []
-
-
-def test_keeping_a_routine_makes_it_a_fact_the_steward_reads(env):
-    _, cfg, store, client = env
-    add_entry(store, cfg, "Morning swim", "07:00", "08:00", "FREQ=WEEKLY;BYDAY=TU")
-    look(env)
-    (found,) = routines_of(store)
-    done = client.post(f"/api/knowledge/{found.id}/keep", json={"read_version": found.version})
-    assert done.status_code == 200, done.text
+    # In use at once: the steward reads it as part of the week.
     (slot,) = routines.kept(store.read())
     assert (slot.entry, slot.label, slot.days) == (found.id, "Morning swim", (1,))
 
 
-def test_a_discarded_routine_is_never_proposed_again_whatever_it_is_called_then(env):
+def test_a_routine_the_person_took_out_is_never_learned_again_whatever_it_is_called_then(env):
     ws, cfg, store, client = env
     add_entry(store, cfg, "Morning swim", "07:00", "08:00", "FREQ=WEEKLY;BYDAY=TU")
     look(env)
     (found,) = routines_of(store)
-    assert client.post(f"/api/knowledge/{found.id}/discard", json={"read_version": found.version}).status_code == 200
-    # The same slot turns up under another title, long after the hold on discards has run out.
+    assert client.post(f"/api/knowledge/{found.id}/wrong", json={"read_version": found.version}).status_code == 200
+    # The same slot turns up under another title, long after.
     add_entry(store, cfg, "Pool time", "07:00", "08:00", "FREQ=WEEKLY;BYDAY=TU", day="2026-10-20")
     long_after = NOW + timedelta(days=cfg.dispatch.knowledge.discards_hold_days + 400)
     assert not any("Tuesday 07:00-08:00" in line for line in person_look.series_lines(store, cfg))
@@ -538,12 +705,12 @@ def test_a_discarded_routine_is_never_proposed_again_whatever_it_is_called_then(
     assert "Morning swim" not in text and "Pool time" not in text
 
 
-def test_a_routine_already_kept_or_waiting_is_left_out_of_the_next_packet(env):
+def test_a_routine_already_known_is_left_out_of_the_next_packet(env):
     _, cfg, store, _ = env
     add_entry(store, cfg, "Morning swim", "07:00", "08:00", "FREQ=WEEKLY;BYDAY=TU")
     assert len(person_look.series_lines(store, cfg)) == 1
     look(env)
-    assert routines_of(store, "proposed") and person_look.series_lines(store, cfg) == []
+    assert routines_of(store, "active") and person_look.series_lines(store, cfg) == []
 
 
 def test_a_slot_kept_week_after_week_with_no_repeat_rule_is_shown_only_from_the_third_week(env):
@@ -637,6 +804,18 @@ def test_the_stand_in_answers_the_story_tally_with_the_four_people_and_not_the_n
 # ---- keeping an offer from the review card (S-0534) ------------------------------------------------------------------
 
 
+def waiting(env):
+    """The offers a look made before it added people itself, still waiting for the person's word."""
+    _, _, store, _ = env
+    with store.transaction() as tx:
+        for name, address, count in (
+            ("Correspondent A", "c0@example.com", 5),
+            ("Correspondent B", "c1@example.com", 3),
+        ):
+            offer = {"name": name, "address": address, "why": "Writes to you.", "from_them": count, "to_them": 0}
+            tx.create("person_offer", {**offer, "status": "offered", "offered_at": NOW.isoformat()}, _W)
+
+
 def offered(store, address="c0@example.com"):
     return next(o for o in entries(store, "person_offer") if o.data["address"] == address)
 
@@ -645,11 +824,11 @@ def test_keeping_an_offer_adds_the_person_with_the_relation_and_the_side_of_thei
     _, cfg, store, client = env
     personal = cfg.workspace.project.personal
     cfg.watch.sources[0].sides = [personal]
-    look(env)
+    waiting(env)
     offer = offered(store)
     with store.transaction() as tx:
         tx.update("person_offer", offer.id, {"relation": "your accountant"}, _W, read_version=offer.version)
-    shown = client.get("/api/knowledge/proposals").json()["people"]
+    shown = client.get("/api/knowledge/people").json()["people"]
     assert [p["address"] for p in shown] == ["c0@example.com", "c1@example.com"]
     first = shown[0]
     assert first["relation"] == "your accountant" and first["sides"] and first["count"] == 5
@@ -661,7 +840,7 @@ def test_keeping_an_offer_adds_the_person_with_the_relation_and_the_side_of_thei
     assert offered_status(store, offer.id) == ("kept", kept["id"])
     changes = store.read().get("changeset", done.json()["changeset"]).data["ops"]
     assert len(changes) == 1 and changes[0]["op"]["op"] == "person.keep_offer"  # one change for both
-    assert [p["address"] for p in client.get("/api/knowledge/proposals").json()["people"]] == ["c1@example.com"]
+    assert [p["address"] for p in client.get("/api/knowledge/people").json()["people"]] == ["c1@example.com"]
 
 
 def offered_status(store, offer_id):
@@ -671,7 +850,7 @@ def offered_status(store, offer_id):
 
 def test_undoing_a_kept_offer_takes_the_person_back_and_the_offer_waits_again(env):
     _, cfg, store, client = env
-    look(env)
+    waiting(env)
     offer = offered(store)
     before = {p.id for p in store.read().list("person")}
     done = client.post(f"/api/knowledge/people/{offer.id}/keep").json()
@@ -679,12 +858,12 @@ def test_undoing_a_kept_offer_takes_the_person_back_and_the_offer_waits_again(en
     assert client.post(f"/api/changesets/{done['changeset']}/undo", json={}).status_code == 200
     assert {p.id for p in store.read().list("person") if not p.deleted} == before
     assert offered_status(store, offer.id) == ("offered", None)
-    assert offer.data["address"] in [p["address"] for p in client.get("/api/knowledge/proposals").json()["people"]]
+    assert offer.data["address"] in [p["address"] for p in client.get("/api/knowledge/people").json()["people"]]
 
 
 def test_an_offer_kept_twice_or_for_someone_already_on_file_is_refused_and_adds_no_one(env):
     _, cfg, store, client = env
-    look(env)
+    waiting(env)
     offer = offered(store)
     assert client.post(f"/api/knowledge/people/{offer.id}/keep").status_code == 200
     count = len(store.read().list("person"))
@@ -694,7 +873,7 @@ def test_an_offer_kept_twice_or_for_someone_already_on_file_is_refused_and_adds_
 
 def test_not_this_one_leaves_the_offer_out_for_good_and_records_a_signal_and_undo_puts_it_back(env):
     _, cfg, store, client = env
-    look(env)
+    waiting(env)
     offer = offered(store)
     signals = lambda: [s for s in store.read().list("signal") if offer.id in s.data["refs"]]  # noqa: E731
     assert signals() == []
@@ -702,14 +881,14 @@ def test_not_this_one_leaves_the_offer_out_for_good_and_records_a_signal_and_und
     assert done.status_code == 200
     assert offered_status(store, offer.id)[0] == "dismissed"
     assert [s.data["kind"] for s in signals()] == ["discarded"]
-    assert offer.data["address"] not in [p["address"] for p in client.get("/api/knowledge/proposals").json()["people"]]
+    assert offer.data["address"] not in [p["address"] for p in client.get("/api/knowledge/people").json()["people"]]
     assert client.post(f"/api/changesets/{done.json()['changeset']}/undo", json={}).status_code == 200
     assert offered_status(store, offer.id)[0] == "offered"
 
 
 def test_the_people_step_leaving_someone_out_records_the_same_signal(env):
     _, cfg, store, client = env
-    look(env)
+    waiting(env)
     offer = offered(store)
     client.post("/api/setup/people-suggestions/leave-out", json={"addresses": [offer.data["address"]]})
     assert [s.data["kind"] for s in store.read().list("signal") if offer.id in s.data["refs"]] == ["discarded"]
@@ -724,7 +903,7 @@ def test_a_waiting_offer_is_a_line_of_its_own_on_today_and_the_assistant_cannot_
     from engine.tasks import TASKS
 
     ws, cfg, store, client = env
-    look(env)
+    waiting(env)
     (line,) = queue_lines(client, "people_offers")
     assert line["count"] == 2 and line["group"] == "review"
     assert queue_lines(client, "learned") == [], "the offers are not counted in what was learned"
@@ -750,13 +929,13 @@ def make_offer(store, name, address):
         )
 
 
-def test_offers_reach_today_after_the_people_step_was_skipped_and_again_from_each_later_look(env):
-    """H5-78: the person skipped People before anything was found; what a look finds later, the first or a weekly one,
-    is a line on Today whatever the step's state."""
+def test_offers_that_still_wait_reach_today_after_the_people_step_was_skipped(env):
+    """H5-78: the person skipped People before anything was found; what still waits is a line on Today whatever the
+    step's state."""
     ws, cfg, store, client = env
     assert client.post("/api/setup/people/skip").status_code == 200
     assert queue_lines(client, "people_offers") == []
-    look(env)
+    waiting(env)
     (line,) = queue_lines(client, "people_offers")
     assert line["count"] == 2
     make_offer(store, "Weekly Newcomer", "newcomer@example.com")  # the next weekly look's person
@@ -768,7 +947,7 @@ def test_the_line_waits_only_while_the_person_is_before_the_people_screen_of_an_
     from engine import setup
 
     ws, cfg, store, client = env
-    look(env)
+    waiting(env)
     setup.keep_walkthrough(ws, step="mail")
     assert queue_lines(client, "people_offers") == [], "setup shows them first, on its own People screen"
     setup.keep_walkthrough(ws, step="people")
@@ -779,7 +958,7 @@ def test_the_line_waits_only_while_the_person_is_before_the_people_screen_of_an_
 
 def test_the_line_is_gone_when_nobody_waits(env):
     ws, cfg, store, client = env
-    look(env)
+    waiting(env)
     for offer in person_look.waiting_offers(store):
         assert client.post(f"/api/knowledge/people/{offer.id}/keep").status_code == 200
     assert queue_lines(client, "people_offers") == []
@@ -807,7 +986,7 @@ def changesets(store):
 
 def test_taking_an_offer_writes_one_change_named_for_the_person_whichever_screen_takes_it(env):
     ws, cfg, store, client = env
-    look(env)
+    waiting(env)
     first, second = person_look.waiting_offers(store)
     assert client.post(f"/api/knowledge/people/{first.id}/keep").status_code == 200
     placed = {"full_name": second.data["name"], "aliases": [], "address": second.data["address"], "side": "personal"}
@@ -825,7 +1004,7 @@ def test_taking_an_offer_writes_one_change_named_for_the_person_whichever_screen
 
 def test_the_people_step_add_keeps_the_side_the_person_picked(env):
     ws, cfg, store, client = env
-    look(env)
+    waiting(env)
     offer = person_look.waiting_offers(store)[0]
     personal = cfg.workspace.project.personal
     body = {"full_name": offer.data["name"], "aliases": [], "address": offer.data["address"], "sides": [personal]}
@@ -833,9 +1012,10 @@ def test_the_people_step_add_keeps_the_side_the_person_picked(env):
     assert store.read().get("person", new).data["sides"] == [personal]
 
 
+@pytest.mark.usefixtures("in_november")
 def test_the_persons_own_takings_of_one_day_are_one_row_named_for_what_they_did_and_none_is_empty(env):
     ws, cfg, store, client = env
-    look(env)
+    waiting(env)
     make_offer(store, "Third Newcomer", "third@example.com")
     store.clock = lambda: "2026-11-02T12:00:00Z"
     for offer in person_look.waiting_offers(store):
@@ -854,7 +1034,7 @@ def test_one_taking_is_one_row_named_for_the_person_and_a_change_with_nothing_to
     from engine import change_rows
 
     ws, cfg, store, client = env
-    look(env)
+    waiting(env)
     offer = person_look.waiting_offers(store)[0]
     client.post(f"/api/knowledge/people/{offer.id}/keep")
     (row,) = client.get("/api/changes").json()

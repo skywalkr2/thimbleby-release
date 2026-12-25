@@ -1,8 +1,9 @@
 """Questions after a move, as one thing to look at (design 7.7): the questions a follow-on run asked the person about
 one move (a meeting moved, a date changed, a fact replaced) are one group line under the move, with a row inside
 for each. A group of one stays a normal row that says what it came after. Questions the run asked other people are
-not the person's to answer: they are counted in the group's words and wait in Follow-ups. Two moves of the same
-record before the person looks leave one group, for the latest move. Reads only."""
+not the person's to answer: they are counted in the group's words and wait in Follow-ups. A second move of the same
+record closes what the first one's run asked (`follow_on.settle`), so one group is left, for the latest move. Reads
+only."""
 
 from __future__ import annotations
 
@@ -10,11 +11,6 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from engine import follow_on
-
-
-def _number(record_id: str) -> int:
-    digits = "".join(c for c in record_id if c.isdigit())
-    return int(digits) if digits else 0
 
 
 def _after(view: Any, here: ZoneInfo, request: Any, move: follow_on.Move) -> dict[str, Any]:
@@ -75,7 +71,7 @@ def group(view: Any, people: Any, here: ZoneInfo, lines: list[Any], make_line: A
     as they are, in order, and a group stands where its first question stood."""
     made = view.creations("question")
     asked: dict[str, tuple[Any, follow_on.Move]] = {}
-    newest: dict[tuple[str, str], tuple[int, str]] = {}
+    replaced: set[str] = set()
     for line in lines:
         if not line.question or line.kind not in ("question", "decision"):
             continue
@@ -86,10 +82,13 @@ def group(view: Any, people: Any, here: ZoneInfo, lines: list[Any], make_line: A
         moves = follow_on.moves_of_request(view, request.data)
         if not moves:
             continue
-        asked[line.question] = (request, moves[0])
-        key = (moves[0].kind, moves[0].record)
-        newest[key] = max(newest.get(key, (0, "")), (_number(request.id), request.id))
-    if not asked:
+        question = view.get("question", line.question)
+        if question is None or not follow_on.still_asks(view, question.data, moves):
+            replaced.add(line.question)  # its run finished after a later move: the worker's next look closes it
+            continue
+        one = follow_on.about(view, question.data, moves)
+        asked[line.question] = (request, next((m for m in moves if (m.kind, m.record) == one), moves[0]))
+    if not asked and not replaced:
         return lines
     # What the run asked other people, counted by move: it lives in Follow-ups.
     to_others: dict[str, list[str]] = {}
@@ -98,39 +97,41 @@ def group(view: Any, people: Any, here: ZoneInfo, lines: list[Any], make_line: A
         if request_id is None or q.data.get("to") == people.pm or q.data.get("status") not in ("open", "sent"):
             continue
         to_others.setdefault(request_id, []).append(people.name(q.data["to"]))
-    members: dict[str, list[Any]] = {}
+    members: dict[tuple[str, str], list[Any]] = {}
     kept: list[Any] = []
     for line in lines:
+        if line.question in replaced:
+            continue
         found = asked.get(line.question or "")
         if found is None:
             kept.append(line)
             continue
         request, move = found
-        if newest[(move.kind, move.record)][1] != request.id:
-            continue  # an earlier move of the same record that the latest one has replaced
         found_after = _after(view, here, request, move)
         line.after_move = {
             **found_after,
             "others": sorted(dict.fromkeys(to_others.get(request.id, []))),
             "check": _check(view, view.get("question", line.question), move, found_after),
         }
-        members.setdefault(request.id, []).append(line)
+        members.setdefault((request.id, move.record), []).append(line)
         kept.append(line)
     out: list[Any] = []
-    placed: set[str] = set()
+    placed: set[tuple[str, str]] = set()
     for line in kept:
         after = line.after_move
-        request_id = after["request"] if after else None
-        if request_id is None or len(members[request_id]) < 2:
+        if after is None or len(members[(after["request"], after["record"])]) < 2:
             out.append(line)
             continue
-        if request_id in placed:
+        moved = (after["request"], after["record"])
+        if moved in placed:
             continue
-        placed.add(request_id)
-        inside = members[request_id]
+        placed.add(moved)
+        inside = members[moved]
+        # A run that answered several moved records has a group for each, so each has a key of its own.
+        several = sum(1 for request_id, _ in members if request_id == moved[0]) > 1
         out.append(
             make_line(
-                key=f"moved:{request_id}",
+                key=f"moved:{moved[0]}:{moved[1]}" if several else f"moved:{moved[0]}",
                 group="decide",
                 kind="moved",
                 count=len(inside),

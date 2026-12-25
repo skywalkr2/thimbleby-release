@@ -207,7 +207,7 @@ def test_move_refuses_with_reasons_then_applies_and_undoes(stage_workspace):
 
 
 @pytest.mark.parametrize("trust", ["trusted", "untrusted"])
-def test_ai_stage_proposal_is_always_held(stage_workspace, trust):
+def test_a_stage_move_with_no_words_of_the_persons_is_held(stage_workspace, trust):
     from engine.applier import Context, Inputs, apply_changeset, release
     from engine.names import People
     from engine.ops import ChangesetIn
@@ -221,6 +221,39 @@ def test_ai_stage_proposal_is_always_held(stage_workspace, trust):
     assert store.read().get(record.kind, record.id).data["stage"] == "draft"
     entry = [e for e in store.read().ledger() if e["field"] == "stage" and e["after"] == "draft"][-1]
     assert entry["actor"] == "pm"
+
+
+def test_a_move_the_persons_own_words_spell_out_is_made_with_undo_and_anything_less_waits(stage_workspace):
+    from engine.applier import Context, Inputs, apply_changeset, undo
+    from engine.names import People
+    from engine.ops import ChangesetIn
+    from engine.storage import WriteContext
+
+    store, cfg, record = stage_workspace
+
+    def say(note, to="draft", origin="pm", trust="trusted"):
+        with store.transaction() as tx:
+            data = {"task": "notes", "origin": origin, "state": "running", "created_at": store.clock()}
+            request = tx.create("request", data, WriteContext("engine", "trusted", "test")).id
+        op = move_op(store.read().get(record.kind, record.id), to)
+        ctx = Context(store, cfg, People(store, cfg), ("stage.move",), Inputs(request, None, "", note, trust))
+        cs = apply_changeset(ChangesetIn(ops=[op]), [], ctx, run=None)
+        return cs, store.read().get("changeset", cs).data["ops"][0]["status"]
+
+    title = record.id
+    for note in (
+        "Move it along.",
+        f"Is {title} in Draft?",
+        f"Maybe move {title} to Draft.",
+        f"{title} is done. Draft it.",
+    ):
+        assert say(note)[1] == "held", note
+    assert say(f"Move {title} to Draft.", origin="input", trust="untrusted")[1] == "held"
+    cs, status = say(f"Move {title} to Draft.")
+    assert status == "applied" and store.read().get(record.kind, record.id).data["stage"] == "draft"
+    assert say(f"Move {title} to Ready.", to="ready")[1] == "held"  # its entry check still fails
+    undo(store, cs)
+    assert store.read().get(record.kind, record.id).data["stage"] is None
 
 
 def test_release_rechecks_entry_conditions_and_version(stage_workspace):

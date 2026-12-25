@@ -65,6 +65,41 @@ test("Change this on an action takes a note, posts it, and says the assistant wi
   expect(screen.queryByRole("textbox", { name: "Your note" })).toBeNull();
 });
 
+// The server answers a put-off with the day it holds the question to; the screen says that day, never "Answered.", with Undo.
+const PUT_OFF = { request: null, held_until: "2099-01-09", held_before: { on: "2099-01-06", since: "2099-01-02", words: "Follow up on Tuesday" } };
+
+test("an answer that only puts a decision off says until when, and Undo puts the earlier day back", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "POST questions/Q-1/answer": () => ({ ok: "Q-1", ...PUT_OFF }),
+    "POST questions/Q-1/held-for": () => ({ ok: "Q-1", previous: null }),
+  });
+  renderApp(<DecisionRow question={question("Q-1")} reveal={0} />);
+  await user.type(await screen.findByRole("textbox", { name: "Your answer" }), "Follow up on Friday");
+  await user.click(screen.getByRole("button", { name: "Answer" }));
+  expect(await screen.findByText(/^Kept for later, until .*9/)).toBeInTheDocument();
+  expect(screen.queryByText("Answered.")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(posted(calls, "POST questions/Q-1/held-for")).toEqual({ held_for: PUT_OFF.held_before }));
+});
+
+test("a note that only puts a question off says until when, with Undo, never that it will be looked at", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "POST items/question/Q-1/change": () => ({ ok: "Q-1", signal: null, ...PUT_OFF, held_before: null }),
+    "POST questions/Q-1/held-for": () => ({ ok: "Q-1", previous: null }),
+  });
+  renderApp(<DecisionRow question={question("Q-1")} reveal={0} />);
+  await menuOf(user, "Which cover?");
+  await user.click(screen.getByRole("menuitem", { name: "Change this" }));
+  await user.type(await screen.findByRole("textbox", { name: "Your note" }), "Follow up on Friday");
+  await user.click(screen.getByRole("button", { name: "Ask for the change" }));
+  expect(await screen.findByText(/^Kept for later, until .*9/)).toBeInTheDocument();
+  expect(screen.queryByText("Helper will look at it.")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(posted(calls, "POST questions/Q-1/held-for")).toEqual({ held_for: null }));
+});
+
 test("a note that couldn't be sent stays in its box", async () => {
   const user = userEvent.setup();
   fakeApi(todoPage());
@@ -143,7 +178,7 @@ test("Reword changes only what was changed, at once, with Undo", async () => {
   await user.clear(title);
   await user.type(title, "Which cover do you want?");
   await user.click(screen.getByRole("button", { name: "Reword" }));
-  await waitFor(() => expect(posted(calls, "POST questions/Q-5/reword")).toEqual({ title: "Which cover do you want?" }));
+  await waitFor(() => expect(posted(calls, "POST questions/Q-5/reword")).toEqual({ title: "Which cover do you want?", read_version: 2 }));
   expect(await screen.findByText("Reworded.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.map((c) => c.route)).toContain("POST changesets/CS-5/undo"));
@@ -196,7 +231,7 @@ test("a fact's page has Change this, posted as a fact", async () => {
     page("fact", "FACT-1", { text: "The interior is due on the 16th." }, { "POST items/fact/FACT-1/change": () => ({ ok: "FACT-1", request: null, signal: "SIG-3" }) }),
   );
   renderApp(<RecordPage kind="fact" id="FACT-1" onBack={() => undefined} />);
-  expect(await menuOf(user, /More actions for/)).toEqual(["Change this"]);
+  expect(await menuOf(user, /More actions for/)).toEqual(["Change this", "Remember a password or code"]);
   await user.click(screen.getByRole("menuitem", { name: "Change this" }));
   await user.type(await screen.findByRole("textbox", { name: "Your note" }), "It is the 18th");
   await user.click(screen.getByRole("button", { name: "Ask for the change" }));

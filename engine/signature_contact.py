@@ -17,8 +17,10 @@ from engine.reply_split import split_message
 
 # Digits with spaces, dashes, dots, slashes and brackets between them, starting at a digit, a bracket or a plus sign.
 _RUN = re.compile(r"(?<![\w@])\+?\(?\d[\d ()./-]*\d")
-_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_LINK = re.compile(r"\S*(?:://|www\.)\S*", re.IGNORECASE)
+# Each run of characters is read once and never again from its middle: a signature line can be as long as its sender
+# likes.
+_ADDRESS = re.compile(r"(?<![\w.+-])[\w.+-]++@[\w-]++(?:\.[\w-]++)++")
+_WORD = re.compile(r"\S+")
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{2,4}")
 _RULE = re.compile(r"--\s*")
 
@@ -34,12 +36,18 @@ def signature_lines(text: str) -> list[str]:
     return lines[marks[-1] + 1 :] if marks else []
 
 
+def _no_link(word: re.Match[str]) -> str:
+    """The word, or spaces in its place when it is a link."""
+    written = word.group()
+    return " " * len(written) if "://" in written or "www." in written.lower() else written
+
+
 def phones_in(lines: list[str], min_digits: int) -> list[tuple[str, str]]:
     """The phone numbers the lines hold, each as written with the line it is on, in order. Addresses and links are
     set aside first, and a run that is a day is not a number."""
     found: list[tuple[str, str]] = []
     for line in lines:
-        clean = _LINK.sub(lambda m: " " * len(m.group()), _ADDRESS.sub(lambda m: " " * len(m.group()), line))
+        clean = _WORD.sub(_no_link, _ADDRESS.sub(lambda m: " " * len(m.group()), line))
         for run in _RUN.finditer(clean):
             written = line[run.start() : run.end()].strip()
             if len(re.findall(r"\d", written)) >= min_digits and not _DAY.fullmatch(written):

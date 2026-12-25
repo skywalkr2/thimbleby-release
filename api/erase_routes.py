@@ -12,21 +12,36 @@ from api.schemas import EraseDone, EraseFailedView, EraseIn, EraseItemView, Eras
 from api.scoped import read_scoped
 from engine import erase
 from engine.config import Config
-from engine.route_words import said
+from engine.launcher import InstanceLock
+from engine.route_words import refusal_words, said
 from engine.storage import Store
+from engine.storage.lease import LeaseLost
 from engine.worker import Worker
 from engine.workspace import Workspace
 
 
 def _view(item: erase.Item) -> EraseItemView:
     return EraseItemView(
-        kind=item.kind, path=item.path, name=item.name, files=item.files, bytes=item.bytes, commits=item.commits
+        kind=item.kind,
+        path=item.path,
+        name=item.name,
+        files=item.files,
+        bytes=item.bytes,
+        commits=item.commits,
+        elsewhere=item.elsewhere,
     )
 
 
 def build_erase_router(
-    ws: Workspace, cfg: Config, store: Store, worker: Worker, on_erased: Callable[[], None] | None = None
+    ws: Workspace,
+    cfg: Config,
+    store: Store,
+    worker: Worker,
+    on_erased: Callable[[list[str]], None] | None = None,
+    close: Callable[[], None] | None = None,
 ) -> APIRouter:
+    """`close` gives back every file the app holds open in the workspace (its database, its log); `on_erased` stops the
+    app, given the paths that were to go so they are looked over once more when it has stopped."""
     r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def local_only() -> None:
@@ -47,20 +62,26 @@ def build_erase_router(
 
     @r.post("/erase")
     def erase_all(body: EraseIn, background: BackgroundTasks) -> EraseDone:
-        """Delete what the list with this token shows. The app lets go of its database first, and stops once the answer
-        is sent."""
+        """Delete what the list with this token shows. The background work ends and the app lets go of its database and
+        its log first, and it stops once the answer is sent. While something is still being finished nothing is
+        deleted: what still runs would write files back, and some systems don't delete a file that is open."""
         local_only()
+        lease = getattr(store, "lease", None)
+        if lease is not None and not lease.heartbeat():
+            raise LeaseLost  # another copy works on it now
 
         def let_go() -> None:
-            worker.stop()
-            store.close()
+            if not worker.finish():
+                worker.go_on()
+                raise erase.EraseRefused(said("routes.still_working_nothing_deleted"))
+            (close or store.close)()
 
         try:
-            result = erase.erase(ws, cfg, body.token, before=let_go)
+            result = erase.erase(ws, cfg, body.token, before=let_go, held=InstanceLock(ws.private_dir).path)
         except erase.EraseRefused as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         if on_erased is not None:
-            background.add_task(on_erased)
+            background.add_task(on_erased, [*result.removed, *(path for path, _ in result.failed)])
         return EraseDone(removed=len(result.removed), failed=[EraseFailedView(path=p, why=w) for p, w in result.failed])
 
     return r

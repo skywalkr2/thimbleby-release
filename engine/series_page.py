@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from engine import agenda as agenda_module
 from engine.config.schema import SeriesSettings
+from engine.entry_state import stands
 from engine.names import render_owner
 from engine.series import SETTLED, instances, next_instance, span
 
@@ -45,7 +46,7 @@ def usually_with(meetings: list[Any], pm: str | None, settings: SeriesSettings) 
     for meeting in meetings:
         data = meeting.data
         guests = [g for g in [data.get("organizer"), *(data.get("attendees") or [])] if g]
-        if data.get("cancelled") or not guests:
+        if not stands(data) or not guests:
             continue
         known += 1
         here = {g["person"] for g in guests if g.get("person") and not _declined(g)}
@@ -96,7 +97,7 @@ def page(
     past: dict[str, dict[str, Any]] = {}
     for m in meetings:
         days = span(m.data, here)
-        if days is not None and days[1] < today:
+        if days is not None and days[1] < today and stands(m.data):
             past[m.id] = {**meeting(m), "settled": [], "moved": []}
     for kind in KINDS:
         for item in view.list(kind):

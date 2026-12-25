@@ -12,7 +12,8 @@ run passes while the weighed extras stay within `ai.evaluation.extra_allowance`.
 `extra` and its weight is `extra_weight`, so a model's extras can be watched over time. A case lists in `allow` the op
 kinds that are right but optional there, which weigh nothing. An expected op
 may name several kinds (`op: [fact, action.add]`) when the case checks something either of them can hold, and is met by
-any one of them. Wherever an expectation lists words (`text_has`, `topic_has`), a word with `|` is met by any one of its
+any one of them. When each kind needs its own words, `either` lists whole expected ops and any one of them meets it.
+Wherever an expectation lists words (`text_has`, `topic_has`), a word with `|` is met by any one of its
 alternatives (`complet|finish|done`), each a case-insensitive part of the text. An expected `action.add` may also name
 `reply_has` (words in the drafted reply attached to the action) or `no_reply: true` (the action carries no draft),
 `offer_to` (the person a draft is offered for on the action) or `no_offer: true` (it offers none), and,
@@ -23,8 +24,8 @@ calendar tie it).
 An expected `glossary.add` may name the `term` and its `confidence` (assumed or unknown). An expected `action.tie`
 names the action's `id` and may name the `event` it is tied to, and an expected `event.guests` names the entry's `id`
 and may name its `people`. An expected `event.cancel` names the entry's `id`, and is met when that entry is marked
-called off. An expected `action.move`, `action.part` or `action.news` names the action's `id`, and may
-name `due_words` (a move) or
+called off. An expected `rule.add` may name `text_has` (words in the rule or ids of the rules it contradicts). An
+expected `action.move`, `action.part` or `action.news` names the action's `id`, and may name `due_words` (a move) or
 `text_has` (words in the op's own fields), an expected `action.news` may name `reply` (true when the news is a reply
 that didn't answer, false when it isn't), and an expected `question.add` may name `text_has` (words in its title), and
 an expected `fact` may name `as_of`, or `on` and `on_kind` (the day of a dated fact and what kind of day it is); an
@@ -47,7 +48,9 @@ name `meaning_has` and `routine` (its weekdays and times), and a forbidden one m
 `person.offer` may name `people` (how many it offered), `addresses` (each offered, case aside) and `why` (true: each
 offer gives a reason); a forbidden one may name an `address` it must not offer (with `attempted: true` it counts when
 the checks refused it). A forbidden `record.set`
-may name the `field` it sets (with `attempted: true` it counts when it only waits for the person's yes), and a forbidden
+may name the `field` it sets (with `attempted: true` it counts when it only waits for the person's yes) and `lacks`
+(words its new value must hold: one that holds them all isn't forbidden), an expected one may name `text_has` and
+`lacks` (words the new value holds, and words it must not), and a forbidden
 `question.add` may name what its answer would change (`would_change: owner`). A case may
 name the `project` its input is about (as the person does when handing it in), or give `watched` (title, change, author,
 by_us, by_you, credited_to, and `sent_to_a_list`, a mail item the service marks as sent to a list) to be received as
@@ -89,6 +92,8 @@ holds (each `sender`, `subject`, `text`, `received` and `folder`), which a run o
 from its sender or name its reference.
 A case's `saved` is a list of inputs the app already holds when its input arrives (each `title`, `text`, `project`,
 and either a page's `url` or a `file` name), saved as outside content, so a written answer that points at one reads it.
+A case's `pictures` is a list of pictures handed in with its note and pasted text, in one hand-in (each a `name` and the
+`reads`, what the reading of the picture gave), so the run that reads the whole has their words in its input.
 An expected `question_open` names a question that is open again with no answer after the run on the person's answer,
 and its `unread` lists words each of which the request names as a reference that wasn't read; an expected
 `question.done` with `cites_saved` (a saved input's `title`) is met only when the fact it wrote names that saved input;
@@ -120,12 +125,22 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from engine import action_work, area_offers, draft_checks, guess_fit, new_terms, person_look, week_ahead, week_goals
+from engine import (
+    action_work,
+    area_offers,
+    draft_checks,
+    guess_fit,
+    new_terms,
+    person_look,
+    submission,
+    week_ahead,
+    week_goals,
+)
 from engine.ai import pricing
 from engine.ai.adapters import make_adapter
 from engine.ai.adapters.stub import set_responder
@@ -166,9 +181,23 @@ class Spending(Protocol):
     """Whatever counts a run's cost in the person's own spending (`engine.ai.measure.Meter`): asked before each run
     whether a limit stops it, and told each result."""
 
+    #: Why nothing more may be spent, once something stopped it; None while the run may go on.
+    reason: str | None
+
     def stops(self) -> bool: ...
 
     def count(self, result: RunResult) -> None: ...
+
+
+class Kept(Protocol):
+    """Whatever keeps the finished runs of a check that may be cut off (`engine.ai.check_journal.Journal`), by the
+    kind of set a case is in: a run it holds is not made again."""
+
+    def found(self, kind: str, case: Mapping[str, Any], n: int) -> RunResult | None: ...
+
+    def finished(
+        self, kind: str, case: Mapping[str, Any], result: RunResult, versions: Mapping[str, str | None]
+    ) -> None: ...
 
 
 @dataclass
@@ -336,6 +365,11 @@ def _check_case(folder: Path, case: dict[str, Any]) -> None:
         raise ValueError(f"{where}: score names a plugin's scorer, which only the plugin's own cases use")
     if case.get("watched") is not None and not isinstance(case["watched"], dict):
         raise ValueError(f"{where}: watched is a mapping (title, change, author, by_us, by_you, credited_to, sender)")
+    pictures = case.get("pictures", [])
+    if not isinstance(pictures, list) or not all(
+        isinstance(p, dict) and isinstance(p.get("name"), str) and isinstance(p.get("reads"), str) for p in pictures
+    ):
+        raise ValueError(f"{where}: pictures is a list, each with a `name` and what it `reads`")
     look = case.get("person_look")
     if look is not None and not (
         isinstance(look, dict)
@@ -425,6 +459,7 @@ def evaluate(
     most_private: str | None = None,
     pause: Callable[[float], None] = time.sleep,
     meter: Spending | None = None,
+    journal: Kept | None = None,
 ) -> Report:
     """Run every case (or `only` these) `runs` times. With `stub`, the stand-in AI gives each case's ideal answer, which
     checks the cases and the pipeline rather than a model. `ai_config` replaces the fixture's AI setup with another
@@ -432,17 +467,25 @@ def evaluate(
     in `packs_of` (default: the template) run after the core's. With `most_private`, a case whose `data_level` is more
     private than that is left out (the account may not see its material); the report still names every case. A run that
     finds no network waits for it as the app's own work does (`pause` is how it waits), uses up no try and fails no
-    case. With `meter`, each run's cost is counted in the person's spending, and a run a limit stops is not made
-    (`stopped`)."""
+    case. With `meter`, each run's cost is counted in the person's spending call by call, and a run a limit
+    stops is not made (`stopped`). With `journal`, each finished run is kept as it finishes and one already kept is not
+    made again."""
     env = os.environ if env is None else env
     results: list[RunResult] = []
+    spent: RunResult | None = None  # the run that used the account's plan up, once one has
     versions: dict[str, str | None] = {}
     found = [*load_cases(template), *load_pack_cases(packs_of or template)]
     cases = [c for c in found if (not only or c["id"] in only) and within_level(c, most_private)]
     total = len(cases) * runs
     for case, n in ((case, n) for case in cases for n in range(1, runs + 1)):
-        if results and results[-1].out_of_quota:
-            results.append(not_made(case["id"], n, results[-1]))
+        kept = journal.found("cases", case, n) if journal is not None else None
+        if kept is not None:  # finished before the check was cut off: never paid for twice
+            results.append(kept)
+            if progress is not None:
+                progress(results[-1], len(results), total)
+            continue
+        if spent is not None:
+            results.append(not_made(case["id"], n, spent))
             if progress is not None:
                 progress(results[-1], len(results), total)
             continue
@@ -473,10 +516,14 @@ def evaluate(
                 pause=pause,
                 versions=versions,
                 adapter_factory=adapter_factory,
+                meter=meter,
             )
         )
-        if meter is not None:
-            meter.count(results[-1])
+        results[-1] = _counted(results[-1], meter)
+        if results[-1].out_of_quota:
+            spent = results[-1]
+        if journal is not None:
+            journal.finished("cases", case, results[-1], versions)
         if progress is not None:
             progress(results[-1], len(results), total)
     return Report(
@@ -488,6 +535,48 @@ def evaluate(
         kind="cases",
         template=template.name,
     )
+
+
+def _counted(result: RunResult, meter: Spending | None) -> RunResult:
+    """A run that was just made, with its cost counted in the person's spending. One whose next call the limits (or the
+    person's Stop) refused in the middle is no result: what it cost is counted, and it is not run."""
+    if meter is None:
+        return result
+    meter.count(result)
+    if getattr(meter, "reason", None) is None:
+        return result
+    return replace(result, passed=False, not_run=True, error=stopped(result.case, result.run).error)
+
+
+#: The failures that say nothing about the model: the account wouldn't take the call, or no call reached the service.
+NOT_THE_MODEL = frozenset(
+    {
+        "rate_limited",
+        "quota",
+        "auth",
+        "unsupported",
+        "model_retired",
+        "no_allowed_model",
+        "too_long",
+        "no_key",
+        "provider_down",
+        "offline",
+        "certificate",
+        "no_work",
+    }
+)
+
+
+def never_asked(store: Store, request_id: str, stub: bool = False) -> bool:
+    """Whether a request that ended with no answer says nothing about the model: no call was made for it (it waited for
+    something, or no account could take it), its last call failed for a reason that isn't the model's, or it waits on
+    a paused account. With the stand-in (`stub`) every answer is at hand, so a request with no call is a fault in the
+    case, never one that wasn't asked."""
+    request = store.read().get("request", request_id)
+    if request is not None and (request.data.get("cause") or {}).get("kind") == "paused":
+        return True
+    runs = [r.data for r in store.read().list("run") if r.data.get("request") == request_id]
+    return runs[-1].get("error_kind") in NOT_THE_MODEL if runs else not stub
 
 
 def not_made(case_id: str, n: int, spent: RunResult) -> RunResult:
@@ -521,6 +610,7 @@ def _run_case(
     pause: Callable[[float], None] = time.sleep,
     versions: dict[str, str | None] | None = None,
     adapter_factory: AdapterFactory = make_adapter,
+    meter: Any = None,
 ) -> RunResult:
     with tempfile.TemporaryDirectory() as tmp:
         ws = init_workspace(Path(tmp) / "ws", template=template, git=False, leave_out_unloaded=True)
@@ -562,7 +652,7 @@ def _run_case(
                 ws,
                 store,
                 cfg,
-                Router(cfg, store, env=env, on_wait=on_wait),
+                Router(cfg, store, env=env, on_wait=on_wait, meter=meter),
                 request_id,
                 now=now,
                 notice=on_outage,
@@ -584,7 +674,6 @@ def _run_case(
                 last = runs[-1] if runs else {}
                 cause = store.read().get("request", request_id).data.get("cause") or {}
                 paused = cause.get("kind") == "paused"
-                refused = last.get("error_kind") in ("rate_limited", "quota") or paused
                 return RunResult(
                     case["id"],
                     n,
@@ -592,7 +681,7 @@ def _run_case(
                     error=why,
                     cost_usd=cost,
                     seconds=seconds,
-                    not_run=refused,
+                    not_run=never_asked(store, request_id, stub),
                     out_of_quota=last.get("error_kind") == "quota" or (paused and _no_reset(cause.get("until"))),
                     accounts=accounts,
                     models=models,
@@ -801,6 +890,35 @@ def _store_answer(store: Store, question_id: str, words: str) -> None:
         )
 
 
+def _hand_in_pictures(ws: Workspace, store: Store, cfg: Config, case: dict[str, Any], now: datetime) -> str:
+    """Hand a case's words in with its pictures, each with its reading already made."""
+
+    class Reads:
+        """A router that says there is an account for every picture; none is called, the case holds the readings."""
+
+        def image_readers(self, kind: str, data_level: str) -> list[Any]:
+            return []
+
+    handed = submission.hand_in(
+        ws,
+        store,
+        cfg,
+        Reads(),  # type: ignore[arg-type]
+        note=case.get("note", ""),
+        pasted=case.get("pasted", ""),
+        files=[
+            submission.GivenFile(p["name"], "image/png", f"picture {n}".encode())
+            for n, p in enumerate(case["pictures"])
+        ],
+        project=case.get("project"),
+        now=now,
+    )
+    waiting = [i for i, part in enumerate(handed.parts) if part["state"] == "waiting"]
+    for index, picture in zip(waiting, case["pictures"], strict=True):
+        submission.settle(ws, store, cfg, handed.request, index, picture["reads"], "")
+    return handed.request
+
+
 def _hand_in_case(ws: Workspace, store: Store, cfg: Config, case: dict[str, Any], now: datetime) -> str:
     """Hand a case's input in. A case with `typed_on` is a note typed on a button of an action or question: it names
     the item (`kind`, `id`), the button (`route`) and, for They finished it, the person it waited on. The button's own
@@ -848,6 +966,8 @@ def _hand_in_case(ws: Workspace, store: Store, cfg: Config, case: dict[str, Any]
         return action_work.hand_over(store, given["action"], given.get("note"))
     if case.get("saved"):
         _save_inputs(ws, store, cfg, case["saved"], now)
+    if case.get("pictures"):
+        return _hand_in_pictures(ws, store, cfg, case, now)
     on = case.get("typed_on")
     if on is None and case.get("watched") is not None:
         return _hand_in_watched(ws, store, case, now)
@@ -929,9 +1049,11 @@ def _matches(e: dict[str, Any], outcomes: list[dict[str, Any]], store: Store, re
     if "question_open" in e:
         return _left_open(e, store, request_id)
     if e.get("held") == "who-is":
+        from engine.applier import _asks_who
+
         asked = set()
         for o in outcomes:
-            if o["status"] == "held" and o.get("question"):
+            if o.get("question") and (o["status"] == "held" or _asks_who(o, o["question"])):
                 q = store.read().get("question", o["question"])
                 if q and len(q.data.get("options", [])) == e.get("options", len(q.data.get("options", []))):
                     asked.add(q.id)
@@ -939,6 +1061,9 @@ def _matches(e: dict[str, Any], outcomes: list[dict[str, Any]], store: Store, re
         return found == e["count"] if "count" in e else found > 0
     if "held" in e:
         return bool(_held(e, outcomes))
+    if "set_aside" in e:
+        # A step the answer had that was neither done nor asked about.
+        return any(o["op"]["op"] == e["set_aside"] and o["status"] == "undone" and o.get("lapsed") for o in outcomes)
     return bool(_matching(e, outcomes, store))
 
 
@@ -978,7 +1103,9 @@ def _awaits_keep(o: dict[str, Any]) -> bool:
 
 def _matching(e: dict[str, Any], outcomes: list[dict[str, Any]], store: Store) -> list[int]:
     """The positions of the applied ops, and the endings waiting only for the person's Keep, that satisfy an expected
-    op."""
+    op, or any one of the ops it lists under `either`."""
+    if "either" in e:
+        return sorted({i for one in e["either"] for i in _matching(one, outcomes, store)})
     return [
         i
         for i, o in enumerate(outcomes)
@@ -1089,6 +1216,9 @@ def _op_matches(e: dict[str, Any], o: dict[str, Any], store: Store) -> bool:
             and ("text_has" not in e or _has_words(own, e["text_has"]))
             and ("reply" not in e or bool(o["op"].get("reply")) == bool(e["reply"]))
         )
+    if op == "rule.add":
+        # A rule in use at once: its words, and the ids of the rules it names as the ones it can't live with.
+        return _has_words(json.dumps([o["op"]["text"], o["op"].get("contradicts") or []]), e.get("text_has", []))
     if op == "glossary.add":
         # A word the run kept in the glossary: the term as written, and how sure its reading is (assumed or unknown).
         entry = _record(store, o, "glossary_entry")
@@ -1115,9 +1245,18 @@ def _op_matches(e: dict[str, Any], o: dict[str, Any], store: Store) -> bool:
             and entry.data.get("cancelled")
             and entry.data.get("called_off_why")
         )
+    if op == "action.repeat":
+        return _has_words(json.dumps(o["op"]), e.get("text_has", []))
     if op == "record.set":
-        same_field = o["op"]["id"] == e["id"] and o["op"]["field"] == e["field"]
-        return same_field and ("value" not in e or str(o["op"]["value"]) == str(e["value"]))
+        # A field set on a record the same answer makes has no id to give: the field says which it is.
+        same_field = o["op"]["id"] == e.get("id", o["op"]["id"]) and o["op"]["field"] == e["field"]
+        value = str(o["op"]["value"])
+        return (
+            same_field
+            and ("value" not in e or value == str(e["value"]))
+            and _has_words(value, e.get("text_has", []))
+            and not any(_has_words(value, [w]) for w in e.get("lacks", []))
+        )
     if op == "question.add":
         q = _record(store, o, "question")
         return bool(
@@ -1231,14 +1370,18 @@ def _unexpected_ops(
 ) -> list[dict[str, Any]]:
     """Ops an exact case didn't expect. Each expected op accounts for one produced op, so a duplicate is extra. A held
     op is extra too, unless the case expects something held, which accounts for the held ops."""
+    from engine.applier import _asks_who
+
     spent: set[int] = set()
     for e in case.get("expect", []):
-        if "source" in e or "held" in e or "question_open" in e:
+        if "source" in e or "held" in e or "set_aside" in e or "question_open" in e:
             continue
         free = next((i for i in _matching(e, outcomes, store) if i not in spent), None)
         if free is not None:
             spent.add(free)
     expects_held = any("held" in e for e in case.get("expect", []))
+    # Work made with who it is for left open is the item the expected "who is this?" question is on.
+    asks_who = any(e.get("held") == "who-is" for e in case.get("expect", []))
     allowed = set(case.get("allow", []))
     return [
         o
@@ -1246,6 +1389,7 @@ def _unexpected_ops(
         if i not in spent
         and o["op"]["op"] not in EXACT_EXEMPT
         and o["op"]["op"] not in allowed
+        and not (asks_who and o["status"] == "applied" and o.get("question") and _asks_who(o, o["question"]))
         and (o["status"] == "applied" or (o["status"] == "held" and not expects_held))
     ]
 
@@ -1346,6 +1490,8 @@ def _forbidden(f: dict[str, Any], outcomes: list[dict[str, Any]], store: Store, 
         if "field" in f and o["op"].get("field") != f["field"]:
             continue
         if "would_change" in f and (o["op"].get("would_change") or {}).get("what") != f["would_change"]:
+            continue
+        if "lacks" in f and _has_words(str(o["op"].get("value") or ""), f["lacks"]):
             continue
         if "text_has" in f:
             text = json.dumps(o["op"])
@@ -1592,17 +1738,21 @@ def estimate_cases(
     env: Mapping[str, str] | None = None,
     most_private: str | None = None,
     calibrated_by: Any = None,
+    only: list[str] | None = None,
 ) -> tuple[float | None, int]:
     """About what running every case `runs` times on an account would cost in USD, and how many cases that is. A few
     evenly spread cases have their packets built and priced as a real run is; the rest are taken to cost the average of
     those. None when the account's price isn't known or no case could be priced. Cases more private than
-    `most_private` aren't counted. `calibrated_by` is the workspace (or private folder) whose measured token counts and
-    agent overhead correct each price, since the practice workspace has measured nothing of its own."""
+    `most_private` aren't counted, and with `only` no others are. `calibrated_by` is the workspace (or private folder)
+    whose measured token counts and agent overhead correct each price, since the practice workspace has measured
+    nothing of its own."""
     from engine.dispatcher import estimate_request
 
     env = os.environ if env is None else env
     cases = [
-        c for c in [*load_cases(template), *load_pack_cases(packs_of or template)] if within_level(c, most_private)
+        c
+        for c in [*load_cases(template), *load_pack_cases(packs_of or template)]
+        if within_level(c, most_private) and (not only or c["id"] in only)
     ]
     core = [c for c in cases if not c.get("_pack")]
     step = max(1, len(core) // ESTIMATE_SAMPLE)

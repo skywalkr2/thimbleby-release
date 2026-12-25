@@ -320,6 +320,21 @@ def test_the_first_offer_is_queued_once_when_the_briefing_is_due_and_something_i
         week_goals.ask(store, cfg, NOW)
 
 
+def test_an_offer_that_stopped_is_asked_for_again_with_the_persons_press(env):
+    _, cfg, store = env
+    todo(store, cfg, "Send the proof", day(2))
+    first = week_goals.ask(store, cfg, NOW)
+    with store.transaction() as tx:
+        now = tx.get("request", first)
+        stopped = {"state": "needs_you", "waiting": "The answer couldn't be read."}
+        tx.update("request", first, stopped, _W, read_version=now.version)
+    assert week_goals.offer_of(store, cfg, NOW).can_ask is True
+    again = week_goals.ask(store, cfg, NOW)
+    old = store.read().get("request", first).data
+    assert (old["state"], old["superseded_by"]) == ("done", again)
+    assert week_goals.offer_of(store, cfg, NOW).state == "working"
+
+
 def test_a_declined_or_failed_offer_is_not_asked_again_by_itself(env):
     ws, cfg, store = env
     errands_and_a_proposal(env)

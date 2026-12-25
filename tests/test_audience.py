@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from api.app import create_app
-from engine import audience
+from engine import acts, audience
 from engine.applier import Context, Inputs, apply_as_person, apply_changeset, check
 from engine.dispatcher import undo_changeset
 from engine.intake import hand_in
@@ -471,6 +471,38 @@ def test_a_record_drawing_on_several_sources_carries_the_narrowest_limit(env):
     assert audience.limit_of_record(store.read(), {"evidence": {"source": "note", "quote": "x"}}) is None
 
 
+def test_a_limit_from_mail_still_waits_on_the_persons_own_note_and_on_an_audience_they_set_by_hand(env):
+    """A message handed in is the sender's words, so the limit its own words ask for applies at once (above); the
+    person's own saved note, and an audience the person later set by hand, are theirs and wait for their Keep."""
+    from engine.applier import MADE_WAITS, SET_BY_YOU_WAITS
+
+    _, cfg, store = env
+    words, own = hand(env, RESTRICTED_BODY, cc=[(OUTSIDE["full_name"], ADDRESSES["outside"])], subject="Mine")
+    with store.transaction() as tx:
+        current = tx.get("source", own)  # saved as the person's own words
+        tx.update("source", own, {"trust": "trusted"}, _TEST, read_version=current.version)
+    before = audience_of(store, own)
+    limit = {
+        "op": "source.limit",
+        "id": own,
+        "people": [INSIDE["full_name"]],
+        "group": "the print team",
+        "evidence": {"quote": "keep this among us"},
+    }
+    _, (outcome,) = run(env, [limit], own, words)
+    assert (outcome["status"], outcome["reason"]) == ("held", MADE_WAITS)
+    assert audience_of(store, own) == before
+    text, mailed = hand(env, RESTRICTED_BODY, cc=[(OUTSIDE["full_name"], ADDRESSES["outside"])])
+    with store.transaction() as tx:
+        current = tx.get("source", mailed)
+        chosen = {**current.data["audience"], "group": "the people I chose"}
+        tx.update("source", mailed, {"audience": chosen}, _TEST, read_version=current.version)
+    limit = {**limit, "id": mailed}
+    _, (outcome,) = run(env, [limit], mailed, text)
+    assert (outcome["status"], outcome["reason"]) == ("held", SET_BY_YOU_WAITS)
+    assert audience_of(store, mailed)["group"] == "the people I chose"
+
+
 def test_a_draft_naming_a_record_made_from_a_limited_message_is_refused_outside_its_audience(env):
     _, cfg, store = env
     text, limited = hand(env, RESTRICTED_BODY)
@@ -500,8 +532,6 @@ def test_a_draft_naming_a_record_made_from_a_limited_message_is_refused_outside_
 def test_a_draft_that_copies_a_limited_messages_words_without_naming_its_record_draws_on_it(env):
     """S-0719: restricted text pasted into a message counts as drawing on its source, so the audience check holds it
     from a recipient outside."""
-    from engine import acts
-
     _, cfg, store = env
     _, limited = hand(env, RESTRICTED_BODY)
     _, open_source = hand(env, OPEN_BODY, subject="Other")
@@ -551,26 +581,38 @@ def _run_context(env, source: str, shown: list[tuple[str, str]]) -> Context:
 
 
 def test_a_message_whose_run_was_given_a_limited_fact_waits_for_a_recipient_outside_it(env):
-    """S-0772: the hold reads the records the drafting run was shown, never the message's words."""
+    """S-0772, S-1429: what the drafting run was shown never refuses the draft; the message waits for the person to say
+    they know, by recipient, whatever its words say, so a paraphrase of something limited is told too."""
     _, cfg, store = env
     text, limited = hand(env, RESTRICTED_BODY)
     _, open_source = hand(env, OPEN_BODY, subject="Other")
     secret = fact_from(env, limited, text, RESTRICTED_WORD, "moving the proof date")
     title = store.read().get("source", limited).data["title"]
 
-    def check_draft(who: dict, shown):
-        cs = CHANGESET.validate_python({"ops": [_message_to(who)]}, context={"op_models": store.plugins.ops})
-        return [p for p in check(cs, _run_context(env, open_source, shown)) if p.check == "audience"]
+    def limits(who: dict, shown, body: str | None = None):
+        op = _message_to(who)
+        if body is not None:
+            op["parts"] = {"subject": "Lunch", "body": body}
+        cs = CHANGESET.validate_python({"ops": [op]}, context={"op_models": store.plugins.ops})
+        ctx = _run_context(env, open_source, shown)
+        assert not [p for p in check(cs, ctx) if p.check == "audience"]
+        ctx.confirmed_by_pm = True
+        made = store.read().get("changeset", apply_changeset(cs, [], ctx, run=None)).data["ops"][0]
+        assert made["status"] == "applied", made
+        view, act = store.read(), made["records"][0]["id"]
+        data = view.get("act", act).data
+        limited = acts.limited_recipients(view, People(store, cfg), data)
+        called = {c.key: c.reasons for c in acts.callouts(view, me(cfg), data, act_id=act, limited=limited)}
+        assert all(("limited" in called.get(key, ())) for key in limited)
+        return limited
 
-    (held,) = check_draft(OUTSIDE, [("fact", secret)])
-    assert held.severity == "refuse" and held.message == f"uses restricted information from {title}"
-    assert check_draft(INSIDE, [("fact", secret)]) == []  # every recipient inside the limit
-    assert check_draft(OUTSIDE, []) == []  # the run saw nothing limited
+    assert limits(OUTSIDE, [("fact", secret)]) == {OUTSIDE["id"]: title}
+    assert limits(INSIDE, [("fact", secret)]) == {}  # every recipient inside the limit
+    assert limits(OUTSIDE, []) == {}  # the run saw nothing limited
+    assert limits(OUTSIDE, [("fact", secret)], "Are you free at noon on Friday?") == {OUTSIDE["id"]: title}
 
 
 def test_an_act_keeps_the_records_its_run_was_given_and_holds_the_edit_and_the_yes(env):
-    from engine import acts
-
     _, cfg, store = env
     text, limited = hand(env, RESTRICTED_BODY)
     _, open_source = hand(env, OPEN_BODY, subject="Other")
@@ -583,17 +625,26 @@ def test_an_act_keeps_the_records_its_run_was_given_and_holds_the_edit_and_the_y
     assert outcome["status"] == "applied", outcome
     act = next(iter(store.read().list("act")))
     assert act.data["records"] == [secret]
-    # the person's edit to a recipient outside holds, and so does the yes if one got there
+    # the person may send it to someone outside, and the yes waits until they say they know
     edit = {"op": "act.edit", "id": act.id, "read_version": act.version, "recipients": [{"person": OUTSIDE["id"]}]}
-    cs = CHANGESET.validate_python({"ops": [edit]}, context={"op_models": store.plugins.ops})
-    pm_ctx = Context(
-        store, cfg, People(store, cfg), tuple(store.plugins.ops), Inputs("REQ-1", None, "", "", "trusted"), actor="pm"
-    )
-    assert [p.check for p in check(cs, pm_ctx) if p.severity == "refuse"] == ["audience"]
-    why = acts.audience_problem(
-        store.read(), People(store, cfg), act.data["sources"], [OUTSIDE["id"]], act.data["records"]
-    )
-    assert why is not None and why.startswith("uses restricted information from")
+    apply_as_person(store, cfg, [edit], "Sent it to someone else")
+
+    def yes(acknowledged: list[str]) -> None:
+        view = store.read()
+        now = acts.current_fingerprint(view, store.plugins, view.get("act", act.id).data)[0]
+        op = {"op": "act.approve", "id": act.id, "fingerprint": now, "acknowledged": acknowledged}
+        apply_as_person(store, cfg, [op], "Said yes")
+
+    with pytest.raises(StoreError, match="acknowledge each recipient"):
+        yes([])
+    yes([OUTSIDE["id"]])
+    view = store.read()
+    data = view.get("act", act.id).data
+    assert data["status"] == "approved" and data["approved"]["limited"] == [OUTSIDE["id"]]
+    assert acts.limit_unseen(view, People(store, cfg), data) is None
+    # a limit the yes didn't pass still stops the send
+    before = {**data, "approved": {**data["approved"], "limited": []}}
+    assert acts.limit_unseen(view, People(store, cfg), before).startswith("uses restricted information from")
 
 
 def test_a_packet_for_a_draft_outside_a_limited_message_leaves_it_and_what_was_made_from_it_out(env):

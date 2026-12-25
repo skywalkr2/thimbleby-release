@@ -1,10 +1,9 @@
 // Lines the enabled plugins add to Today (design 7.7): one row each, with the one thing to do from it as the primary
 // action. The whole section is absent when no plugin has anything to say.
 import { RowType } from "./RowType";
-import { useQuery } from "@tanstack/react-query";
 import { useOneChange } from "../lib/change-details";
 import { api, type S } from "../lib/api";
-import { useAct } from "../lib/act";
+import { STAGE_WRITES, useAct } from "../lib/act";
 import { day } from "../lib/dates";
 import { useEstimate } from "../lib/money";
 import { usePluginActions, useTaskKinds, type Offer } from "../lib/plugin-actions";
@@ -19,25 +18,16 @@ import { addonLabel } from "../lib/settings";
 import { SafeText } from "./SafeText";
 
 type PluginLine = S["TodayLineView"];
-type Group = NonNullable<PluginLine["group"]>;
 
-/** The lines the enabled plugins add, placed in the groups they name (design 7.7). Within a group the queue's own lines come
- * first and a plugin's follow, soonest `until` first, so a plugin can't put itself first; a line naming no group is the
- * fallback "More for today" at the end. Nothing is drawn when no plugin has anything to say. */
+/** What the rows of the lines the add-ons add (design 7.7) press: which lines there are, and where each stands, is `today-rows.ts`. */
 export function usePluginToday(onOpenRecord?: (kind: string, id: string) => void) {
-  const lines = useQuery({ queryKey: ["plugin-today"], queryFn: api.pluginToday });
   const { run, review } = usePluginRun();
   // Opening a record's page: the app's own way when it is given, else the address it keeps the screen in.
   const open = (kind: string, id: string) => {
     if (onOpenRecord) onOpenRecord(kind, id);
     else window.location.hash = toHash(recordView(kind, id));
   };
-  const all = lines.data ?? [];
-  const soon = (a: PluginLine, b: PluginLine) => (a.until ?? "9999").localeCompare(b.until ?? "9999") || a.text.localeCompare(b.text);
   return {
-    count: all.length,
-    /** The lines naming this group, or, for null, those naming none. */
-    in: (group: Group | null) => all.filter((line) => (line.group ?? null) === group).sort(soon),
     run,
     open,
     review,
@@ -177,7 +167,7 @@ function GoButton(props: { about: S["RecordReference"]; describedBy: string; ope
       <PrimaryButton
         word="today.plugins.give_go"
         describedBy={props.describedBy}
-        onClick={() => void act(() => api.stageGo(request.id, request.version), () => ({ message: t("toast.go") }))}
+        onClick={() => void act(() => api.stageGo(request.id, request.version), () => ({ message: t("toast.go") }), undefined, STAGE_WRITES)}
       />
     </>
   );

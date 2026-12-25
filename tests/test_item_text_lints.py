@@ -150,7 +150,7 @@ def test_both_are_lints_with_a_severity_in_the_checks_settings_and_return_by_def
     assert [p.severity for p in question(env, f"{ORG} can host either.")] == ["warn"]
 
 
-def test_a_still_failing_to_do_for_someone_else_is_held_and_the_persons_own_is_not(env):
+def test_reasoning_left_in_a_title_never_holds_a_to_do_whoever_it_is_for(env):
     from engine.applier import _held_after_return
 
     _, cfg, store = env
@@ -163,6 +163,6 @@ def test_a_still_failing_to_do_for_someone_else_is_held_and_the_persons_own_is_n
         context={"op_models": store.plugins.ops},
     ).ops[0]
     ctx = Context(store, cfg, People(store, cfg), ("action.add",), Inputs("REQ-1", None, "", "", "trusted"))
-    assert _held_after_return(op, action(env, REASONING, owners=(OTHER,)), ctx)
+    assert not _held_after_return(op, action(env, REASONING, owners=(OTHER,)), ctx)
     own = action(env, REASONING)
     assert not _held_after_return(op.model_copy(update={"owners": ["me"]}), own, ctx)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
+from api.brief_routes import coverage_view
 from api.schemas import (
     HandedOver,
     Ok,
@@ -21,8 +22,9 @@ from api.schemas import (
     WeekAheadView,
 )
 from api.scoped import read_scoped
-from engine import week_ahead
+from engine import brief_coverage, week_ahead
 from engine.config import Config
+from engine.route_words import refusal_words
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -40,33 +42,39 @@ def build_week_ahead_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         with store.read_scope():
             view = store.read()
             card = week_ahead.card_of(ws, store, cfg, worker.now())
-            rows = []
-            for row in card.rows:
-                kind = next((k for k in _KINDS if view.get(k, row.source) is not None), None)
-                if kind is None:
-                    continue
-                rows.append(
+
+            def shown(found: tuple[week_ahead.Row, ...]) -> list[WeekAheadRowView]:
+                kinds = [(row, next((k for k in _KINDS if view.get(k, row.source) is not None), None)) for row in found]
+                return [
                     WeekAheadRowView(
                         from_day=row.from_day,
                         to_day=row.to_day,
                         words=row.words,
                         kind=row.kind,  # type: ignore[arg-type]
                         link=RecordRef(kind=kind, id=row.source),
+                        at=row.at,
                         side=row.side,
                     )
-                )
+                    for row, kind in kinds
+                    if kind is not None
+                ]
+
             return WeekAheadView(
                 first=card.first,
                 last=card.last,
                 state=card.state,  # type: ignore[arg-type]
                 sentence=card.sentence,
-                rows=rows,
+                rows=shown(card.rows),
+                more=shown(card.more),
                 request=card.request,
                 estimate_usd=card.estimate_usd,
                 waiting=card.waiting,
-                read_again=card.state not in ("working", "needs_go"),
+                read_at=card.read_at,
+                asked=card.asked,  # type: ignore[arg-type]
+                read_again=card.can_ask,
                 days_off=[WeekAheadDayOffView(day=d, reason=r) for d, r in card.days_off],
                 working_days=card.working_days,
+                coverage=coverage_view(brief_coverage.of(store, cfg, worker.now())),
             )
 
     @r.post("/week-ahead/read")
@@ -75,8 +83,8 @@ def build_week_ahead_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         try:
             request = week_ahead.read_again(store, cfg, worker.now())
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         worker.poke()
         return HandedOver(request=request)
 
@@ -84,14 +92,14 @@ def build_week_ahead_router(ws: Workspace, cfg: Config, store: Store, events: Ev
     def set_aside(body: WeekAheadSetAside) -> WeekAheadSetAsideKept:
         """Leave one thing out of this week's rows ("Not this week"). Sending `previous` to restore is Undo."""
         previous = week_ahead.set_aside(store, cfg, worker.now(), body.source)
-        events.changed()
+        events.wrote()
         return WeekAheadSetAsideKept(previous=previous)
 
     @r.post("/week-ahead/restore")
     def restore(body: WeekAheadRestore) -> Ok:
         """Take back "Not this week": the week's set-aside list as `previous` had it."""
         week_ahead.restore(store, cfg, worker.now(), body.previous)
-        events.changed()
+        events.wrote()
         return Ok(ok="restored")
 
     return r

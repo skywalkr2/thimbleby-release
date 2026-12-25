@@ -15,7 +15,7 @@ from engine import promises
 from engine.applier import apply_as_person
 from engine.config import Config
 from engine.intake import IntakeError
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -28,7 +28,7 @@ def build_promise_router(ws: Workspace, cfg: Config, store: Store, events: Event
         try:
             return fn()
         except (StoreError, IntakeError, ValueError, KeyError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
 
     @r.get("/promises/{action_id}")
     def promise(action_id: str) -> PromiseView:
@@ -53,8 +53,17 @@ def build_promise_router(ws: Workspace, cfg: Config, store: Store, events: Event
         for person in [body.owner, *(body.promised_to or [])]:
             if person is not None and store.read().get("person", person) is None:
                 raise HTTPException(status_code=404, detail=said("routes.person_person_doesnt_exist", person=person))
+        owing = [o.get("person") for o in record.data.get("owners") or []]
+        # Which of several owners is replaced is the person's to say: without it nobody is taken off.
+        if body.owner is not None and len(owing) > 1 and body.part not in owing:
+            raise HTTPException(status_code=409, detail=said("routes.say_whose_part_changes"))
         fields = promises.correction(
-            record.data, owner=body.owner, promised_to=body.promised_to, basis=body.basis, due=body.due
+            record.data,
+            owner=body.owner,
+            part=body.part,
+            promised_to=body.promised_to,
+            basis=body.basis,
+            due=body.due,
         )
         if not fields:
             raise HTTPException(status_code=409, detail=said("routes.nothing_to_change"))
@@ -65,7 +74,7 @@ def build_promise_router(ws: Workspace, cfg: Config, store: Store, events: Event
             "read_version": body.read_version,
         }
         cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Changed on screen"))
-        events.changed()
+        events.wrote()
         return Applied(changeset=cs_id)
 
     return r

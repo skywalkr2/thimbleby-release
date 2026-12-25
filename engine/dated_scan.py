@@ -12,12 +12,13 @@ the group `GROUP` and waits for the person's yes; the applier holds it. No AI ru
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, tzinfo
 from typing import Any
 
 from engine.document_dates import dates_with_places
 from engine.fact_wording import raw_run
 from engine.language_words import language_words
+from engine.local_day import maybe_day, zone_of
 from engine.ops import EvidenceIn, FactOp
 
 #: The group of an op this pass makes, which the applier holds for the person's yes.
@@ -93,10 +94,21 @@ def read(cfg: Any, text: str, today: date) -> list[tuple[str, date, str]]:
     return found
 
 
-def _covered(ops: list[Any], view: Any, source: str | None, kind: str, day: date, sentence: str) -> bool:
-    """Whether the answer or the records already hold this day: a fact of the answer for that day, or a fact made from
-    this input for that day and kind."""
+def _gives_the_day(op: Any, day: date, sentence: str, here: tzinfo) -> bool:
+    """Whether a step puts something on this day from this sentence, so the day isn't asked about a second time."""
+    quote = " ".join(str(getattr(getattr(op, "evidence", None), "quote", None) or "").split())
+    if not quote or (quote not in sentence and sentence not in quote):
+        return False
+    given = (getattr(op, name, None) for name in ("due", "start", "value"))
+    return any(maybe_day(value, here) == day for value in given if value is not None)
+
+
+def _covered(ops: list[Any], view: Any, source: str | None, kind: str, day: date, sentence: str, here: tzinfo) -> bool:
+    """Whether the answer or the records already hold this day: a fact of the answer for that day, a step of the answer
+    that gives a to-do or an entry that day in the same words, or a fact made from this input for that day and kind."""
     for op in ops:
+        if _gives_the_day(op, day, sentence, here):
+            return True
         if isinstance(op, FactOp) and op.on == day:
             return True
         if isinstance(op, FactOp) and " ".join(op.evidence.quote.split()) == sentence:
@@ -114,11 +126,12 @@ def proposals(cfg: Any, view: Any, text: str, source: str | None, ops: list[Any]
     rules = cfg.steward.dates
     if not rules.find_by_rules:
         return []
+    here = zone_of(cfg)
     made: list[FactOp] = []
     for kind, day, sentence in read(cfg, text, today):
         if len(made) >= rules.find_most:
             break
-        if _covered([*ops, *made], view, source, kind, day, sentence):
+        if _covered([*ops, *made], view, source, kind, day, sentence, here):
             continue
         made.append(
             FactOp(

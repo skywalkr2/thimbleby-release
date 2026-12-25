@@ -62,14 +62,14 @@ const todo: S["OpenActionView"] = {
 const handled = { tab: "read", group: "kind", item: null, groups: [], counts: {} } as unknown as S["HandledView"];
 
 const SCREENS: Entry[] = [
-  { name: "To-dos", view: () => <OpenItems />, route: "GET open-items", failed: "To-dos and questions didn't load.", loaded: { actions: [todo], questions: [], stale_days: 21 }, row: "Send the proof to the printer" },
-  { name: "Follow-ups", view: () => <FollowUps />, route: "GET followups", failed: "Follow-ups didn't load.", loaded: [] },
-  { name: "What changed", view: () => <WhatChanged />, route: "GET changes", failed: "The list didn't load.", loaded: [] },
-  { name: "Handled for you", view: () => <Handled start="set_aside" />, route: "GET handled", failed: "The list couldn't be loaded.", loaded: handled },
+  { name: "To-dos", view: () => <OpenItems />, route: "GET open-items", failed: "To-dos and questions couldn't be loaded.", loaded: { actions: [todo], questions: [], stale_days: 21 }, row: "Send the proof to the printer" },
+  { name: "Follow-ups", view: () => <FollowUps />, route: "GET followups", failed: "Follow-ups couldn't be loaded.", loaded: [] },
+  { name: "What changed", view: () => <WhatChanged />, route: "GET changes", failed: "The list couldn't be loaded.", loaded: [] },
+  { name: "Taken care of", view: () => <Handled start="set_aside" />, route: "GET handled", failed: "The list couldn't be loaded.", loaded: handled },
   { name: "People", view: () => <People />, route: "GET people", failed: "The people couldn't be loaded.", loaded: [{ id: "P-1", name: "Quinn Sample", status: "active", aliases: [], how_to_reach: {}, open_items: 0, is_pm: false }], row: "Quinn Sample" },
   { name: "Projects", view: () => <Projects />, route: "GET projects", failed: "The projects couldn't be loaded.", loaded: [project("PRJ-1", "Harbor")], row: "Harbor" },
-  { name: "Files", view: () => <Files />, route: "GET files", failed: "The files didn't load.", loaded: [] },
-  { name: "Notes", view: () => <Notes />, route: "GET notes", failed: "The notes didn't load.", loaded: [] },
+  { name: "Files", view: () => <Files />, route: "GET files", failed: "The files couldn't be loaded.", loaded: [] },
+  { name: "Notes", view: () => <Notes />, route: "GET notes", failed: "The notes couldn't be loaded.", loaded: [] },
 ];
 
 const serve = (entry: Entry, answer: Routes[string]) => fakeApi({ ...base, [entry.route]: answer });
@@ -176,7 +176,7 @@ test("the to-dos narrowed by the screen's own filters to nothing say so, and Cle
 test("Follow-ups with every read failing shows one error card with one Try again", async () => {
   fakeApi({ ...business });
   renderApp(<FollowUps />);
-  await failedWith("Follow-ups didn't load.");
+  await failedWith("Follow-ups couldn't be loaded.");
   expect(document.querySelectorAll('[role="alert"]').length).toBe(1);
   expect(screen.getAllByRole("button", { name: "Try again" }).length).toBe(1);
 });

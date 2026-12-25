@@ -59,7 +59,7 @@ test.describe("Create a draft", () => {
     await expect(drafted).toHaveCount(1, LOADED);
     await drafted.getByRole("button", { name: "Open the draft" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Follow-ups" })).toBeVisible(LOADED);
-    await expect(page.getByRole("button", { name: "To send", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: /^To send/ })).toHaveAttribute("aria-pressed", "true");
     const pane = page.getByRole("list", { name: "Waiting to go out" });
     await expect(pane).toContainText(`Message to ${offer.name}`);
     await expect(pane).toContainText("To approve");
@@ -67,8 +67,8 @@ test.describe("Create a draft", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
   });
 
-  // S-0956: one draft, one yes. The tick is each screen's own; the yes is the server's, shared by every way into the draft.
-  test("one draft across the list and the line on Today: confirm in one, change the address, and Copy needs a fresh check in both while the to-do stays open", async ({ page }) => {
+  // S-0956, S-1380: one draft, one yes. The yes is the server's, shared by every way into the draft; Copy has no tick of its own.
+  test("one draft across the list and the line on Today: confirm in one, change the address, and both ways in look again and Copy on the new address while the to-do stays open", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const AUTH = { Authorization: "Bearer e2e-token" };
     const offer = await offered(page);
@@ -92,12 +92,12 @@ test.describe("Create a draft", () => {
     const check = pane.getByRole("checkbox", { name: "I checked every recipient and address" });
     const copy = pane.getByRole("button", { name: "Copy", exact: true });
 
-    // Way in one: the draft in Waiting to go out. Tick, then Copy: the yes is recorded.
+    // Way in one: the draft in Waiting to go out. Copy: the yes is recorded (no recipient tick, the person sends it themselves).
     const openFromList = async () => {
       await page.goto("?token=e2e-token#work/followups");
       await page.getByRole("list", { name: "Waiting to go out" }).getByRole("listitem", { name: `Message to ${offer.name}`, exact: true }).getByRole("button").first().click();
     };
-    // A recipient the review calls out has its own tick, so every box in the review is ticked.
+    // A recipient the review calls out has its own tick, so every box in the review is ticked (there is no recipient tick for Copy).
     const tickEvery = async () => {
       for (const box of await pane.getByRole("checkbox").all()) await box.check();
     };
@@ -105,14 +105,13 @@ test.describe("Create a draft", () => {
       await openToday(page);
       await page.getByRole("listitem", { name: `Look again at the message to ${offer.name}: who it goes to` }).getByRole("button", { name: "Look again" }).click();
     };
-    // After the address changes, a yes given on the old one covers nothing: a way in asks for a look, then the check, and Copy waits for it.
+    // After the address changes, a yes given on the old one covers nothing: a way in asks for a look, and Copy then goes on the new address.
     const needsFreshCheck = async () => {
       const look = pane.getByRole("button", { name: "Look again" });
-      await expect(look.or(check)).toBeVisible(LOADED);
+      await expect(look.or(copy)).toBeVisible(LOADED);
       if (await look.count()) await look.click();
-      await expect(check).toBeVisible(LOADED);
-      await expect(check).not.toBeChecked();
-      await expect(copy).toBeDisabled();
+      await expect(copy).toBeVisible(LOADED);
+      await expect(check).toHaveCount(0);
       await tickEvery();
       await expect(copy).toBeEnabled();
     };
@@ -121,7 +120,7 @@ test.describe("Create a draft", () => {
     let first = true;
     for (const [confirmBy, other] of [["list", "today"], ["today", "list"]] as const) {
       await waysIn[confirmBy]();
-      if (first) await expect(check).toBeVisible(LOADED);
+      if (first) await expect(copy).toBeVisible(LOADED);
       else await needsFreshCheck();
       if (first) await tickEvery();
       await expect(copy).toBeEnabled();
@@ -142,7 +141,7 @@ test.describe("Create a draft", () => {
 
     // The panel left open: the yes is given, then the address changes elsewhere while the draft stays on screen, with no
     // reload. Copy reads the yes back before the clipboard: nothing is copied, the panel shows the new address and asks for a
-    // fresh check, and the to-do stays open.
+    // fresh look, and the to-do stays open.
     await copy.click();
     await expect.poll(async () => (await mine())!.status, LOADED).toBe("approved");
     await expect(pane.getByRole("button", { name: "I've sent it" })).toBeEnabled(LOADED);

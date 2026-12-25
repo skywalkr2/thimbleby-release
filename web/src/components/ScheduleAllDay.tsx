@@ -3,7 +3,7 @@
 // clash card's "+N more" opens its meetings.
 import { useLayoutEffect, useRef, useState } from "react";
 import { useWords } from "../lib/wording";
-import { EntryButton, entryKey, type Calendars, type Entry } from "./ScheduleEntry";
+import { calendarsOf, EntryButton, entryKey, type Calendars, type Entry } from "./ScheduleEntry";
 import type { GroupRef } from "./ScheduleGroupCard";
 import styles from "./Schedule.module.css";
 
@@ -17,7 +17,7 @@ export function AllDayStrip(props: {
   date: string;
   label: string;
   today: boolean;
-  items: Array<{ item: Entry; count: number }>;
+  items: Array<{ item: Entry; count: number; items?: Entry[] }>;
   /** The words for a day nobody works, named first in the band, above the hours, where it covers nothing. */
   off?: string;
   calendars: Calendars;
@@ -63,9 +63,9 @@ export function AllDayStrip(props: {
           {props.off}
         </li>
       )}
-      {props.items.map(({ item: e, count }, n) => (
+      {props.items.map(({ item: e, count, items }, n) => (
         <li key={`${entryKey(e, props.date)}:${n}`} data-strip-row="">
-          <EntryButton entry={e} date={props.date} calendars={props.calendars} time={false} count={count} selected={props.selected === entryKey(e, props.date)} onOpen={props.onOpen} t={t} />
+          <EntryButton entry={e} date={props.date} calendars={props.calendars} time={false} count={count} heldIn={items ? calendarsOf(items) : undefined} selected={props.selected === entryKey(e, props.date)} onOpen={props.onOpen} t={t} />
         </li>
       ))}
       {more > 0 && (

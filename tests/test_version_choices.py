@@ -110,21 +110,22 @@ def test_the_offer_lists_the_files_of_the_same_top_folder(folder):
 
 
 def test_a_file_the_name_rule_joined_wrongly_is_split_and_stays_split(folder):
-    root, ws, cfg, store = start(folder, "Agenda 2030-03-01.md", "Agenda 2030-03-08.md")
-    save(root, "Agenda 2030-03-01.md", "edited", 10)
+    root, ws, cfg, store = start(folder, "Agenda v1.md", "Agenda v2.md")
+    save(root, "Agenda v1.md", "edited", 10)
     got = read(root, ws, cfg, store, 1)
     old = store.read().get("request", got.changed[0])
     assert old.data["auto_closed"]["rule"] == VERSION_RULE
-    made = version_choices.split(ws, current(ws), store, saved_of(store, "Agenda 2030-03-01.md").id, closed=old.id)
-    assert made.signal and signals(store, "pulled_back") and not signals(store, "edited")
-    version_choices.reopen(store, old.id, store.read().get("request", old.id).version)
+    saved = saved_of(store, "Agenda v1.md").id
+    version_choices.reopen(store, current(ws), saved, old.id, store.read().get("request", old.id).version)
+    version_choices.split(ws, current(ws), store, saved, closed=old.id)
+    assert signals(store, "pulled_back") and not signals(store, "edited")
     assert store.read().get("request", old.id).data["state"] == "queued"
     assert store.read().get("request", old.id).data["auto_closed"] is None
     cfg = current(ws)
-    assert cfg.watch.versions.not_same == {"s": [digest(store, "Agenda 2030-03-01.md")]}
-    # the next edit of either file is read: they are two documents now, and a new date joins neither
-    save(root, "Agenda 2030-03-01.md", "edited again", 11)
-    save(root, "Agenda 2030-03-08.md", "edited too", 12)
+    assert cfg.watch.versions.not_same == {"s": [digest(store, "Agenda v1.md")]}
+    # the next edit of either file is read: they are two documents now, and a new version joins neither
+    save(root, "Agenda v1.md", "edited again", 11)
+    save(root, "Agenda v2.md", "edited too", 12)
     got = read(root, ws, cfg, store, 2)
     assert len(got.changed) == 2
     assert not any(store.read().get("request", r).data.get("auto_closed") for r in got.changed)

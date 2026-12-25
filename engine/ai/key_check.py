@@ -3,7 +3,8 @@
 It is the same check an added account gets (`engine.ai.smoke.smoke_test`): every kind of work on every tier, with the
 exact settings it will use, and for a command-line agent the lock-down and sign-in checks. The account is put into a
 copy of the settings with each tier pointed at it, the pasted key is handed to the adapter and kept nowhere, and
-nothing is written.
+nothing is written. A new key for an account already saved is checked the same way before it replaces the old one
+(`check_new_key`).
 
 The result is one reason, worded for the kind of account (a hosted service never gets the advice for one on this
 computer), and the sign-in the account runs as where the check could find it. The reason comes from the failure's own
@@ -19,8 +20,18 @@ from typing import Any, Literal
 from engine.ai.adapters import make_adapter
 from engine.ai.presets import suggest_models
 from engine.ai.program_age import older_note
-from engine.ai.smoke import SmokeResult, smoke_test, where_of
-from engine.ai.task import RETIRED_PLAIN, UNSUPPORTED_ADVICE, UNSUPPORTED_PLAIN, ModelInfo, work_in_words
+from engine.ai.smoke import SmokeResult, account_test, smoke_test, where_of
+from engine.ai.task import (
+    CERTIFICATE_ADVICE,
+    CERTIFICATE_PLAIN,
+    NO_ALLOWED_MODEL_ADVICE,
+    NO_ALLOWED_MODEL_PLAIN,
+    RETIRED_PLAIN,
+    UNSUPPORTED_ADVICE,
+    UNSUPPORTED_PLAIN,
+    ModelInfo,
+    work_in_words,
+)
 from engine.config import Config
 from engine.config.schema import ProviderSettings, TierSettings
 
@@ -54,7 +65,7 @@ class KeyCheck:
 
 #: What a failure means for an account reached with a key, by the kind the call itself gave.
 _KEYED = {
-    "auth": ("key_refused", "The service didn't accept that key. Check that it was copied whole and is still active."),
+    "auth": ("key_refused", "That key wasn't recognized. Check that it was copied whole and is still active."),
     "no_key": ("key_missing", "Paste your key to go on."),
     "unsupported": ("failed", f"{UNSUPPORTED_PLAIN}. {UNSUPPORTED_ADVICE}."),
     "quota": (
@@ -62,11 +73,8 @@ _KEYED = {
         "That account has no credit left. Add credit on the service's billing page, then paste the key again.",
     ),
     "rate_limited": ("wait", "The service asked to wait a moment. Try again shortly."),
-    "no_allowed_model": (
-        "failed",
-        "The service's privacy or guardrail settings for this account allow no model to answer. Change those "
-        "settings at the service, or pick another model.",
-    ),
+    "certificate": ("failed", f"{CERTIFICATE_PLAIN}. {CERTIFICATE_ADVICE}."),
+    "no_allowed_model": ("failed", f"{NO_ALLOWED_MODEL_PLAIN}. {NO_ALLOWED_MODEL_ADVICE}."),
 }
 #: What it means when the service can't be reached, by where the account lives.
 _UNREACHABLE = {
@@ -80,6 +88,8 @@ _TRANSPORT = frozenset({"provider_down", "offline", "timeout"})
 def _failure(bad: SmokeResult, where: str) -> tuple[Reason, str]:
     """The reason and the words for a failed part of the check."""
     kind = bad.error_kind
+    if where == "program" and not bad.started:
+        return "failed", bad.detail  # the program couldn't be started: where the app looked, and what to do
     if kind in _TRANSPORT:
         return "unreachable", _UNREACHABLE.get(where, _UNREACHABLE["local"])
     if where == "program" and kind in ("auth", "no_work"):
@@ -157,3 +167,42 @@ def check_account(
         ),
         program_note=note,
     )
+
+
+#: The failures that leave a key unproven: the service refused it, has no credit for it, asked to wait or wasn't
+#: reached. Any other failure came after the key was taken, so it is about a model or the answer, not the key.
+_ABOUT_THE_KEY = frozenset({"auth", "no_key", "quota", "rate_limited", "certificate"}) | _TRANSPORT
+
+
+def check_new_key(
+    cfg: Config,
+    env: Mapping[str, str],
+    name: str,
+    key: str | None,
+    *,
+    adapter_factory: Callable[[str, Any, str | None], Any] = make_adapter,
+    store: Any = None,
+) -> tuple[KeyCheck, list[SmokeResult]]:
+    """Check a new key for a saved account before it takes the old one's place, on every model the account's work uses
+    and with that work's exact settings (its first model when it does none). `cfg` is the settings as they would be;
+    the key is handed to the adapter and kept nowhere. Returns whether the key itself works, with why not, and the
+    results to keep for the account once the key is saved."""
+    provider = cfg.ai.providers[name].model_copy(update={"auth": None})
+    ai = cfg.ai.model_copy(update={"providers": {**cfg.ai.providers, name: provider}})
+    trial = replace(cfg, files={**cfg.files, "ai": ai})
+    by_model: dict[str | None, list[str]] = {}
+    for tier, settings in cfg.ai.tiers.items():
+        for account, _, model in (ref.partition("/") for ref in dict.fromkeys([settings.use, *settings.fallback])):
+            if account == name and model in provider.models:
+                by_model.setdefault(model, []).append(tier)
+    results: list[SmokeResult] = []
+    for model, tiers in (by_model or {None: []}).items():
+        found = account_test(
+            trial, env, name, lambda kind, s, _: adapter_factory(kind, s, key), tiers=tiers, model=model, store=store
+        )
+        results.extend(found)
+        bad = next((r for r in found if not r.ok and r.error_kind in _ABOUT_THE_KEY), None)
+        if bad is not None and not any(r.answered for r in results):
+            reason, words = _failure(bad, where_of(provider))
+            return KeyCheck(False, reason, words), results
+    return KeyCheck(True, "works", ""), results

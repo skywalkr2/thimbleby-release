@@ -15,7 +15,7 @@ from api.scoped import read_scoped
 from engine.applier import apply_as_person
 from engine.config import Config
 from engine.intake import IntakeError
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -28,7 +28,7 @@ def build_reply_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             return fn()
         except (StoreError, IntakeError, ValueError, KeyError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
 
     @r.post("/replies/{action_id}/answered")
     def answered_another_way(action_id: str, body: AnsweredAnotherWayIn) -> Applied:
@@ -46,7 +46,7 @@ def build_reply_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         if words:
             op["evidence"] = {"quote": words}
         cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Answered another way", note=words))
-        events.changed()
+        events.wrote()
         return Applied(changeset=cs_id)
 
     return r

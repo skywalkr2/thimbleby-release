@@ -12,6 +12,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+#: The Windows icon the build draws and ships beside the app's other made files; a checkout has none.
+SHIPPED_ICO = Path(__file__).resolve().parent / "_shipped" / "Thimbleby.ico"
 #: The brand folder in a checkout, and in the frozen app (it is bundled at the same relative place).
 BRAND_FOLDER = Path(__file__).resolve().parents[1] / "web" / "src" / "assets" / "brand"
 MARK_FILE = "mark-day.svg"

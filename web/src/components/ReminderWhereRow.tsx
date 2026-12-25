@@ -2,18 +2,17 @@
 // wording changed, the account may no longer act, their own address changed), so reminders wait for them until they look
 // again. It starts with the verb, says what changed, and opens Settings where the choice is made.
 import { useId } from "react";
-import { staleLine, useReminderWhere } from "../lib/reminder-where";
+import { staleLine, type ReminderWhere } from "../lib/reminder-where";
 import { settingsView, type View } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Row } from "../ui/Row";
 import { SafeText } from "./SafeText";
 
-export function ReminderWhereRow(props: { onView?: (view: View) => void }) {
+export function ReminderWhereRow(props: { view: ReminderWhere | undefined; onView?: (view: View) => void }) {
   const { t } = useWords();
-  const view = useReminderWhere();
   const titleId = useId();
-  const title = staleLine(view.data, t);
+  const title = staleLine(props.view, t);
   if (!title) return null;
   return (
     <Row

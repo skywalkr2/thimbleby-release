@@ -43,7 +43,7 @@ test("a record with nothing said says so and has the box for the first message",
   // With nothing said yet the box is one line, with no sentence saying so.
   expect(await screen.findByRole("textbox")).toBeInTheDocument();
   expect(screen.queryByText("Nothing has been said about this yet.")).toBeNull();
-  expect(screen.getByRole("heading", { name: "Talk to Helper" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Ask Helper about this to-do" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
 });
 
@@ -74,13 +74,13 @@ test("each change the assistant proposes is listed; an applied one is dropped wi
   const user = userEvent.setup();
   const calls = show(
     [turn("REQ-1", { question: "Add two to-dos", changeset: "CS-7", answer: { text: "Done.", cites: [] }, ops: [op(1, "Confirm the print date", "applied"), op(2, "Check the proof", "applied")] })],
-    { "POST changesets/CS-7/undo": () => ({ restored: [2], skipped: [] }), "POST changesets/CS-7/looks-good": () => ({ ok: "CS-7" }) },
+    { "POST changesets/CS-7/undo": () => ({ restored: [2], skipped: [] }) },
   );
   expect(await screen.findByText("Changes it suggests")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Drop: Check the proof" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/CS-7/undo")?.body).toEqual({ ops: [2] }));
-  await user.click(screen.getByRole("button", { name: "Mark these as right" }));
-  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-7/looks-good")).toBe(true));
+  // What was done asks for no approval.
+  expect(screen.queryByRole("button", { name: "Mark these as right" })).toBeNull();
 });
 
 test("a change held for the person is kept or dropped, and a dropped one has no buttons left", async () => {
@@ -94,6 +94,33 @@ test("a change held for the person is kept or dropped, and a dropped one has no 
   await user.click(screen.getByRole("button", { name: "Drop: Close the old to-do" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-8/ops/0/decline")).toBe(true));
   expect(screen.queryByRole("button", { name: "Drop: Already dropped" })).toBeNull();
+});
+
+test("a change that waits is asked as its question, with its value now and the new one and answers that name the result", async () => {
+  const user = userEvent.setup();
+  const due = { ...op(0, "Book the hall", "held"), held: { ask: "step", step: "event_move", item: "Hall visit", value: "2026-10-23", from_value: "2026-10-22", quote: "Friday instead" } } as S["OpView"];
+  const rule = { ...op(1, "Send the proof without me", "held"), held: { ask: "typed_rule", item: "Send the proof without me", typed: "Never send the proof without me", added: [], left_out: ["Never"] } } as S["OpView"];
+  const calls = show([turn("REQ-1", { changeset: "CS-8", ops: [due, rule] })], { "POST changesets/CS-8/ops/0/decline": () => ({ ok: "CS-8" }) });
+  const move = await screen.findByRole("region", { name: "Move 'Hall visit' to Fri, Oct 23?" });
+  expect(within(move).getAllByRole("button").map((b) => b.textContent)).toEqual(["Leave it on Thu, Oct 22", "Move it to Fri, Oct 23"]);
+  const saved = screen.getByRole("region", { name: "Save this rule: 'Send the proof without me'?" });
+  expect(saved.querySelector("[data-typed]")).toHaveTextContent("Never send the proof without me");
+  expect(within(saved).getAllByRole("button").map((b) => b.textContent)).toEqual(["Don't save", "Save", "Change"]);
+  expect(screen.queryByRole("button", { name: /^Make this change/ })).toBeNull();
+  await user.click(within(move).getByRole("button", { name: "Leave it on Thu, Oct 22" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-8/ops/0/decline")).toBe(true));
+});
+
+test("an answer that says it is done is followed by what still waits, from the state of the changes, until none does", async () => {
+  const answer = { text: "Added the rule and closed this to-do.", cites: [] };
+  show([
+    turn("REQ-1", { answer, changeset: "CS-1", ops: [op(0, "Add the rule: Acme Pay mail is paid by itself", "held"), op(1, "Close the to-do", "applied"), op(2, "Move the hall visit", "held")] }),
+    turn("REQ-2", { answer, changeset: "CS-2", ops: [op(0, "Add the rule: Acme Pay mail is paid by itself", "applied"), op(1, "Close the to-do", "undone")] }),
+  ]);
+  expect((await screen.findAllByText("Added the rule and closed this to-do.")).length).toBe(2);
+  const lines = document.querySelectorAll("[data-still-waiting]");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toHaveTextContent("Not done yet, waiting for your answer: Add the rule: Acme Pay mail is paid by itself; Move the hall visit.");
 });
 
 test("work that waits for the go shows its estimate and a Go ahead button", async () => {
@@ -154,7 +181,7 @@ test("the line before sending names the record's side, what goes and where it go
   });
   const line = await screen.findByRole("region", { name: "Before you send" });
   expect(within(line).getByText("Example Works")).toBeInTheDocument();
-  expect(within(line).getByText("Your message, the text of this record and what was said here before")).toBeInTheDocument();
+  expect(within(line).getByText("Your message, this page's text and what was said here before")).toBeInTheDocument();
   expect(within(line).getByText("Up to 3 older items from your work may be added.")).toBeInTheDocument();
   expect(within(line).getByText(/stays on this computer/)).toBeInTheDocument();
   expect(within(line).getByText("A flat plan: no charge per use.")).toBeInTheDocument();
@@ -293,4 +320,37 @@ test("making the discussion work on a side shows the instruction, the originals 
     expect(sent(calls, "POST records/action/ACT-1/conversation/work")).toEqual({ side: "PRJ-shop", instruction: "Book the review for Friday", originals: ["SRC-8"] }),
   );
   expect(await screen.findByText("Started work on Example Works")).toBeInTheDocument();
+});
+
+// S-1325: every record's ask box has a visible heading naming what it is about, and an example that fits the kind of page.
+async function heading(kind: string) {
+  fakeApi({ [`GET records/${kind}/X-1/conversation`]: () => ({ kind, id: "X-1", turns: [] }) });
+  renderApp(<RecordConversation kind={kind} id="X-1" />);
+  return (await screen.findByRole("textbox")).getAttribute("placeholder");
+}
+
+test("the box on an organization's page has its own heading and an example that fits it", async () => {
+  expect(await heading("organization")).toMatch(/what is open with them/);
+  expect(screen.getByRole("heading", { name: "Ask Helper about this organization" })).toBeInTheDocument();
+});
+
+test("the box on a side's page has its own heading and an example that fits it", async () => {
+  expect(await heading("project")).toMatch(/what is due here this week/);
+  expect(screen.getByRole("heading", { name: "Ask Helper about this" })).toBeInTheDocument();
+});
+
+test("the box on a person's page has its own heading", async () => {
+  await heading("person");
+  expect(screen.getByRole("heading", { name: "Ask Helper about this person" })).toBeInTheDocument();
+});
+
+test("with no AI account the box says so and does not send", async () => {
+  const user = userEvent.setup();
+  const calls = show([], {
+    "GET disclosure": () => ({ kind: "conversation", confirm_above_usd: 0.5, level: "internal", history_results: 0, parts: 0, spans_every_side: false, go_needed: false, blocked_accounts: [] }) as unknown as S["DisclosureView"],
+  });
+  expect(await screen.findByText("An answer needs an AI account, and none is set up yet.")).toBeInTheDocument();
+  await user.type(screen.getByLabelText("What do you want to know, or have done?"), "Hello");
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  expect(calls.some((c) => c.route.startsWith("POST records"))).toBe(false);
 });

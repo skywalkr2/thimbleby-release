@@ -178,8 +178,15 @@ const modelsAsked = (calls: ReturnType<typeof fakeApi>) => calls.filter((c) => c
 const checks = (calls: ReturnType<typeof fakeApi>) => calls.filter((c) => c.route === "POST ai/account-check");
 const save = () => screen.getByRole("button", { name: "Save" });
 
+/** Step two replaces the list of services: a test that chooses again goes back to the list first, as a person does. */
+async function backToList(user: User) {
+  const back = screen.queryByRole("button", { name: "Choose a different service" });
+  if (back) await user.click(back);
+}
+
 async function pick(user: User, name: string) {
-  await user.click(await screen.findByRole("radio", { name: new RegExp(`^(Recommended\\s*)?${name}`) }));
+  await backToList(user);
+  await user.click(await screen.findByRole("radio", { name: new RegExp(`^(Most people pick this\\s*)?${name}`) }));
 }
 
 /** The line under Something else that holds each kind: the other services and a typed address, the apps, and what runs here. */
@@ -194,6 +201,7 @@ const LINE_OF: Record<string, string> = {
 
 /** Choose something under "Something else": open it first when it isn't open, then the line that holds it. */
 async function pickElse(user: User, name: string) {
+  await backToList(user);
   if (!screen.queryByRole("radio", { name: new RegExp(`^${name}`) })) {
     if (!screen.queryByRole("button", { name: new RegExp(`^${LINE_OF[name]}`) })) await user.click(await screen.findByRole("radio", { name: /Something else/ }));
     const line = await screen.findByRole("button", { name: new RegExp(`^${LINE_OF[name]}`) });
@@ -241,17 +249,55 @@ test("a workspace's own wording for the heading wins over the unnamed variant", 
   expect(await screen.findByRole("group", { name: "Pick the AI for Helper" })).toBeInTheDocument();
 });
 
+test("with no key yet the step leads with the ways that cost nothing, each with its limits and one click from its own steps (S-1854)", async () => {
+  const user = userEvent.setup();
+  const free = KINDS.map((k) => (k.id === "service-c" ? { ...k, free_way: "A free key, up to a limit each day." } : k.id === "local-box" ? { ...k, free_way: "Runs here, but slower." } : k));
+  api({ "GET ai/endpoints": () => free });
+  open();
+  const group = await screen.findByRole("group", { name: "No key yet? 2 ways that cost nothing" });
+  const ways = within(group).getAllByRole("button");
+  expect(ways.map((b) => b.textContent)).toEqual(["Service CA free key, up to a limit each day.", "A server on this computerRuns here, but slower."]);
+  // They come before the services that cost money.
+  expect(group.compareDocumentPosition(screen.getByRole("radio", { name: /Service A/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await user.click(ways[0]!);
+  expect(await screen.findByLabelText("Access key")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Service C" })).toBeInTheDocument();
+  await backToList(user);
+  await user.click(within(screen.getByRole("group", { name: "No key yet? 2 ways that cost nothing" })).getByRole("button", { name: /^A server on this computer/ }));
+  expect(await screen.findByText("Start it on this computer first, then press Check.")).toBeInTheDocument();
+});
+
+test("a free server already running on this computer is used at once, and with nothing free in the data the step says nothing of it (S-1854)", async () => {
+  const user = userEvent.setup();
+  const calls = api({
+    "GET ai/endpoints": () => KINDS.map((k) => (k.id === "local-box" ? { ...k, free_way: "Runs here, but slower." } : k)),
+    "GET ai/local": () => [{ endpoint: "local-box", name: "A server on this computer", models: ["small-1"] }],
+  });
+  const { unmount } = open();
+  await waitFor(() => expect(calls.some((c) => c.route === "GET ai/local")).toBe(true));
+  const group = await screen.findByRole("group", { name: "No key yet? One way that costs nothing" });
+  await user.click(within(group).getByRole("button"));
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
+  expect(checks(calls)[0]!.body).toMatchObject({ endpoint: "local-box", models: { everyday: "small-1" } });
+  unmount();
+  window.sessionStorage.clear(); // a fresh start: nothing chosen before
+  api();
+  open();
+  await screen.findByRole("radio", { name: /Service A/ });
+  expect(screen.queryByText(/No key yet/)).toBeNull();
+});
+
 test("the service the data recommends has the tag, the alternative is beside it, and everything else is under Something else", async () => {
   api();
   open();
   const first = await screen.findByRole("radio", { name: /Service A/ });
-  expect(first.closest("label")).toHaveTextContent("Recommended");
+  expect(first.closest("label")).toHaveTextContent("Most people pick this");
   // The step's one introduction is the explanation under its title; the choice carries no second paragraph of its own (G5c).
   expect(screen.queryByText(/You pay the service directly/)).toBeNull();
   // The tag is a plain neutral one, never the success color (a status color is not a promotion tag).
   expect(first.closest("label")!.querySelector("[data-pill]")).toHaveAttribute("data-tone", "neutral");
   const second = screen.getByRole("radio", { name: /Service B/ });
-  expect(second.closest("label")).not.toHaveTextContent("Recommended");
+  expect(second.closest("label")).not.toHaveTextContent("Most people pick this");
   expect(screen.getByText("Pay as you go.")).toBeInTheDocument();
   // The rest waits until Something else is chosen, with a note that it needs a technical setup.
   const more = screen.getByRole("radio", { name: /Something else/ });
@@ -262,20 +308,46 @@ test("the service the data recommends has the tag, the alternative is beside it,
   expect(screen.queryByText(/need a technical setup/)).toBeNull();
 });
 
-test("choosing Something else after a service lets that service go: its guide leaves and only one card is selected", async () => {
+test("choosing a different service after one lets that service go: its guide leaves and only the list shows (S-1333)", async () => {
   const user = userEvent.setup();
   api();
   open();
   const first = await screen.findByRole("radio", { name: /Service A/ });
   await user.click(first);
   expect(await screen.findByText(/^Connect Service A/)).toBeInTheDocument();
-  await user.click(screen.getByRole("radio", { name: /Something else/ }));
+  await user.click(screen.getByRole("button", { name: "Choose a different service" }));
   await waitFor(() => expect(screen.queryByText(/^Connect Service A/)).toBeNull());
-  expect(screen.getByRole("radio", { name: /Something else/ })).toBeChecked();
+  expect(screen.getByRole("radio", { name: /Something else/ })).not.toBeChecked();
   expect(screen.getByRole("radio", { name: /Service A/ })).not.toBeChecked();
   // The line that opens a list of kinds shows no guide either, until a kind is chosen.
+  await user.click(screen.getByRole("radio", { name: /Something else/ }));
   await user.click(await screen.findByRole("button", { name: /^Another service/ }));
   expect(screen.queryByText(/^Connect Service/)).toBeNull();
+});
+
+test("arrow keys move between the service cards without choosing; Enter or Space chooses, the cursor goes to the form's heading, and back to the card on Choose a different service (S-1802)", async () => {
+  const user = userEvent.setup();
+  api();
+  open();
+  const first = await screen.findByRole("radio", { name: /Service A/ });
+  first.focus();
+  await user.keyboard("{ArrowRight}");
+  const second = screen.getByRole("radio", { name: /Service B/ });
+  expect(second).toHaveFocus();
+  // Moving is not choosing: no guide opens while the person looks along the cards.
+  expect(screen.queryByText(/^Connect Service/)).toBeNull();
+  expect(first).not.toBeChecked();
+  expect(second).not.toBeChecked();
+  await user.keyboard("{ArrowLeft}");
+  expect(first).toHaveFocus();
+  await user.keyboard("{ArrowRight}{Enter}");
+  expect(await screen.findByText(/^Connect Service B/)).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Service B" })).toHaveFocus());
+  await user.click(screen.getByRole("button", { name: "Choose a different service" }));
+  await waitFor(() => expect(screen.getByRole("radio", { name: /Service B/ })).toHaveFocus());
+  await user.keyboard(" ");
+  expect(await screen.findByText(/^Connect Service B/)).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Service B" })).toHaveFocus());
 });
 
 test("a card shows an entry's short summary, and the full note appears once the kind is chosen", async () => {
@@ -292,6 +364,10 @@ test("a card shows an entry's short summary, and the full note appears once the 
   expect(await screen.findByText(/which a card has no room for/)).toBeInTheDocument();
   expect(document.querySelector("[data-kind-note]")).not.toBeNull();
   // An entry with no summary shows its note on the card, and says nothing twice once chosen.
+  await backToList(user);
+  await user.click(await screen.findByRole("radio", { name: /Something else/ }));
+  const appsLine = await screen.findByRole("button", { name: /^An app or program/ });
+  if (appsLine.getAttribute("aria-expanded") !== "true") await user.click(appsLine);
   const bCard = screen.getByRole("radio", { name: /^App B/ }).closest("label");
   expect(bCard).toHaveTextContent("Another signed-in app.");
 });
@@ -337,7 +413,7 @@ test("every option says where its data goes before it is chosen, and only a loca
   api();
   open();
   await user.click(await screen.findByRole("radio", { name: /Something else/ }));
-  const path = (id: string) => document.querySelector(`input[value="${id}"]`)!.closest("label")!.querySelector("[data-data-path]") as HTMLElement;
+  const path = (id: string) => document.querySelector(`input[value="${id}"]`)!.closest("[data-radio-wrap]")!.querySelector("[data-data-path]") as HTMLElement;
   // The services under the first line name where they go.
   await user.click(screen.getByRole("button", { name: /^Another service/ }));
   expect(path("service-c")).toHaveTextContent("Goes to api.service-c.example.com.");
@@ -365,7 +441,7 @@ test("a service on the person's own network says so, and is never under the line
   await user.click(screen.getByRole("button", { name: /^One on this computer/ }));
   expect(within(document.querySelector("#ai-else-computer") as HTMLElement).queryByRole("radio", { name: /A server on my network/ })).toBeNull();
   await user.click(screen.getByRole("button", { name: /^Another service/ }));
-  const card = within(document.querySelector("#ai-else-service") as HTMLElement).getByRole("radio", { name: /A server on my network/ }).closest("label")!;
+  const card = within(document.querySelector("#ai-else-service") as HTMLElement).getByRole("radio", { name: /A server on my network/ }).closest("[data-radio-wrap]")!;
   expect(card).toHaveTextContent("Goes to another computer on your network.");
 });
 
@@ -376,11 +452,18 @@ test("a note is shown whole, once, on its card: never cut off with dots and neve
   open();
   await user.click(await screen.findByRole("radio", { name: /Something else/ }));
   await user.click(await screen.findByRole("button", { name: /^An app or program/ }));
-  const card = screen.getByRole("radio", { name: /App B/ }).closest("label") as HTMLElement;
-  // The note is whole; where its data goes follows it on its own line.
+  const card = screen.getByRole("radio", { name: /App B/ }).closest("[data-radio-wrap]") as HTMLElement;
+  // The note is whole; where its data goes and what counts toward the spending limit are folded behind Details.
   const description = card.querySelector("[data-radio-description]") as HTMLElement;
-  expect(description.textContent?.startsWith(long)).toBe(true);
-  expect(description.querySelector("[data-data-path]")).not.toBeNull();
+  expect(description.textContent).toBe(long);
+  expect(description.querySelector("[data-data-path]")).toBeNull();
+  const details = card.querySelector("[data-radio-details]") as HTMLDetailsElement;
+  expect(details.open).toBe(false);
+  expect(details.querySelector("summary")).toHaveTextContent("Details");
+  expect(details.querySelector("[data-data-path]")).not.toBeNull();
+  expect(details).toHaveTextContent("These count money charged.");
+  // The radio's own name is the card's words, not the folded ones.
+  expect(screen.getByRole("radio", { name: /App B/ })).not.toHaveAccessibleName(/Goes to|Details/);
   await user.click(screen.getByRole("radio", { name: /App B/ }));
   expect(document.querySelector("[data-full-note]")).toBeNull();
   expect(screen.getAllByText(long)).toHaveLength(1);
@@ -405,7 +488,7 @@ test("with nothing flagged in the data every service is offered directly, as bef
   expect(await screen.findByRole("radio", { name: /Service A/ })).toBeInTheDocument();
   expect(screen.getByRole("radio", { name: /Service C/ })).toBeInTheDocument();
   expect(screen.queryByRole("radio", { name: /Something else/ })).toBeNull();
-  expect(screen.queryByText("Recommended")).toBeNull();
+  expect(screen.queryByText("Most people pick this")).toBeNull();
 });
 
 // ---- the numbered steps ------------------------------------------------------------------------------------------------
@@ -513,15 +596,67 @@ test("with no suggestion from the app, the list's first model is never chosen: t
   // The list shows its placeholder, not the first model it offers.
   expect(picker).toHaveTextContent("Pick a model");
   expect(checks(calls)).toHaveLength(0);
-  // Leaving the key box does not check the same key again (see the test below); the person picks, and then moves on from the box
-  // (Enter), which checks it with the model they picked.
-  await user.tab();
-  const settled = await screen.findByLabelText("AI model for everyday work");
-  await user.selectOptions(settled, "model-c");
-  await user.click(screen.getByLabelText("Access key"));
-  await user.keyboard("{Enter}");
+  // Until then the step says what it waits for.
+  expect(screen.getByText("Pick a model above to go on.")).toBeInTheDocument();
+  // The pick is all it takes: nothing else is pressed, and no box is left or entered again.
+  await user.selectOptions(picker, "model-c");
   expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
-  expect(checks(calls)[0].body).toMatchObject({ models: { everyday: "model-c" } });
+  expect(checks(calls)).toHaveLength(1);
+  expect(checks(calls)[0].body).toMatchObject({ key: "pasted-key", models: { everyday: "model-c" } });
+  // The choice was theirs, so it stays on screen to change, and nothing says the app picked one.
+  expect(screen.getByLabelText("AI model for everyday work")).toHaveValue("model-c");
+  expect(screen.queryByText(/A fitting model is picked/)).toBeNull();
+  // The harder work's model starts a check of its own, with both.
+  await user.selectOptions(screen.getByLabelText("AI model for harder work (optional)"), "model-a");
+  await waitFor(() => expect(checks(calls)).toHaveLength(2));
+  expect(checks(calls)[1].body).toMatchObject({ models: { everyday: "model-c", harder: "model-a" } });
+  await user.click(await screen.findByRole("radio", { name: /^Yes/ }));
+  await user.click(save());
+  await waitFor(() => expect(body(calls)).toBeDefined());
+  expect(body(calls).models).toEqual({ everyday: "model-c", harder: "model-a" });
+});
+
+test("the search among a service's models chooses none, keeps the person's own choice, and checks nothing (S-2401)", async () => {
+  const user = userEvent.setup();
+  const many = Array.from({ length: 20 }, (_, i) => ({ id: `model-${String(i).padStart(2, "0")}` }));
+  const calls = api({ "POST ai/models": () => ({ models: many }) });
+  open();
+  await pick(user, "Service A");
+  await user.click(screen.getByLabelText("Access key"));
+  await user.paste("pasted-key");
+  await user.type(await screen.findByLabelText("Find a model"), "model-1");
+  const everyday = () => screen.getByLabelText("AI model for everyday work");
+  expect(everyday()).toHaveValue("");
+  expect(checks(calls)).toHaveLength(0);
+  await user.selectOptions(everyday(), "model-12");
+  await screen.findByText("Works. The check passed.");
+  // A search that hides the choice leaves it chosen and listed, so looking for the harder work's model costs the person nothing.
+  await user.clear(screen.getByLabelText("Find a model"));
+  await user.type(screen.getByLabelText("Find a model"), "model-07");
+  expect(everyday()).toHaveValue("model-12");
+  expect(screen.getByLabelText("AI model for harder work (optional)")).toHaveValue("");
+  expect(checks(calls)).toHaveLength(1);
+});
+
+test("a model picked before the key is there waits for the key, and one the app picked is still said to be (S-2401)", async () => {
+  const user = userEvent.setup();
+  let suggest = false;
+  const calls = api({ "POST ai/models": () => ({ models: MODELS, ...(suggest ? { suggested: "model-a" } : {}) }) });
+  open();
+  await pick(user, "Service A");
+  await user.click(screen.getByLabelText("Access key"));
+  await user.paste("pasted-key");
+  const picker = await screen.findByLabelText("AI model for everyday work");
+  await user.clear(screen.getByLabelText("Access key"));
+  await user.selectOptions(picker, "model-c");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(checks(calls)).toHaveLength(0);
+  expect(screen.getByText("Paste your key to go on.")).toBeInTheDocument();
+  // Another service chosen after it starts clean: what the app picks there is the app's.
+  suggest = true;
+  await pasted(user, "Service B");
+  expect(screen.getByText(/A fitting model is picked/)).toBeInTheDocument();
+  expect(screen.queryByLabelText("AI model for everyday work")).toBeNull();
 });
 
 test("clicking the model list after a paste does not check the same key a second time, which would replace the list under the click", async () => {
@@ -589,7 +724,7 @@ test("changing the key takes the answer back until the new key has been checked"
 });
 
 test.each([
-  ["a key the service didn't accept", "The service didn't accept that key. Check that it was copied whole and is still active."],
+  ["a key the service didn't accept", "That key wasn't recognized. Check that it was copied whole and is still active."],
   ["an account with no credit", "That account has no credit left. Add credit on the service's billing page, then paste the key again."],
   ["a service that can't be reached", "Couldn't reach the service. Check your internet connection and try again."],
 ])("%s is said in its own words, and Save says what is wrong", async (_, message) => {
@@ -609,12 +744,14 @@ test.each([
 
 test("a problem listing the models is the reason, and the check isn't run", async () => {
   const user = userEvent.setup();
-  const calls = api({ "POST ai/models": () => ({ models: [], problem: "The service didn't accept that key. Check that it was copied whole and is still active." }) });
+  const calls = api({ "POST ai/models": () => ({ models: [], problem: "That key wasn't recognized. Check that it was copied whole and is still active.", problem_kind: "auth" }) });
   open();
   await pick(user, "Service A");
   await user.click(screen.getByLabelText("Access key"));
   await user.paste("wrong");
-  expect(await screen.findByRole("alert")).toHaveTextContent("didn't accept that key");
+  expect(await screen.findByRole("alert")).toHaveTextContent("That key wasn't recognized");
+  // A refused key marks its box; a service that can't be reached marks nothing (S-1333).
+  expect(screen.getByLabelText("Access key")).toHaveAttribute("aria-invalid", "true");
   expect(checks(calls)).toHaveLength(0);
   expect(screen.queryByLabelText("AI model name")).toBeNull();
   expect(save()).toBeDisabled();
@@ -781,6 +918,8 @@ test("a changed amount is saved with Save, together with the account, and a bad 
   open();
   await ready(user);
   await user.click(screen.getByRole("button", { name: "Change" }));
+  // The cursor goes to the first amount in the next frame; typing starts once it is there.
+  await waitFor(() => expect(screen.getByLabelText("Ask me before anything over")).toHaveFocus());
   const day = screen.getByLabelText("Stop for the day at");
   await user.clear(day);
   await user.type(day, "abc");
@@ -794,12 +933,43 @@ test("a changed amount is saved with Save, together with the account, and a bad 
   expect(body(calls)).toBeDefined();
 });
 
+test("a changed amount saves with the fingerprint the account's own save left, so one press does both", async () => {
+  const user = userEvent.setup();
+  // The files change when the account is added; a save made on the fingerprint from before it is refused.
+  let current = "fp-1";
+  const calls = api({
+    "GET settings": () => ({ fingerprint: current, items: SPENDING }),
+    "POST ai/accounts": () => {
+      current = "fp-2";
+      return { changes: [], fingerprint: current, needs_restart: false };
+    },
+    "POST settings": (body) => {
+      if ((body as { fingerprint: string }).fingerprint !== current) return new Refuse(409, "The settings changed since you looked.");
+      return { changes: [], fingerprint: "fp-3", needs_restart: false };
+    },
+  });
+  open();
+  await ready(user);
+  await user.click(screen.getByRole("button", { name: "Change" }));
+  // The cursor goes to the first amount in the next frame; typing starts once it is there.
+  await waitFor(() => expect(screen.getByLabelText("Ask me before anything over")).toHaveFocus());
+  const day = screen.getByLabelText("Stop for the day at");
+  await user.clear(day);
+  await user.type(day, "5");
+  await user.click(save());
+  await waitFor(() => expect(calls.some((c) => c.route === "POST settings")).toBe(true));
+  expect(calls.find((c) => c.route === "POST settings")?.body).toMatchObject({ fingerprint: "fp-2" });
+  expect(screen.queryByText("The settings changed since you looked.")).toBeNull();
+});
+
 test("an amount typed with the dollar sign is the same amount as the number", async () => {
   const user = userEvent.setup();
   const calls = api();
   open();
   await ready(user);
   await user.click(screen.getByRole("button", { name: "Change" }));
+  // The cursor goes to the first amount in the next frame; typing starts once it is there.
+  await waitFor(() => expect(screen.getByLabelText("Ask me before anything over")).toHaveFocus());
   const day = screen.getByLabelText("Stop for the day at");
   await user.clear(day);
   await user.type(day, "$5.00");
@@ -1036,8 +1206,10 @@ test("a server found on this computer is offered first, checked at once with no 
   const use = screen.getByRole("button", { name: "Use it" });
   expect(use).toHaveAttribute("aria-pressed", "false");
   await user.click(use);
-  expect(use).toHaveAttribute("aria-pressed", "true");
+  // The server chosen, step two shows it alone: the list of cards (and its Use it button) is gone.
   expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Use it" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Choose a different service" })).toBeInTheDocument();
   expect(modelsAsked(calls)).toHaveLength(0);
   expect(checks(calls)[0].body).toEqual({ endpoint: "local-box", models: { everyday: "small-1" }, use: { routine: "everyday", deep: "everyday" } });
   expect(screen.queryByLabelText("Access key")).toBeNull();
@@ -1091,23 +1263,60 @@ test("a kind on this computer that isn't running says to start it and press Chec
   expect(screen.queryByLabelText("Access key")).toBeNull();
 });
 
-test("another service asks for its address, checks it when the cursor leaves, and takes an optional key", async () => {
+test("another service asks for its address, checks it on Enter as the key box does, and takes an optional key (S-1805)", async () => {
   const user = userEvent.setup();
   const calls = api();
   open();
   await pickElse(user, "Another service");
   expect(save()).toBeDisabled();
   expect(screen.getByText("Enter the service's address to go on.")).toBeInTheDocument();
+  // Enter in the address box checks the address at once, with the cursor still in the box, and never adds the account.
   await user.type(screen.getByLabelText("Service address"), "http://model-host:8080/v1{Enter}");
-  expect(calls.some((c) => c.route === "POST ai/accounts")).toBe(false);
-  await user.tab();
   expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Service address")).toHaveFocus();
+  expect(calls.some((c) => c.route === "POST ai/accounts")).toBe(false);
   expect(modelsAsked(calls)[0].body).toEqual({ endpoint: "other", base_url: "http://model-host:8080/v1" });
+  await user.tab();
+  expect(modelsAsked(calls)).toHaveLength(1);
   await user.click(screen.getByRole("radio", { name: /^No\b/ }));
   await user.click(save());
   await waitFor(() => expect(body(calls)).toBeDefined());
   expect(body(calls)).toMatchObject({ name: "other", endpoint: "other", base_url: "http://model-host:8080/v1" });
   expect(body(calls).key).toBeUndefined();
+});
+
+test("an http address on the person's own network is used only once they accept it (S-1489)", async () => {
+  const user = userEvent.setup();
+  const plain = { models: [], problem: "Anyone on your network could read the key and what is sent.", problem_kind: "own_network" };
+  const calls = api({ "POST ai/models": (sent) => ((sent as { accept_unencrypted?: boolean }).accept_unencrypted ? { models: [{ id: "small-1" }], problem: null, suggested: "small-1" } : plain) });
+  open();
+  await pickElse(user, "Another service");
+  const field = screen.getByLabelText("Service address");
+  await user.type(field, "http://model-host:8080/v1{Enter}");
+  expect(await screen.findByText(plain.problem)).toBeInTheDocument();
+  expect(save()).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: "I trust everyone on this network, so use this address anyway" }));
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
+  await user.click(screen.getByRole("radio", { name: /^No\b/ }));
+  await user.click(save());
+  await waitFor(() => expect(body(calls)).toMatchObject({ base_url: "http://model-host:8080/v1", accept_unencrypted: true }));
+});
+
+test("a yes to one address on the network is never taken for another (S-1489)", async () => {
+  const user = userEvent.setup();
+  const plain = { models: [], problem: "Anyone on your network could read it.", problem_kind: "own_network" };
+  const calls = api({ "POST ai/models": () => plain });
+  open();
+  await pickElse(user, "Another service");
+  const field = screen.getByLabelText("Service address");
+  await user.type(field, "http://one:1/v1{Enter}");
+  await user.click(await screen.findByRole("checkbox", { name: /I trust everyone/ }));
+  await waitFor(() => expect(modelsAsked(calls)).toHaveLength(2));
+  await user.clear(field);
+  expect(screen.queryByRole("checkbox", { name: /I trust everyone/ })).toBeNull();
+  await user.type(field, "http://two:1/v1{Enter}");
+  expect(await screen.findByRole("checkbox", { name: /I trust everyone/ })).not.toBeChecked();
+  expect(modelsAsked(calls).map((c) => (c.body as { accept_unencrypted?: boolean }).accept_unencrypted ?? false)).toEqual([false, true, false]);
 });
 
 test("a reload keeps the service, its address and the key's reference, says so, and never keeps a pasted key", async () => {
@@ -1150,15 +1359,59 @@ test("a restored draft of an app names the app that was picked, beside Check, wi
   expect(document.querySelector("[data-draft-restored]")).toHaveTextContent("Picked up where you left off");
 });
 
-test("a kind chosen under Something else stays chosen, and Something else with it: they are separate choices", async () => {
+/** App B as it is once its program is on this computer: it needs a model named, and the recommended one is where it starts. */
+const APP_B_HERE = () => KINDS.map((k) => (k.id === "app-b" ? { ...k, installed: true } : k));
+
+test("a restored draft of a program has its models set and is checked as choosing it does, so it can be finished (S-2401)", async () => {
+  const user = userEvent.setup();
+  const before = api({ "GET ai/endpoints": APP_B_HERE });
+  const first = open();
+  await pickElse(user, "App B");
+  await screen.findByText("Works. The check passed.");
+  const chosen = checks(before)[0].body;
+  expect(chosen).toMatchObject({ models: { everyday: "gamma" } });
+  first.unmount();
+  const calls = api({ "GET ai/endpoints": APP_B_HERE });
+  open();
+  // Nothing is pressed: the same check runs, on the model the form shows.
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
+  expect(checks(calls)).toHaveLength(1);
+  expect(checks(calls)[0].body).toEqual(chosen);
+  expect(screen.getByLabelText("AI model")).toHaveValue("gamma");
+  // Check, the answer and Save finish it.
+  await user.click(screen.getByRole("button", { name: "Check" }));
+  await waitFor(() => expect(checks(calls)).toHaveLength(2));
+  await user.click(await screen.findByRole("radio", { name: /^Yes/ }));
+  await waitFor(() => expect(save()).toBeEnabled());
+  await user.click(save());
+  await waitFor(() => expect(body(calls)).toBeDefined());
+  expect(body(calls).models).toMatchObject({ everyday: "gamma" });
+});
+
+test("Check on a program checks the model the person picked, never another than the one shown (S-2401)", async () => {
+  const user = userEvent.setup();
+  const calls = api({ "GET ai/endpoints": APP_B_HERE });
+  open();
+  await pickElse(user, "App B");
+  await screen.findByText("Works. The check passed.");
+  await user.selectOptions(screen.getByLabelText("AI model"), "delta");
+  await waitFor(() => expect(checks(calls)).toHaveLength(2));
+  await user.click(screen.getByRole("button", { name: "Check" }));
+  await waitFor(() => expect(checks(calls)).toHaveLength(3));
+  expect(checks(calls)[2].body).toMatchObject({ models: { everyday: "delta" } });
+  expect(screen.getByLabelText("AI model")).toHaveValue("delta");
+});
+
+test("a kind chosen under Something else is shown alone in step two, and going back leaves nothing chosen", async () => {
   const user = userEvent.setup();
   api();
   open();
   await pickElse(user, "Another service");
-  expect(screen.getByRole("radio", { name: /^Another service/ })).toBeChecked();
-  expect(screen.getByRole("radio", { name: /Something else/ })).toBeChecked();
-  const group = (name: RegExp) => screen.getByRole("radio", { name }).getAttribute("name");
-  expect(group(/^Another service/)).not.toBe(group(/Something else/));
+  expect(screen.getByRole("heading", { level: 3, name: "Another service" })).toBeInTheDocument();
+  expect(screen.queryByRole("radio", { name: /Something else/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Choose a different service" }));
+  expect(await screen.findByRole("radio", { name: /Something else/ })).not.toBeChecked();
+  expect(screen.queryByRole("heading", { level: 3, name: "Another service" })).toBeNull();
 });
 
 test("a program started by a command asks for it and how it is fed, checks it with the command, and sends its own adapter", async () => {
@@ -1491,6 +1744,7 @@ test("no model's name is on the setup step for any service, once it is chosen an
   for (const kind of KINDS) {
     const user = userEvent.setup();
     api({ "GET ai/accounts": () => [], "GET ai/local": () => [] });
+    window.sessionStorage.clear(); // a fresh start: nothing chosen before
     const { unmount } = open();
     if (kind.id === "service-a" || kind.id === "service-b") await pick(user, kind.name);
     else await pickElse(user, kind.name);
@@ -1501,12 +1755,12 @@ test("no model's name is on the setup step for any service, once it is chosen an
     } else if (kind.local) {
       await user.click(await screen.findByRole("button", { name: "Check" }));
     }
-    await screen.findByRole("group", { name: /Which AI should/ });
+    await screen.findByRole("heading", { level: 3, name: kind.name });
     const text = visibleText(document.body);
     for (const name of MODEL_NAMES) expect(text, `${kind.name} shows ${name}`).not.toContain(name);
     unmount();
   }
-}, 30000);
+}, 90000);
 
 test("no model's name is on the account rows, nor in the line that offers to change the models", async () => {
   api({ "GET ai/accounts": () => [ACCOUNT_ROW] });
@@ -1561,7 +1815,7 @@ test("an accepted key shows a check, the account's own label and Works, and a re
 test("a rejected key is marked with an icon and says the reason the check gave, in plain words, with the box marked invalid", async () => {
   const user = userEvent.setup();
   const message = "Service A didn't accept this key. Check it was copied whole, or make a new one.";
-  api({ "POST ai/account-check": () => ({ ok: false, reason: "failed", message }) });
+  api({ "POST ai/account-check": () => ({ ok: false, reason: "key_refused", message }) });
   open();
   await pick(user, "Service A");
   await user.click(screen.getByLabelText("Access key"));
@@ -1704,4 +1958,54 @@ test("the setup test lists the advice beside the account's line, and the line st
   });
   expect(note).toHaveTextContent(OLDER);
   expect(note.closest("li")).toHaveClass("result-ok");
+});
+
+test("a service that can't be reached says so and does not mark the key box as the fault", async () => {
+  const user = userEvent.setup();
+  const message = "Couldn't reach the service. Check your internet connection and try again.";
+  api({ "POST ai/account-check": () => ({ ok: false, reason: "unreachable", message }) });
+  open();
+  await pick(user, "Service A");
+  await user.click(screen.getByLabelText("Access key"));
+  await user.paste("a-key");
+  const note = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('[data-key-state="rejected"]');
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  expect(note).toHaveTextContent(message);
+  expect(screen.getByLabelText("Access key")).not.toHaveAttribute("aria-invalid");
+});
+
+
+test("choosing a service leaves only that service's fields, with a way back to the list (S-1333)", async () => {
+  const user = userEvent.setup();
+  api({});
+  open();
+  await pick(user, "Service A");
+  expect(await screen.findByLabelText("Access key")).toBeInTheDocument();
+  // Step two: the list of services is gone, and so is every other service's card.
+  expect(screen.queryByRole("radio", { name: /Service B/ })).toBeNull();
+  expect(screen.getByRole("heading", { level: 3, name: "Service A" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Choose a different service" }));
+  expect(await screen.findByRole("radio", { name: /Service B/ })).toBeInTheDocument();
+  expect(screen.queryByLabelText("Access key")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Choose a different service" })).toBeNull();
+});
+
+test("the cost of a check is said as its amount, never only as under a cent (S-1652)", async () => {
+  const user = userEvent.setup();
+  api({ "GET ai/check-size": () => ({ input_tokens: 400, output_tokens: 60 }) });
+  open();
+  await pick(user, "Service A");
+  await user.click(screen.getByLabelText("Access key"));
+  await user.paste("pasted-key");
+  await screen.findByText("Works. The check passed.");
+  // The suggested model costs $3 a million in and $15 out: 400 in and 60 out is $0.0021.
+  const line = await waitFor(() => {
+    const p = document.querySelector("[data-check-cost]");
+    expect(p).toHaveTextContent(/Each check costs about \$0\.002/);
+    return p as HTMLElement;
+  });
+  expect(line).not.toHaveTextContent(/cent/);
 });

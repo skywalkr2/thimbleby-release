@@ -3,6 +3,7 @@
 // demo server of its own.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
+import { momentAt } from "./clock";
 import { test } from "./test";
 import { FIRST_SCREEN } from "./journey-helpers";
 
@@ -94,14 +95,20 @@ test.describe("the timeline", () => {
     await page.setViewportSize({ width: 320, height: 700 });
     await seed(page);
     await open(page);
-    await page.getByRole("radio", { name: "2 weeks" }).click();
-    await expect(page.getByRole("radio", { name: "2 weeks" })).toHaveAttribute("aria-checked", "true");
+    // The span is chosen in the date heading's own menu.
+    const span = page.getByRole("main").getByRole("heading", { level: 2 }).getByRole("button");
+    await span.click();
+    await page.getByRole("menuitemradio", { name: "2 weeks" }).click();
+    await span.click();
+    await expect(page.getByRole("menuitemradio", { name: "2 weeks" })).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
     await expect(page.locator("main [data-week-list] h3").first()).toContainText("Week of");
     await page.reload();
     await page.evaluate(() => {
       window.location.hash = "schedule";
     });
-    await expect(page.getByRole("radio", { name: "2 weeks" })).toHaveAttribute("aria-checked", "true");
+    await span.click();
+    await expect(page.getByRole("menuitemradio", { name: "2 weeks" })).toHaveAttribute("aria-checked", "true");
   });
 
   test("a mark on one day carries its date, and the Today label does not cover any date", async ({ page }) => {
@@ -151,11 +158,13 @@ test.describe("the timeline", () => {
         const box = await text.boundingBox();
         expect(box && box.width > 20 && box.height > 8 && box.x >= 0 && box.x + box.width <= size.width, `${title} at ${size.width}: ${JSON.stringify(box)}`).toBe(true);
         // Each range says its own start and end, in the words the screen uses (the browser's own month and day names).
-        const days = await page.evaluate(([a, b]) => {
+        const days = await page.evaluate(([a, b, year]) => {
           const day = (iso: string) => new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "short", day: "numeric" }).format(new Date(`${iso}T00:00:00Z`));
           const week = (iso: string) => new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "short" }).format(new Date(`${iso}T00:00:00Z`));
-          return { lane: `${day(a)} to ${day(b)}`, list: `${week(a)} ${day(a)} to ${day(b)}` };
-        }, [from, to]);
+          // The range says its year once, after its end, when it isn't this one.
+          const end = Number(b.slice(0, 4)) === Number(year) ? day(b) : `${day(b)}, ${b.slice(0, 4)}`;
+          return { lane: `${day(a)} to ${end}`, list: `${week(a)} ${day(a)} to ${end}` };
+        }, [from, to, momentAt.slice(0, 4)]);
         if (onLane) {
           const date = button.locator("[data-range-label] [class*='pointDate']");
           await expect(date).toBeVisible();
@@ -193,5 +202,33 @@ test.describe("the timeline", () => {
     const key = page.locator("main [data-timeline] ul[aria-label='Key']");
     await expect(key).toBeVisible();
     expect((await key.textContent()) ?? "").not.toMatch(/hatched|named in the details/);
+  });
+
+  test("S-1650: a to-do's mark is an open ring with nothing inside it, on the lanes and in the key, since the mark is no box to tick", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seed(page);
+    await open(page);
+    await expect(page.locator('main [data-timeline] [data-shape="square"]').first()).toBeAttached();
+    const inside = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('main [data-timeline] [data-shape="square"]')).map((m) => getComputedStyle(m, "::after").content));
+    expect(inside.length).toBeGreaterThan(0);
+    for (const content of inside) expect(content, "nothing drawn inside the ring").toBe("none");
+  });
+  test("S-1650: a Timeline label whose title fits on one line beside its mark is one line, at 1440 and at 1024", async ({ page }) => {
+    await page.goto("?token=e2e-token");
+    const today = ((await (await page.request.get("api/schedule")).json()) as { today: string }).today;
+    const titles = ["Team huddle", "Venue walk-through", "Budget check-in"];
+    for (const what of titles) expect((await page.request.post("api/calendar/meetings", { data: { what, day: today, time: "10:00" } })).ok()).toBe(true);
+    for (const width of [1440, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      await open(page);
+      await expect(page.locator("main [data-timeline]")).toHaveAttribute("data-mode", "wide");
+      const found = await page.evaluate((names) =>
+        Array.from(document.querySelectorAll<HTMLElement>("main [data-timeline] [data-item-key] [class*='pointTitle']"))
+          .filter((el) => names.includes(el.textContent ?? ""))
+          .map((el) => ({ text: el.textContent, height: el.getBoundingClientRect().height, line: parseFloat(getComputedStyle(el).lineHeight), width: el.getBoundingClientRect().width })),
+      titles);
+      expect([...new Set(found.map((f) => f.text))].sort(), `the seeded titles are on the lanes at ${width}`).toEqual([...titles].sort());
+      for (const f of found) expect(f.height, `${f.text} at ${width}: one line (${f.width}px wide)`).toBeLessThanOrEqual(f.line * 1.5);
+    }
   });
 });

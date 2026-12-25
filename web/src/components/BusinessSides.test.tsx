@@ -106,14 +106,14 @@ test("ending them with a side says a note waits for the yes, and one Undo takes 
 
 // ---- adding a job or a business here, and the organization that goes with a removal (the UI/UX review, X42) -------------
 
-test("a person with only their own life has Add a business and Add a job here, with no list of sides", async () => {
+test("a person with only their own life has one Add a job or business here, and their own life as the one row", async () => {
   fakeApi({
     "GET setup/business": () => ({ business: false, name: "", personal: "PRJ-personal", sides: [], chosen: "me" }),
     "GET projects": () => [project("PRJ-personal", "Personal")],
   });
   renderApp(<BusinessSides />);
-  expect(await screen.findByRole("button", { name: "Add a business" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Add a job" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Add a job or business" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add a job" })).toBeNull();
   expect(screen.getByText(/Your own life is always here/)).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "What it is called" })).toBeNull();
 });
@@ -127,13 +127,13 @@ test("Add a business is a short form with its name and what it is; the toast's U
     "POST changesets/CS-20/undo": () => ({ restored: [0], skipped: [] }),
   });
   renderApp(<BusinessSides />);
-  await user.click(await screen.findByRole("button", { name: "Add a business" }));
-  const dialog = await screen.findByRole("dialog", { name: "Add a business" });
+  await user.click(await screen.findByRole("button", { name: "Add a job or business" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a job or business" });
   await waitFor(() => expect(within(dialog).getByRole("textbox", { name: /^Business name/ })).toHaveFocus());
-  expect(within(dialog).getByRole("button", { name: "Add the business" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Add" })).toBeDisabled();
   await user.type(within(dialog).getByRole("textbox", { name: /^Business name/ }), "Quarry Studio");
   await user.type(within(dialog).getByRole("textbox", { name: /^What it is/ }), "Prints and binds small books.");
-  await user.click(within(dialog).getByRole("button", { name: "Add the business" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST setup/business")?.body).toEqual({ name: "Quarry Studio", kind: "business", summary: "Prints and binds small books." }));
   expect(await screen.findByText("Added Quarry Studio.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
@@ -148,11 +148,12 @@ test("Add a job asks for the employer only, and a name that is already a side is
     "POST setup/business": () => ({ project: "PRJ-day", name: DAY, kind: "job", created: false, changeset: null }),
   });
   renderApp(<BusinessSides />);
-  await user.click(await screen.findByRole("button", { name: "Add a job" }));
-  const dialog = await screen.findByRole("dialog", { name: "Add a job" });
+  await user.click(await screen.findByRole("button", { name: "Add a job or business" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a job or business" });
+  await user.click(within(dialog).getByRole("radio", { name: "Job" }));
   expect(within(dialog).queryByRole("textbox", { name: /^What it is/ })).toBeNull();
   await user.type(within(dialog).getByRole("textbox", { name: /^Employer/ }), DAY);
-  await user.click(within(dialog).getByRole("button", { name: "Add the job" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(`${DAY} is already one of yours.`);
   expect(calls.find((c) => c.route === "POST setup/business")?.body).toEqual({ name: DAY, kind: "job" });
 });
@@ -213,10 +214,10 @@ test("adding a business with mailboxes and calendars already connected asks whic
     "POST setup/business": () => ({ project: "PRJ-new", name: "Quarry Studio", kind: "business", created: true, changeset: "CS-20" }),
   });
   renderApp(<BusinessSides />);
-  await user.click(await screen.findByRole("button", { name: "Add a business" }));
-  const dialog = await screen.findByRole("dialog", { name: "Add a business" });
+  await user.click(await screen.findByRole("button", { name: "Add a job or business" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a job or business" });
   await user.type(within(dialog).getByRole("textbox", { name: /^Business name/ }), "Quarry Studio");
-  await user.click(within(dialog).getByRole("button", { name: "Add the business" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST setup/business")).toBe(true));
   // The same drawer now asks which connections serve it: only the ones that are on and read mail or a calendar.
   const next = await screen.findByRole("dialog", { name: "Which of your connections serve Quarry Studio?" });
@@ -241,10 +242,10 @@ test("a business added before the sources have loaded still asks which connectio
     "POST setup/business": () => ({ project: "PRJ-new", name: "Quarry Studio", kind: "business", created: true, changeset: "CS-20" }),
   });
   renderApp(<BusinessSides />);
-  await user.click(await screen.findByRole("button", { name: "Add a business" }));
-  const dialog = await screen.findByRole("dialog", { name: "Add a business" });
+  await user.click(await screen.findByRole("button", { name: "Add a job or business" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a job or business" });
   await user.type(within(dialog).getByRole("textbox", { name: /^Business name/ }), "Quarry Studio");
-  await user.click(within(dialog).getByRole("button", { name: "Add the business" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
   expect(await screen.findByRole("dialog", { name: "Which of your connections serve Quarry Studio?" })).toBeTruthy();
 });
 
@@ -271,10 +272,10 @@ test("two ticks made in a row are both saved, even when a screen is slow to read
     "POST setup/business": () => ({ project: "PRJ-new", name: "Quarry Studio", kind: "business", created: true, changeset: "CS-20" }),
   });
   renderApp(<BusinessSides />);
-  await user.click(await screen.findByRole("button", { name: "Add a business" }));
-  const dialog = await screen.findByRole("dialog", { name: "Add a business" });
+  await user.click(await screen.findByRole("button", { name: "Add a job or business" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a job or business" });
   await user.type(within(dialog).getByRole("textbox", { name: /^Business name/ }), "Quarry Studio");
-  await user.click(within(dialog).getByRole("button", { name: "Add the business" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
   const next = await screen.findByRole("dialog", { name: "Which of your connections serve Quarry Studio?" });
   const group = within(next).getByRole("group", { name: "Serve Quarry Studio" });
   await user.click(within(group).getByRole("checkbox", { name: "Inbox, alex@example.com" }));
@@ -303,10 +304,10 @@ test("a tick refused because the settings moved on is made again from what is th
     "POST setup/business": () => ({ project: "PRJ-new", name: "Quarry Studio", kind: "business", created: true, changeset: "CS-20" }),
   });
   renderApp(<BusinessSides />);
-  await user.click(await screen.findByRole("button", { name: "Add a business" }));
-  const dialog = await screen.findByRole("dialog", { name: "Add a business" });
+  await user.click(await screen.findByRole("button", { name: "Add a job or business" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a job or business" });
   await user.type(within(dialog).getByRole("textbox", { name: /^Business name/ }), "Quarry Studio");
-  await user.click(within(dialog).getByRole("button", { name: "Add the business" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
   const next = await screen.findByRole("dialog", { name: "Which of your connections serve Quarry Studio?" });
   await user.click(within(within(next).getByRole("group", { name: "Serve Quarry Studio" })).getByRole("checkbox", { name: "Inbox, alex@example.com" }));
   await waitFor(() => expect(saved).toHaveLength(1));
@@ -324,21 +325,20 @@ test("adding a business with nothing connected closes at once and asks nothing m
     "POST setup/business": () => ({ project: "PRJ-new", name: "Quarry Studio", kind: "business", created: true, changeset: "CS-20" }),
   });
   renderApp(<BusinessSides />);
-  await user.click(await screen.findByRole("button", { name: "Add a business" }));
-  const dialog = await screen.findByRole("dialog", { name: "Add a business" });
+  await user.click(await screen.findByRole("button", { name: "Add a job or business" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a job or business" });
   await user.type(within(dialog).getByRole("textbox", { name: /^Business name/ }), "Quarry Studio");
-  await user.click(within(dialog).getByRole("button", { name: "Add the business" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
   expect(await screen.findByText("Added Quarry Studio.")).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
-test("Add a business is the one filled button, and a row's Rename and Remove are in its one menu", async () => {
+test("Add a job or business is the one filled button, and a row's Rename and Remove are in its one menu", async () => {
   const user = userEvent.setup();
   show();
   renderApp(<BusinessSides />);
   const row = await screen.findByRole("listitem", { name: SHOP });
-  expect(screen.getByRole("button", { name: "Add a business" })).toHaveAttribute("data-weight", "filled");
-  expect(screen.getByRole("button", { name: "Add a job" })).toHaveAttribute("data-weight", "outline");
+  expect(screen.getByRole("button", { name: "Add a job or business" })).toHaveAttribute("data-weight", "filled");
   expect(within(row).getAllByRole("button")).toHaveLength(1);
   await user.click(within(row).getByRole("button", { name: `More actions for ${SHOP}` }));
   await user.click(await screen.findByRole("menuitem", { name: "Rename" }));
@@ -352,14 +352,14 @@ test("a row's one meta line says its kind and what is under it in few words", as
   });
   renderApp(<BusinessSides />);
   const row = await screen.findByRole("listitem", { name: SHOP });
-  expect(row).toHaveTextContent("Business · 2 items");
+  expect(row).toHaveTextContent("Business · 2 things filed");
   expect(row).not.toHaveTextContent("filed under it");
 });
 
 test("while the sides load the add buttons wait, and a load that fails is one card with Try again in place of the list", async () => {
   fakeApi({ "GET setup/business": () => { throw new Error("down"); }, "GET projects": () => [] });
   renderApp(<BusinessSides />);
-  expect(await screen.findByText("Your jobs and businesses didn't load.")).toBeInTheDocument();
+  expect(await screen.findByText("Your jobs and businesses couldn't be loaded.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
 });
 
@@ -371,8 +371,7 @@ test("while the app is offline nothing can be added or changed", async () => {
     </ConnectionProvider>,
   );
   const row = await screen.findByRole("listitem", { name: SHOP });
-  expect(screen.getByRole("button", { name: "Add a business" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Add a job" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Add a job or business" })).toBeDisabled();
   await userEvent.setup().click(within(row).getByRole("button", { name: `More actions for ${SHOP}` }));
   expect(await screen.findByRole("menuitem", { name: "Rename" })).toHaveAttribute("aria-disabled", "true");
 });
@@ -381,8 +380,7 @@ test("while the sides load, the add buttons wait and the list is a skeleton", as
   fakeApi({ "GET setup/business": () => new Promise(() => undefined), "GET projects": () => [] });
   renderApp(<BusinessSides />);
   expect(await screen.findByRole("status", { name: "Loading…" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Add a business" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Add a job" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Add a job or business" })).toBeDisabled();
 });
 
 test("a business added while the connections can't be read still asks which serve it, says they couldn't be read, and Try again lists them", async () => {
@@ -397,10 +395,10 @@ test("a business added while the connections can't be read still asks which serv
     "POST setup/business": () => ({ project: "PRJ-new", name: "Quarry Studio", kind: "business", created: true, changeset: "CS-20" }),
   });
   renderApp(<BusinessSides />);
-  await user.click(await screen.findByRole("button", { name: "Add a business" }));
-  const dialog = await screen.findByRole("dialog", { name: "Add a business" });
+  await user.click(await screen.findByRole("button", { name: "Add a job or business" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a job or business" });
   await user.type(within(dialog).getByRole("textbox", { name: /^Business name/ }), "Quarry Studio");
-  await user.click(within(dialog).getByRole("button", { name: "Add the business" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
   // Never closed as though there were nothing to ask.
   const served = await screen.findByRole("dialog", { name: "Which of your connections serve Quarry Studio?" });
   const alert = await within(served).findByRole("alert", {}, { timeout: 5000 });
@@ -449,4 +447,18 @@ test("each side's hours are a list to pick from, and choosing one is a settings 
   await user.click(within(row).getByRole("combobox"));
   await user.click(await screen.findByRole("option", { name: "Any time except quiet hours" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST sides/PRJ-shop/hours")?.body).toEqual({ hours: "any" }));
+});
+
+test("one list holds your own life and every side, each with its kind, its projects counted and when it may add to Today; there is one Add (S-1345)", async () => {
+  show();
+  renderApp(<BusinessSides />);
+  const row = await screen.findByRole("listitem", { name: SHOP });
+  expect(row).toHaveTextContent("Business · 1 project");
+  expect(within(row).getByRole("combobox", { name: `When the assistant may add things to Today for ${SHOP}` })).toBeInTheDocument();
+  const personal = document.querySelector<HTMLElement>("[data-side='PRJ-personal']");
+  expect(personal).toHaveTextContent("Your own life");
+  expect(personal?.querySelector("[data-side-hours='PRJ-personal']")).not.toBeNull();
+  // The kinds are chosen inside the one drawer, never as two buttons.
+  expect(screen.getAllByRole("button", { name: /^Add a / })).toHaveLength(1);
+  expect(screen.queryByRole("heading", { name: "When the assistant adds things to Today" })).toBeNull();
 });

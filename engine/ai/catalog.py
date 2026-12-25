@@ -17,6 +17,9 @@ from typing import Any
 from engine.ai.task import ModelInfo
 from engine.state_file import changing, write_whole
 
+#: How long the size a model runs with now is trusted.
+RUNNING_SECONDS = 30.0
+
 
 class Catalogs:
     def __init__(self, path: Path, refresh_hours: float, clock: Callable[[], float] = time.time):
@@ -26,7 +29,10 @@ class Catalogs:
     def model(self, provider: str, model_id: str, fetch: Callable[[], dict[str, ModelInfo]]) -> ModelInfo | None:
         """The catalog entry for one model, fetching the provider's catalog when the kept copy is missing or old."""
         entry = self._load().get(provider)
-        if entry is None or self.clock() - entry.get("fetched_at", 0) > self.refresh_seconds:
+        # A size the model runs with now changes when the person changes it in the program, so it is trusted briefly.
+        running = ((entry or {}).get("models", {}).get(model_id) or {}).get("context_running")
+        trusted = min(RUNNING_SECONDS, self.refresh_seconds) if running else self.refresh_seconds
+        if entry is None or self.clock() - entry.get("fetched_at", 0) > trusted:
             try:
                 models = fetch()
             except Exception:

@@ -30,6 +30,8 @@ from tests.test_knowledge_section import lesson
 NOW = datetime(2026, 10, 14, 14, 0, tzinfo=UTC)
 TODAY = date(2026, 10, 14)
 _PM = WriteContext("pm", "trusted", "test")
+# A record the assistant made from an earlier mail: a later mail changes it at once (one the person made would wait).
+_MADE = WriteContext("engine", "untrusted", "test.made")
 PROJECT = fixture_records(DEMO_B, "project")[0]
 PERSONS = [p["id"] for p in fixture_records(DEMO_B, "person")]
 OWNER, TOLD, ASKED = PERSONS[1], PERSONS[2], PERSONS[3]
@@ -48,7 +50,7 @@ def env(tmp_path):
     set_responder(None)
 
 
-def make(store, kind, **fields) -> str:
+def make(store, kind, w=_PM, **fields) -> str:
     base = {
         "event": {"title": "Printer sync", "start": OLD, "project": PROJECT["id"], "trust": "trusted"},
         "action": {"text": "Review the proof", "owners": [{"person": OWNER}], "project": PROJECT["id"]},
@@ -57,7 +59,7 @@ def make(store, kind, **fields) -> str:
         "series": {"title": "Printer sync", "trust": "trusted"},
     }[kind]
     with store.transaction() as tx:
-        return tx.create(kind, {**base, **fields}, _PM).id
+        return tx.create(kind, {**base, **fields}, w).id
 
 
 def follow_ons(store) -> list:
@@ -192,7 +194,7 @@ def test_one_save_that_moves_several_records_queues_one_request_listing_them_all
 
 def test_the_assistants_move_of_an_actions_due_day_from_an_input_queues_one_request(env):
     _, _, store = env
-    action = make(store, "action", due=OLD)
+    action = make(store, "action", _MADE, due=OLD)
     cs_id, statuses = assistant_applies(env, moved_due(action))
     assert statuses == ["applied"]
     (queued,) = follow_ons(store)
@@ -825,3 +827,56 @@ def test_a_follow_on_that_found_nothing_to_bring_in_line_is_left_out_of_what_cha
     assert not follow_on.closed_quietly({"task": follow_on.TASK, "state": "queued", "waiting": follow_on.NOTHING_TIED})
     assert not follow_on.closed_quietly({"task": follow_on.TASK, "state": "done", "waiting": "Applied"})
     assert not follow_on.closed_quietly({"task": "notes", "state": "done", "waiting": follow_on.NOTHING_TIED})
+
+
+# ---- a side is not a project that ties things (S-1277) -------------------------------------------------------------
+
+
+def _delivery_and_reorder(env, project, **reorder):
+    """A delivery of one parcel and a plan to reorder other things, with no link between them but their project."""
+    _, _, store = env
+    parcel = make(
+        store,
+        "event",
+        title="Parcel from Corner Books",
+        start=OLD,
+        project=project,
+        delivery={"carrier": "Example Courier", "status": "on_its_way", "dated": True},
+    )
+    plan = make(
+        store, "action", text="Reorder the ink from Maple Stationers", due="2026-10-23", project=project, **reorder
+    )
+    return parcel, plan
+
+
+def test_a_delivery_that_moves_ties_nothing_that_only_shares_the_side_it_is_on(env):
+    """What joined a parcel and an unrelated reorder was the side: a side is a project record, so two items on Personal
+    were 'on the same project' and the one due between the old and new day was tied."""
+    _, cfg, store = env
+    side = cfg.workspace.project.personal
+    parcel, plan = _delivery_and_reorder(env, side)
+    cites = make(store, "action", text=f"Reorder stamps, last asked on {OLD}", project=side)
+    edit(env, "event", parcel, start=NEW)
+    assert tied(env, follow_ons(store)[0].id) == {}
+    assert plan and cites
+
+
+def test_inside_a_real_project_the_same_two_are_still_tied(env):
+    _, cfg, store = env
+    side = cfg.workspace.project.personal
+    with store.transaction() as tx:
+        inner = tx.create("project", {"name": "Study desk", "parent": side}, _PM).id
+    parcel, plan = _delivery_and_reorder(env, inner)
+    edit(env, "event", parcel, start=NEW)
+    assert list(tied(env, follow_ons(store)[0].id)) == [f"action:{plan}"]
+
+
+def test_a_side_never_ties_a_question_either_but_a_link_the_records_hold_still_does(env):
+    _, cfg, store = env
+    side = cfg.workspace.project.personal
+    parcel, _ = _delivery_and_reorder(env, side)
+    about = make(store, "question", title=f"Will the parcel arrive on {OLD}?", projects=[side])
+    named = make(store, "action", text="Unpack it", project=side, event=parcel)
+    edit(env, "event", parcel, start=NEW)
+    assert list(tied(env, follow_ons(store)[0].id)) == [f"action:{named}"]
+    assert about

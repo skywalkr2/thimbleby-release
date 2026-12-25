@@ -23,6 +23,7 @@ REAL_MISSES = (
     "already-asked-files-the-question-as-sent",
     "a-moved-date-sent-back-leaves-no-calendar-entry",
     "moving-an-entry-asks-about-the-actions-tied-to-it",
+    "a-moved-delivery-asks-nothing-about-an-unrelated-reorder",
 )
 
 
@@ -102,7 +103,9 @@ def test_marking_not_a_project_that_also_learns_a_lesson_of_its_own_fails(monkey
                 "lesson",
                 {
                     "text": "Names are never projects.",
-                    "status": "proposed",
+                    "status": "active",
+                    "activated": "correction",
+                    "kept_at": store.clock(),
                     "origin": "assistant",
                     "trust": "trusted",
                     "learned_at": store.clock(),

@@ -212,10 +212,7 @@ export function ActionReview(props: { action: S["PersonActionView"]; target: Act
             push({
               message: t("review.toast", { what: proposal.summary, counts: parts.length ? parts.join(", ") : t("review.count_none") }),
               undo: done.applied
-                ? async () => {
-                    const report = await write(() => api.undo(done.changeset), writes);
-                    if (!report.restored.length) throw new Error("not undone");
-                  }
+                ? () => write(() => api.undo(done.changeset), writes)
                 : undefined,
             });
             props.onClose();
@@ -444,7 +441,7 @@ export function Preview(props: { item: S["ActionPreviewItem"] }) {
     return (
       <figure className="preview">
         <div className="preview-text" tabIndex={0} role="region" aria-label={label}>
-          <SafeText text={decodeText(item.data_base64)} />
+          <SafeText asWritten text={decodeText(item.data_base64)} />
         </div>
         {item.caption && <figcaption aria-hidden="true">{item.caption}</figcaption>}
       </figure>

@@ -15,6 +15,11 @@ choice_words: [or, either]
 # Words that blame someone for a miss: a draft to several people that holds one in a sentence naming one of them is returned.
 singling_out_phrases: [missed, forgot, forgotten, dropped the ball, failed to, "didn't send", did not send, never sent, "hasn't sent", still hasn't, was late, is late, your fault, their fault, to blame]
 question_marks: ["?", "\uff1f", "\u061f"]
+# Words that show how many things a question asks: the ones that ask, that open a yes or no question, and that join a second one.
+question_words:
+  ask: [who, whom, whose, what, which, when, where, why, how]
+  open: [are we, can we, can you, could you, do we, do you, does it, is it, is the, should we, will it, will they, will you]
+  join: [and, plus]
 # Words a sentence starts with when it asks someone to do something, and the words that make a sentence the person's own promise instead.
 ask_lead_words: [Can you, Could you, Would you, Please]
 own_promise_words: [I'll, I will]
@@ -34,6 +39,50 @@ project_start_words: [starting, launching, kicking off, start, launch, kick off]
 everyday_words: [launch, release, edit, draft, review, book, tour, garden, home, trip, taxes, budget]
 # Words that, right after a name, say that person stated something; a question to you about it goes back once to ask them.
 claim_words: [told me, told us, said that, says that, tells me, claims]
+# Words that turn a sentence round or narrow it, by their meaning, and the phrases that hold one and do neither. A text
+# that leaves one out of the sentence it is drawn from isn't worded from the note.
+limiting_words:
+  "no": ["no", "not", never, cannot, dont, doesnt, didnt, cant, wont, isnt, arent, shouldnt, wouldnt, nobody, none, nothing, neither, nor]
+  without: [without]
+  unless: [unless]
+  except: [except, excluding, apart from, other than]
+  only: [only]
+limiting_word_exceptions: [don't forget, dont forget, do not forget, never forget, no problem, no worries, no doubt, can't wait,
+  cannot wait, why not, not only, no later than, not later than]
+# Words that move an item from the day or time it has now ("a week later"): the way it goes, the units the date phrases
+# don't have, the words for one and a half, those that may stand before a unit ("two more weeks"), and those that point
+# back at the item the sentence before named.
+move_words:
+  later: [later, push, pushed, pushes, pushing, postpone, postponed, delay, delayed, slip, slipped, slips, extend, extended, put back, put off, needs more,
+    need more, needs another, need another, give another, give more, gets another, gets more]
+  earlier: [earlier, sooner, bring forward, brought forward, pull forward, pulled forward, pull in, pulled in, move up, moved up]
+  onward: [move by, moved by, moves by, moving by, shift by, shifted by]
+  either_way: [move forward, moved forward, moves forward, push forward, pushed forward, push up, pushed up, move back, moved back, moves back]
+  minutes: [minutes, minute, mins, min]
+  weeks: [weeks, week]
+  months: [months, month]
+  one: [a, an, one more, another]
+  half: [half an, half a]
+  and_half: [and a half]
+  more: [more, whole, full]
+  it: [it, that one, this one]
+# Words that take a value away, and the words that say which field, or which yes, a note asks about.
+clearing_words: [remove, removed, clear, cleared, delete, scrap, drop, take off, taken off, take out, no longer, stop, stopped,
+  stops, untie, unlink]
+asked_field_words:
+  due: [due, date, deadline, day, rush, hurry]
+  needed_by: [needed by, date, deadline, day, rush, hurry]
+  target: [target, date, deadline, end date]
+  remind_at: [remind, reminder]
+  event: [meeting, entry, event, appointment]
+  series: [series]
+  repeat: [repeat, repeats, repeating, recurring, daily, weekly, monthly, yearly, every]
+  effort_minutes: [effort, estimate, minutes, hours]
+  person.away.open: [no return date, return date unknown, back date unknown, until further notice, indefinitely, don't know when, not sure when]
+  fact.reaches_children: [every, each, all, whole, across]
+  action.close: [close, closed, closing, finish, finished, finishing, done, complete, completed, tick, ticked, wrap, wrapped]
+  action.drop: [drop, dropped, dropping, cancel, canceled, cancelled, canceling, cancelling, call off, called off, scrap, scrapped]
+  action.hold: [hold, holding, on hold, pause, paused, pausing, park, parked, wait, waiting]
 # Words that frame a question rather than say what it is about; left out when checking whether a recorded fact already answers it.
 asking_words: [when, what, which, where, will, would, could, should, tell, know, does, have, there, please, about, confirm]
 # Phrases that make a draft report to the maintainers a standing rule, to be proposed as a rule instead.
@@ -46,8 +95,8 @@ new_term_ignore: [OK, FYI, ASAP, TBD, TBC, EOD, ETA, AM, PM, RE, FW, CC, BCC, NB
 # use {region}, {postal} and {country}, filled from the three lists after them: a street line and a city line (on one
 # line or two), a city with its region and postal code, a city and region, a post office box.
 address_patterns: [
-  '\b\d{1,6}[ \t]+[^\n]{1,80}?(?:\n[ \t]*[^\n]{1,60}?)?[ \t,]+(?:{region})[ \t]+(?:{postal})\b(?:[ \t,]*\n?[ \t]*(?:{country})(?!\w))?',
-  '\b[A-Z][A-Za-z.''-]+(?:[ \t]+[A-Z][A-Za-z.''-]+){0,3},?[ \t]+(?:{region})[ \t]+(?:{postal})\b(?:[ \t,]*\n?[ \t]*(?:{country})(?!\w))?',
+  '\b\d{1,6}[ \t]+[^\n]{1,80}?(?:\n[ \t]*[^\n]{1,60}?)?[ \t,]{1,3}(?=[^\W\d_])(?:{region})[ \t]+(?:{postal})\b(?:[ \t,]*\n?[ \t]*(?:{country})(?!\w))?',
+  '\b[A-Z][A-Za-z.''-]{1,40}(?:[ \t]+[A-Z][A-Za-z.''-]{1,40}){0,3},?[ \t]+(?:{region})[ \t]+(?:{postal})\b(?:[ \t,]*\n?[ \t]*(?:{country})(?!\w))?',
   '\b[A-Z][a-z.''-]+(?:[ \t]+[A-Z][a-z.''-]+){0,3},[ \t]+(?:{region})\b(?![ \t]+[a-z])(?:[ \t,]*\n?[ \t]*(?:{country})(?!\w))?',
   '\bP\.?O\.?[ \t]+Box[ \t]+\d+\b',
 ]
@@ -88,6 +137,13 @@ due_hold_words: [once, after, when, whenever, until, till, if, unless, upon, as 
 due_before_words: [before]
 # The words before a span that says how far ahead a day is ("in 2 days"), and the words of an answer that put a question off to a later day ("let's follow up on this in 2 days").
 due_span_words: [in]
+# The words before a day at the end of a to-do's title that show it isn't the day the to-do is due, and the ones that keep the title whole.
+title_day_stop_words: [to, from, of, since, till, until, through, thru, between, and, or, than, vs, versus, about, regarding, last, past, previous, 'no', not, per, half, first, second, third, fourth, fifth, other, black, good, cyber, ash, holy, after, except, dated, re]
+title_day_keep_words: [for, with, at, in, 'on', by, before, the, a, an, this, next, coming, my, our, your, is]
+title_day_hint_words:
+  time: [week, weeks, weekend, fortnight, fortnights, month, months, quarter, quarters, year, years, spring, summer, autumn, winter]
+  which: [end, start, beginning, middle, early, mid, late, next, this, coming, first, second, third, fourth, last, half, couple, few]
+  small: [the, a, an, of, in]
 message_request_verbs: [draft, write, compose, prepare, send]
 message_request_nouns: [message, email, e-mail, reply, mail, text, letter, note, reminder]
 code_label_words: [room, suite, floor, level, gate, seat, row, table, page, unit, apt, ste, terminal, platform, usd, eur, gbp, cad, aud, nzd, jpy, chf, cny, inr, mxn, brl]
@@ -96,12 +152,18 @@ message_request_alone: [email, e-mail, text, reply to, message, write]
 message_request_not: [write down, note down, jot down, mail merge, text for, text of, note to remember, note to self, note for myself, a note of]
 hold_request_words: [hold, park, pause, on ice, wait on, wait for, don't send, do not send, don’t send]
 hold_condition_words: [until, till, before]
+name_title_words: [mr, mister, mrs, ms, miss, mx, master, sir, madam, dame, lord, lady, dr, doctor, prof, professor, rev, reverend, fr, sr, pastor, rabbi, imam, vicar, bishop, coach, captain, capt, lt, lieutenant, sgt, sergeant, major, colonel, col, officer, constable, detective, judge, justice, nurse, teacher, principal, headteacher, president, director, manager, boss, chef, driver, plumber, builder, electrician, dentist, vet, tutor, neighbor, neighbour, landlord, landlady, office, desk, team, reception, department, accounts, billing, payroll, support, sales, service, services, admin, hr, family, school, club, señor, señora, señorita, herr, frau, monsieur, madame, mademoiselle, mme, mlle, signor, signora, mom, mum, mommy, mummy, mama, mother, dad, daddy, papa, father, stepmom, stepmum, stepdad, brother, sister, son, daughter, grandma, grandpa, granny, grandmother, grandfather, grandad, granddad, nana, nan, gran, gramps, aunt, aunty, auntie, uncle, cousin, niece, nephew, wife, husband, nanny, babysitter, childminder, cleaner, gardener, councillor, councilor, sra, srta, oma, opa]
+name_lead_words: [van, von, vander, der, den, ter, ten, de, del, della, di, da, das, do, dos, du, des, la, le, el, al, bin, ibn, bint, abu, st, saint, san, santa, little, big, young, old, dear, poor]
+name_end_words: [jr, junior, sr, senior, ii, iii, iv, md, phd, esq, esquire, cpa, dds, rn, san, sama, sensei, ji, bey, hanim, ann, anne, anna, beth, lou, louise, lynn, lynne, jo, joe, jane, jean, kate, may, mae, marie, maria, rose, sue, ellen, grace, bob, paul, luis, carlos, pierre, luc, marc]
 project_name_leads: [the, our, this, that, these, those, my, your]
 undecided_words: [haven't decided, have not decided, hasn't been decided, not decided yet, undecided, can't decide, cannot decide,
   haven't picked, haven't chosen, still have to decide, still need to decide, still have to pick, still need to pick,
   still have to choose, still need to choose, yet to decide, yet to pick, torn between, not sure yet, TBD, haven't made a decision, haven't made up my mind,
   no decision yet, still deciding]
 undecided_not_followed_by: [to]
+reading_remark_words: [the input, this input, message body, email body, mail body, body of the message, body of the email,
+  body of the mail, body of the reply, body text, actions are unchanged, actions remain unchanged, actions stay unchanged,
+  to-dos are unchanged, to-dos remain unchanged, to-dos stay unchanged]
 promise_pronouns: [she, he, they]
 promise_plural_pronouns: [they]
 short_form_object_leads: [a, an, some, any, all, every, each, it, them, him, her, me, us, you, up, "out", "off", "to", "on", "in", "at"]
@@ -109,6 +171,25 @@ ordinary_sentence_start_words: [move, report, fair]
 message_recipient_followers: [about, re, regarding, that, "on", of, to, and, so, if, when, because, with, in, at, by, from, for,
   before, after, as, whether, how, what, why, saying, asking, please, today, tomorrow]
 answer_later_words: [follow up, follow-up, followup, revisit, circle back, come back to this, come back to it, check back, ask me again, remind me, pick this up, look at this again, look at it again, talk about this again]
+answer_later_fill_words:
+  sentence: [let, "let's", lets, us, we, i, "i'll", "we'll", "i'd", "we'd", will, would, should, could, can, may, need, want, like,
+    have, just, please, "on", this, that, it, again, then, by, at, the, with, me, you, to, for, back, later, instead, next, about]
+  polite: [please, thanks, thank you]
+  meeting: [meeting, the, our]
+  not_yet: [not yet, not just yet]
+not_known_words:
+  phrases: [i don't know, i do not know, don't know, do not know, dont know, dunno, idk, no idea, no clue, i'm not sure, i am not sure,
+    i'm unsure, i am unsure, can't remember, don't remember, can't say, never heard of it, never heard of that, never seen it,
+    never seen this, beats me, not a clue, haven't a clue, haven't got a clue, haven't the faintest, who knows, search me, weiß nicht,
+    keine ahnung, je ne sais pas, aucune idée, no sé, no lo sé, ni idea, non lo so]
+  unsure: [not sure, unsure]
+  wondering: [who, whose, what, where, when, why, how, which, whether, if it, if it's, if that, if that's, if this, ask]
+  shrugs: ["n/a", na, not applicable, unknown, ignore, ignore it, ignore this, skip, skip it, skip this, pass, doesn't matter,
+    does not matter, not relevant, not important, irrelevant, you tell me, whatever, never mind, nevermind, nothing, none, nope, nah,
+    "yes", yeah, yep, yup, sure, ok, okay, k, fine, maybe, perhaps, tbd, idc, i don't care, don't care, no comment, no meaning]
+  ask: [ask, check with, try]
+  around: [i, i'm, am, have, sorry, really, honestly, actually, yet, either, right, now, here, what, that, that's, this, it, it's, is,
+    means, mean, stands, for, about, the, word, term, "no", afraid, please, thanks, him, her, them, my, our, someone, somebody, else]
 # The words of the day-and-time phrases ("day after tomorrow", "first thing Monday", "within 48 hours"), by what they mean; the number words read in "within two days"; the time zone abbreviations ("5pm ET") and the zone each names; and the list of named days ("by Thanksgiving") the reader uses (empty: the one for the language).
 due_phrase_words:
   day_after_tomorrow: [day after tomorrow]
@@ -119,11 +200,17 @@ due_phrase_words:
   first_thing: [first thing]
   end_of_month: [end of month, end of the month, end of this month]
   end_of_next_month: [end of next month, end of the next month]
+  end_of_year: [end of year, end of the year, end of this year]
   this_weekend: [this weekend]
+  this_week: [this week]
+  next_week: [next week, the next week]
   within: [within]
   hours: [hours, hour]
   days: [days, day]
   working_days: [working days, working day, business days, business day]
+  weeks: [weeks, week]
+  one: [a]
+  time_leads: [at, by, around, about]
 due_number_words: {one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12}
 time_zone_abbreviations:
   ET: America/New_York
@@ -156,16 +243,30 @@ task_verbs: [pay, send, call, email, text, book, buy, order, renew, submit, file
 delivery_words: [sent, finished, delivered, it's in, its in, did it, done, completed, handed in, turned in, submitted, shipped, attached, uploaded, published, emailed, mailed, posted, paid, booked, signed, returned, taken care of, took care of, came through, they did, she did, he did, went out, gone out, is out, handed over, shared, forwarded, got it, received, arrived, confirmed, replied, answered]
 called_off_words: [moot, covered by, covered in, will cover, we'll cover, we will cover, will be covered, no longer needed, no longer need, not needed, isn't needed, no need, don't need, drop it, drop this, call it off, called off, cancel, canceled, cancelled, never mind, forget it, we'll get it in, we will get it in, in our discussions, in the discussions, in our discussion, in the planning sessions, in our planning, superseded, obsolete, unnecessary]
 closed_words: [close, closed, closing, close out, closed out]
+# Words that leave what a message says open, so a step read from it is asked about.
+unsure_words: [maybe, perhaps, might, may be, may have, may not, could, would, should, probably, possibly, likely, if, unless, whether, almost, nearly, not yet, partly, hopefully, hope, i think, think, guess, proposed, propose, suggest, tentative, tentatively, wondering, depends, subject to, let me know]
+# Words that speak of something still to come, so a message that holds one doesn't say it is done.
+not_yet_words: [will, i'll, we'll, they'll, he'll, she'll, you'll, it'll, that'll, shall, going to, to be, get, getting, once, when, until, after, about to, expect, expected, plan to, plans to, planning to, need, needs, must, has to, have to, had to, please, can you, make sure, ensure, waiting, awaiting, soon]
+# Words that speak of a part of something or of its rest, so a message that holds one doesn't say the whole of it is done.
+part_words: [the first, some of, most of, part of, half of, half the, the rest, the last one, the others, remaining, still missing, to follow]
+# Words that say a project has ended.
+project_over_words: [ended, has ended, over, wrapped up, finished, done, complete, completed, closed, cancelled, canceled, called off]
 # The words that say something moved into a meeting: a call-off that holds one and names a meeting the workspace knows puts the action on its agenda.
 meeting_words: [will cover, we'll cover, we will cover, will be covered, covered in, covered at, take it up, in our discussions, in the discussions, in our discussion, in the planning sessions, in our planning, we'll get it in, we will get it in, raise it, bring it up, discuss it, move it to, moved to]
 # Phrases that say the person already sent something (see the unnamed-recipient check).
 already_sent_phrases: [I sent, I've sent, I have sent, I just sent, I emailed, I've emailed, I forwarded, I've forwarded, we sent, we've sent]
 # Phrases with which a sender limits who may see a message (see the audience check).
 limit_markings: [internal only, do not forward, don't forward, not for the client, not for distribution, confidential, for your eyes only]
+# What the note typed with a document says when the document is the person's own, and words that say it is not.
+own_document_phrases: [I wrote this, I wrote it, I wrote these, I wrote this myself, I wrote it myself, I made this, I made it, I typed this up, this is mine, it's mine, these are mine, written by me, my own words, my notes, my own notes, these are my notes, this is my draft, my draft, my own draft]
+others_document_words: [from, sent, received, got this, got it, forwarded, written by, made by, prepared by, they wrote, he wrote, she wrote, not mine, didn't write]
 # Words that say, in the title of an absence calendar's entry, that the person is away (see Connections, "Who is away").
 away_words: [vacation, holiday, leave, out of office, ooo, away, pto, time off, day off, sick, parental leave]
 # Patterns for a tool's version number, which a question or draft for someone else never holds (see the version-number check).
 version_patterns: ['\b[vV]\d+(?:\.\d+){0,3}\b', '\b\d{1,3}\.\d{1,3}\.\d{1,3}(?:\.\d{1,5})?\b', '(?i)\b(?:version|ver\.?|release|build)\s+\d+(?:\.\d+)*\b']
+# Words that say a project's work is stopped, and the ones that say a stop is over (see the summary-loses-stop check).
+project_stop_words: [paused, pause, pausing, on pause, on hold, on ice, stopped, halted, suspended, frozen, shelved, until further notice, work stop, stop-work]
+project_restart_words: [no longer, not paused, not on hold, unpaused, resume, resumes, resumed, resuming, restart, restarts, restarted, restarting, lifted, lifts, back on, going again, starts again, started again, start again, picks up again, picked up again, carry on, go-ahead, green light]
 # Words that show a project's summary holds findings instead of its status (see the summary-is-status check).
 findings_words: [found, finding, findings, discovered, discrepancy, discrepancies, inconsistency, inconsistencies, mismatch, turns out]
 # Words with which a run's summary speaks as the assistant (see the summary-first-person check).
@@ -181,6 +282,84 @@ one_day_patterns: ['\b(?:that|this|next|last)\s+(?:mon|tues|wednes|thurs|fri|sat
 recurring_day_patterns: ['\b(?:every|each|most)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day\b', '\b(?:mon|tues|wednes|thurs|fri|satur|sun)days\b', '\b(?:every|each)\s+(?:week|month|day)\b', '\b(?:weekly|monthly|daily|always|usually|recurring|repeats?)\b', '\bfrom now on\b']
 # Everyday words that never belong to a person's name at the edge of a capitalized phrase (see the unverified-name check).
 name_skip_words: [the, a, an, this, that, these, those, our, your, my, his, her, their, its, hi, hello, hey, dear, thanks, thank, please, also, and, but, so, if, when, as, for, to, from, with, "on", in, at, by, of, is, are, was, were, we, i, it, do]
+# The plainest words: a quote of nothing else proves nothing.
+quote_skip_words: [the, a, an, this, that, these, those, there, here, i, me, my, we, us, our, you, your, he, him, his, she, her, they, them, their, it, its, "it's", "i'm", "that's", who, what, which, when, where, how, and, or, but, so, if, as, than, then, also, too, just, very, for, to, from, with, "on", in, at, by, of, into, about, is, are, was, were, am, be, been, being, do, does, did, has, have, had, will, would, can, could, should, shall, may, might, must, not, hi, hello, hey, dear, thanks, thank, please]
+# Words that mark a password, a code or an account number, and the ones around them (see the holds-secret check).
+secrets:
+  labels: [password, passcode, pass code, pwd, passwd, pin, pin code, pin number, access code, entry code, door code, gate code, alarm code, security code, safe code, lock code, lockbox code, keypad code, wifi code, wi-fi code, wifi key, wi-fi key, network key, disarm code, verification code, one-time code, one time code, one-time password, one-time passcode, otp, login code, log-in code, sign-in code, signin code, authentication code, two-factor code, 2fa code, recovery code, backup code, reset code, unlock code, activation key, license key, api key, api token, access token, access key, secret key, client secret, auth token, private key, encryption key, cvv, cvc, safe combination, lock combination, padlock combination]
+  phrase_labels: [passphrase, pass phrase, recovery phrase, seed phrase, secret phrase]
+  account_labels: [account number, account no, account num, acct number, acct no, acct, bank account, iban, card number, credit card, debit card]
+  code_labels: [code, confirmation code]
+  code_context_words: [expires in, expire in, do not share, don't share, don’t share, never share, sign in, signing in, sign-in, log in, logging in, login, verify your, verify that, verify it's you, one-time, one time, two-step, two-factor, didn't request, didn’t request, did not request,
+    guard, creating your account, create your account, signing up, sign up, confirm your email, verify]
+  link_words: [is, are, was, is now, was, will be, becomes, changed to, has changed to, changes to, is changing to, set to, is set to, reset to, was reset to, has been changed to, has been set to, has been reset to, is still, remains, stays]
+  place_words: [for, to, of, 'on', at, in, from]
+  lead_words: [the, your, our, my, a, an, this, their, new, today's, today’s]
+  plain_values: [expired, expiring, required, needed, wrong, right, correct, incorrect, invalid, valid, missing, changed, changing, unchanged, reset, different, below, above, attached, enclosed, here, there, protected, secret, secrets, private, secure, safe, unknown, known, blank, empty, optional, coming, ready, working, broken, same, below, soon, case-sensitive, set, sent, shared, stored, saved, kept, locked, blocked, disabled, enabled, temporary, permanent, strong, weak, short, long, printed, written, inside, separate, separately, tomorrow, today, none, pending, later, mine, yours, this, that, these, those, them, it, gone, lost, forgotten, active, inactive, due, unique, always, never, not, being, used, posted, see, ask, monday, tuesday, wednesday, thursday, friday, saturday, sunday, january, february, march, april, june, july, august, september, october, november, december, thanks, regards, best]
+  number_words: [tracking, parcel, shipment, package, waybill, consignment, order, reference, ref, invoice, ticket, booking, reservation, confirmation, itinerary, po, sku, serial, model, isbn, barcode, upc, ean, phone, tel, fax, mobile, room, gate, suite, flight, seat, unit, floor, apt, case, claim, policy, member, customer]
+  give_words: [send, give, tell, share, include, add, put, pass, forward, text, email, mail, write, let, say, state]
+  keep_back_words: [don't, don’t, do not, not, never, without, leave out, leaving out, leave it out, leave ... out, take ... out, keep ... out,
+    keep out, except, 'no', nope, can't, can’t, cannot, won't, won’t, shouldn't, shouldn’t, mustn't, mustn’t, hide, hidden, mask, masked, blank out,
+    blanked, stop, secret, nobody, nothing, skip, remove, private, forget it, forget that, never mind, nevermind, leave the, leave it, leave that,
+    leave them, leave this, take out, take it out, omit, exclude, redact, withhold, delete, drop the, drop it, drop that, drop this, strip, instead of,
+    rather than, hold it back, hold back, scratch that, scratch the, cancel that, undo that, undo it, strike that, ignore that, disregard that,
+    hold off, hold on, better not, against it, changed my mind, joke, joking, kidding, between us]
+  # Those of the list above that only say no. They count where they refuse to give the thing ("don't send the code", "no code"), and
+  # not where they say something else ("send it, she can't get in").
+  refusing_words: [don't, don’t, do not, not, never, 'no', can't, can’t, cannot, won't, won’t, shouldn't, shouldn’t, mustn't, mustn’t, nobody,
+    nothing, stop, secret, private, hidden, skip]
+  # Words before the name of a secret that mean another than the one kept now.
+  earlier_words: [old, previous, former, earlier, expired, another, other]
+  # Those of `keep_back_words` that keep a thing out only when it comes right after them ("without the code", not "without a greeting").
+  leaving_words: [without, instead of, rather than, except]
+  # Words that say a thing is only too early ("not before Friday", "don't send it yet").
+  later_words: [before, until, till, yet]
+  # Words after a greeting that name nobody ("Hi there, ...").
+  # Words after "can't" or "don't" that say the person lacks a thing ("I can't find the code").
+  lacking_words: [find, remember, recall, have, know, see, reach, get at, locate]
+  # Words that ask for what was left out of a draft that is sent back ("you left it out").
+  put_back_words: [don't leave it out, don’t leave it out, left it out, left that out, left out, it's missing, it’s missing, it is missing, is missing, yes please, 'yes, please', yes pls]
+  greeted_words: [there, again, all, everyone, everybody, you, me again]
+  # Words that begin why, after what is asked.
+  cause_words: [because, since, 'as', so, so that, in case, 'if', before, until, unless, while]
+  # Those of `give_words` that put a thing in a draft whatever was said before.
+  put_words: [include, add, put, fill]
+  # Words for whoever writes: in a line that may be somebody else's they mark a pasted message.
+  reader_words: [me, us]
+  # Names a list of codes goes by, whatever the rest of the line says ("Your backup codes for the shop").
+  list_labels: [backup code, back-up code, recovery code, rescue code, scratch code, emergency code, door code, gate code,
+    entry code, alarm code, door pin, gate pin, door's code, one-time code, one time code]
+  # Words that say a list of codes follows: with one of them near "backup codes", the lines under it are the codes.
+  list_words: [here are, here is, "here's", here’s, below, following, follow, save, keep, store, print, write down, copy, safe, once, each]
+  not_keeping_words: [don't forget, don’t forget, do not forget, never forget, don't leave out, don’t leave out, do not leave out, don't skip,
+    don’t skip, not only, no later than, don't leave it out, don’t leave it out, do not leave it out, if not]
+  short_labels: [pw, pass]
+  pair_labels: [wifi, wi-fi, wlan, network, login, credentials, user, username]
+  place_labels: [safe, lockbox, padlock, locker, keypad, alarm, gate, door, front door, side door, back door, garage, entrance, entry, lobby, elevator, building, shed, cabinet, office, studio, storage, gym, wifi, wi-fi, network, router]
+  lock_labels: [safe, lockbox, lock box, padlock, combination, combination lock, combo, safe combination]
+  your_words: [your]
+  gap_words: [you need, you'll need, you’ll need, you will need, you want, you asked for, you requested, you use, we use, i use, i set, we set, they use, to use, to get in, everyone uses, still, now, currently, yet]
+  plain_code_words: [promo, promotion, promotional, discount, coupon, voucher, offer, referral, gift, sale, zip, postal, post, postcode, area, country, dialing, dialling, dial, error, status, exit, project, cost, budget, sort, swift, qr, bar, dress, source, product, item, tax, color, colour, building, job, course, class, department, currency, airport, vendor, supplier, boarding, season, day, bus, train, mountain, press, hall, bowling, rolling, safety, tie, lapel, hair, enamel, drawing, map]
+  map_words: ['on the map', 'on a map', 'on our map', 'on the board', 'on the wall', 'on the chart']
+  use_words: [use, using, with, enter, enter in, type, type in, key in, punch in, put in, press, dial, try, is, it's, it’s, was, are]
+  entry_words: [sign in, sign-in, log in, login, log-in, get in, get into, verify, confirm your, confirm it's you, continue signing, unlock, open the door, open the gate, open the safe, access your, reset your, turn off the alarm, disarm, enter the building]
+  key_starts: [sk-, sk_, rk_, pk_, ghp_, gho_, ghu_, ghs_, ghr_, github_pat_, glpat-, xoxa-, xoxb-, xoxp-, xoxr-, xoxs-, xapp-, AKIA, ASIA, AIza, ya29, hf_, npm_, pypi-, dop_v1_, shpat_, shpss_, whsec_, SG., key-, AGE-SECRET-KEY-]
+  link_names: [token, access_token, id_token, refresh_token, auth_token, auth, key, api_key, apikey, api-key, code, sig, signature, secret, client_secret, session, sessionid, sid, ticket, otp, pwd, passwd, password, pass]
+  opening_words: [please, pls, kindly, help me, can you help me, could you help me, can you, could you, would you, will you, can you please, could you please, would you please, you can,
+    i want you to, i'd like you to, i’d like you to, i would like you to, i need you to, go ahead and, now, then, also, next, first, ok, okay,
+    so, and, just, actually, sorry, wait, oh, on second thought, on reflection]
+  draft_words: [draft, write, compose, prepare, make, create, reply, respond, answer, message, text, email, mail]
+  message_words: [note, message, mail, email, e-mail, text, reply, letter, draft, answer, line, invite, invitation, entry, event, file, report, it]
+  person_words: [her, him, them, everyone, everybody, all of them, both, both of them, the team, my team, our team, the others, the group,
+    the crew, the staff, the family]
+  greeting_words: [hi, hello, hey, dear, good morning, good afternoon, good evening, greetings]
+  card_names: [card number, card details, credit card number, credit card details, debit card number, debit card details, card no]
+  iban_names: [iban, account number, bank account, bank account number, bank details, account details]
+  key_names: [key, api key, access key, secret key, private key, token, access token, link]
+  to_words: [to]
+  for_words: [for, of]
+  and_words: [and, '&', then, also, but]
+  pointing_words: [it, that, this, them, those, these, below, following, here]
 reported_speech:
   verbs: [said, says, confirmed, confirms, told, wrote, writes, asked, wants, mentioned, replied, responded, noted, commented, pinged]
   lead_words: [per, according to]
@@ -188,8 +367,8 @@ reported_speech:
   request_words: [me to, us to]
   quote_min_words: 3
   chat_line_patterns:
-    - '^\s*[\[(]?\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AaPp][Mm])?(?:,\s?[\d/.-]{6,10})?[^\w\n:]{0,4}[^\W\d_][\w''’. -]{0,40}:\s+\S'
-    - '^\s*[^\W\d_][\w''’.-]*(?:\s+[^\W\d_][\w''’.-]*){0,2}\s+[\[(]?\d{1,2}:\d{2}(?::\d{2})?\s?[AaPp][Mm][\])]?\s*$'
+    - '^[ \t]*[\[(]?\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AaPp][Mm])?(?:,\s?[\d/.-]{6,10})?[^\w\n:]{0,4}[^\W\d_][\w''’. -]{0,40}:\s+\S'
+    - '^[ \t]*[^\W\d_][\w''’.-]*(?:\s+[^\W\d_][\w''’.-]*){0,2}\s+[\[(]?\d{1,2}:\d{2}(?::\d{2})?\s?[AaPp][Mm][\])]?\s*$'
   chat_min_lines: 2
 messages:
   greeting: "Hi {first_name},"
@@ -197,6 +376,19 @@ messages:
   folded_note: "Also came up: {text} (\u201c{quote}\u201d)"
   folded_reason: "Added to \u201c{text}\u201d instead"
   merged_note: "Merged with: {text}"
+  merged_other: "The one merged in said: {facts}"
+  merged_was: "This one said: {facts}"
+  merged_day: "due {day}"
+  merged_day_unsure: "due {day}, to be checked"
+  merged_reply: "a reply to {name}"
+  merged_said_by: "said by {name}"
+  merged_reminder: "a reminder on {when}"
+  merged_effort: "about {minutes} minutes"
+  merged_lead: "{days} working days to prepare"
+  merged_repeat: "repeats {phrase}"
+  merged_entry: "belongs to {title}"
+  merged_hold: "waiting for {what}"
+  merged_draft: "a text the assistant wrote for it, kept on that to-do"
   merged_reason: "Merged into \u201c{text}\u201d"
   link_not_read: "Not read: nothing set up can open this link"
   part_of_meaning: "A name for {project}."

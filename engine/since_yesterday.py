@@ -11,6 +11,11 @@ One entry for each record, the newest thing done to it:
 - where its Undo is: an op of a change, a rule's close taken a closer look at, or mail put back from the Set aside
   folder.
 
+What a line says is what was done then, read from the ledger's entries of that change: a move carries the day it gave,
+never the day the item has now. An item changed since says so, and by whom, and offers Open in place of an Undo that
+would be refused. A close that was taken back (the item is open again, or was closed again by somebody else) is no close
+and has no line.
+
 Not listed: changes the person made themselves (their notes, screens and person actions), held items (they have their
 own lines) and ops the person released from held. A change made by the engine's own rules says so (`because`).
 Nothing here calls AI; reading the list writes nothing. `mark_seen` writes the person's one small `look` record, which
@@ -19,12 +24,12 @@ records the moment the list was last drawn and opened, and only ever moves forwa
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from typing import Any, Literal
 
-from engine import closes, sides
+from engine import closes, set_aside, sides
 from engine.language_words import language_words
 from engine.reply_lines import ANSWERED_RULE as RULE_REPLIED
 from engine.storage import WriteContext
@@ -37,6 +42,7 @@ CALENDAR_RULE = "calendar.keep"
 Act = Literal["added", "closed", "moved", "merged", "dropped", "set_aside", "news"]
 Because = Literal["said", "rule", "sorting", "replied", "meeting"]
 UndoKind = Literal["changeset", "closer_look", "set_aside"]
+ChangedBy = Literal["you", "other"]
 
 #: The acts in the order a count is read ("3 closed, 2 moved, 4 new").
 ACTS: tuple[str, ...] = ("closed", "moved", "added", "merged", "dropped", "set_aside", "news")
@@ -69,7 +75,8 @@ class Entry:
     rule's own words (or the assistant's, for a drop), `day` the date a move or a reply carries, `detail` what was heard
     (news). `changeset` and `op` name the op to undo; a rule's close or set-aside mail names its `request` or
     `snapshot` and the `version` read, and `undo` says which kind of undo it is (none when it can no longer be put
-    back). `filed` says why a new item was filed under its project when words or a mail domain did it
+    back). `changed_since` says the record no longer holds what was done then, and whether the person changed it.
+    `filed` says why a new item was filed under its project when words or a mail domain did it
     (`engine.sides.filed_view`)."""
 
     ref: str
@@ -88,6 +95,7 @@ class Entry:
     detail: str | None = None
     record: tuple[str, str] | None = None
     filed: dict[str, Any] | None = None
+    changed_since: ChangedBy | None = None
     changeset: str | None = None
     op: int | None = None
     request: str | None = None
@@ -108,10 +116,16 @@ class Plan:
     def unseen(self) -> list[Entry]:
         return [e for e in self.entries if not e.seen]
 
+    @property
+    def to_look_over(self) -> list[Entry]:
+        """What Today's line counts: the unseen changes. Mail a rule set aside isn't a change to the person's work (it
+        is counted on Handled for you)."""
+        return [e for e in self.unseen if e.act != "set_aside"]
+
     def counts(self) -> dict[str, int]:
-        """What is unseen, counted by act, in the order a person reads it."""
-        unseen = self.unseen
-        return {act: n for act in ACTS if (n := sum(1 for e in unseen if e.act == act))}
+        """What is to look over, counted by act, in the order a person reads it."""
+        waiting = self.to_look_over
+        return {act: n for act in ACTS if (n := sum(1 for e in waiting if e.act == act))}
 
 
 def _moment(stamp: Any) -> datetime | None:
@@ -189,10 +203,10 @@ def build(
 ) -> Plan:
     """The list as of `now`, for the person who runs the app. `since` reaches back further than the usual window, for
     the brief that covers everything since the last one. With `with_names` false, who said what an entry rested on is
-    not worked out (`said_by`, `said_by_name` and `by_you` stay empty): for a reader that only counts entries. With
-    `named_acts`, who said it is worked out only for the entries of those acts (the others leave them empty): for a
-    reader that goes on to use only those. The changes in `leaving` are not read, and have no entry: for a reader that
-    drops what they would list anyway."""
+    not worked out (`said_by`, `said_by_name` and `by_you` stay empty), nor where one was filed (`filed`): for a reader
+    that only counts entries. With `named_acts`, both are worked out only for the entries of those acts (the others
+    leave them empty): for a reader that goes on to use only those. The changes in `leaving` are not read, and have no
+    entry: for a reader that drops what they would list anyway."""
     start = window_start(cfg, now, looked_at(view, people.pm))
     since = start if since is None else min(start, since)
     found: dict[tuple[str, str], tuple[datetime, Entry]] = {}
@@ -227,6 +241,7 @@ def build(
     for kind, ids in targets.items():
         view.get_many(kind, ids)
     firsts = view.first_entries("action", targets["action"])
+    view.changes_of_many([cs.id for cs in recent])
     for cs in recent:
         moment = _moment(cs.data["created_at"])
         assert moment is not None
@@ -260,6 +275,7 @@ def build(
             continue
         moved = row["field"] == "due"
         heard = (row.get("after") or [{}])[-1] if not moved and isinstance(row.get("after"), list) else {}
+        # The day is the one the rule gave, and news only ever grows, so more of it is no change to this line.
         entry = Entry(
             ref=f"calendar:{row['seq']}",
             act="moved" if moved else "news",
@@ -268,13 +284,53 @@ def build(
             because="meeting",
             seen=False,
             undo=None,
-            day=action.data.get("due") if moved else None,
+            day=row["after"] if moved else None,
             detail=None if moved else heard.get("text"),
             record=("action", action.id),
+            changed_since=_changed_since(view, action, [row]) if moved else None,
         )
         keep(("action", action.id), moment, entry)
     entries = [e for _, e in sorted(found.values(), key=lambda pair: (pair[0], pair[1].ref), reverse=True)]
     return Plan(since=since, until=now, entries=entries)
+
+
+def listed(
+    ws: Any,
+    view: Any,
+    cfg: Any,
+    people: Any,
+    now: datetime,
+    *,
+    with_names: bool = True,
+    hidden: Set[str] | None = None,
+    request_of: Callable[[str], Any] | None = None,
+) -> Plan:
+    """The list as the person sees it, the one reading Today's line and the list it opens share, so the line counts what
+    the list shows. A new to-do that a batch still holds to look over is left out: the batch shows it, so this list
+    isn't a second place to read the same thing. The requests in `hidden` (an unopened intake's: its own line stands
+    for them) hold nothing back; they are worked out here when not given. `request_of` finds the request that names a
+    change, for a caller that already has them."""
+    if hidden is None:
+        from engine import source_intake
+
+        waiting = source_intake.unseen(view, {s.id for s in cfg.watch.sources})
+        hidden = {r.id for found in waiting.values() for r in found}
+    # A change whose every item only waits for a look in its batch is not read at all.
+    leaving = frozenset(cs for cs, request in view.looked_over_changes().items() if request not in hidden)
+    plan = build(ws, view, cfg, people, now, with_names=with_names, leaving=leaving)
+    added = {e.changeset for e in plan.unseen if e.act == "added" and e.changeset}
+    if request_of is None:
+        request_of = {r.data["changeset"]: r for r in view.requests_of_changesets(sorted(added))}.get
+    held = {
+        cs
+        for cs in added
+        if (request := request_of(cs)) is not None
+        and request.data.get("state") == "review"
+        and not request.data.get("dismissed")
+        and request.id not in hidden
+    }
+    plan.entries = [e for e in plan.entries if e.seen or e.act != "added" or e.changeset not in held]
+    return plan
 
 
 @dataclass(frozen=True)
@@ -330,6 +386,34 @@ def _target_of(outcome: dict[str, Any]) -> tuple[str, str] | None:
     return (kind, record_id) if record_id else None
 
 
+def _written(view: Any, cs: Any, index: int, kind: str, record_id: str) -> list[dict[str, Any]]:
+    """The ledger entries one op of a change wrote on one record's fields."""
+    return [
+        e
+        for e in view.changes_of(cs.id)
+        if (e["kind"], e["record_id"]) == (kind, record_id) and e["field"] and e["op"].endswith(f"#{index}")
+    ]
+
+
+def _changed_since(view: Any, record: Any, wrote: list[dict[str, Any]]) -> ChangedBy | None:
+    """Who changed what these entries set, when the record no longer holds it (the test Undo makes); None if it does."""
+    from engine.person_same import followed
+
+    left = {e["field"]: e["after"] for e in wrote}
+    held = record.data.get
+    other = sorted(name for name, value in left.items() if held(name) not in (value, followed(view, value)))
+    if not other:
+        return None
+    # What a later step of the same change wrote is still that change.
+    own = wrote[-1]
+    later = [
+        e
+        for e in view.ledger(kind=record.kind, record_id=record.id, fields=other)
+        if e["seq"] > own["seq"] and (e["changeset"] is None or e["changeset"] != own["changeset"])
+    ]
+    return None if not later else "you" if later[-1]["actor"] == "pm" else "other"
+
+
 def _entries_of(
     view: Any,
     cfg: Any,
@@ -369,11 +453,15 @@ def _entries_of(
     title = _text_of(view, kind, target.id) or target.id
     quote = _clip((op.get("evidence") or {}).get("quote"))
     close = every.get(base)
+    if close is None and name in _CLOSING:
+        return []  # taken back since: it is no close any more
+    wrote = _written(view, cs, index, kind, target.id)
+    changed = _changed_since(view, target, wrote)
     seen = (not close.silent) if close is not None and name in _CLOSING else reviewed
     replied = cs.data.get("by_rule") == RULE_REPLIED
     day = None
     if act == "moved":
-        day = target.data.get("due")
+        day = next((e["after"] for e in reversed(wrote) if e["field"] == "due"), target.data.get("due"))
     elif replied and request is not None and request.data.get("source"):
         source = view.get("source", request.data["source"])
         day = _local_day(source.data.get("received_at"), cfg) if source is not None else None
@@ -384,7 +472,8 @@ def _entries_of(
         detail = _clip(op.get("text"))
     elif name == "question.done":
         detail = _clip(op.get("answer"))
-    said = who() if named_acts is None or act in named_acts else _no_one()
+    shown = who is not _no_one and (named_acts is None or act in named_acts)  # not only counted
+    said = who() if shown else _no_one()
     entry = Entry(
         ref=base,
         act=act,
@@ -392,7 +481,7 @@ def _entries_of(
         when=str(cs.data["created_at"]),
         because="replied" if replied else "said",
         seen=seen,
-        undo="changeset",
+        undo=None if changed else "changeset",
         quote=quote,
         said_by=said.person,
         said_by_name=said.name,
@@ -401,9 +490,10 @@ def _entries_of(
         day=str(day) if day else None,
         detail=detail,
         record=(kind, target.id),
-        filed=sides.filed_view(view, cfg, kind, target) if act == "added" else None,
+        filed=sides.filed_view(view, cfg, kind, target) if act == "added" and shown else None,
         changeset=cs.id,
         op=index,
+        changed_since=changed,
     )
     return [((kind, target.id), entry)]
 
@@ -419,6 +509,8 @@ def _meeting_moves(
         action = view.get("action", ref["id"])
         if action is None or action.data.get("status") == "held":
             continue
+        wrote = _written(view, cs, outcome["index"], "action", action.id)
+        changed = _changed_since(view, action, wrote)
         found.append(
             (
                 ("action", action.id),
@@ -429,11 +521,12 @@ def _meeting_moves(
                     when=str(cs.data["created_at"]),
                     because="meeting",
                     seen=reviewed,
-                    undo="changeset",
-                    day=action.data.get("due"),
+                    undo=None if changed else "changeset",
+                    day=next((e["after"] for e in reversed(wrote) if e["field"] == "due"), action.data.get("due")),
                     record=("action", action.id),
                     changeset=cs.id,
                     op=outcome["index"],
+                    changed_since=changed,
                 ),
             )
         )
@@ -441,7 +534,9 @@ def _meeting_moves(
 
 
 def _rule_entry(view: Any, close: closes.Close) -> Entry | None:
-    """A change a triage rule closed before the assistant read it, or mail a sorting rule set aside."""
+    """A change a triage rule closed before the assistant read it, or mail a sorting rule set aside and still in the Set
+    aside folder: one the person confirmed, or that was deleted or left its mailbox, is no longer on Handled for you's
+    Set aside list, so it is not counted here either (`set_aside.in_folder`, the one set both read)."""
     if close.kind == "rule" and close.request:
         found = view.get("request", close.request)
         return Entry(
@@ -458,6 +553,8 @@ def _rule_entry(view: Any, close: closes.Close) -> Entry | None:
         )
     if close.kind == "set_aside" and close.snapshot:
         found = view.get("snapshot", close.snapshot)
+        if found is None or not set_aside.in_folder(found.data):
+            return None
         return Entry(
             ref=close.ref,
             act="set_aside",
@@ -465,7 +562,7 @@ def _rule_entry(view: Any, close: closes.Close) -> Entry | None:
             when=close.when,
             because="sorting",
             seen=not close.silent,
-            undo=None if close.approved else "set_aside",
+            undo="set_aside",
             reason=_clip(close.why),
             snapshot=close.snapshot,
             version=found.version if found is not None else None,

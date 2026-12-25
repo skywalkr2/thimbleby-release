@@ -50,26 +50,47 @@ def go_needed(cfg: Any, state: str | None) -> bool:
     """Whether a run whose cost is in this state waits for the person's go for want of a price: always when unknown, and
     when flat only if the person asked to be asked about those too. A priced run, or none no account takes, never does
     (the amount to ask above covers a priced one)."""
+    if go_given(cfg):
+        return False
     if state == UNKNOWN:
         return True
     return state == FLAT and cfg.ai.budgets.confirm_unpriced
 
 
-def allowed_without_price(cfg: Any, state: str, go_given: bool) -> bool:
+def allowed_without_price(cfg: Any, state: str, unpriced_ok: bool) -> bool:
     """Whether a call on an account in this state may be made: with a go given for an unpriced run any may; without one,
     a flat account only when the person didn't ask to be asked about those, and an unknown one never."""
-    if state == PRICED or go_given:
+    if state == PRICED or unpriced_ok or go_given(cfg):
         return True
     return state == FLAT and not cfg.ai.budgets.confirm_unpriced
 
 
 def covered_by_the_persons_go(cfg: Any) -> Any:
-    """Make every account of a practice workspace one a run may use without waiting for a go for want of a price. A
-    practice run is the person's own command (an evaluation, the check after switching accounts), with its cost shown
-    to them first, so the go has been given; the practice workspace is thrown away, never the person's own settings."""
-    for settings in cfg.ai.providers.values():
-        settings.flat_rate = True
+    """Mark a practice workspace's settings as ones the person's go covers, so nothing in it waits for a second go:
+    neither for want of a price nor above the amount to ask about. A practice run is the person's own command (an
+    evaluation, a skill test, the check after switching accounts), with its cost shown to them first. It says nothing
+    of what a call costs: an account that charges still charges, its cost is counted, and the most one run may cost
+    and the spending limits still hold. The practice workspace is thrown away, never the person's own settings."""
+    cfg.ai.budgets.give_go()
     return cfg
+
+
+def go_given(cfg: Any) -> bool:
+    """Whether the person's go already covers everything these settings run (`covered_by_the_persons_go`). It is never
+    a statement about cost: whether an account costs nothing is `is_flat`."""
+    return bool(getattr(cfg.ai.budgets, "go_given", False))
+
+
+def own_price(cfg: Any, account: str, short: str) -> Any | None:
+    """The price the person gave a model of an account (`ai.prices`, under the account and the model's short name), or
+    None. The one place it is read from: a price given for another model than the one the name stands for now is no
+    price at all."""
+    price = cfg.ai.prices.get(f"{account}/{short}")
+    if price is None or price.model is None:
+        return price
+    provider = cfg.ai.providers.get(account)
+    stands_for = provider.models.get(short, short) if provider is not None else short
+    return price if price.model == stands_for else None
 
 
 def account_price(cfg: Any, name: str, catalogs: Any) -> dict[str, Any]:
@@ -84,7 +105,7 @@ def account_price(cfg: Any, name: str, catalogs: Any) -> dict[str, Any]:
     found: dict[str, tuple[float, float]] = {}
     complete = bool(models)
     for short, model_id in models.items():
-        price = cfg.ai.prices.get(f"{name}/{short}")
+        price = own_price(cfg, name, short)
         if price is not None:
             read, write = price.input_per_million, price.output_per_million
         else:

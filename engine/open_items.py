@@ -12,15 +12,26 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
-from engine import action_reads, answer_pointed, endings, patterns, repeats, sides
+from engine import (
+    action_reads,
+    answer_pointed,
+    closes,
+    ended_questions,
+    endings,
+    merged_todo,
+    patterns,
+    repeats,
+    reversal,
+    sides,
+)
 from engine.answer_state import answer_states
 from engine.applier import apply_as_person, compare_words, similar_words
-from engine.blocked import Blocker, blocker_of, overdue_day, own_wait
+from engine.blocked import Blocker, blocker_of, overdue_day, standing_hold
 from engine.followups import ROUTING, actions_to_send, held_until_day
 from engine.mail_kinds import TRACKED as TRACKED_MAIL
 from engine.names import People, render_owner
 from engine.origin import origins, source_origin
-from engine.storage import StoreError
+from engine.storage import StoreError, WriteContext
 from engine.titles import _who
 from engine.today import zone
 from engine.views import views_of_item
@@ -29,6 +40,11 @@ from engine.views import views_of_item
 ACTION_STATES = ("no_owner", "on_hold", "overdue", "stale", "open")
 #: A question's state.
 QUESTION_STATES = ("yours", "reading", "answer_waiting", "waiting", "not_sent", "later")
+
+_REOPEN = WriteContext(actor="pm", trust="trusted", op="done.reopen")
+_REOPEN_UNDO = WriteContext(actor="pm", trust="trusted", op=closes.REOPEN_UNDO)
+#: How many ledger entries a reopening writes at the most: the to-do's status and credit, and the next occurrence.
+_REOPEN_ENTRIES = 6
 
 
 @dataclass(frozen=True)
@@ -191,17 +207,15 @@ def open_actions(
         if q.data["status"] == "open" and (q.data.get("resolves") or {}).get("kind") == "owner"
     }
     rows: list[OpenAction] = []
-    to_send = actions_to_send(store, cfg)
+    to_send = actions_to_send(store, cfg, today)
     for a in action_reads.still_to_do(view):
         d = a.data
         if d["status"] not in ("open", "held"):
             continue
-        hold = d.get("on_hold")
-        blocker = blocker_of(view, hold, people, here)
-        if blocker is not None and blocker.resolved:
-            hold = None  # what it waited on is over, so it is due again by its own date
-        elif own_wait(view, d, people.pm):
-            hold, blocker = None, None  # it waits on the person themselves: their own to-do, not blocked
+        hold = standing_hold(view, d, people, here, today=today)
+        blocker = blocker_of(view, d.get("on_hold"), people, here)
+        if hold is None and blocker is not None and not blocker.resolved:
+            blocker = None  # the hold is over, or waits on the person themselves: it is due by its own date
         due = date.fromisoformat(str(d["due"])) if d.get("due") else None
         project = projects.get(d.get("project") or "")
         owners = [
@@ -350,17 +364,69 @@ def closed_by_assistant(row: dict[str, Any]) -> bool:
 
 
 def latest_close(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The latest of an action's ledger entries that set its status to done, or None."""
-    return next((r for r in reversed(rows) if r["field"] == "status" and r["after"] == "done"), None)
+    """The latest of an action's ledger entries that closed it, or None."""
+    return next((r for r in reversed(rows) if closes.closing(r)), None)
 
 
 def last_close(view: Any) -> dict[str, dict[str, Any]]:
-    """For each action, the latest ledger entry that set its status to done, by the action's id."""
+    """For each action, the latest ledger entry that closed it, by the action's id."""
     found: dict[str, dict[str, Any]] = {}
     for row in view.ledger(kind="action", fields=["status"]):
-        if row["after"] == "done":
+        if closes.closing(row):
             found[row["record_id"]] = row
     return found
+
+
+def reopen_in(tx: Any, cfg: Any, action: Any) -> None:
+    """The person reopens a done to-do, inside a transaction the caller holds: the credit goes, and the next occurrence
+    its ending made is taken back. One the assistant closed on its own is a correction it learns from."""
+    from engine.dispatcher import signal_in
+
+    start = tx.ledger_position()
+    closed = latest_close(tx.ledger(kind="action", record_id=action.id))
+    change = {"status": "open", "done_by": [], "reported_by": None}
+    tx.update("action", action.id, change, _REOPEN, read_version=action.version)
+    gone = repeats.take_back_next(tx, action, _REOPEN)
+    ended_questions.bring_back(tx, action.id, _REOPEN, next_taken_back=gone)
+    if closed is not None and closed_by_assistant(closed):
+        note = "Closed by the assistant, reopened from the Done tab"
+        signal_in(tx, cfg, "pulled_back", [action.id], note, changeset=closed["changeset"], from_entry=start)
+
+
+def take_back_reopen(store: Any, action_id: str) -> None:
+    """Undo a reopening: the to-do has the status, the credit and the reporter it had before, the next occurrence is
+    back, and the correction the reopening recorded, if it did, is taken back; one an earlier reopening recorded stands.
+    Raises `StoreError` when there is no reopening to undo or the to-do was changed since."""
+    with store.transaction() as tx:
+        found = reversal.signal_of(tx, ("pulled_back",), "action", action_id)
+        wrote = [e for e in tx.ledger(kind="action", record_id=action_id) if e["op"] == _REOPEN.op]
+        if not wrote:
+            raise StoreError(reversal.NOTHING)
+        first = min(e["seq"] for e in wrote if e["version"] == wrote[-1]["version"])
+        # The correction is this reopening's own only when no earlier reopening lies between where it began and this.
+        earlier = [e["seq"] for e in wrote if e["seq"] < first]
+        if found is not None and max(earlier, default=0) <= found.data["from_entry"] < first:
+            after = reversal.take_back_in(store, tx, found, _REOPEN_UNDO)
+        else:
+            # Nobody but the person closed it, so no correction marks where the act ended: its entries are the ones
+            # written with it, the to-do's own and the next occurrence's that follow.
+            own = [e for e in tx.entries_between(first - 1, first + _REOPEN_ENTRIES) if e["op"] == _REOPEN.op]
+            mine = [
+                e for e in own if e["record_id"] == action_id or e["kind"] == "question" or _next_of(tx, e, action_id)
+            ]
+            reversal.put_back_in(tx, mine, _REOPEN_UNDO)
+            after = None
+    if after is not None:
+        after()
+
+
+def _next_of(tx: Any, entry: dict[str, Any], action_id: str) -> bool:
+    """Whether a ledger entry took away another occurrence of this to-do's repeat."""
+    if entry["field"] is not None:
+        return False
+    this = tx.get("action", action_id)
+    other = tx.get("action", entry["record_id"], include_deleted=True)
+    return other is not None and other.data.get("occurrence_of") == (this.data.get("occurrence_of") or this.id)
 
 
 def _evidence_of(view: Any, people: People, here: Any, row: dict[str, Any]) -> dict[str, Any]:
@@ -555,11 +621,12 @@ def open_questions(store: Any, cfg: Any, today: date, now: datetime | None = Non
 
 
 def merge_actions(store: Any, cfg: Any, keep: str, other: str, read_version: int, other_version: int) -> str:
-    """Keep the action `keep` and close `other`, which it nearly repeats, as one change with one Undo. The kept action's
-    notes gain a line with the other's words (and its notes), it takes the earlier of the two due dates, and the other
-    is dropped with a reason naming the one it went into: the person's own drop, so it is a correction the assistant
-    learns from. `read_version` and `other_version` are the versions the person saw; if either action changed, is not
-    open, or they are the same action, nothing changes. Returns the changeset's id."""
+    """Keep the action `keep` and close `other`, which it nearly repeats, as one change with one Undo. The kept action
+    takes what the other held and it hasn't, and its notes gain the other's words and whatever only one of them can hold
+    (`merged_todo.taken`); the other is dropped with a reason naming the one it went into: the person's own drop, so it
+    is a correction the assistant learns from. One that repeats goes on as the kept one, so its drop makes no next one.
+    `read_version` and `other_version` are the versions the person saw; if either action changed, is not open, or they
+    are the same action, nothing changes. Returns the changeset's id."""
     if keep == other:
         raise StoreError("that is the same action")
     view = store.read()
@@ -570,20 +637,13 @@ def merge_actions(store: Any, cfg: Any, keep: str, other: str, read_version: int
         raise StoreError("only an open action can be merged")
     if kept.version != read_version or closed.version != other_version:
         raise StoreError("one of those actions changed since it was read")
-    words = cfg.language.messages
-    line = words.merged_note.format(text=closed.data["text"])
-    if closed.data.get("notes"):
-        line = f"{line}\n{closed.data['notes']}"
-    notes = f"{kept.data['notes']}\n{line}" if kept.data.get("notes") else line
-    fields: dict[str, Any] = {"notes": notes}
-    dues = sorted(str(x.data["due"]) for x in (kept, closed) if x.data.get("due"))
-    if dues and dues[0] != str(kept.data.get("due") or ""):
-        fields["due"] = dues[0]
+    fields = merged_todo.taken(view, cfg, People(store, cfg), kept, closed)
+    reason = cfg.language.messages.merged_reason.format(text=kept.data["text"])
     ops = [
         {"op": "record.edit", "record": {"kind": "action", "id": keep}, "fields": fields, "read_version": read_version},
-        {"op": "action.drop", "id": other, "reason": words.merged_reason.format(text=kept.data["text"])},
+        {"op": "action.drop", "id": other, "reason": reason},
     ]
-    return apply_as_person(store, cfg, ops, "Merged two to-dos", all_or_nothing=True)
+    return apply_as_person(store, cfg, ops, "Merged two to-dos", merging=keep, merged_in=other, edit_signals="none")
 
 
 __all__ = [

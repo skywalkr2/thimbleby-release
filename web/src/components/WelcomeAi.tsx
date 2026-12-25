@@ -12,7 +12,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { api, ApiError, type S } from "../lib/api";
 import { parseAmount, useAmount, useSmallMoney } from "../lib/money";
-import { problemText } from "../lib/problem";
+import { failedText, problemText } from "../lib/problem";
 import { asReference } from "../lib/secret-ref";
 import { setAccountCheck } from "../lib/account-checks";
 import { freshSettings, inOrder, useAfterSave } from "../lib/settings-save";
@@ -28,7 +28,7 @@ import { domainOf } from "./SafeText";
 import { Button, ButtonLink } from "../ui/Button";
 import { AgentBilling } from "../ui/AgentBilling";
 import { Drawer } from "../ui/Drawer";
-import { restoreFocus } from "./ModalPanel";
+import { DialogFooter, restoreFocus } from "./ModalPanel";
 import { Icon } from "../ui/Icon";
 import { Skeleton } from "../ui/Skeleton";
 import { Pill } from "../ui/Pill";
@@ -97,6 +97,13 @@ const startHarder = (kind: Kind): string => {
   return !kind.model_optional && deep !== "" && deep !== firstExample(kind) && (kind.model_examples ?? []).includes(deep) ? deep : HARDER_SAME;
 };
 
+/** The everyday model a chosen kind starts with: a program's recommended example, unless the program picks its own; a service's comes
+ * from its list. */
+const startModel = (kind: Kind): string => (isBuiltin(kind) && !kind.model_optional ? firstExample(kind) : "");
+
+/** Whether the check of a kind runs by itself once it is chosen: it has all it needs from the person, which is nothing. */
+const startsItself = (kind: Kind): boolean => !kind.needs_key && !kind.local && (kind.base_url !== "" || isBuiltin(kind));
+
 /** An id for the settings from the name the person gave: lowercase letters, digits and dashes, free among the accounts. */
 function idFrom(label: string, fallback: string, taken: Set<string>): string {
   const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
@@ -118,10 +125,21 @@ type Verdict =
   | { state: "idle" }
   | { state: "checking" }
   | { state: "works"; identity: string | null; unknown: string | null; note?: string | null }
-  | { state: "failed"; message: string; retired?: { model: string; next: string | null } };
+  | { state: "failed"; message: string; /** The key itself was refused or missing: only then is its box marked. A service that couldn't be reached marks nothing. */ keyAtFault?: boolean; retired?: { model: string; next: string | null } };
 /** What "Allow" lets a new account read: open material, the internal kind notes and meetings are, and the private kind a
  * connection to the person's own life is (a connection takes the privacy of the side it serves, 6.32). */
 const ALLOWED: Level[] = ["open", "internal", "restricted"];
+/** What an account added from Settings may see until the person changes it, when the person has not allowed more: open material and
+ * the internal kind notes and meetings are; the private kind stays a tick the person gives. */
+const DRAWER_LEVELS: Level[] = ["open", "internal"];
+
+/** What a new account added from Settings starts with: what the person allowed in setup. Setup's "Allow" (and Allow, said later
+ * to an account that waited) keeps every level of `ALLOWED` on its account, so an account holding them all is that answer; with
+ * none (setup's Not now, or never asked), the account starts at `DRAWER_LEVELS`. */
+export function drawerStartLevels(items: readonly { key: string; value?: unknown }[] | undefined): Level[] {
+  const allowed = (items ?? []).some((i) => /^ai\.providers\.[^.]+\.allowed_data$/.test(i.key) && Array.isArray(i.value) && ALLOWED.every((l) => (i.value as unknown[]).includes(l)));
+  return allowed ? ALLOWED : DRAWER_LEVELS;
+}
 
 export function WelcomeAi(props: {
   local: boolean;
@@ -155,7 +173,8 @@ export function WelcomeAi(props: {
   const accounts = useQuery({ queryKey: ["ai-accounts"], queryFn: api.aiAccounts });
   // This tab lost its sign-in: nothing here can load or be saved, so the hint says that and not "something above".
   const signedOut = [settings, accounts, endpoints].some((q) => q.error instanceof ApiError && q.error.status === 401);
-  const checkSize = useQuery({ queryKey: ["ai-check-size"], queryFn: api.aiCheckSize, enabled: !!drawer });
+  // The size of a check: what checking the new account costs, said on the drawer's button and, in setup, beside how the check went.
+  const checkSize = useQuery({ queryKey: ["ai-check-size"], queryFn: api.aiCheckSize });
   // What is typed in the guide stays as a draft in this tab until the account is added, so a reload brings it back. A pasted
   // key is never kept; the drawer in Settings keeps nothing.
   const keepDraft = !props.drawer;
@@ -167,6 +186,11 @@ export function WelcomeAi(props: {
   const [moreOpen, setMoreOpen] = useState(false);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [address, setAddress] = useDraftState("ai", "address", "", keepDraft);
+  // An http:// address on the person's own network: the server asks for a yes to it before anything is sent there. Both are
+  // kept as the address they were said for, so another address is asked about again.
+  const [unprotectedAsked, setUnprotectedAsked] = useState("");
+  const [unprotectedTaken, setUnprotectedTaken] = useState("");
+  const takesUnprotected = (typed: string, taken = unprotectedTaken) => (typed !== "" && taken === typed ? { accept_unencrypted: true } : {});
   const [key, setKey] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [keyRef, setKeyRef] = useDraftState("ai", "key-reference", "", keepDraft);
@@ -174,11 +198,23 @@ export function WelcomeAi(props: {
   const restoredDraft = useRestored("ai") && keepDraft;
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [listProblem, setListProblem] = useState("");
+  /** The model list was refused for the key itself (not recognized, or none given): only then is the key box marked. */
+  const [listKeyAtFault, setListKeyAtFault] = useState(false);
   const [listing, setListing] = useState(false);
   const [filter, setFilter] = useState("");
   const [everyday, setEveryday] = useState("");
   const [harder, setHarder] = useState(HARDER_SAME);
-  const [levels, setLevels] = useState<Level[]>(["open"]);
+  // The person picked a model from the list themselves: the list stays on screen, and nothing says the app picked one.
+  const [ownPick, setOwnPick] = useState(false);
+  // In the guide a new account reads open material only until the person answers its question; the drawer starts at what setup allowed.
+  const startLevels: Level[] = props.drawer ? drawerStartLevels(settings.data?.items) : ["open"];
+  const [levels, setLevels] = useState<Level[]>(startLevels);
+  // The settings can arrive after the form opened: untouched levels follow what they say; levels the person changed stay.
+  const [levelsFrom, setLevelsFrom] = useState(startLevels.join());
+  if (levelsFrom !== startLevels.join()) {
+    setLevelsFrom(startLevels.join());
+    if (levels.join() === levelsFrom) setLevels(startLevels);
+  }
   const [workData, setWorkData] = useState<WorkData | null>(null);
   const [verdict, setVerdict] = useState<Verdict>({ state: "idle" });
   const [elseOpen, setElseOpen] = useState(false);
@@ -295,18 +331,7 @@ export function WelcomeAi(props: {
   // Nothing in the list matches what was typed: there is no model to pick until the search changes.
   const noMatch = !manualModel && !builtin && list.length > 0 && shown.length === 0;
 
-  /** Narrow the list; a chosen model that the search hides is replaced by the first one still shown, in the picker the
-   * person is looking at. */
-  const narrow = (text: string) => {
-    setFilter(text);
-    const wanted = text.trim().toLowerCase();
-    const next = wanted ? list.filter((m) => m.id.toLowerCase().includes(wanted)) : list;
-    if (next.length === 0) return;
-    if (!next.some((m) => m.id === everyday)) setEveryday(next[0].id);
-    if (harder !== HARDER_SAME && !next.some((m) => m.id === harder)) setHarder(next[0].id);
-  };
-
-  // In the drawer: a typed key or name is unsaved text, and the cursor starts in the first main field, the choice of service.
+  // A typed key or name is unsaved text; in the drawer it is asked about before closing, and the cursor starts in the first main field, the choice of service.
   const typed = key.trim() !== "" || keyRef.trim() !== "" || labelTouched;
   const onDirty = drawer?.onDirty;
   useEffect(() => {
@@ -329,6 +354,22 @@ export function WelcomeAi(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kindsShown]);
 
+  // Where the cursor goes once a service is chosen or let go: to the chosen service's heading, at the top of its form, or back to
+  // the card that was chosen, so it is never left on the page's body when the list or the form is replaced.
+  const focusAfter = useRef<"form" | { card: string } | null>(null);
+  const chosenHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    const target = focusAfter.current;
+    if (!target) return;
+    focusAfter.current = null;
+    if (target === "form") {
+      chosenHeading.current?.focus();
+      return;
+    }
+    const radios = Array.from(document.querySelectorAll<HTMLInputElement>('input[type=radio][name^="ai-kind"]'));
+    (radios.find((r) => r.value === target.card) ?? radios.find((r) => r.value === "") ?? radios[0])?.focus();
+  }, [kindId]);
+
   const keyArgs = (over?: { key?: string }) => {
     const pasted = (over?.key ?? key).trim();
     if (props.local && pasted) return { key: pasted };
@@ -337,12 +378,16 @@ export function WelcomeAi(props: {
   };
 
   /** Ask the service for its models. A newer question, or a different choice, makes an older answer irrelevant (null). */
-  const check = async (picked: Kind, over?: { key?: string; address?: string }): Promise<{ models: ModelInfo[]; problem: string; suggested?: string; suggestedHarder?: string } | null> => {
+  const check = async (picked: Kind, over?: { key?: string; address?: string; accepted?: string }): Promise<{ models: ModelInfo[]; problem: string; problemKind?: string; suggested?: string; suggestedHarder?: string } | null> => {
     const mine = ++lookup.current;
     setListing(true);
     setListProblem("");
+    setListKeyAtFault(false);
     const body: S["AiModelsAsk"] = { endpoint: picked.id, ...keyArgs(over) };
-    if (asksAddress(picked)) body.base_url = (over?.address ?? address).trim();
+    if (asksAddress(picked)) {
+      body.base_url = (over?.address ?? address).trim();
+      Object.assign(body, takesUnprotected(body.base_url, over?.accepted));
+    }
     try {
       const answer = await api.aiModels(body);
       if (mine !== lookup.current) return null;
@@ -356,12 +401,15 @@ export function WelcomeAi(props: {
       const suggestedHarder = got.some((m) => m.id === answer.suggested_harder) && answer.suggested_harder !== suggested ? (answer.suggested_harder as string) : HARDER_SAME;
       setModels(got);
       setListProblem(answer.problem ?? "");
+      setListKeyAtFault(answer.problem_kind === "auth" || answer.problem_kind === "no_key");
+      if (answer.problem_kind === "own_network") setUnprotectedAsked(body.base_url ?? "");
       setFilter("");
+      if (!got.some((m) => m.id === everyday)) setOwnPick(false);
       if (got.length) {
         setEveryday((cur) => (got.some((m) => m.id === cur) ? cur : suggested));
         setHarder((cur) => (got.some((m) => m.id === cur) ? cur : suggestedHarder));
       }
-      return { models: got, problem: answer.problem ?? "", suggested, suggestedHarder };
+      return { models: got, problem: answer.problem ?? "", problemKind: answer.problem_kind ?? undefined, suggested, suggestedHarder };
     } catch (err) {
       if (mine !== lookup.current) return null;
       const problem = err instanceof ApiError && err.detail ? err.detail : problemText(err, t);
@@ -381,6 +429,7 @@ export function WelcomeAi(props: {
     over: {
       key?: string;
       address?: string;
+      accepted?: string;
       command?: string;
       model?: string;
       everyday?: string;
@@ -414,10 +463,10 @@ export function WelcomeAi(props: {
     let second = over.harder ?? harder;
     const onFound = over.found ?? (usingFound && picked.id === kindId);
     if (!asAgent && !onFound && (picked.base_url !== "" || props.local) && over.everyday === undefined) {
-      const got = await check(picked, { key: over.key, address: over.address });
+      const got = await check(picked, { key: over.key, address: over.address, accepted: over.accepted });
       if (mine !== verifying.current) return;
       if (!got || got.problem) {
-        setVerdict({ state: "failed", message: got?.problem ?? t("welcome.ai.check_failed") });
+        setVerdict({ state: "failed", message: got?.problem ?? t("welcome.ai.check_failed"), keyAtFault: got?.problemKind === "auth" || got?.problemKind === "no_key" });
         return;
       }
       if (got.models.length) {
@@ -439,17 +488,18 @@ export function WelcomeAi(props: {
       models: picksItself ? { default: "default" } : named ? { everyday: first.trim(), harder: named } : { everyday: first.trim() },
       use: picksItself ? {} : { routine: "everyday", deep: named ? "harder" : "everyday" },
     };
-    if (asksAddress(picked)) asked.base_url = typedAddress;
+    if (asksAddress(picked)) Object.assign(asked, { base_url: typedAddress }, takesUnprotected(typedAddress, over.accepted));
     if (asAgent && !isBuiltin(picked)) asked.agent = { command: typedCommand.split(/\s+/), packet_via: over.packetVia ?? packetVia, output_via: over.outputVia ?? outputVia };
     try {
       const answer = await api.checkAccount(asked);
       if (mine !== verifying.current) return;
+      if (answer.reason === "own_network") setUnprotectedAsked(typedAddress);
       setVerdict(
         answer.ok
           ? { state: "works", identity: answer.identity ?? null, unknown: answer.identity_unknown ?? null, note: answer.program_note ?? null }
           : answer.reason === "model_retired" && answer.model
             ? { state: "failed", message: answer.message, retired: { model: answer.model, next: answer.next_model ?? null } }
-            : { state: "failed", message: answer.message },
+            : { state: "failed", message: answer.message, keyAtFault: answer.reason === "key_refused" || answer.reason === "key_missing" },
       );
       if (!answer.ok && answer.reason === "model_retired" && answer.model) {
         retiredIds.current.add(answer.model);
@@ -470,13 +520,15 @@ export function WelcomeAi(props: {
     setKeyRef("");
     setModels(null);
     setListProblem("");
+    setListKeyAtFault(false);
     setListing(false);
     setFilter("");
-    setEveryday(isBuiltin(picked) && !picked.model_optional ? firstExample(picked) : "");
+    setEveryday(startModel(picked));
     setCustomModel(false);
     setHarder(startHarder(picked));
-    // A new account reads open material only until the person says more (the question on the step, or a tick in the form).
-    setLevels(["open"]);
+    setOwnPick(false);
+    // A new account reads what the form starts with until the person says more (the question on the step, or a tick in the form).
+    setLevels(startLevels);
     setWorkData(null);
     verifying.current += 1;
     setVerdict({ state: "idle" });
@@ -495,10 +547,12 @@ export function WelcomeAi(props: {
       setKeyRef("");
       setModels(null);
       setListProblem("");
+      setListKeyAtFault(false);
       setListing(false);
       setEveryday("");
       setHarder(HARDER_SAME);
-      setLevels(["open"]);
+      setOwnPick(false);
+      setLevels(startLevels);
       setWorkData(null);
       setVerdict({ state: "idle" });
       setProblem("");
@@ -506,42 +560,89 @@ export function WelcomeAi(props: {
     setElseOpen(true);
   };
 
+  /** Step two's way back to step one: the chosen service is let go, with what was typed for it, and the list shows again. */
+  const backToList = () => {
+    focusAfter.current = kindId ? { card: kindId } : null;
+    lookup.current += 1;
+    verifying.current += 1;
+    setKindId("");
+    setUsingFound(false);
+    setKey("");
+    setShowKey(false);
+    setKeyRef("");
+    setModels(null);
+    setListProblem("");
+    setListKeyAtFault(false);
+    setListing(false);
+    setEveryday("");
+    setHarder(HARDER_SAME);
+    setOwnPick(false);
+    setLevels(startLevels);
+    setWorkData(null);
+    setVerdict({ state: "idle" });
+    setProblem("");
+    setAdded(null);
+    setElseOpen(false);
+  };
+
   const choose = (id: string) => {
     const picked = endpoints.data?.find((e) => e.id === id);
     if (!picked) return;
+    focusAfter.current = "form";
     reset(picked);
     setUsingFound(false);
     if (!isService(picked) && !isBuiltin(picked)) setMoreOpen(true);
     setElseOpen(!picked.recommended && !picked.alternative);
     if (!drawer) {
-      // The check runs by itself as soon as the kind has all it needs from the person: nothing, for a server or a program.
-      if (!picked.needs_key && !picked.local && (picked.base_url !== "" || isBuiltin(picked))) {
-        void verify(picked, { model: isBuiltin(picked) && !picked.model_optional ? firstExample(picked) : "", harder: startHarder(picked) });
-      }
+      if (startsItself(picked)) void verify(picked, { model: startModel(picked), harder: startHarder(picked) });
       return;
     }
     // A service with an address and no key needs nothing more from the person: its models are listed at once.
     if (picked.base_url !== "" && !picked.needs_key && !picked.local) void check(picked, {});
   };
 
+  // A choice brought back by a reload, or by coming back to the step, starts as choosing it does: a program's models are set in
+  // the form, and what needs nothing more from the person is checked. Any other kind waits for its key or address.
+  const broughtBack = useRef(keepDraft ? kindId : "");
+  useEffect(() => {
+    if (!endpoints.data || !broughtBack.current) return;
+    const picked = endpoints.data.find((e) => e.id === broughtBack.current);
+    broughtBack.current = "";
+    if (!picked || picked.id !== kindId || !startsItself(picked)) return;
+    setEveryday(startModel(picked));
+    setHarder(startHarder(picked));
+    void verify(picked, { model: startModel(picked), harder: startHarder(picked) });
+    // Only when the kinds first arrive.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [endpoints.data]);
+
+  /** Check on a program: the model it checks is the one the form holds, the person's own choice when there is one. */
+  const checkProgram = (picked: Kind) => {
+    const model = everyday.trim() !== "" || customModel ? everyday : startModel(picked);
+    setEveryday(model);
+    void verify(picked, { model, harder });
+  };
+
   const chooseFound = (endpoint: string) => {
     const picked = endpoints.data?.find((e) => e.id === endpoint);
     const running = found.data?.find((s) => s.endpoint === endpoint);
     if (!picked || !running) return;
+    focusAfter.current = "form";
     reset(picked);
     setUsingFound(true);
     setEveryday(running.models[0] ?? "");
     if (!drawer) void verify(picked, { found: true, model: running.models[0] ?? "" });
   };
 
-  /** Enter in a key field runs the check, as pressing the button does; it never adds the account. */
+  /** Enter in a key or address field runs the check, as pressing the button does; it never adds the account. */
   const enterChecks = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
     e.preventDefault();
     if (!kind) return;
+    const field = e.currentTarget.id;
     if (drawer) {
       if (canCheck) void check(kind);
-    } else void verify(kind, e.currentTarget.id === "ai-key" ? { key: e.currentTarget.value } : {});
+    } else void verify(kind, field === "ai-key" ? { key: e.currentTarget.value } : field === "ai-address" ? { address: e.currentTarget.value } : {});
   };
 
   const keyReady = !kind?.needs_key || !!server || key.trim() !== "" || keyRef.trim() !== "";
@@ -559,6 +660,13 @@ export function WelcomeAi(props: {
     pricesGiven &&
     !!settings.data &&
     !busy;
+
+  // In the drawer one button checks the key and adds the account: while the service's models are not listed yet (or the last
+  // listing failed), it lists them first and goes on with the suggested ones.
+  const listFirst = !!drawer && !!kind && canList && everyday.trim() === "" && (models === null || listProblem !== "");
+  const drawerReady = listFirst
+    ? ACCOUNT_NAME.test(accountId) && shownLabel.trim() !== "" && levels.length > 0 && keyReady && (!kind || !asksAddress(kind) || address.trim() !== "") && !!settings.data && !busy && !listing
+    : ready;
 
   /** Tests every account the assistant's work uses; the lines say how each kind of work answered. Null when it couldn't run. */
   const test = async (): Promise<S["AiTestResult"][] | null> => {
@@ -587,12 +695,12 @@ export function WelcomeAi(props: {
 
   /** Why the drawer's button can't be pressed yet, in words; nothing when it can. */
   const drawerWhy = (() => {
-    if (!drawer || !kind || ready || busy) return "";
+    if (!drawer || !kind || drawerReady || busy || listing) return "";
     if (shownLabel.trim() === "") return t("ai_add.why.name");
     if (generic && command.trim() === "") return t("welcome.advanced.why_command");
     if (asksAddress(kind) && address.trim() === "") return t("welcome.ai.why.address");
     if (agent ? false : !keyReady) return t("welcome.ai.why.key");
-    if (!programPicks && everyday.trim() === "") return t(manualModel || builtin ? "welcome.ai.why.model" : "ai_add.why.models");
+    if (!listFirst && !programPicks && everyday.trim() === "") return t(manualModel || builtin ? "welcome.ai.why.model" : "ai_add.why.models");
     if (noMatch) return t("welcome.ai.model_none");
     if (levels.length === 0) return t("ai_add.why.levels");
     if (!pricesGiven) return t("welcome.ai.why.price");
@@ -602,17 +710,46 @@ export function WelcomeAi(props: {
   })();
 
   /** About what checking the new account costs: the check's calls priced with the dearest model it will use. */
-  const checkUsd = (() => {
-    if (!drawer || !checkSize.data || agent || server) return null;
-    const second = harder !== HARDER_SAME && harder !== everyday ? harder : "";
-    const used = [everyday, ...(second ? [second] : [])].map((id) => list.find((m) => m.id === id));
+  const costOf = (daily: string, hard: string, among: ModelInfo[]): number | null => {
+    if (!checkSize.data || agent || server) return null;
+    const second = hard !== HARDER_SAME && hard !== daily ? hard : "";
+    const used = [daily, ...(second ? [second] : [])].map((id) => among.find((m) => m.id === id));
     if (used.some((m) => m?.input_per_million == null || m?.output_per_million == null)) return null;
     return Math.max(...used.map((m) => ((m?.input_per_million ?? 0) * checkSize.data.input_tokens + (m?.output_per_million ?? 0) * checkSize.data.output_tokens) / 1e6));
-  })();
+  };
+  const checkUsd = costOf(everyday, harder, list);
 
   // A check that would cost more than the person asked to be asked about waits for a second press, with its cost shown.
   const overLimit = !!drawer && chosenFor !== "none" && checkUsd != null && checkUsd > confirmAbove;
-  const addOrAsk = () => {
+  const addOrAsk = async () => {
+    if (listFirst && kind) {
+      // The key is checked by listing the service's models; the account is added at once with the ones the app suggests. A
+      // refusal, no suggestion, a model with no known price or a check above the person's limit stops here, with that on screen.
+      const got = await check(kind);
+      if (!got || got.problem || !got.suggested) return;
+      const second = got.suggestedHarder ?? HARDER_SAME;
+      const priced = (id: string) => {
+        const m = got.models.find((x) => x.id === id);
+        return m?.input_per_million != null && m?.output_per_million != null;
+      };
+      const unlisted = [got.suggested, ...(second !== HARDER_SAME ? [second] : [])].filter((id) => !priced(id));
+      if (unlisted.length > 0) {
+        try {
+          const missing = await api.aiPricesMissing({ endpoint: kind.id, models: unlisted, ...(asksAddress(kind) && address.trim() ? { base_url: address.trim() } : {}) });
+          if (missing.unpriced.length > 0) return;
+        } catch {
+          return;
+        }
+      }
+      const cost = costOf(got.suggested, second, got.models);
+      if (chosenFor !== "none" && cost != null && cost > confirmAbove) {
+        setAskedGo(true);
+        return;
+      }
+      setAskedGo(false);
+      void add({ everyday: got.suggested, harder: second });
+      return;
+    }
     if (overLimit && !askedGo) {
       setAskedGo(true);
       return;
@@ -622,15 +759,17 @@ export function WelcomeAi(props: {
   };
 
   /** Saves the account. In the guide it then tests it and says whether the work is ready (true), so Continue can go on. */
-  const add = async (): Promise<boolean> => {
+  const add = async (over: { everyday?: string; harder?: string } = {}): Promise<boolean> => {
     if (!kind || !settings.data) return false;
-    const second = harder !== HARDER_SAME && harder !== everyday ? harder : "";
+    const daily = over.everyday ?? everyday;
+    const hard = over.harder ?? harder;
+    const second = hard !== HARDER_SAME && hard !== daily ? hard : "";
     const body: S["AiAccountAdd"] = {
       name: accountId,
       label: shownLabel.trim(),
       adapter: kind.adapter,
       endpoint: kind.id,
-      models: programPicks ? {} : second ? { everyday: everyday.trim(), harder: second } : { everyday: everyday.trim() },
+      models: programPicks ? {} : second ? { everyday: daily.trim(), harder: second } : { everyday: daily.trim() },
       allowed_data: levels,
       // Read on the server's own settings when the add is made (see below).
       fingerprint: settings.data.fingerprint,
@@ -643,7 +782,7 @@ export function WelcomeAi(props: {
       if (programPicks) body.use_for = ["routine", "deep"];
       else body.use = { routine: "everyday", deep: second ? "harder" : "everyday" };
     }
-    if (takesAddress(kind) && address.trim()) body.base_url = address.trim();
+    if (takesAddress(kind) && address.trim()) Object.assign(body, { base_url: address.trim() }, takesUnprotected(address.trim()));
     // A price the person gave is kept with the account, by the model's short name.
     if (agent && agentFlat !== null) body.flat_rate = agentFlat;
     else if (unpriced.length > 0 && flat) body.flat_rate = true;
@@ -719,7 +858,7 @@ export function WelcomeAi(props: {
           } catch (err) {
             // Nothing is left on the row that would say a check is still running.
             for (const name of [accountId, ...replaced.map((a) => a.name)]) setAccountCheck(name, null);
-            push({ message: t("error.failed", { detail: err instanceof ApiError ? err.detail : "" }), tone: "warn" });
+            push({ message: failedText(err, t), tone: "warn" });
           }
           await client.invalidateQueries({ queryKey: ["ai-accounts"] });
           await client.invalidateQueries({ queryKey: ["setup"] });
@@ -734,6 +873,7 @@ export function WelcomeAi(props: {
     } catch (err) {
       // The typed values stay, so a correction is one edit away. A changed file means the form is out of date.
       if (err instanceof ApiError && err.status === 409) void client.invalidateQueries({ queryKey: ["settings"] });
+      if (err instanceof ApiError && err.needs === "accept-unencrypted") setUnprotectedAsked(address.trim());
       setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
       return false;
     } finally {
@@ -800,14 +940,17 @@ export function WelcomeAi(props: {
     if (verdict.state === "checking") return t(kind.needs_key ? "welcome.ai.why.checking" : "welcome.ai.why.checking_plain");
     if (verdict.state === "failed") return t("welcome.ai.why.failed");
     if (verdict.state === "idle" && (manualModel || (!builtin && list.length === 0 && asked)) && everyday.trim() === "") return t("welcome.ai.why.model");
+    if (verdict.state === "idle" && list.length > 0 && everyday.trim() === "") return t("welcome.ai.why.pick_model");
     if (verdict.state === "idle") return t("welcome.ai.why.not_checked");
     if (workData === null) return t("welcome.ai.why.allow");
     if (!ready) return t(signedOut ? "error.signed_out" : "welcome.ai.why.not_ready");
     return "";
   })();
-  // A step that is done already has its account: choosing another service to add one more never takes Continue away. Going on
-  // leaves what was begun unsaved, as leaving the card does.
-  const another = !!props.done && !!kind && !added && incomplete !== "";
+  // A step that is done already has its account: a service chosen to add one more, with nothing filled in yet, never takes
+  // Continue away. Once anything is filled in or its check is under way, Continue is held with the form's own reason, so a
+  // pasted key is never dropped without a word; "Choose a different service", or emptying the box, lets it go.
+  const begun = typed || address.trim() !== (kind?.base_url ?? "") || command.trim() !== "" || (manualModel && !builtin && everyday.trim() !== "") || verdict.state === "checking" || verdict.state === "works";
+  const another = !!props.done && !!kind && !added && incomplete !== "" && !begun;
   /** Why Continue can't be pressed yet, in words; nothing when it can. */
   const missing = another ? "" : incomplete;
   const spendWhy = guide && spend.bad ? t("welcome.spend.bad") : "";
@@ -830,9 +973,11 @@ export function WelcomeAi(props: {
     }
     return true;
   };
-  useContinue(guide ? { run: carryOn, disabled: !!(missing || spendWhy), why: missing || spendWhy } : null);
+  useContinue(guide ? { run: carryOn, disabled: !!(missing || spendWhy), why: missing || spendWhy, untouched: !kindId && !spend.pending && !spend.bad } : null);
 
   // The kinds under Something else are a group of their own: one group holding both would have two radios checked at once.
+  // For someone with no key yet: the services the catalog says cost nothing, and one that runs here only where the app does.
+  const freeWays = guide ? all.filter((k) => !!k.free_way && (props.local || !k.local)) : [];
   const underElse = (e: Kind) => kindChoice(e, gated ? "ai-kind-else" : "ai-kind");
   const kindChoice = (e: Kind, group = "ai-kind") => (
     <RadioCard
@@ -843,12 +988,14 @@ export function WelcomeAi(props: {
       onChange={() => choose(e.id)}
       tag={e.recommended && guide ? <Pill>{t("welcome.ai.recommended")}</Pill> : undefined}
       title={e.name}
-      description={
+      description={e.summary || e.note}
+      detailsLabel={t("welcome.ai.details")}
+      details={
         <>
-          {e.summary || e.note}
-          <span className="hint block" data-data-path={e.data_path}>
+          <span className="block" data-data-path={e.data_path}>
             {dataPathText(e.data_path, e.data_path_detail, e.data_path_host, t)}
           </span>
+          <span className="block">{t("welcome.spend.flat")}</span>
         </>
       }
     />
@@ -896,10 +1043,12 @@ export function WelcomeAi(props: {
     return parts.join(" ");
   };
 
-  /** Choosing another model starts the check again with it, since the check is of the model that will do the work. */
+  /** Choosing a model starts the check with it, since the check is of the model that will do the work. While the key or the address
+   * is still missing the check waits for it. */
   const pickModel = (setter: (v: string) => void, which: "everyday" | "harder") => (value: string) => {
     setter(value);
-    if (guide && kind && verdict.state !== "idle") void verify(kind, which === "everyday" ? { everyday: value } : { everyday, harder: value });
+    setOwnPick(true);
+    if (guide && kind) void verify(kind, which === "everyday" ? { everyday: value } : { everyday, harder: value });
   };
 
   const modelSelect = (props2: { id: string; label: string; value: string; onChange: (v: string) => void; same?: boolean }) => (
@@ -909,18 +1058,20 @@ export function WelcomeAi(props: {
       value={props2.value}
       onChange={props2.onChange}
       models={shown}
+      keep={[props2.value]}
       pickLabel={t("welcome.ai.model_pick")}
       sameLabel={props2.same ? t("welcome.ai.model_same") : undefined}
       note={props2.value === HARDER_SAME ? "" : modelNote(props2.value)}
     />
   );
 
-  /** The models the service lists, to choose from: the app's suggestion is already chosen, when it has one. */
+  /** The models the service lists, to choose from: the app's suggestion is already chosen, when it has one. The search only
+   * narrows what is listed; it never chooses, and a model already chosen stays chosen and listed. */
   const modelFields = (
     <>
       {list.length > SEARCH_ABOVE && (
         <FormBlock>
-          <SearchField id="ai-model-find" label={t("welcome.ai.model_find")} value={filter} onChange={narrow} />
+          <SearchField id="ai-model-find" label={t("welcome.ai.model_find")} value={filter} onChange={setFilter} />
           {noMatch && (
             <p className="hint" role="status">
               {t("welcome.ai.model_none")}
@@ -1044,6 +1195,7 @@ export function WelcomeAi(props: {
                 onClick={() => {
                   const next = verdict.retired?.next ?? "";
                   setEveryday(next);
+                  setOwnPick(false);
                   void verify(kind, { everyday: next, model: next });
                 }}
               >
@@ -1055,7 +1207,7 @@ export function WelcomeAi(props: {
       )}
       {kind && !kind.local && (verdict.state === "works" || verdict.state === "failed") && (
         <p className="hint" data-check-cost="">
-          {t("welcome.ai.check_cost")}
+          {checkUsd != null ? t("welcome.ai.check_cost_amount", { amount: money(checkUsd) }) : t("welcome.ai.check_cost")}
         </p>
       )}
     </div>
@@ -1065,9 +1217,15 @@ export function WelcomeAi(props: {
   const link = (url: string | null | undefined, label: string) => {
     const domain = url ? domainOf(url) : null;
     return url && domain ? (
-      <ButtonLink variant="quiet" size="sm" href={url} target="_blank" rel="noopener noreferrer">
+      <ButtonLink
+        variant="quiet"
+        size="sm"
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`${label} ${t("welcome.ai.step.opens", { domain })}`}
+      >
         {label} <Icon name="external" size={14} />
-        <span className="sr"> {t("welcome.ai.step.opens", { domain })}</span>
       </ButtonLink>
     ) : null;
   };
@@ -1098,7 +1256,7 @@ export function WelcomeAi(props: {
           spellCheck={false}
           disabled={keyRef.trim() !== ""}
           aria-describedby="ai-key-hint"
-          aria-invalid={verdict.state === "failed" ? true : undefined}
+          aria-invalid={(verdict.state === "failed" && verdict.keyAtFault) || (listProblem && listKeyAtFault) ? true : undefined}
           data-key-field-state={verdict.state}
           onKeyDown={enterChecks}
           onBlur={(e) => {
@@ -1204,9 +1362,38 @@ export function WelcomeAi(props: {
             e.preventDefault();
           }}
         >
-          <CheckboxGroup legend={t("welcome.ai.kind")}>
+          {kind && (
+            <div className="chosen-service" data-chosen-service="">
+              <h3 className="chosen-service-name" ref={chosenHeading} tabIndex={-1}>
+                {kind.name}
+              </h3>
+              <Button variant="quiet" size="sm" onClick={backToList}>
+                {t("welcome.ai.change_service")}
+              </Button>
+            </div>
+          )}
+          {!kind && freeWays.length > 0 && (
+            <div className="free-ways" role="group" aria-labelledby="ai-free-title" data-free-ways="">
+              <h3 id="ai-free-title">{tn("welcome.ai.free", freeWays.length)}</h3>
+              <div className="free-way-list">
+                {freeWays.map((k) => (
+                  // A server found running here is used as it is; the rest open their own steps.
+                  <button key={k.id} type="button" className="else-line" onClick={() => (foundIds.has(k.id) ? chooseFound(k.id) : choose(k.id))}>
+                    <span>
+                      <strong>{k.name}</strong>
+                      <span className="hint block">{k.free_way}</span>
+                    </span>
+                    <Icon name="chevron" size={16} />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {!kind && (
+          // In Settings one plain line says how to choose among the services; setup's step has its own words for it.
+          <CheckboxGroup legend={t("welcome.ai.kind")} hint={drawer ? t("ai_add.kind_hint") : undefined}>
             {gated && (
-              <RadioCards ref={firstKind} className="cards-three">
+              <RadioCards ref={firstKind} className="cards-three" arrowsMove>
                 {featured.map((e) => kindChoice(e))}
                 <RadioCard name="ai-kind" value="" checked={elseShown} onChange={chooseSomethingElse} title={t("welcome.ai.else")} description={t("welcome.ai.else_note")} />
               </RadioCards>
@@ -1234,7 +1421,7 @@ export function WelcomeAi(props: {
                     {shownGroup === g.id && (
                       <div id={`ai-else-${g.id}`} className="else-body">
                         {g.id === "computer" && foundCards}
-                        {g.kinds.length > 0 && <RadioCards>{g.kinds.map(underElse)}</RadioCards>}
+                        {g.kinds.length > 0 && <RadioCards arrowsMove>{g.kinds.map(underElse)}</RadioCards>}
                       </div>
                     )}
                   </div>
@@ -1245,14 +1432,14 @@ export function WelcomeAi(props: {
               <div>
                 {foundCards}
                 {services.length > 0 && (
-                  <RadioCards ref={firstKind}>
+                  <RadioCards ref={firstKind} arrowsMove>
                     {services.map(underElse)}
                   </RadioCards>
                 )}
                 {apps.length > 0 && (
                   <FormBlock className="ai-apps-group" role="group" aria-labelledby="ai-apps-title">
                     <h3 id="ai-apps-title">{t("welcome.ai.apps")}</h3>
-                    <RadioCards>{apps.map(underElse)}</RadioCards>
+                    <RadioCards arrowsMove>{apps.map(underElse)}</RadioCards>
                   </FormBlock>
                 )}
                 {more.length > 0 && (
@@ -1262,15 +1449,16 @@ export function WelcomeAi(props: {
                     onToggle={(e) => setMoreOpen((e.currentTarget as HTMLDetailsElement).open)}
                   >
                     <summary>{t("welcome.ai.more")}</summary>
-                    <RadioCards>{more.map(underElse)}</RadioCards>
+                    <RadioCards arrowsMove>{more.map(underElse)}</RadioCards>
                   </details>
                 )}
               </div>
             )}
           </CheckboxGroup>
+          )}
           {kind && (
             <>
-              {kind.summary && kind.note && (
+              {kind.note && (
                 <p className="hint" data-kind-note="">
                   {kind.note}
                 </p>
@@ -1283,6 +1471,7 @@ export function WelcomeAi(props: {
                     value={address}
                     autoComplete="off"
                     aria-describedby="ai-address-hint"
+                    onKeyDown={enterChecks}
                     onChange={(e) => {
                       setAddress(e.target.value);
                       if (guide) {
@@ -1299,6 +1488,22 @@ export function WelcomeAi(props: {
                   </p>
                 </FormField>
               )}
+              {kind && asksAddress(kind) && address.trim() !== "" && unprotectedAsked === address.trim() && (
+                <label className="check-line">
+                  <input
+                    type="checkbox"
+                    checked={unprotectedTaken === address.trim()}
+                    onChange={(e) => {
+                      const accepted = e.target.checked ? address.trim() : "";
+                      setUnprotectedTaken(accepted);
+                      setProblem("");
+                      if (guide) void verify(kind, { accepted });
+                      else if (accepted && canList) void check(kind, { accepted });
+                    }}
+                  />{" "}
+                  {t("welcome.ai.accept_unencrypted")}
+                </label>
+              )}
               {builtin && kind.installed != null && (
                 <div className="check-row">
                   <p className="hint" id="ai-app-status" role="status">
@@ -1314,7 +1519,7 @@ export function WelcomeAi(props: {
                         return endpoints.refetch();
                       })().then((again) => {
                         const now = again.data?.find((e) => e.id === kind.id);
-                        if (guide && now?.installed) void verify(now, { model: !now.model_optional ? firstExample(now) : "", harder: startHarder(now) });
+                        if (guide && now?.installed) checkProgram(now);
                       })
                     }
                   >
@@ -1358,7 +1563,8 @@ export function WelcomeAi(props: {
                       }}
                     />
                     <p className="hint" id="ai-command-hint">
-                      {t("welcome.advanced.command_hint")}
+                      {/* The person types this mark into the box as it is written. */}
+                      {t("welcome.advanced.command_hint", { model: "{model}" })}
                     </p>
                   </FormField>
                   <CheckboxGroup legend={t("welcome.ai.packet_via")}>
@@ -1452,22 +1658,8 @@ export function WelcomeAi(props: {
                 </section>
               )}
               {guide && verdictLine}
-              {canList && !guide && !kind.local && (
-                <div className="check-row">
-                  <Button disabled={!canCheck} onClick={() => void check(kind)}>
-                    {t("welcome.ai.check")}
-                  </Button>
-                  <div role="status" aria-live="polite">
-                    {listing && <p className="hint">{t("welcome.ai.checking")}</p>}
-                  </div>
-                  {listProblem && (
-                    <p className="problem-note" role="alert">
-                      {listProblem}
-                    </p>
-                  )}
-                </div>
-              )}
-              {canList && !guide && kind.local && (
+              {/* In the drawer the button at its foot checks the key; how the check went is said here, under the key. */}
+              {canList && !guide && (
                 <div role="status" aria-live="polite">
                   {listing && <p className="hint">{t("welcome.ai.checking")}</p>}
                   {listProblem && (
@@ -1529,7 +1721,7 @@ export function WelcomeAi(props: {
                       </FormField>
                       {examples.length > 1 && (
                         <FormField id="ai-model-harder" label={t("welcome.ai.model_harder")}>
-                          <Select id="ai-model-harder" value={harder} onChange={(e) => setHarder(e.target.value)}>
+                          <Select id="ai-model-harder" value={harder} onChange={(e) => pickModel(setHarder, "harder")(e.target.value)}>
                             <option value={HARDER_SAME}>{t("welcome.ai.model_same")}</option>
                             {examples.map((m) => (
                               <option key={m} value={m}>
@@ -1565,8 +1757,9 @@ export function WelcomeAi(props: {
                         </FormField>
                       )}
                     </>
-                  ) : guide && (everyday !== "" || list.length === 0) ? (
-                    // The app's suggestion is used without showing a model's name; with none, the person picks below.
+                  ) : guide && ((everyday !== "" && !ownPick) || list.length === 0) ? (
+                    // The app's suggestion is used without showing a model's name; with none, the person picks below, and what they
+                    // picked stays there to change.
                     list.length > 0 && <p className="hint">{t("welcome.ai.model_auto")}</p>
                   ) : guide ? (
                     modelFields
@@ -1700,7 +1893,8 @@ export function WelcomeAi(props: {
                 </p>
               )}
               {drawer && (
-                <Actions align="end">
+                // At the drawer's foot and kept in view while the form above it scrolls: one main button that checks the key and adds the account.
+                <DialogFooter data-add-foot="">
                   <Button variant="quiet" disabled={busy} onClick={drawer.onCancel}>
                     {t("ai_add.cancel")}
                   </Button>
@@ -1709,9 +1903,11 @@ export function WelcomeAi(props: {
                       {drawerWhy}
                     </p>
                   )}
-                  <Button variant="primary" disabled={!ready} aria-describedby={drawerWhy ? "ai-add-why" : undefined} onClick={addOrAsk}>
+                  <Button variant="primary" disabled={!drawerReady} aria-describedby={drawerWhy ? "ai-add-why" : undefined} onClick={() => void addOrAsk()}>
                     {busy
                       ? t("ai_add.adding")
+                      : listing
+                        ? t("ai_add.checking")
                       : chosenFor === "none"
                         ? t("ai_add.add")
                         : checkUsd == null
@@ -1720,11 +1916,11 @@ export function WelcomeAi(props: {
                             ? t("ai_add.go_ahead", { amount: money(checkUsd) })
                             : t("ai_add.add_check_cost", { amount: money(checkUsd) })}
                   </Button>
-                </Actions>
+                </DialogFooter>
               )}
             </>
           )}
-          {guide && !kind && spend.node}
+          {guide && !kind && spend.nodeShort}
           {guide && !hasSlot && (
             <Actions align="end">
               <Button variant="primary" loading={busy || testing} disabled={!!(missing || spendWhy)} reason={missing || spendWhy || undefined} onClick={() => void carryOn()}>

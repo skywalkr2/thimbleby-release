@@ -55,6 +55,31 @@ def test_the_summary_comes_from_the_manifest_not_the_description():
     assert packs.compatible(entry, "0.3.33") is True and packs.compatible(entry, "0.4.0") is False
 
 
+def test_keys_from_the_person_leave_out_those_its_sign_ins_bring_with_them_s1804():
+    """A careful person reading what an add-on can access: the app registration a sign-in brings with it (a running
+    add-on says so; one the app's maintainers make comes with it) is not a key they give, and any other declared key
+    is."""
+    from types import SimpleNamespace
+
+    listed = packs.parse(FEED, FEED_TEXT).entries[0]
+    assert listed.provides.get("sign_ins") and listed.requires.get("secrets")
+    entry = listed.model_copy(update={"maintainers": False})
+    assert packs.summary(entry.provides, entry.requires, None, packs.entry_supplied(entry, {}))["reaches"]["keys"] == 1
+    ours = listed.model_copy(update={"maintainers": True})
+    assert packs.summary(ours.provides, ours.requires, None, packs.entry_supplied(ours, {}))["reaches"]["keys"] == 0
+    secrets = list(entry.requires["secrets"])
+    own = SimpleNamespace(plugin=entry.id, default_client_id="id", client_id=secrets[0], client_secret=None)
+    bare = SimpleNamespace(plugin=entry.id, default_client_id=None, client_id=secrets[0], client_secret=None)
+    running = packs.supplied_secrets([own], lambda _s: True)
+    assert packs.entry_supplied(entry, running) == {secrets[0]}
+    # Running, with no registration of its own (or one that doesn't allow this app's address): the person gives it, even
+    # for the maintainers' add-on.
+    for given in (packs.supplied_secrets([bare], lambda _s: True), packs.supplied_secrets([own], lambda _s: False)):
+        assert (
+            packs.summary(ours.provides, ours.requires, None, packs.entry_supplied(ours, given))["reaches"]["keys"] == 1
+        )
+
+
 def test_the_summary_says_what_an_entry_will_ask_for_in_each_group_and_nothing_for_an_empty_one():
     what = packs.summary(
         {"channels": ["p/send", "p/write"], "sign_ins": ["p/account"], "connectors": []},
@@ -325,9 +350,65 @@ def test_a_start_offline_keeps_the_copy_and_says_why(tmp_path, monkeypatch):
     assert "outage" not in feed.notes[0]
 
 
+def test_a_start_before_the_network_is_up_asks_again_by_itself_until_the_add_ons_are_listed(tmp_path, monkeypatch):
+    """Opened a moment before the network answers, setup showed no mail add-on, and nothing asked again."""
+    asked = []
+
+    def answer(request):
+        asked.append(str(request.url))
+        if len(asked) < 3:
+            raise httpx.ConnectError("refused")
+        return feed_only(FEED_TEXT).handler(request)
+
+    ws, cfg, worker = _worker_with_catalog(tmp_path, monkeypatch, httpx.MockTransport(answer))
+    waited = []
+    monkeypatch.setattr(worker._stop, "wait", lambda seconds=None: bool(waited.append(seconds)))
+    before = worker.events.version
+    worker.read_catalogs_soon().join(timeout=30)
+    assert waited == list(packs.UNREACHED_FIRST_WAITS[:2]), "soon at first, and not again once it answered"
+    (feed,) = packs.read_feeds([FEED], ws.private_dir, 24, trust=lambda _u: OWN)
+    assert [e.id for e in feed.entries] == ["harbor"]
+    assert worker.events.touched_since(before) == {"packs"}, "the open screens are told to read the list again"
+
+
+def test_asking_again_for_the_catalogs_ends_when_the_app_stops(tmp_path, monkeypatch):
+    def refuse(_request):
+        raise httpx.ConnectError("refused")
+
+    ws, cfg, worker = _worker_with_catalog(tmp_path, monkeypatch, httpx.MockTransport(refuse))
+    thread = worker.read_catalogs_soon()
+    worker.stop()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+
+
 def test_a_start_with_no_catalog_listed_reads_nothing(tmp_path, monkeypatch):
     ws, cfg, worker = _worker_with_catalog(tmp_path, monkeypatch, httpx.MockTransport(lambda r: httpx.Response(500)))
     settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
     settings["plugins"]["catalog"]["enabled"] = False
     (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
     assert worker.read_catalogs_soon() is None
+
+
+def test_a_catalog_that_cant_be_reached_is_not_asked_again_by_every_screen(tmp_path):
+    """Behind a network that doesn't answer, each screen that shows add-ons asked again and waited it out."""
+    from engine.connectors import ConnectorError
+
+    asked = []
+
+    class Silent:
+        def get(self, url, **_kw):
+            asked.append(url)
+            raise ConnectorError("offline", "no answer")
+
+    def read(now, **kw):
+        return packs.read_feeds([FEED], tmp_path, 24, web_for=lambda _u: Silent(), now=now, trust=lambda _u: OWN, **kw)
+
+    first = read(1000.0)
+    again = read(1010.0)
+    assert asked == [FEED]
+    assert first[0].error and again[0].error == first[0].error  # the reason is still said
+    read(1011.0, refresh=True)
+    assert len(asked) == 2  # Refresh asks at once
+    read(1011.0 + packs.UNREACHED_RETRY_SECONDS)
+    assert len(asked) == 3  # and so does the next look a minute later

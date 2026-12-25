@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { announceSignIn } from "../lib/sign-in-window";
 import { ConnectionProvider } from "../lib/connection";
-import { Refuse, inHours, fakeApi, renderApp } from "../test-utils";
+import { Refuse, inHours, fakeApi, renderApp, wholeText } from "../test-utils";
 import { Sources } from "./Sources";
 
 // One account's card on Connections (design 7.9): who it is, how it stands, the sides it is for with Change, its one button when
@@ -51,6 +51,12 @@ function open(sources: Source[], extra: Record<string, (b: unknown) => unknown> 
   return calls;
 }
 
+/** With several accounts each card is one short row; its parts show once Details is pressed (a card that needs the person is open). */
+async function showDetails(card: HTMLElement) {
+  const button = within(card).queryByRole("button", { name: /^Show details for / });
+  if (button) await userEvent.click(button);
+}
+
 beforeEach(() => {
   vi.stubGlobal("open", () => ({ closed: false, close: () => undefined, location: { set href(_: string) {} } }));
 });
@@ -72,13 +78,17 @@ test("an account that needs the person is a card with its edge, its state in wor
 test("a connection is a row of its card named by what it is, with a status in words", async () => {
   open(failing);
   const card = await screen.findByRole("region", { name: BLAKE });
+  await showDetails(card);
   const inbox = within(card).getByRole("listitem", { name: `Inbox, ${BLAKE}` });
   expect(within(inbox).getByText("Inbox")).toBeInTheDocument();
   expect(within(inbox).getByText(/Mail sent to you/)).toBeInTheDocument();
   expect(inbox.querySelector("[data-state-mark]")).toHaveTextContent(/^Not read since /);
   const calendar = within(card).getByRole("listitem", { name: `Calendar, ${BLAKE}` });
   expect(within(calendar).getByText("Calendar")).toBeInTheDocument();
-  const healthy = within(await screen.findByRole("region", { name: ALEX })).getByRole("listitem");
+  const alex = await screen.findByRole("region", { name: ALEX });
+  expect(within(alex).queryByRole("listitem")).toBeNull();
+  await showDetails(alex);
+  const healthy = within(alex).getByRole("listitem");
   expect(healthy.querySelector("[data-state-mark]")).toHaveTextContent("Read 2 min ago");
 });
 
@@ -96,19 +106,33 @@ test("connections that differ in privacy each say their own", async () => {
   expect(card.querySelectorAll("[data-pill]")).toHaveLength(0);
 });
 
-test("the sides it is for are chips, and Change opens the boxes to pick them again, with Done to close", async () => {
+test("the sides it is for are chips, and the account's menu opens the boxes to pick them again, with Done to close (S-1661)", async () => {
   const user = userEvent.setup();
   open([part("a", ALEX, { sides: ["PRJ-2"] })]);
   const card = await screen.findByRole("region", { name: ALEX });
   await waitFor(() => expect(card.querySelector("[data-side-chip]")).not.toBeNull());
   expect(card.querySelector("[data-side-chip]")).toHaveTextContent("Northwind Clinic");
-  const change = within(card).getByRole("button", { name: `Change the sides ${ALEX} is for` });
-  expect(change).toHaveAttribute("aria-expanded", "false");
-  await user.click(change);
+  const menu = within(card).getByRole("button", { name: `More actions for ${ALEX}` });
+  await user.click(menu);
+  await user.click(await screen.findByRole("menuitem", { name: "Change which sides it is for" }));
   const editor = card.querySelector("[data-card-sides-editor]") as HTMLElement;
   expect(within(editor).getByRole("checkbox", { name: "Northwind Clinic" })).toBeChecked();
   await user.click(within(editor).getByRole("button", { name: "Done" }));
   expect(card.querySelector("[data-card-sides-editor]")).toBeNull();
+  await waitFor(() => expect(menu).toHaveFocus());
+});
+
+test("each of an account's actions is offered once: Sign out on the line saying who is signed in, the rest in its one menu (S-1661)", async () => {
+  const user = userEvent.setup();
+  open([part("a", ALEX, { sides: ["PRJ-2"] })]);
+  const card = await screen.findByRole("region", { name: ALEX });
+  await waitFor(() => expect(card.querySelector("[data-side-chip]")).not.toBeNull());
+  expect(card.querySelectorAll("[data-row-menu], [aria-haspopup='menu']").length).toBeLessThanOrEqual(1);
+  expect(within(card).getAllByRole("button", { name: /^Sign out/ })).toHaveLength(1);
+  expect(within(card).queryByRole("button", { name: /^Change/ })).toBeNull();
+  await user.click(within(card).getByRole("button", { name: `More actions for ${ALEX}` }));
+  const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
+  expect(items).toEqual(["Choose what to read", "Check reading", "Change which sides it is for"]);
 });
 
 test("Sign in again opens the service's window for that account's address, and waits with a way to cancel", async () => {
@@ -140,16 +164,54 @@ test("a sign-in that came back as another account is refused in words naming bot
   expect(screen.getAllByRole("region", { name: new RegExp(`${ALEX}|${BLAKE}`) })).toHaveLength(2);
 });
 
-test("signing an account out is in its menu and asks first", async () => {
+test("signing an account out is on the card and asks first", async () => {
   const user = userEvent.setup();
   const calls = open([part("a", ALEX)], { "DELETE sign-ins/pack/account?account=k0": () => ({ ok: "signed_out" }) });
   const card = await screen.findByRole("region", { name: ALEX });
-  await user.click(within(card).getByRole("button", { name: `More actions for ${ALEX}` }));
-  await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+  await user.click(await within(card).findByRole("button", { name: `Sign out ${ALEX}` }));
   const dialog = await screen.findByRole("dialog");
   expect(calls.some((c) => c.route.startsWith("DELETE sign-ins"))).toBe(false);
   await user.click(within(dialog).getByRole("button", { name: "Sign out" }));
   await waitFor(() => expect(calls.some((c) => c.route.startsWith("DELETE sign-ins/pack/account"))).toBe(true));
+});
+
+/** Signs the first account out on its card, with a server that refuses, and what the sign-ins say when they are read again. */
+async function refusedSignOut(after: S["SignInView"][] | Refuse) {
+  const user = userEvent.setup();
+  let refused = false;
+  open([part("a", ALEX)], {
+    "GET sign-ins": () => (refused ? after : [signIn([{ address: ALEX, status: "signed_in" }])]),
+    "DELETE sign-ins/pack/account?account=k0": () => ((refused = true), new Refuse(500, "")),
+  });
+  const card = await screen.findByRole("region", { name: ALEX });
+  await user.click(await within(card).findByRole("button", { name: `Sign out ${ALEX}` }));
+  await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign out" }));
+}
+
+test("a sign-out that fails names its account, and says it is still signed in only when the server says so (S-2123)", async () => {
+  await refusedSignOut([signIn([{ address: ALEX, status: "signed_in" }])]);
+  expect(await screen.findByText(wholeText(`Couldn't sign out of ${ALEX}. You are still signed in.`))).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  expect(screen.queryByText(/That didn't work/)).toBeNull();
+});
+
+test("a sign-out refused for an account that is already out says that, with nothing to try again; one that can't be looked up claims nothing (S-2123)", async () => {
+  await refusedSignOut([signIn([])]);
+  expect(await screen.findByText(wholeText(`${ALEX} isn't signed in any more, so there was nothing to sign out of.`))).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  document.body.innerHTML = "";
+  await refusedSignOut(new Refuse(500, ""));
+  expect(await screen.findByText(wholeText(`Couldn't sign out of ${ALEX}.`))).toBeInTheDocument();
+});
+
+test("a side that couldn't be saved on an account's card names the account (S-2123)", async () => {
+  const user = userEvent.setup();
+  open([part("a", ALEX)], { "POST settings": () => new Refuse(500, "") });
+  const card = await screen.findByRole("region", { name: ALEX });
+  await user.click(within(card).getByRole("button", { name: `More actions for ${ALEX}` }));
+  await user.click(await screen.findByRole("menuitem", { name: "Change which sides it is for" }));
+  await user.click(await screen.findByRole("checkbox", { name: "Northwind Clinic" }));
+  expect(await screen.findByText(`${ALEX}: couldn't save Northwind Clinic.`)).toBeInTheDocument();
 });
 
 const CHECK: S["ReadingCheckView"] = {
@@ -196,7 +258,7 @@ test("an account that reads no mail has no Check reading", async () => {
   open([part("c", ALEX, { reads: ["calendar"], label: `Calendar, ${ALEX}` })]);
   const card = await screen.findByRole("region", { name: ALEX });
   await user.click(within(card).getByRole("button", { name: `More actions for ${ALEX}` }));
-  expect(await screen.findByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
+  expect(await screen.findByRole("menuitem", { name: "Choose what to read" })).toBeInTheDocument();
   expect(screen.queryByRole("menuitem", { name: "Check reading" })).toBeNull();
 });
 
@@ -222,6 +284,7 @@ test("an account whose connections have none been read says so once, with Read n
     "POST watch/a2/read": () => part("a2", ALEX, { label: `Calendar, ${ALEX}`, reads: ["calendar"] }),
   });
   const card = await screen.findByRole("region", { name: ALEX });
+  await showDetails(card);
   expect(within(card).getByText("Nothing is read yet. The first read starts within a few minutes.")).toBeInTheDocument();
   // The header says it once; no row says "Not read yet" again.
   const rows = within(card).getAllByRole("listitem");
@@ -280,9 +343,9 @@ test("an account added later is asked how far back to read it in full, in the sa
     "GET watch/n/full-read": () => ({ answered: null, options: [{ days: 14, count: 3, estimate_usd: 0.1, unpriced: 0, reaches: true }] }),
   });
   const card = await screen.findByRole("region", { name: /new@example\.com/ });
-  expect(await within(card).findByText("Read in full from:")).toBeInTheDocument();
+  expect(await within(card).findByLabelText(/^Read in full from:/)).toBeInTheDocument();
   const old = await screen.findByRole("region", { name: /old@example\.com/ });
-  expect(within(old).queryByText("Read in full from:")).toBeNull();
+  expect(within(old).queryByLabelText(/^Read in full from:/)).toBeNull();
 });
 
 test("an account's card says what its latest reads skipped in plain words, and says nothing about skipping when none did", async () => {
@@ -310,6 +373,7 @@ test("an account's card says how often it is read, and Change picks another from
   const user = userEvent.setup();
   const calls = open([part("a1", ALEX), part("a2", ALEX, { label: `Calendar, ${ALEX}`, reads: ["calendar"] }), part("b", BLAKE)], { "POST settings": () => ({ changes: [], fingerprint: "fp-2", needs_restart: false }) });
   const card = await screen.findByRole("region", { name: ALEX });
+  await showDetails(card);
   const line = card.querySelector("[data-card-read-every]") as HTMLElement;
   expect(line).toHaveTextContent("Read every 15 minutes");
   await user.click(within(line).getByRole("button", { name: `Change how often ${ALEX} is read` }));
@@ -321,6 +385,41 @@ test("an account's card says how often it is read, and Change picks another from
   expect(sent.changes["watch.sources"].map((s) => [s.id, s.every_minutes])).toEqual([["a1", 30], ["a2", 30], ["b", undefined]]);
 });
 
+test("the card's picker shows what is set, 4 hours or a value of its own, from the same list the connection's form has (S-1476)", async () => {
+  const user = userEvent.setup();
+  open([part("a", ALEX, { every_minutes: 240 }), part("b", BLAKE, { every_minutes: 45 })]);
+  const said: Record<string, [string, string[]]> = { [ALEX]: ["Read every 4 hours", []], [BLAKE]: ["Read every 45 minutes", ["Read every 45 minutes"]] };
+  for (const name of [ALEX, BLAKE]) {
+    const card = await screen.findByRole("region", { name });
+    await showDetails(card);
+    const line = card.querySelector("[data-card-read-every]") as HTMLElement;
+    expect(line).toHaveTextContent(said[name][0]);
+    await user.click(within(line).getByRole("button", { name: `Change how often ${name} is read` }));
+    const list = within(line).getByRole("combobox", { name: `How often ${name} is read` });
+    expect(list).toHaveTextContent(said[name][0]);
+    await user.click(list);
+    const options = (await screen.findAllByRole("option")).map((o) => o.textContent);
+    expect(options).toEqual(["Read every 5 minutes", "Read every 10 minutes", "Read every 15 minutes", "Read every 30 minutes", ...said[name][1], "Read every hour", "Read every 4 hours"]);
+    await user.keyboard("{Escape}");
+  }
+});
+
+test("a change of how often an account is read says so, with Undo that puts it back (S-1476)", async () => {
+  const user = userEvent.setup();
+  const before = [{ id: "a1", every_minutes: 15 }];
+  const calls = open([part("a1", ALEX)], { "POST settings": () => ({ changes: [{ key: "watch.sources", before, after: [{ id: "a1", every_minutes: 30 }], was_default: false, is_default: false }], fingerprint: "fp-2", needs_restart: false }) });
+  const card = await screen.findByRole("region", { name: ALEX });
+  await showDetails(card);
+  const line = card.querySelector("[data-card-read-every]") as HTMLElement;
+  await user.click(within(line).getByRole("button", { name: `Change how often ${ALEX} is read` }));
+  await user.click(within(line).getByRole("combobox", { name: `How often ${ALEX} is read` }));
+  await user.click(await screen.findByRole("option", { name: "Read every 30 minutes" }));
+  expect(await screen.findByText(wholeText(`${ALEX} is now read every 30 minutes.`))).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST settings")).toHaveLength(2));
+  expect(calls.filter((c) => c.route === "POST settings")[1].body).toMatchObject({ changes: { "watch.sources": before } });
+});
+
 test.each([
   ["seconds", 40_000, "in about a minute"],
   ["minutes", 150_000, "in a few minutes"],
@@ -330,4 +429,73 @@ test.each([
   open([part("a", ALEX, { label: "Your inbox", older_read: { kind: "throttled", at, gave_up: false, taken: 412, tries: 1 }, reading: { phase: "held", why: "throttled", until: at, taken: 412, check: "ok", window: "partial" } })]);
   const alex = await screen.findByRole("region", { name: ALEX });
   expect(alex.querySelector("[data-older-read]")?.textContent).toContain(`Next try ${words}`);
+});
+
+// ---- S-1341: with several accounts each is one short row that opens ---------------------------------------------------------
+
+test("with several accounts each is one short row that opens with Details, one that needs the person is open, and one account alone is open (S-1341)", async () => {
+  const user = userEvent.setup();
+  const calls = open(failing);
+  const alex = await screen.findByRole("region", { name: ALEX });
+  // Closed: the name, the state in words, the sides line and the button; no part rows, no "Read every" line.
+  expect(within(alex).queryByRole("listitem")).toBeNull();
+  expect(alex.querySelector("[data-card-read-every]")).not.toBeVisible();
+  const details = within(alex).getByRole("button", { name: `Show details for ${ALEX}` });
+  expect(details).toHaveAttribute("aria-expanded", "false");
+  // The account that needs the person is open, with no button to close what is wrong.
+  const blake = await screen.findByRole("region", { name: BLAKE });
+  expect(within(blake).getAllByRole("listitem")).toHaveLength(2);
+  expect(within(blake).queryByRole("button", { name: /^(Show|Hide) details/ })).toBeNull();
+  await user.click(details);
+  expect(within(alex).getByRole("listitem")).toBeInTheDocument();
+  expect(within(alex).getByRole("button", { name: `Hide details for ${ALEX}` })).toHaveAttribute("aria-expanded", "true");
+  expect(alex.querySelector("[data-card-read-every]")).toBeVisible();
+  expect(calls.length).toBeGreaterThan(0);
+});
+
+test("one account alone shows its parts at once, and the privacy is said in a sentence, not one unexplained word (S-1341)", async () => {
+  open([part("a", ALEX), part("b", ALEX, { reads: ["calendar"], label: `Calendar, ${ALEX}` })], { "GET sign-ins": () => [signIn([{ address: ALEX, status: "signed_in" }])] });
+  const card = await screen.findByRole("region", { name: ALEX });
+  expect(within(card).getAllByRole("listitem")).toHaveLength(2);
+  expect(within(card).queryByRole("button", { name: /details/i })).toBeNull();
+  expect(card.querySelector("[data-privacy]")).toHaveTextContent(/^Privacy: /);
+});
+
+test("an account that can be acted on has the switch in its own card, set as that account is, and nothing is saved by looking", async () => {
+  const calls = open([part("a", ALEX)], {
+    "GET acts/accounts": () => ({ accounts: [{ id: ALEX, label: ALEX, acting: true, can_act: true, sign_in: "pack/account" }, { id: BLAKE, label: BLAKE, acting: false, can_act: true, sign_in: "pack/account" }] }),
+  });
+  const card = await screen.findByRole("region", { name: new RegExp(ALEX.replace(".", "\\.")) });
+  const box = await within(card).findByRole("checkbox", { name: /^Let .+ send mail and change calendar entries here/, hidden: true });
+  expect(box).toBeChecked();
+  expect(calls.some((c) => c.route.startsWith("POST settings"))).toBe(false);
+});
+
+test("a restart that holds several accounts' older mail is said once above the cards with one Restart now, and no card repeats it (S-1661)", async () => {
+  const held = { phase: "held", why: "restart" } as unknown as Source["reading"];
+  open([part("a", ALEX, { reading: held }), part("b1", BLAKE, { reading: held })], {
+    "GET sign-ins": () => [signIn([{ address: ALEX, status: "signed_in" }, { address: BLAKE, status: "signed_in" }])],
+    "GET status": () => ({ restart_needed: "settings", can_restart: true, restart_for: [] }),
+  });
+  const once = await waitFor(() => {
+    const line = document.querySelector("[data-restart-once]") as HTMLElement | null;
+    expect(line).not.toBeNull();
+    return line as HTMLElement;
+  });
+  expect(once).toHaveTextContent("One restart carries on every account below.");
+  expect(await within(once).findByRole("button", { name: "Restart now" })).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "Restart now" })).toHaveLength(1);
+  for (const card of document.querySelectorAll<HTMLElement>("[data-card-notes]")) expect(card.textContent).not.toMatch(/restart/i);
+});
+
+test("a card's open view gives each part's counts: what it reads, how many items, and how often (S-1661)", async () => {
+  open([part("a", ALEX, { items: 42 }), part("c", ALEX, { reads: ["calendar"], label: `Calendar, ${ALEX}`, items: 7 }), part("b1", BLAKE)], {
+    "GET sign-ins": () => [signIn([{ address: ALEX, status: "signed_in" }, { address: BLAKE, status: "signed_in" }])],
+  });
+  const card = await screen.findByRole("region", { name: ALEX });
+  await showDetails(card);
+  const mail = await within(card).findByRole("listitem", { name: `Inbox, ${ALEX}` });
+  expect(mail).toHaveTextContent("42 items");
+  expect(mail).toHaveTextContent(/every 15 minutes/i);
+  expect(within(card).getByRole("listitem", { name: `Calendar, ${ALEX}` })).toHaveTextContent("7 items");
 });

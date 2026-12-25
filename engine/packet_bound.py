@@ -16,9 +16,10 @@ by relevance (a plain function may narrow, never decide).
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any, NamedTuple
 
 from engine.records import SectionBound
@@ -30,10 +31,48 @@ NO_MATCH = "no match to the input"
 LEFT_OUT_IDS = 100
 
 
-@lru_cache(maxsize=50_000)
+#: The longest text whose words are kept for the next packet. Record texts (lessons, people, to-dos) are short and
+#: scored for every input; an input's own text is scored once, so it is never kept.
+KEPT_TEXT_CHARS = 2_000
+#: The most characters of text whose words are kept at once; the least recently used go first past it.
+KEPT_CHARS = 2_000_000
+
+_kept: OrderedDict[str, frozenset[str]] = OrderedDict()
+_kept_chars = 0
+_kept_lock = threading.Lock()
+
+
 def words_of(text: str) -> frozenset[str]:
-    """The words and ids of a text worth matching on (`knowledge_section._overlap_words`), kept for the next packet: the
-    same lessons and people are scored for every input."""
+    """The words and ids of a text worth matching on (`knowledge_section._overlap_words`). A short text's are kept for
+    the next packet, since the same lessons and people are scored for every input, up to `KEPT_CHARS` characters of
+    text in all; a longer one's (an input's own text) are worked out each time, so reading many long mails never keeps
+    their words."""
+    global _kept_chars
+    if len(text) > KEPT_TEXT_CHARS:
+        return _words(text)
+    with _kept_lock:
+        found = _kept.get(text)
+        if found is not None:
+            _kept.move_to_end(text)
+            return found
+    found = _words(text)
+    with _kept_lock:
+        if text not in _kept:
+            _kept[text] = found
+            _kept_chars += len(text)
+            while _kept_chars > KEPT_CHARS and _kept:
+                old, _ = _kept.popitem(last=False)
+                _kept_chars -= len(old)
+    return found
+
+
+def kept_chars() -> int:
+    """How many characters of text have their words kept now."""
+    with _kept_lock:
+        return _kept_chars
+
+
+def _words(text: str) -> frozenset[str]:
     from engine.knowledge_section import _overlap_words
 
     return frozenset(_overlap_words(text))

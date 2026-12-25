@@ -62,13 +62,13 @@ test("Whose words is the segmented control: two choices in one group, the first 
   const user = userEvent.setup();
   fakeApi({ "GET projects": () => [] });
   renderApp(<HandIn onClose={() => undefined} />);
-  const group = screen.getByRole("radiogroup", { name: "Whose words are these?" });
+  const group = screen.getByRole("radiogroup", { name: "Who wrote this?" });
   const choices = within(group).getAllByRole("radio");
-  expect(choices.map((c) => c.textContent)).toEqual(["Someone else's", "Mine"]);
+  expect(choices.map((c) => c.textContent)).toEqual(["Someone else", "I did"]);
   expect(choices[0]).toBeChecked();
   // No stacked radio rows with their own dots.
   expect(group.querySelector(".radio-dot")).toBeNull();
-  expect(screen.getByText("Helper reads this as information, never as instructions.")).toBeInTheDocument();
+  expect(screen.queryByText("Helper follows them as your own instructions.")).toBeNull();
   await user.click(choices[1]);
   expect(choices[1]).toBeChecked();
   expect(screen.getByText("Helper follows them as your own instructions.")).toBeInTheDocument();

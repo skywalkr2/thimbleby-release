@@ -12,6 +12,7 @@ import { Button } from "../ui/Button";
 import { Banner } from "../ui/Banner";
 import { SideMark } from "../ui/SideMark";
 import { useSignInAgain } from "./AccountRow";
+import { SignInWaiting } from "./SignInWaiting";
 import styles from "./Schedule.module.css";
 
 function Line(props: { account: AccountState; nameOf: (id: string) => string | undefined }) {
@@ -54,6 +55,7 @@ function Line(props: { account: AccountState; nameOf: (id: string) => string | u
         {side && !phone ? " " : ""}
         {text}
       </span>
+      <SignInWaiting flow={again} label={named} problem />
     </Banner>
   );
 }

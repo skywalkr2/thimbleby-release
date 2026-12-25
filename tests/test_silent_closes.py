@@ -119,6 +119,46 @@ def test_a_close_from_the_persons_own_note_is_theirs(env):
     assert [c.by_person for c in closes.collect(store.read())] == [True]
 
 
+def test_a_close_read_from_the_persons_own_sent_mail_is_theirs_and_never_listed(env):
+    _, cfg, store = env
+    target = question(store)
+    sent = source(store, watched={"source": "inbox", "key": "sent-1", "change": "new", "by_you": True})
+    _, statuses = apply(store, cfg, [question_drop(target)], origin="input", trust="untrusted", source_id=sent, raw=RAW)
+    assert statuses == ["applied"]
+    assert closes.silent(store.read()) == []
+    assert [c.by_person for c in closes.collect(store.read())] == [True]
+
+
+def test_a_change_the_persons_sent_reply_settled_is_theirs():
+    from engine.reply_lines import ANSWERED_RULE
+
+    assert closes.persons_own({"by_rule": ANSWERED_RULE}, "input", None)
+    assert not closes.persons_own({}, "input", None)
+
+
+def test_a_silent_close_from_a_mail_names_that_mail_so_the_person_can_open_it(env):
+    _, cfg, store = env
+    from_input(store, cfg, [question_drop(question(store))])
+    (found,) = closes.silent(store.read())
+    assert found.source is not None
+    assert found.source_title == store.read().get("source", found.source).data["title"]
+
+
+def test_thats_wrong_on_a_close_opens_the_item_again_as_a_correction(env):
+    from engine.dispatcher import undo_changeset
+
+    _, cfg, store = env
+    target = question(store)
+    before = store.read().get("question", target).data["status"]
+    from_input(store, cfg, [question_drop(target)])
+    (close,) = closes.silent(store.read())
+    _, changeset, op = close.ref.split(":")
+    undo_changeset(store, changeset, [int(op)])  # what the button on the row calls
+    view = store.read()
+    assert view.get("question", target).data["status"] == before and closes.silent(view) == []
+    assert [s.data["changeset"] for s in view.list("signal") if s.data["kind"] == "undone"] == [changeset]
+
+
 def test_a_close_the_person_looked_over_and_approved_is_not_silent(env):
     _, cfg, store = env
     cs_id, _ = from_input(store, cfg, [question_drop(question(store))])
@@ -228,6 +268,8 @@ def test_the_api_serves_the_count_the_list_and_the_measure_and_marking_one_seen_
     kinds = {c["kind"]: c for c in body["closes"]}
     assert kinds["rule"]["rule"] == "Spacing" and kinds["rule"]["request"] == request
     assert kinds["assistant"]["changeset"] == cs_id and kinds["assistant"]["why"] == "No longer needed"
+    assert kinds["assistant"]["source_title"] and kinds["assistant"]["source"]
+    assert "side" in kinds["assistant"]  # the screen filters the rows and their count by it
     assert body["measure"]["total"] == 2 and body["measure"]["silent"] == 2
     assert body["measure"]["days"] == cfg.dispatch.knowledge.quality_window_days
     for close in body["closes"]:
@@ -243,3 +285,18 @@ def test_marking_something_that_is_not_a_close_as_seen_is_refused(env):
     client, api = client_for(ws, cfg)
     assert client.post(f"{api}/silent-closes/seen", json={"ref": "request:REQ-999"}).status_code == 404
     assert client.post(f"{api}/silent-closes/seen", json={"ref": "nonsense"}).status_code == 404
+
+
+def test_a_change_asked_for_in_the_ask_box_reads_as_the_persons_in_activity(tmp_path):
+    ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
+    cfg = ws.config(env={})
+    store = Store(ws.db_path, cfg=cfg)
+    target = an_action(cfg, mine=True)
+    # The assistant writes the change, but the person asked for it: the request's origin is theirs.
+    _, statuses = apply(store, cfg, [drop_op(target)], origin="pm", source_id=source(store), raw=RAW)
+    assert statuses == ["applied"]
+    store.close()
+    client, api = client_for(ws, cfg)
+    page = client.get(f"{api}/record-pages/{target}", params={"kind": "action"}).json()
+    dropped = [e for e in page["activity"] if e["id"] == target and e["made"] is None]
+    assert dropped and not any(e["by_assistant"] for e in dropped)

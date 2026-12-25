@@ -2,8 +2,8 @@ id: repeat-named-from-the-same-answer
 title: A to-do someone says they repeat gets its repeat in their own words, naming the to-do from the same answer
 skills: [dates, evidence]
 received: '2026-10-14'
-# The repeat names the to-do made by the first op as "@0" and carries only the words; the app reads them. From an input
-# it waits for the person's yes, so it is held while the to-do itself is kept.
+# The repeat names the to-do made by the first op as "@0" and carries only the words; the app reads them. The input
+# says plainly how often it comes round, so the repeat is set at once, and Undo takes it off.
 pasted: |-
   From: Odile Fenwick
 
@@ -16,7 +16,7 @@ expect:
   - PER-1
   text_has:
   - status numbers
-- held: action.repeat
+- op: action.repeat
   text_has:
   - '@0'
   - every Friday

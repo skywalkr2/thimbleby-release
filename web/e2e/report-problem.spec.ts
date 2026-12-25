@@ -9,7 +9,7 @@ import { checkAccessibility, collectProblems } from "./journey-helpers";
 
 interface Reports {
   enabled: boolean;
-  received: Array<{ words: string; reply_to: string; version: string; system: string; problems: string; details?: string }>;
+  received: Array<{ kind: string; words: string; reply_to: string; version: string; system: string; problems: string; details?: string }>;
   status: number;
   failed_read: string;
   failed_read_kind: string;
@@ -20,14 +20,19 @@ interface Reports {
 const reports = async (page: Page): Promise<Reports> => (await page.request.get("/__e2e/reports")).json();
 const answerWith = (page: Page, code: number) => page.request.post(`/__e2e/reports?code=${code}`);
 
-async function openReport(page: Page) {
+async function openFeedback(page: Page, choice: string, title: string) {
   await openScreen(page);
   await page.getByRole("button", { name: "Help" }).click();
-  await page.getByRole("menuitem", { name: "Report a problem" }).click();
-  const dialog = page.getByRole("dialog", { name: "Report a problem" });
+  // One feedback entry in Help; what kind it is, is asked inside (S-1367).
+  await page.getByRole("menuitem", { name: "Send feedback" }).click();
+  await page.getByRole("button", { name: choice }).click();
+  const dialog = page.getByRole("dialog", { name: title });
   await expect(dialog).toBeVisible();
   return dialog;
 }
+
+const openReport = (page: Page) => openFeedback(page, "Something isn't working", "Report a problem");
+const openIdea = (page: Page) => openFeedback(page, "An idea or a comment", "Your idea or comment");
 
 test.describe("Report a problem", () => {
   test("a report shows its version, system and problem lines before anything leaves, and reaches the form only after Send", async ({ page }) => {
@@ -64,6 +69,7 @@ test.describe("Report a problem", () => {
     const { received } = await reports(page);
     expect(received).toHaveLength(before + 1);
     const got = received[before];
+    expect(got.kind).toBe("problem");
     expect(got.words).toBe("Today stayed empty after I connected my mail");
     expect(got.version).toMatch(/\S/);
     expect(got.system).toMatch(/\S/);
@@ -71,7 +77,7 @@ test.describe("Report a problem", () => {
     expect(got.problems).not.toContain(seeded.failed_read);
     // The technical details reached the form as they were shown.
     expect(got.details).toContain(seeded.log_line);
-    expect(Object.keys(got).sort()).toEqual(["details", "problems", "reply_to", "system", "version", "words"]);
+    expect(Object.keys(got).sort()).toEqual(["details", "kind", "problems", "reply_to", "system", "version", "words"]);
     expect(problems).toEqual([]);
   });
 
@@ -121,7 +127,7 @@ test.describe("Report a problem", () => {
     await expect(page.getByText("Sent. Thank you: the makers have your report.")).toBeVisible();
     got = (await reports(page)).received[before];
     expect(got.details).toContain(text);
-    expect(Object.keys(got).sort()).toEqual(["details", "problems", "reply_to", "system", "version", "words"]);
+    expect(Object.keys(got).sort()).toEqual(["details", "kind", "problems", "reply_to", "system", "version", "words"]);
     expect(problems).toEqual([]);
   });
 
@@ -149,7 +155,8 @@ test.describe("Report a problem", () => {
     await openScreen(page);
     // Exactly the bar's More (or the header's Help): a row's "More actions for ..." button also starts with the word.
     await page.getByRole("button", { name: /^(Help|More)$/ }).first().click();
-    await page.getByRole("button", { name: "Report a problem" }).or(page.getByRole("menuitem", { name: "Report a problem" })).click();
+    await page.getByRole("button", { name: "Send feedback" }).or(page.getByRole("menuitem", { name: "Send feedback" })).click();
+    await page.getByRole("button", { name: "Something isn't working" }).click();
     const dialog = page.getByRole("dialog", { name: "Report a problem" });
     await expect(dialog).toBeVisible();
     await dialog.getByLabel("What happened?").fill("Nothing to send");
@@ -159,14 +166,54 @@ test.describe("Report a problem", () => {
     expect((await reports(page)).received.length).toBe(before);
   });
 
+  test("an idea reaches the form as a comment, with only what was shown: the words, the address, the version and the system (S-1993)", async ({ page }) => {
+    const problems: string[] = [];
+    collectProblems(page, problems);
+    const seeded = await reports(page);
+    const before = seeded.received.length;
+    const dialog = await openIdea(page);
+    const words = dialog.getByLabel("What happened, or what would help?");
+    await expect(words).toBeFocused();
+    await expect(dialog.getByRole("button", { name: "Send to the makers" })).toBeDisabled();
+    await words.fill("A weekly view of my promises would help");
+    await dialog.getByLabel(/Your email address/).fill("tester@example.com");
+    // This server has problems, log lines and a kept answer to offer; with an idea none is offered or shown.
+    await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+    await expect(dialog.locator("textarea[readonly]")).toHaveCount(1);
+    const preview = dialog.locator("textarea[readonly]");
+    await expect(preview).toHaveValue(/^A weekly view of my promises would help\n\nReply to: tester@example\.com\nApp version: (?!added).+\nSystem: (?!added).+$/);
+    await checkAccessibility(page);
+    const shown = await preview.inputValue();
+    expect((await reports(page)).received).toHaveLength(before);
+
+    // The form is down: it is said in words, what was typed stays, and Try again sends it once.
+    await answerWith(page, 503);
+    await dialog.getByRole("button", { name: "Send to the makers" }).click();
+    await expect(dialog.getByRole("alert")).toHaveText("Your message did not go: the makers' form isn't answering right now. Nothing was sent.");
+    await expect(words).toHaveValue("A weekly view of my promises would help");
+    expect((await reports(page)).received).toHaveLength(before);
+    await answerWith(page, 200);
+    await dialog.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByText("Sent. Thank you: the makers have your message.")).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+
+    const { received } = await reports(page);
+    expect(received).toHaveLength(before + 1);
+    const got = received[before];
+    expect(got).toEqual({ kind: "comment", words: "A weekly view of my promises would help", reply_to: "tester@example.com", version: got.version, system: got.system, problems: "" });
+    expect(shown).toBe(`${got.words}\n\nReply to: ${got.reply_to}\nApp version: ${got.version}\nSystem: ${got.system}`);
+    expect(JSON.stringify(got)).not.toContain(seeded.failed_read_kind);
+    expect(problems).toEqual([]);
+  });
+
   test("the alpha numbers are shown on this computer, and sharing them sends exactly the previewed text only after Send", async ({ page }) => {
     const problems: string[] = [];
     collectProblems(page, problems);
     const before = (await reports(page)).received.length;
     await openScreen(page);
     await page.getByRole("button", { name: "Help" }).click();
-    await page.getByRole("menuitem", { name: "Your alpha numbers" }).click();
-    const numbers = page.getByRole("dialog", { name: "Your alpha numbers" });
+    await page.getByRole("menuitem", { name: "How the test version is doing for you" }).click();
+    const numbers = page.getByRole("dialog", { name: "How the test version is doing for you" });
     await expect(numbers).toBeVisible();
     await expect(numbers.getByText(/^Days used: \d+ of \d+$/)).toBeVisible();
     await expect(numbers.getByText(/^Cost per day: /)).toBeVisible();
@@ -178,19 +225,27 @@ test.describe("Report a problem", () => {
     expect((await reports(page)).received).toHaveLength(before);
 
     await numbers.getByRole("button", { name: "Share these with the makers" }).click();
-    const dialog = page.getByRole("dialog", { name: "Report a problem" });
+    const dialog = page.getByRole("dialog", { name: "Share your numbers with the makers" });
     await expect(dialog).toBeVisible();
     const preview = dialog.locator("textarea[readonly]").first();
     await expect(preview).toHaveValue(/My numbers from the alpha/);
     await expect(preview).toHaveValue(/Days used: \d+ of \d+/);
+    await expect(preview).toHaveValue(/App version: (?!added)\S+/);
+    // This server has problems and log lines to offer; with the numbers none is offered or shown.
+    await expect(preview).not.toHaveValue(/Recent problems/);
+    await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+    await expect(dialog.locator("textarea[readonly]")).toHaveCount(1);
+    await checkAccessibility(page);
     const shown = await preview.inputValue();
     expect((await reports(page)).received).toHaveLength(before);
 
     await dialog.getByRole("button", { name: "Send to the makers" }).click();
-    await expect(page.getByText("Sent. Thank you: the makers have your report.")).toBeVisible();
+    await expect(page.getByText("Sent. Thank you: the makers have your numbers.")).toBeVisible();
     const { received } = await reports(page);
     expect(received).toHaveLength(before + 1);
     const got = received[before];
+    expect(got).toMatchObject({ kind: "numbers", problems: "" });
+    expect(Object.keys(got).sort()).toEqual(["kind", "problems", "reply_to", "system", "version", "words"]);
     expect(got.words).toContain("Days used:");
     // What the form received is the previewed words, first, then the lines the preview adds.
     expect(shown.startsWith(got.words)).toBe(true);

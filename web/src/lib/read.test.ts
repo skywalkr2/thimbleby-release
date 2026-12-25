@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { day } from "./dates";
-import { isData, plain, plainDates } from "./read";
+import { isData, plain, plainDates, plainText } from "./read";
 
 test("a date written year-month-day is a day in words, wherever it stands in a text", () => {
   expect(plainDates("Send the venue list by 2026-11-02.")).toBe(`Send the venue list by ${day("2026-11-02")}.`);
@@ -31,14 +31,22 @@ test("a text that is only data is nothing, and a sentence with braces in it is n
 
 // ---- the assistant's own text as words (sweep X37, X38, X72) ---------------------------------------------------------------
 
-test("a record id in the assistant's text is the record's name, else the kind of thing, and a data dump is left out", async () => {
-  const { plainText } = await import("./read");
+test("a record id in the assistant's text is the record's name when it is found, else as written, and a data dump is left out", () => {
   const names = new Map([["PER-1", "Robin Sample"]]);
   const name = (id: string) => names.get(id);
-  const kind = (prefix: string) => (prefix === "ACT" ? "a to-do" : "an item");
-  expect(plainText("Ask PER-1 about ACT-6 and FOO-3.", name, kind)).toBe("Ask Robin Sample about a to-do and an item.");
-  expect(plainText('{"id": "ACT-6"}', name, kind)).toBe("");
-  expect(plainText(['"ask": "PER-1"', "Moved to 2026-11-09", "(none)"].join("\n"), name, kind)).toBe(plainText("Moved to 2026-11-09", name, kind));
-  expect(plainText("Pick [Draft] first", name, kind)).toBe("Pick [Draft] first");
-  expect(plainText("", name, kind)).toBe("");
+  expect(plainText("Ask PER-1 about ACT-6 and FOO-3.", name)).toBe("Ask Robin Sample about ACT-6 and FOO-3.");
+  expect(plainText('{"id": "ACT-6"}', name)).toBe("");
+  expect(plainText(['"ask": "PER-1"', "Moved to 2026-11-09", "(none)"].join("\n"), name)).toBe(plainText("Moved to 2026-11-09", name));
+  expect(plainText("Pick [Draft] first", name)).toBe("Pick [Draft] first");
+  expect(plainText("", name)).toBe("");
+});
+
+test("a line's own dash and a minus sign stay", () => {
+  const name = () => undefined;
+  expect(plainText("- 5 kg flour\n-5 degrees tonight", name)).toBe("- 5 kg flour\n-5 degrees tonight");
+});
+
+test("a date is written as words only where it stands alone", () => {
+  for (const text of ["scan-2024-11-02.pdf", "2024-11-02.pdf", "Order NL-2025-03-04 arrived", "Order 114-2025-03-04 arrived", "photos/2024-11-02/beach", "log_2024-11-02"]) expect(plainDates(text)).toBe(text);
+  expect(plainDates("(2026-11-02), 2026-11-03: go")).toBe(`(${day("2026-11-02")}), ${day("2026-11-03")}: go`);
 });

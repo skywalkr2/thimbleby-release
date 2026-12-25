@@ -7,6 +7,8 @@
 // With `floating` as well, the pane is a card beside that thing instead of a column: on the side with room, inside the list's area,
 // covering as little of the other things as it can, and the list keeps its whole width (below 1024px it is still a drawer, a sheet
 // from the bottom on a phone).
+// `detailKey` names the thing the detail shows: choosing another thing starts the detail afresh, so what was typed in the
+// pane for one thing never shows under the next.
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useMediaQuery } from "../lib/media";
 import { useWords } from "../lib/wording";
@@ -21,7 +23,7 @@ const GAP = 24;
 
 /** `titleHref` makes the detail's title a link to the thing the detail is about (a message's saved page); without one the
  * title is plain text and nothing about it looks clickable. */
-export function ListDetail(props: { children: ReactNode; detail: ReactNode | null; title: string; titleHref?: string; onClose: () => void; fit?: number; anchorTo?: string; floating?: boolean; onRoom?: (fits: boolean) => void }) {
+export function ListDetail(props: { children: ReactNode; detail: ReactNode | null; detailKey?: string; title: string; titleHref?: string; onClose: () => void; fit?: number; anchorTo?: string; floating?: boolean; onRoom?: (fits: boolean) => void }) {
   const { t } = useWords();
   const beside = useMediaQuery("(min-width: 1024px)");
   const open = props.detail !== null;
@@ -167,11 +169,11 @@ export function ListDetail(props: { children: ReactNode; detail: ReactNode | nul
                 <h2 className={styles.title}>{props.titleHref ? <a href={props.titleHref}>{props.title}</a> : props.title}</h2>
                 <IconButton icon="close" label={t("action.close")} onPress={props.onClose} />
               </div>
-              <div className={styles.body}>{props.detail}</div>
+              <div className={styles.body} key={props.detailKey}>{props.detail}</div>
             </aside>
           ) : (
             <Drawer open title={props.title} titleHref={props.titleHref} onClose={props.onClose}>
-              <div className={styles.body}>{props.detail}</div>
+              <div className={styles.body} key={props.detailKey}>{props.detail}</div>
             </Drawer>
           ))}
       </div>

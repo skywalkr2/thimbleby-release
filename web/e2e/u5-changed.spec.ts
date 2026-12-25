@@ -51,15 +51,13 @@ test.describe("batch U5: What changed and the shell", () => {
     });
   }
 
-  test("at 1024×768 What changed's rows keep their Looks good with no detail over them", async ({ page }) => {
+  test("at 1024×768 What changed's rows have no detail over them and none asks for an approval", async ({ page }) => {
     await serveChanges(page);
     await page.setViewportSize({ width: 1024, height: 768 });
     await openScreen(page, "work/changed");
     await expect(page.locator("aside[data-detail-pane]")).toHaveCount(0);
-    const rows = page.locator("[data-row-list]:not([data-detail]) > li[data-row]");
-    await expect(rows).toHaveCount(3);
-    await expect(rows.nth(0).getByRole("button", { name: "Looks good" })).toBeVisible();
-    await expect(rows.nth(2).getByRole("button", { name: "Looks good" })).toBeVisible();
+    await expect(page.locator("[data-row-list]:not([data-detail]) > li[data-row]")).toHaveCount(3);
+    await expect(page.getByRole("main").getByRole("button", { name: /^(Looks good|Keep)/ })).toHaveCount(0);
   });
 
   for (const width of [1024, 1440]) {
@@ -74,9 +72,9 @@ test.describe("batch U5: What changed and the shell", () => {
       await page.mouse.move(700, 500, { steps: 4 });
       await expect(page.getByRole("tooltip")).toHaveCount(0);
       // An entry that carries a count: the tooltip says what the number counts, in words, the same as its spoken name.
-      const counted = nav.locator('a[data-view="work/changed"]');
+      const counted = nav.locator('a[data-view="work/open"]');
+      await expect(counted).toHaveAttribute("aria-label", /^To-dos, \d+ .+/);
       const spoken = (await counted.getAttribute("aria-label"))!;
-      expect(spoken).toMatch(/^What changed, .+/);
       await pointAt(page, counted);
       await expect(page.getByRole("tooltip")).toHaveText(spoken);
       await page.mouse.move(700, 500, { steps: 4 });
@@ -106,7 +104,7 @@ test.describe("batch U5: What changed and the shell", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
     await rows.nth(1).getByRole("button", { name: /^More actions for/ }).click();
     await expect(page.getByRole("menu")).toBeVisible();
-    await pressAt(page.getByRole("heading", { level: 1, name: "What changed" }));
+    await pressAt(page.getByRole("heading", { level: 2, name: "What changed" }));
     await expect(page.getByRole("menu")).toHaveCount(0);
   });
 
@@ -117,21 +115,25 @@ test.describe("batch U5: What changed and the shell", () => {
     await page.getByRole("button", { name: "Hand something in" }).first().click();
     const drawer = page.getByRole("dialog", { name: "Hand something in" });
     await drawer.getByLabel("Paste or type it here").fill(note);
-    const sent = page.waitForResponse((r) => r.url().endsWith("/api/handin") && r.request().method() === "POST");
+    const sent = page.waitForResponse((r) => r.url().endsWith("/api/handin/sheet") && r.request().method() === "POST");
     await drawer.getByRole("button", { name: "Hand in", exact: true }).click();
     const request = ((await (await sent).json()) as { request: string }).request;
     const toasts = page.getByRole("region", { name: "Notifications" });
     await expect(toasts).toContainText("What it finds will be in What changed.", { timeout: 20_000 });
     await toasts.getByRole("button", { name: "See What changed" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible({ timeout: 20_000 });
+    // The row waits for the assistant's result, however long that takes on a busy machine: the server lists the hand-in once it has it.
+    const results = async () => (await (await page.request.get("api/changes")).json()) as Array<{ id: string; source_title: string | null }>;
+    await expect.poll(async () => (await results()).some((c) => c.id === request), { timeout: 45_000 }).toBe(true);
     // The row of this hand-in (by its request, which the server holds under the note's own words) is the one the link opens: it is
-    // the chosen row and has the cursor, once the assistant has its result, and no other row is.
+    // the chosen row and has the cursor, and no other row is.
     const own = page.locator(`[data-row][data-choice="${request}"]`);
     await expect(own).toBeVisible({ timeout: 30_000 });
     await expect(own).toHaveAttribute("aria-current", "true", { timeout: 30_000 });
     await expect(own).toBeFocused();
     await expect(page.locator('[data-row][aria-current="true"]')).toHaveCount(1);
-    const listed = (await (await page.request.get("api/changes")).json()) as Array<{ id: string; source_title: string | null }>;
-    expect(listed.find((c) => c.id === request)?.source_title).toBe(note);
+    const listed = (await (await page.request.get("api/changes")).json()) as Array<{ id: string; note: string | null; source: string | null }>;
+    // Typed words are the person's own: they are the hand-in's note, and no source is made of them.
+    expect(listed.find((c) => c.id === request)).toMatchObject({ note, source: null });
   });
 });

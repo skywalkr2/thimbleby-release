@@ -79,7 +79,7 @@ def read_locations(path: Path) -> dict[str, dict[str, Any]]:
     """The per-computer tool locations: name -> {command: [...], env: {...}}. A missing file means none."""
     if not path.exists():
         return {}
-    raw = load_yaml(path.read_text()) or {}
+    raw = load_yaml(path.read_text(encoding="utf-8")) or {}
     if not isinstance(raw, dict):
         raise ToolError(f"{path.name} must map tool names to a path or a command")
     found = {}

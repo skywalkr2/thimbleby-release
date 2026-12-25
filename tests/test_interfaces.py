@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from engine.config import load_config
-from tests.conftest import DEMO_B
+from tests.conftest import DEMO_B, apart
 
 DEFINER = """
 from pydantic import BaseModel
@@ -238,14 +238,17 @@ def test_an_item_that_doesnt_fit_is_left_out_and_noted(tmp_path):
 
 
 def test_a_failing_items_function_is_skipped_until_it_fails_too_often(tmp_path):
+    """Reading items only reads: when it keeps failing it is turned off on its own and the provider keeps running."""
     broken = PROVIDER.replace("def items(", "def items(*args):\n    1 / 0\n\ndef unused_items(")
     ws, cfg, store = workspace(tmp_path, code=broken)
     try:
+        apart(store.plugins)
         assert store.plugins.read_interface("p16", "p16/source@1") == []
         assert store.plugins.active("p17") and "items failed" in store.plugins.status["p17"].notes[-1]
         for _ in range(cfg.workspace.plugins.failures_before_off - 1):
             store.plugins.read_interface("p16", "p16/source@1")
-        assert "items failed" in store.plugins.status["p17"].reason
+        assert store.plugins.active("p17") and not store.plugins.feature_on("p17", "its p16/source items")
+        assert "items failed" in store.plugins.turned_off()["p17"]
     finally:
         store.close()
 

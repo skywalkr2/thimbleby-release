@@ -16,19 +16,26 @@ from typing import Any
 from pydantic import ValidationError
 
 from engine import (
+    action_work,
     answer_effect,
     area_offers,
     booking_entries,
     content_log,
+    delivery_arrival,
+    document_author,
     follow_on,
     guess_fit,
     learn,
     new_terms,
+    offer_mail,
     pack_tiers,
     person_look,
     provenance,
     quality,
     read_image,
+    redo,
+    reversal,
+    submission,
     transcribe,
     week_ahead,
     week_goals,
@@ -47,9 +54,22 @@ from engine.ai.router import (
     Router,
     choices,
     escalation_tier,
+    no_account_for,
     route,
+    unserved,
 )
-from engine.ai.task import UNSUPPORTED_ADVICE, UNSUPPORTED_PLAIN, AiError, AiTask, provider_reason
+from engine.ai.task import (
+    CERTIFICATE_ADVICE,
+    CERTIFICATE_PLAIN,
+    NO_ALLOWED_MODEL_ADVICE,
+    NO_ALLOWED_MODEL_PLAIN,
+    TOO_LONG_PLAIN,
+    UNSUPPORTED_ADVICE,
+    UNSUPPORTED_PLAIN,
+    AiError,
+    AiTask,
+    provider_reason,
+)
 from engine.applier import (
     ChangeFailed,
     Context,
@@ -59,11 +79,12 @@ from engine.applier import (
     asks_judgment,
     check,
     feedback,
+    moved_with,
     needs_another_round,
     needs_escalation,
     own_note_text,
     still_netted,
-    undo,
+    undo_in,
 )
 from engine.cleaning import quoted_messages
 from engine.config import Config
@@ -93,24 +114,48 @@ class Unreadable(Exception):
     pass
 
 
+#: A quoted string of JSON (to the end of the text when nothing closes it), or a comma before a closing bracket.
+_STRING_OR_COMMA = re.compile(r'("(?:[^"\\]|\\.)*+(?:"|\Z|\\\Z))|,\s*+([}\]])', re.S)
+#: A code fence that opens straight onto a JSON object.
+_FENCED_OBJECT = re.compile(r"```(?:json)?\s*+(?=\{)")
+
+
+def _no_trailing_commas(body: str) -> str:
+    """The text without the commas that stand before a closing bracket; what is inside a quoted string is untouched."""
+    return _STRING_OR_COMMA.sub(lambda m: m.group(1) or m.group(2), body)
+
+
 def _json_object(text: str) -> object:
-    """The JSON in model output, repairing the usual damage first: fences, prose, trailing commas."""
+    """The JSON object in model output. The text is read as it was written first, from its first brace; only when that
+    fails is the usual damage repaired: a comma before a closing bracket, then prose with a brace in it ahead of a
+    fenced object. What a quoted string holds (a code fence, a comma and a bracket) is never changed."""
     body = text.strip()
-    fence = re.search(r"```(?:json)?\s*(.*?)```", body, re.S)
-    if fence:
-        body = fence.group(1).strip()
     start = body.find("{")
     if start == -1 or body.rfind("}") <= start:
         raise Unreadable("the answer has no JSON object in it")
-    body = re.sub(r",\s*([}\]])", r"\1", body[start:])
+    fence = _FENCED_OBJECT.search(body)
+    starts = [start] + ([fence.end()] if fence is not None and fence.end() != start else [])
     decoder = json.JSONDecoder()
-    try:
-        data, end = decoder.raw_decode(body)
-    except json.JSONDecodeError as err:
-        raise Unreadable(f"the JSON is broken ({err.msg} at character {err.pos})") from None
-    # Text after the object (a remark, a brace in it) is left out; a second object is refused, never dropped, since
-    # it may hold ops the answer meant.
-    rest = body[end:]
+    broken: json.JSONDecodeError | None = None
+    for at in starts:
+        for read in (body[at:], _no_trailing_commas(body[at:])):
+            try:
+                data, end = decoder.raw_decode(read)
+            except json.JSONDecodeError as err:
+                broken = broken or err
+                continue
+            rest = read[end:]
+            if fence is not None and fence.end() == at and rest.lstrip().startswith("```"):
+                return data  # a fence wraps the object: what stands after the fence is a remark
+            _refuse_a_second_object(decoder, rest)
+            return data
+    assert broken is not None
+    raise Unreadable(f"the JSON is broken ({broken.msg} at character {broken.pos})") from None
+
+
+def _refuse_a_second_object(decoder: json.JSONDecoder, rest: str) -> None:
+    """Text after the object (a remark, a brace in it) is left out; a second object is refused, never dropped, since it
+    may hold ops the answer meant."""
     for at in (index for index, char in enumerate(rest) if char == "{"):
         try:
             second, _ = decoder.raw_decode(rest[at:])
@@ -118,7 +163,6 @@ def _json_object(text: str) -> object:
             continue
         if isinstance(second, dict):
             raise Unreadable("the answer has more than one JSON object; put every op in one object")
-    return data
 
 
 def parse(text: str, op_models: dict | None = None) -> ChangesetIn:
@@ -220,6 +264,15 @@ class _Step:
         self.before_in_app = before_in_app
         self.task: str | None = None
         self.build = self.answer = self.waited = 0.0
+        #: What is written once a call has reached an account, for work that waited for the network: nothing is written
+        #: while it still finds none.
+        self.on_reached: Callable[[], None] | None = None
+
+    def reached(self) -> None:
+        """A call reached an account: the network is there."""
+        write, self.on_reached = self.on_reached, None
+        if write is not None:
+            write()
 
     def answered(self, seconds: float) -> None:
         """The assistant's answer (or its failure) is in: what follows is work in the app, which waits for its turn."""
@@ -331,16 +384,26 @@ def _process(
     before = req.data.get("cause") or {}
     offline_since = before.get("since") if before.get("kind") == "offline" else None
     attempts_before = req.data["attempts"]  # a run that did no work gives this back: it was no attempt
-    _set(
-        store,
-        request_id,
-        state="running",
-        waiting="With the assistant now",
-        cause=None,
-        attempts=req.data["attempts"] + (0 if req.data.get("held_answer") else 1),
-    )
-    if started is not None:
-        started()
+
+    def begin() -> None:
+        _set(
+            store,
+            request_id,
+            state="running",
+            waiting="With the assistant now",
+            cause=None,
+            attempts=attempts_before + (0 if req.data.get("held_answer") else 1),
+        )
+        if started is not None:
+            started()
+
+    step.on_reached = None
+    if is_waiting_for_network(req.data) and not req.data.get("held_answer"):
+        # It goes on saying that it waits, since when, until a call reaches an account: a look that finds no network
+        # again changes nothing and writes nothing.
+        step.on_reached = lambda: None if _closed(store, request_id) else begin()
+    else:
+        begin()
 
     # The versions are held from before the packet, so an edit meanwhile is never taken as seen; only the records the
     # packet names are looked up in them, once it is built. Today in the person's time zone, as the received date
@@ -370,14 +433,12 @@ def _process(
     if req.data["task"] == week_ahead.TASK:
         week_ahead.keep_held(store, request_id, packet)  # the reading is checked against the lines this packet held
     if packet.too_long:
-        return needs_you(
-            store,
-            request_id,
-            (
-                f"Too long for one call ({len(packet.cleaned.text):,} characters; the limit is "
-                f"{cfg.dispatch.max_input_chars:,}). Split it, or raise the largest input in Settings, What comes in."
-            ),
-        )
+        return needs_you(store, request_id, too_long_text(store, cfg, req.data, len(packet.cleaned.text)))
+    if packet.read_part is not None:
+        # A watched item past the largest input was read in part: the request keeps how much, for the lines that say so.
+        part = packet.read_part
+        missed = {"older": part.older, "middle": part.middle, "files": list(part.files)}
+        _set(store, request_id, read_part={"read": part.read, "of": part.of}, read_missed=missed)
     # Work the PM didn't start (stage tasks, plugin requests, outside inputs) carries no words from the PM, so nothing
     # in it is trusted.
     # A guess-fit run reads only the person's own lesson and their to-do, so what it decides is theirs to apply.
@@ -450,9 +511,16 @@ def _process(
     independent = independence(store, cfg, req.data)
     # The person's pick of account is theirs: no escalation away from it.
     stronger = escalation_tier(cfg, tier) if use is None and not req.data.get("returned_from") else None
+    # The pictures and voice notes that came with it are read first, as steps of this request: one estimate, one go.
+    waits = submission.steps(ws, store, cfg, router, req.data, level, content)
+    whole = waits.with_room(packet.task) if waits is not None else packet.task
     estimate, high = request_range(
-        cfg, router, packet.task, tier, stronger, data_level=level, use=use, content=content, independent=independent
+        cfg, router, whole, tier, stronger, data_level=level, use=use, content=content, independent=independent
     )
+    largest, unpriced_whole = estimate, estimate is None
+    if waits is not None:
+        largest = max(estimate or 0.0, waits.largest)
+        estimate, high = waits.with_cost(estimate), waits.with_cost(high)
     account = router.account_for(
         packet.task, tier=tier, data_level=level, use=use, content=content, independent=independent
     )
@@ -464,19 +532,24 @@ def _process(
     )
     named = _named_account(cfg, tier, account, use)
     budgets = cfg.ai.budgets
-    if estimate is not None and estimate > budgets.per_run_usd:
+    if largest is not None and largest > budgets.per_run_usd:
         return needs_you(
             store,
             request_id,
-            f"This would cost about {usd(estimate)}, above the per-run limit of {usd(budgets.per_run_usd)}. "
+            f"This would cost about {usd(largest)}, above the per-run limit of {usd(budgets.per_run_usd)}. "
             "Hand in less, or raise “Most one run may cost” in Settings, AI spending.",
         )
     over = budget_problem(store, req.data, estimate)
     if over:
         return needs_you(store, request_id, over)
-    unpriced = estimate is None and pricing.go_needed(
-        cfg,
-        router.price_state(packet.task, tier=tier, data_level=level, use=use, content=content, independent=independent),
+    unpriced = (waits is not None and waits.needs_go) or (
+        unpriced_whole
+        and pricing.go_needed(
+            cfg,
+            router.price_state(
+                packet.task, tier=tier, data_level=level, use=use, content=content, independent=independent
+            ),
+        )
     )
     if unpriced and req.data.get("approval") != "granted":
         _set(store, request_id, state="needs_you", approval="required", waiting=UNPRICED_GO)
@@ -486,11 +559,9 @@ def _process(
     if (
         setup.first_go_holds(ws, cfg)
         and req.data.get("approval") != "granted"
-        and (estimate is None or estimate > 0)
-        and not store.read().has("run")
         and has_account(cfg, packet.task.kind, level, tier, use, content, independent)
     ):
-        # Nothing has run in this workspace yet: the first runs wait for one go that covers all of them. A request
+        # The assistant wasn't turned on yet: its work waits for one go that covers all of it. A request
         # no account can take isn't held for a go it couldn't use; the run says what is missing.
         held: dict[str, object] = {"state": "needs_you", "approval": "required", "waiting": FIRST_GO}
         if estimate is not None:
@@ -511,6 +582,12 @@ def _process(
     if req.data.get("sort_pending") and cfg.watch.sorting == "ai":
         # Mail the sorting couldn't be run for waits for it, and never gets its full run first: the holds above (an
         # account, a budget, a go) have said what they have to, and the worker sorts it before it tries this again.
+        # With no account for the sorting or for this kind of work, both wait for one, and say so.
+        from engine import mail_sorting
+
+        if use is None and all(unserved(cfg, store.plugins, k) for k in (mail_sorting.KIND, req.data["task"])):
+            hold_unserved(store, cfg, request_id, str(no_account_for(tier)), {"kind": "no_account"}, attempts_before)
+            return None
         _set(
             store,
             request_id,
@@ -563,9 +640,28 @@ def _process(
     else:
         spend_limit = min(spend_limit, budgets.confirm_above_usd)
     budget = _Budget(request_id, spend_limit, cap, granted)
-    unpriced_ok = granted and estimate is None  # the go was for a run with no price
+    unpriced_ok = granted and unpriced_whole  # the go was for a run with no price
     trail = _Trail(cfg.dispatch.keep_stopped_answer_chars)
-    first = _rounds(
+    stopped = None
+    if waits is not None and has_account(cfg, packet.task.kind, level, tier, use, content, independent):
+        stopped = submission.read_parts(
+            ws,
+            store,
+            cfg,
+            router,
+            request_id,
+            waits,
+            level=level,
+            content=content,
+            budget=budget,
+            offline_known=waited,
+            timing=step,
+        )
+        if stopped is None:
+            # Every part is text now: the whole is read, from a packet that holds it all.
+            _set(store, request_id, attempts=attempts_before)
+            return _process(ws, store, cfg, router, request_id, step, now=now, started=None, pool=pool)
+    first = stopped or _rounds(
         store,
         cfg,
         router,
@@ -658,14 +754,8 @@ def _process(
     if outcome.cause and outcome.cause.get("kind") == "no_account":
         # No AI account serves this kind of work yet: the request waits in line, untouched and with no try counted, and
         # goes when an account is added (Today's line says to add one). It is no failure, so there is nothing to retry.
-        _set(
-            store,
-            request_id,
-            state="queued",
-            waiting=outcome.stop or NO_ACCOUNT_WAITING,  # it names the kind of work that has no account
-            cause=outcome.cause,
-            attempts=attempts_before,
-        )
+        # Its words name the kind of work that has no account; the others of that kind waiting in line take them too.
+        hold_unserved(store, cfg, request_id, outcome.stop or NO_ACCOUNT_WAITING, outcome.cause, attempts_before)
         return None
     if outcome.cause and outcome.cause.get("kind") == "budget":
         # A spending limit holds it: it stays in line with why and until when, and goes when the period rolls over
@@ -688,6 +778,11 @@ def _process(
     return _apply_outcome(store, cfg, request_id, req, kind, ctx, outcome, now, rounds=rounds)
 
 
+def _still_own(store: Store, source_id: str) -> bool:
+    source = store.read().get("source", source_id)
+    return source is not None and source.data["trust"] == "trusted"
+
+
 def _apply_outcome(
     store: Store,
     cfg: Config,
@@ -706,6 +801,8 @@ def _apply_outcome(
     changeset, problems, run_id = outcome.changeset, outcome.problems, outcome.run_id
     assert changeset is not None
     ctx.searched = outcome.searched
+    if ctx.inputs.source and not _still_own(store, ctx.inputs.source):
+        ctx.inputs.trust = "untrusted"  # the person took back that they wrote it while it was being read
     trust = ctx.inputs.trust  # material a search brought in from outside content makes the work untrusted
     own_note = req.data["task"] == "notes" and trust == "trusted" and not req.data.get("source")
     if own_note and changeset.ask and not changeset.ops:
@@ -731,7 +828,9 @@ def _apply_outcome(
         changeset = guess_fit.with_marks(changeset, req.data)  # every hand-over is a marked guess
     if kind.name == "notes":
         # A booking the input carries as structured data becomes the app's own calendar entry, by rules.
+        read = changeset.ops
         changeset = booking_entries.add_to(changeset, cfg, store.read(), ctx.inputs.raw_input)
+        problems = moved_with(problems, read, changeset.ops)
         if not changeset.ops and (words := own_note_text(store.read(), ctx)):
             # The person's own note is never dropped: an answer that still keeps nothing keeps the note itself.
             kept = CHANGESET.validate_python(
@@ -759,7 +858,8 @@ def _apply_outcome(
             _ENGINE,
             read_version=cur.version,
         )
-        tx.redact_ledger("request", request_id, ["held_answer"])  # the kept answer leaves no copy in the history
+        # The kept answers leave no copy in the history: this one, and that of an earlier try that stopped.
+        tx.redact_ledger("request", request_id, ["held_answer", "stopped_answer"])
         # A run on the person's answer that settled nothing reopens its question in this same transaction, so a stop
         # after the change is kept can't leave the question answered.
         answer_effect.reopen_with(tx, request_id, cs_id)
@@ -785,6 +885,8 @@ def _apply_outcome(
     except Exception:
         _drop_held_answer(store, request_id)  # an error is not a stop: the retry asks the assistant afresh
         raise
+    if ctx.inputs.trust != "trusted":
+        document_author.let_through_late(store, cfg, ctx.inputs.source, ctx.inputs.raw_input, now)
     if run_id is not None:
         record_applied(store, run_id, cs_id)
     if answer_effect.after_run(store, store.read().get("request", request_id), cs_id, now):
@@ -799,12 +901,15 @@ def _apply_outcome(
         guess_fit.finish(store, request_id, cs_id)
     if kind.name == person_look.TASK:
         person_look.finish(store, request_id, cs_id)
+    if kind.name == delivery_arrival.TASK:
+        delivery_arrival.finish(store, request_id, cs_id)
     if kind.name == week_ahead.TASK:
         week_ahead.finish(store, request_id, cs_id)
     if kind.name == week_goals.TASK:
         week_goals.finish(store, request_id, cs_id)
     if kind.name == area_offers.TASK:
         area_offers.finish(store, request_id, cs_id)
+        offer_mail.settle(store, cfg, now)
     if _applied_something(store, cs_id):
         retire_earlier_attempts(store, request_id)
     return cs_id
@@ -966,6 +1071,24 @@ def run_price_request(
     return _priced_as_process_does(ws, store, cfg, router, request_id, now, use, router.run_price)
 
 
+def run_price_ordinary(ws: Workspace, store: Store, cfg: Config, router: Router, level: str) -> Any:
+    """What reading one message costs before any was read: a message of `watch.estimate_message_chars` on the account
+    such work would use (`Router.run_price`); None when the price isn't known."""
+    from engine.packet import ordinary_task
+
+    chars = cfg.watch.estimate_message_chars
+    task = ordinary_task(ws, store, cfg, chars)
+    tier = route(
+        cfg,
+        task.kind,
+        input_chars=chars,
+        quoted_messages=0,
+        data_level=level,
+        default=task_settings(cfg, store.plugins.task_kind(task.kind)).tier,
+    )
+    return router.run_price(task, tier=pack_tiers.effective(cfg, store.plugins, tier), data_level=level)
+
+
 def price_state_request(
     ws: Workspace,
     store: Store,
@@ -982,7 +1105,7 @@ def price_state_request(
 
 def content_levels(store: Store, request: dict) -> frozenset[str]:
     """The content levels a request's material carries: those the person set on the record it is about, and on that
-    record's project (or the record itself when it is a project)."""
+    record's project (or the record itself when it is a project) and every project above it."""
     about = target_of(store, request)
     record = store.read().get(*about) if about else None
     if record is None:
@@ -992,9 +1115,11 @@ def content_levels(store: Store, request: dict) -> frozenset[str]:
     if model is not None and model.content_levels_field:
         found |= set(record.data.get(model.content_levels_field) or [])
     project_id = record.data.get("project") if record.kind != "project" else None
-    project = store.read().get("project", project_id) if isinstance(project_id, str) else None
-    if project is not None:
-        found |= set(project.data.get("content_levels") or [])
+    from engine import areas
+
+    inside = record.id if record.kind == "project" else project_id
+    if isinstance(inside, str):
+        found |= set(areas.levels_of(store.read(), inside))
     return frozenset(found)
 
 
@@ -1104,14 +1229,19 @@ def _checks(problems: list) -> list[str]:
 
 def _keep_stopped(store: Store, request_id: str, trail: _Trail, tries: int) -> None:
     """Keep on the request the last answer and each round's reasons, for the try that just ended. Earlier tries'
-    rounds stay, labeled by try; nothing here leaves the computer unless the person sends a report."""
+    rounds stay, labeled by try; nothing here leaves the computer unless the person sends a report. The answer can
+    quote the mail it was about, so it is kept on the request alone: the history never holds it, so there is nothing
+    left there once the request is finished or let go."""
     if not trail.rounds and trail.answer is None:
         return
-    cur = store.read().get("request", request_id)
-    if cur is None:
-        return
-    kept = _rounds_with(cur.data.get("stopped_rounds") or [], trail, tries)
-    _set(store, request_id, stopped_answer=trail.answer, stopped_rounds=kept)
+    with store.transaction() as tx:
+        cur = tx.get("request", request_id)
+        if cur is None:
+            return
+        kept = _rounds_with(cur.data.get("stopped_rounds") or [], trail, tries)
+        changes = {"stopped_answer": trail.answer, "stopped_rounds": kept}
+        tx.update("request", request_id, changes, _ENGINE, read_version=cur.version)
+        tx.redact_ledger("request", request_id, ["stopped_answer"])
 
 
 def _rounds_with(earlier: list[dict[str, Any]], trail: _Trail, tries: int) -> list[dict[str, Any]]:
@@ -1214,7 +1344,7 @@ def _call(
     task: AiTask,
     out: _Outcome,
     request_id: str,
-    tier: str,
+    tier: str | None,
     data_level: str,
     use: str | None,
     content: frozenset[str],
@@ -1268,10 +1398,13 @@ def _call(
         else:
             out.stop = _refused(store, None, err.detail) if err.kind == "refused" else _ai_failure(err)
             if err.kind == "timeout":
-                out.stop = f"{out.stop.rstrip('.')}. {TIMEOUT_HINT}"
+                out.stop = too_slow(router.cfg, err)
             out.retry = failure_in_words(err) if err.kind in RETRIED else None
+            if step is not None:
+                step.reached()
     else:
         if step is not None:
+            step.reached()
             step.answered(time.monotonic() - asked)
         tier_account = router.cfg.ai.tiers[choice.tier].use if choice.tier in router.cfg.ai.tiers else ""
         out.fallback = (
@@ -1509,7 +1642,9 @@ def _rounds(
                 return _Outcome(
                     run_id=out.run_id, stop=f"The draft didn't follow the format asked for: {err}.", escalate=True
                 )
-            changeset = _draft_changeset(draft, text, out.run_id, mapping, asked)
+            changeset = _draft_changeset(
+                action_work.filed_on(store.read(), request_id, draft), text, out.run_id, mapping, asked
+            )
             problems = check(changeset, ctx)
             _record_refusals(store, out.run_id, problems)
             out = _Outcome(
@@ -1629,10 +1764,23 @@ def _rounds(
 
 
 #: The failures of a run that are tried again by themselves: no usable answer, or the call itself failed. A limit, a
-#: refused key and a refusal are not: they need the account or the person.
-#: What a stop for a run that ran out of time adds: a long input can go through in parts.
-TIMEOUT_HINT = "Hand it in as two shorter notes and it may go through."
-RETRIED = ("invalid_output", "no_output", "timeout", "provider_down", "other")
+#: refused key and a refusal are not: they need the account or the person. Nor is an account too slow to answer: the
+#: router already gave the work to the next account in line, and the same account with the same wait would be slow
+#: again (each try of a paid account may be charged).
+RETRIED = ("invalid_output", "no_output", "provider_down", "other")
+
+
+def too_slow(cfg: Config | None, err: AiError) -> str:
+    """What a request stops on when its account was too slow to answer: that the account was slow, with the reason,
+    and what the person can do, which is to give the account longer only where that would have helped. It never blames
+    the size of what was handed in."""
+    from engine.sides import word
+
+    reason = provider_reason(err.detail)
+    key = "stop.too_slow" if err.longer_helps else "stop.too_slow_connection"
+    return word(cfg, key).format(why=f" ({reason})" if reason else "")
+
+
 UNREADABLE_WHY = "The assistant's answer wasn't in the form this work needs"
 #: What a request waits on when the assistant's answer wasn't in the form the work needs, even when asked again.
 UNREADABLE = "The assistant's answer wasn't in the form this work needs, even when asked again."
@@ -1663,6 +1811,17 @@ def waits_on_first_go(request: dict) -> bool:
     return (
         request["state"] == "needs_you" and request.get("approval") == "required" and request.get("waiting") == FIRST_GO
     )
+
+
+def shown_waiting(request: dict, cfg: Any) -> str | None:
+    """What a request's row says it waits on. Work waiting for the first go says it waits for an AI account while the
+    person has none of their own (the built-in stand-in counts as none), since Start can't be offered until there is
+    one: the line on Today asks for the account, never for a Start that isn't there."""
+    from engine.ai.smoke import no_own_account
+
+    if waits_on_first_go(request) and no_own_account(cfg):
+        return NO_ACCOUNT_WAITING
+    return request.get("waiting")
 
 
 CONTINUE = (
@@ -1868,16 +2027,18 @@ _PLAIN_FAILURE = {
     "auth": "The AI account refused the key",
     "no_key": "The AI account's key wasn't found",
     "unsupported": UNSUPPORTED_PLAIN,
-    "timeout": "The AI account didn't answer in time",
+    "timeout": "The AI account was too slow to answer",
     "provider_down": "The AI service is down",
     "offline": "There is no network connection to the AI account",
+    "certificate": CERTIFICATE_PLAIN,
     "invalid_output": "The AI account's answer couldn't be read",
     "no_output": "The AI account finished without giving an answer",
     "no_work": NO_WORK,
-    "no_allowed_model": "The AI service's privacy or guardrail settings for this account allow no model to answer",
+    "no_allowed_model": NO_ALLOWED_MODEL_PLAIN,
+    "too_long": TOO_LONG_PLAIN,
 }
 #: Failures whose plain words say it all: the service's raw words are not added to them.
-_PLAIN_ONLY = frozenset({"no_work", "quota", "unsupported", "no_allowed_model"})
+_PLAIN_ONLY = frozenset({"no_work", "quota", "unsupported", "no_allowed_model", "certificate", "too_long"})
 
 
 def failure_in_words(err: AiError) -> str:
@@ -1889,8 +2050,14 @@ def failure_in_words(err: AiError) -> str:
 def _ai_failure(err: AiError) -> str:
     plain = _PLAIN_FAILURE.get(err.kind, "The AI call failed")
     when = f"; it can try again in {int(err.retry_after)} seconds" if err.retry_after else ""
-    reason = "" if err.kind == "no_work" else provider_reason(err.detail)
+    reason = "" if err.kind in ("no_work", "certificate") else provider_reason(err.detail)
     why = f" ({reason})" if reason else ""
+    if err.kind == "certificate":  # this computer's trust, not the account: checking the account doesn't help
+        return f"{plain}. {CERTIFICATE_ADVICE}."
+    if err.kind == "too_long" and err.hint:  # the account works; this request is longer than its model holds
+        return f"{plain}. {err.hint.rstrip('.')}, or let another account take this work, then try again."
+    if err.kind == "no_allowed_model":  # the service's own words may name the model, so they are not shown
+        return f"{plain}. {NO_ALLOWED_MODEL_ADVICE} on the AI accounts screen, then try again."
     if err.kind == "unsupported":  # signing in again does not help, so there is no hint to follow and no "try again"
         return f"{plain}{why}. {UNSUPPORTED_ADVICE}."
     if err.hint:
@@ -1927,6 +2094,44 @@ def _set(store: Store, request_id: str, **changes: object) -> None:
     with store.transaction() as tx:
         cur = tx.get("request", request_id)
         tx.update("request", request_id, changes, _ENGINE, read_version=cur.version)
+
+
+#: How many waiting requests one write of `hold_unserved` marks, so a long line never holds other writes up for long.
+UNSERVED_AT_ONCE = 500
+
+
+def hold_unserved(store: Store, cfg: Config, request_id: str, waiting: str, cause: dict, attempts: int) -> int:
+    """A try found no AI account for its kind of work: the request waits for one, and so does every other request of
+    that kind in line, with the same cause and words, instead of each being tried in turn to learn the same thing. A
+    request with an account picked for it, an answer kept to be applied, or a wait of its own is left as it is, and so
+    is mail still to be sorted while an account does the sorting; so are all of them while some routing rule sends that
+    kind of work to an account. Adding an account lets them go (`worker.release_paused`). Returns how many others were
+    marked."""
+    _set(store, request_id, state="queued", waiting=waiting, cause=cause, attempts=attempts)
+    view = store.read()
+    task = view.get("request", request_id).data["task"]
+    if not unserved(cfg, store.plugins, task):
+        return 0
+    from engine import mail_sorting
+
+    sorts = cfg.watch.sorting == "ai" and not unserved(cfg, store.plugins, mail_sorting.KIND)
+
+    def alike(data: dict) -> bool:
+        if sorts and data.get("sort_pending"):
+            return False
+        held = data.get("use") or data.get("held_answer") or data.get("cause") or data.get("superseded_by")
+        return data["state"] == "queued" and not held
+
+    others = [r.id for r in view.find("request", {"state": "queued", "task": task}) if alike(r.data)]
+    marked = 0
+    for start in range(0, len(others), UNSERVED_AT_ONCE):
+        with store.transaction() as tx:
+            for other in tx.get_many("request", others[start : start + UNSERVED_AT_ONCE]).values():
+                if alike(other.data):
+                    changes = {"waiting": waiting, "cause": cause}
+                    tx.update("request", other.id, changes, _ENGINE, read_version=other.version)
+                    marked += 1
+    return marked
 
 
 def is_waiting_for_network(request: dict) -> bool:
@@ -1981,10 +2186,16 @@ def retire_earlier_attempts(store: Store, request_id: str) -> list[str]:
             cur = tx.get("request", rid)
             if cur is None:
                 continue
-            changes: dict[str, object] = {"superseded_by": request_id, "waiting": None, "cause": None}
+            changes: dict[str, object] = {
+                "superseded_by": request_id,
+                "waiting": None,
+                "cause": None,
+                "stopped_answer": None,
+            }
             if cur.data["state"] != "done":
                 changes["state"] = "done"
             tx.update("request", rid, changes, _ENGINE, read_version=cur.version)
+            tx.redact_ledger("request", rid, ["stopped_answer"])
         for cs in tx.list("changeset"):
             if cs.data["request"] in ids:
                 _close_held(tx, cs)
@@ -2040,20 +2251,41 @@ def _close_held(tx: Tx, cs: Stored) -> None:
     tx.update("changeset", cs.id, {"ops": ops, "status": status}, _ENGINE, read_version=cs.version)
 
 
+#: How the looks for the network spread out while there is none, as multiples of `dispatch.offline_check_seconds`.
+NETWORK_LOOKS = (1, 2, 5)
+#: The looks are never further apart than this, unless the setting itself is longer.
+NETWORK_LOOK_AT_MOST = timedelta(minutes=5)
+
+
+def network_wait(cfg: Config, looks: int) -> timedelta:
+    """How long to wait before the network is looked for again, after this many looks in a row found none."""
+    first = timedelta(seconds=cfg.dispatch.offline_check_seconds)
+    spread = first * NETWORK_LOOKS[min(max(looks, 1), len(NETWORK_LOOKS)) - 1]
+    return min(spread, max(first, NETWORK_LOOK_AT_MOST))
+
+
 def wait_for_network(
     store: Store, cfg: Config, request_id: str, now: datetime, since: object = None, attempts: int | None = None
 ) -> None:
     """Queue a request that found no network. It says why, since when and until when it is looked at again; `retries`
     is left as it was, so being offline never uses up the tries a failing service gets, and `attempts` goes back to
-    what it was before the look (a run that found no network is no attempt)."""
+    what it was before the look (a run that found no network is no attempt). A request that says so already is left as
+    it is: only when it is looked at next has changed, which whoever runs it keeps (`network_wait`)."""
     started = since if isinstance(since, str) else now.isoformat()
-    at = now + timedelta(seconds=cfg.dispatch.offline_check_seconds)
+    current = store.read().get("request", request_id)
+    if current is not None and is_waiting_for_network(current.data) and current.data["cause"]["since"] == started:
+        return None
+    at = now + network_wait(cfg, 1)
+    longest = round(network_wait(cfg, len(NETWORK_LOOKS)).total_seconds() / 60) or 1
     began = datetime.fromisoformat(started)
     _set(
         store,
         request_id,
         state="queued",
-        waiting=(f"{OFFLINE_WAITING} since {when_text(cfg, began, now)}. Checking again at {when_text(cfg, at, now)}."),
+        waiting=(
+            f"{OFFLINE_WAITING} since {when_text(cfg, began, now)}. Checking again by itself, "
+            + (f"at most {longest} minutes apart." if longest > 1 else "every minute.")
+        ),
         cause={"kind": "offline", "since": started, "until": at.isoformat()},
         **({} if attempts is None else {"attempts": attempts}),
     )
@@ -2073,22 +2305,21 @@ def process_through_outage(
 ) -> str | None:
     """`process` for a caller that runs one request at a time and waits for it (the evaluation): a run that finds no
     network leaves the request in the wait `wait_for_network` records, with no try used, so this says it is waiting,
-    pauses until the request's own check time, and runs it again, until the network is back or the request ends some
+    pauses (`network_wait`), and runs it again, until the network is back or the request ends some
     other way. Returns what `process` does."""
-    waited = False
+    looks = 0
     while True:
         when = now or datetime.now(UTC)
         done = process(ws, store, cfg, router, request_id, now=when)
         found = store.read().get("request", request_id)
         if done is not None or found is None or not is_waiting_for_network(found.data):
-            if waited and notice is not None and done is not None:
+            if looks and notice is not None and done is not None:
                 notice("the network is back; going on")
             return done
-        until = datetime.fromisoformat(found.data["cause"]["until"])
-        seconds = max((until - when).total_seconds(), 1.0)
+        looks += 1
+        seconds = network_wait(cfg, looks).total_seconds()
         if notice is not None:
             notice(f"waiting for the network (no try is used); looking again in {seconds:.0f}s")
-        waited = True
         pause(seconds)
 
 
@@ -2155,6 +2386,16 @@ def stop_or_retry(store: Store, cfg: Config, request_id: str, outcome: _Outcome,
     if outcome.retry and limit:
         stop = f"Tried {tries + 1} times without a usable answer. {stop}"
     return needs_you(store, request_id, stop, cause=outcome.cause)
+
+
+def too_long_text(store: Store, cfg: Config, request: dict, chars: int) -> str:
+    """Why an input too long for one call is not read, worded for what it is: text the person pasted, or anything else
+    handed in (a file, their own note), with its size and the limit."""
+    from engine.sides import word
+
+    saved = store.read().get("source", request["source"]) if request.get("source") else None
+    what = "pasted" if saved is not None and saved.data.get("kind") == "pasted" else "other"
+    return word(cfg, f"input.too_long.{what}").format(chars=f"{chars:,}", limit=f"{cfg.dispatch.max_input_chars:,}")
 
 
 def needs_you(store: Store, request_id: str, why: str, cause: dict | None = None) -> None:
@@ -2272,8 +2513,10 @@ _PM_DISMISS = WriteContext(actor="pm", trust="trusted", op="request.dismiss")
 
 
 def dismiss(store: Store, request_id: str, read_version: int) -> None:
-    """Set aside a request that stopped or waits for a go on its cost, so it no longer needs attention.
-    A stage task waiting for a go keeps its Go."""
+    """Set aside a request that stopped, waits for a go on its cost, or still waits its turn, so it no longer needs
+    attention and never runs. A stage task waiting for a go keeps its Go; a request the assistant is working on is
+    left to finish. The answer kept of a try that stopped goes with it; an Undo brings the request back with why each
+    round was turned down, without that answer."""
     from engine.stages import wording
 
     with store.transaction() as tx:
@@ -2284,15 +2527,16 @@ def dismiss(store: Store, request_id: str, read_version: int) -> None:
             raise StoreError(wording(store.plugins.cfg, "request_changed"))
         if cur.data.get("stage_start") and cur.data.get("approval") == "required":
             raise ValueError("this can't be dismissed")
-        if cur.data["state"] not in ("needs_you", "failed"):
+        if cur.data["state"] not in ("needs_you", "failed", "queued"):
             raise ValueError("this can't be dismissed")
         tx.update(
             "request",
             request_id,
-            {"state": "done", "dismissed": True, "dismissed_from": cur.data["state"]},
+            {"state": "done", "dismissed": True, "dismissed_from": cur.data["state"], "stopped_answer": None},
             _PM_DISMISS,
             read_version=cur.version,
         )
+        tx.redact_ledger("request", request_id, ["stopped_answer"])
 
 
 def undismiss(store: Store, request_id: str, read_version: int) -> None:
@@ -2341,26 +2585,12 @@ def _answer_only(store: Store, changeset_id: str) -> bool:
 
 
 def close_nothing_to_do(store: Store, changeset_id: str) -> None:
-    """Close a read that recorded nothing and asked nothing: it counts as looked over, so it never waits under
-    Needs attention. Reopening it (Undo) puts it back for a look and is a signal."""
+    """Close a read that recorded nothing and asked nothing: there is nothing to show, so it is not new."""
     with store.transaction() as tx:
         cs = tx.get("changeset", changeset_id)
         tx.update("changeset", changeset_id, {"reviewed": True, "reviewed_by": "app"}, _ENGINE, read_version=cs.version)
         req = tx.get("request", cs.data["request"])
         tx.update("request", req.id, {"state": "done", "waiting": None}, _ENGINE, read_version=req.version)
-
-
-def reopened_nothing_to_do(store: Store, changeset_id: str) -> None:
-    """Record the signal when the person reopens a read that recorded nothing."""
-    cs = store.read().get("changeset", changeset_id)
-    if cs is not None and not cs.data["ops"]:
-        signal(
-            store,
-            "pulled_back",
-            [cs.data["request"]],
-            "Closed by the assistant with nothing to record",
-            changeset=changeset_id,
-        )
 
 
 def looks_good(store: Store, changeset_id: str, outcome: str | None = None) -> None:
@@ -2422,9 +2652,11 @@ def signal_in(
     person: str | None = None,
     learned: list[str] | None = None,
     corrected: list[str] | None = None,
+    from_entry: int | None = None,
 ) -> str:
     """`signal` inside a transaction the caller already holds, so a correction and the change that goes with it are
-    written together or not at all."""
+    written together or not at all. `from_entry` is where the ledger stood before that change (`tx.ledger_position()`
+    as the transaction's first step); its Undo then takes both back (`engine.reversal`)."""
     now = now or datetime.now(UTC)
     if changeset is not None and run is None:
         made = tx.get("changeset", changeset)
@@ -2436,27 +2668,59 @@ def signal_in(
         data["learned"] = learned
     if corrected:
         data["corrected"] = corrected
+    if from_entry is not None:
+        data["from_entry"] = from_entry
     record_named(tx, run, refs)  # a correction that names a rule counts it as applied on the run it corrects
     return learn.record(tx, cfg, data, _PM, now)  # and each one that teaches queues its learning
 
 
-def undo_changeset(store: Store, changeset_id: str, indices: list[int] | None = None):
-    report = undo(store, changeset_id, indices)
-    corrected = _written_by_assistant(store, changeset_id, report.restored)
-    if corrected:
-        signal(store, "undone", [changeset_id], note=f"ops {corrected}", changeset=changeset_id)
+def undo_changeset(store: Store, changeset_id: str, indices: list[int] | None = None, *, settings_back: bool = False):
+    """Undo a change and what it taught. `settings_back` says the settings a step of it wrote are already as they were
+    (`engine.area_readers.take_back`)."""
+    with store.transaction() as tx:
+        report, after = undo_changeset_in(store, tx, changeset_id, indices, settings_back=settings_back)
+    after()
     return report
 
 
-def _written_by_assistant(store: Store, changeset_id: str, indices: list[int]) -> list[int]:
+def undo_changeset_in(
+    store: Store, tx: Tx, changeset_id: str, indices: list[int] | None = None, *, settings_back: bool = False
+):
+    """`undo_changeset` inside a transaction the caller holds: what the change did is undone, the correction recorded
+    and what it taught taken back, together. Returns the report and what is left to do once the transaction ended."""
+    report, after = undo_in(store, tx, changeset_id, indices, settings_back=settings_back)
+    corrected = _written_by_assistant(tx, changeset_id, report.restored)
+    if corrected:
+        outcomes = tx.get("changeset", changeset_id).data["ops"]
+        undone = [str(r["id"]) for o in outcomes if o["index"] in corrected for r in o.get("records") or []]
+        note = f"ops {corrected}"
+        signal_in(tx, store.plugins.cfg, "undone", [changeset_id], note, changeset=changeset_id, corrected=undone)
+    if indices is None:
+        # A correction taken back whole takes back what was learned from it, so the assistant stops following a lesson
+        # the person undid.
+        taught = {
+            entry for sig in tx.find("signal", {"changeset": changeset_id}) for entry in sig.data.get("learned") or []
+        }
+        undid = WriteContext(actor="pm", trust="trusted", op="undo.learned", changeset=changeset_id)
+        reversal.drop_taught_in(tx, taught, undid)
+    return report, after
+
+
+def _written_by_assistant(view: Any, changeset_id: str, indices: list[int]) -> list[int]:
     """The ops among `indices` whose changes were made by the assistant or a plugin (an op with no changes counts as
     the assistant's). An op the person released or ran themselves is their own decision, so undoing it is not a
     correction of the assistant's work. Reads only this change's own ledger entries, once, so an Undo's answer never
     waits on a read of the whole ledger."""
     actors: dict[str, set[str]] = {}
-    for entry in store.read().changes_of(changeset_id):
+    for entry in view.changes_of(changeset_id):
         actors.setdefault(entry["op"].rpartition("#")[2], set()).add(entry["actor"])
     return [i for i in indices if not actors.get(str(i)) or bool(actors[str(i)] & {"assistant", "plugin"})]
+
+
+def _item_title(outcome: dict[str, Any]) -> str:
+    """What one item of a change is called: its label, or the words it was made with."""
+    op = outcome.get("op") or {}
+    return " ".join(str(outcome.get("label") or op.get("text") or op.get("title") or op.get("name") or "").split())
 
 
 def send_back(
@@ -2470,56 +2734,41 @@ def send_back(
 ) -> str:
     """Queue the work again with the PM's note, first undoing what the assistant did unless the PM keeps it (then
     the old work counts as looked over, and the new run builds on it). With `ops`, the note is about those items alone:
-    only they are undone, the change's other items still wait for a look, and the note says which items it is about.
+    only they are undone, the change's other items still wait for a look, and the new request names them beside the
+    note (`about_items`): their titles are the assistant's or a stranger's words, never the person's.
     Returns the new request id."""
     if not note.strip():
         raise ValueError("Say what the assistant should change.")
     now = now or datetime.now(UTC)
-    cs = store.read().get("changeset", changeset_id)
-    if ops:
-        undo(store, changeset_id, ops)
-        about = [str(o.get("label") or "").strip() for o in cs.data["ops"] if o["index"] in ops]
-        note = f"{note.strip()}\n(About: {'; '.join(a for a in about if a)})" if any(about) else note
-    elif undo_first:
-        undo(store, changeset_id)
-    else:
-        with store.transaction() as tx:
-            current = tx.get("changeset", changeset_id)
-            tx.update(
-                "changeset",
-                changeset_id,
-                {"reviewed": True, "reviewed_by": "person"},
-                _PM,
-                read_version=current.version,
-            )
-    made = [
-        str(r["id"]) for o in cs.data["ops"] if ops and o["index"] in ops for r in o.get("records") or [] if r.get("id")
-    ]
-    signal(store, "sent_back", [changeset_id], note=note, now=now, changeset=changeset_id, corrected=made)
-    old = store.read().get("request", cs.data["request"])
-    # Items of the change that were not sent back still wait for a look, so the change stays in the review.
-    left = bool(ops) and any(
-        o["status"] in ("applied", "held") and o["index"] not in ops
-        for o in store.read().get("changeset", changeset_id).data["ops"]
-    )
+    after = None
+    about: list[str] = []
     with store.transaction() as tx:
-        r = tx.get("request", old.id)
+        cs = tx.get("changeset", changeset_id)
+        outcomes = cs.data["ops"]
+        if ops:
+            about = [t for o in outcomes if o["index"] in ops and (t := _item_title(o))]
+            _, after = undo_in(store, tx, changeset_id, ops)
+        elif undo_first:
+            _, after = undo_in(store, tx, changeset_id)
+        else:
+            looked = {"reviewed": True, "reviewed_by": "person"}
+            tx.update("changeset", changeset_id, looked, _PM, read_version=cs.version)
+        made = [
+            str(r["id"]) for o in outcomes if ops and o["index"] in ops for r in o.get("records") or [] if r.get("id")
+        ]
+        cfg = store.plugins.cfg
+        signal_in(tx, cfg, "sent_back", [changeset_id], note, now, changeset=changeset_id, corrected=made)
+        old = tx.get("request", cs.data["request"])
+        # Items of the change that were not sent back still wait for a look, so the change stays in the review.
+        left = bool(ops) and any(
+            o["status"] in ("applied", "held") and o["index"] not in ops
+            for o in tx.get("changeset", changeset_id).data["ops"]
+        )
         if not left:
-            tx.update("request", old.id, {"state": "done", "waiting": None}, _PM, read_version=r.version)
-        combined = "\n\n".join(x for x in (old.data.get("note"), f"Sent back by the user: {note.strip()}") if x)
-        return tx.create(
-            "request",
-            {
-                "task": old.data["task"],
-                "note": combined,
-                "source": old.data.get("source"),
-                "origin": "pm",
-                "state": "queued",
-                "waiting": "With the assistant, next in line",
-                "created_at": now.isoformat(),
-                "previous": old.id,
-                # Redone work stays in the batch it was part of, so a correction never adds a line to Today.
-                "intake": old.data.get("intake"),
-            },
-            _PM,
-        ).id
+            tx.update("request", old.id, {"state": "done", "waiting": None}, _PM, read_version=old.version)
+        items = list(dict.fromkeys([*(old.data.get("about_items") or []), *about]))
+        named = {"about_items": items} if items else {}
+        again = redo.again_in(tx, old, f"Sent back by the user: {note.strip()}", _PM, now, previous=old.id, **named)
+    if after is not None:
+        after()
+    return again

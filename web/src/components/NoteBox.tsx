@@ -2,14 +2,20 @@
 // opens this short box, and sending the note does the same act with the note on it. The cursor starts in the box,
 // Enter sends, Escape closes. A note that couldn't be sent stays in the box.
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { saidIn, useOwnWords, type Marked, type Said } from "../lib/own-words";
 import { useWords } from "../lib/wording";
+import { api, type S } from "../lib/api";
+import { day } from "../lib/dates";
 import { useAddOwnRequest } from "./HandIn";
+import { OwnWordsArea } from "./OwnWordsArea";
 import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
+import { undone, type Undone } from "../lib/undo-outcome";
 export interface NoteSend {
   label: string;
-  /** Does the act with the note; an act that didn't go through returns nothing, so the box stays open. */
-  run: (note: string) => Promise<unknown> | void;
+  /** Does the act with the note (`text` is the box as it reads, for words that are only written over); an act that didn't go through
+   * returns nothing, so the box stays open. */
+  run: (note: Said & { text: string }) => Promise<unknown> | void;
 }
 
 /** One or more acts a note can go with; the first is the main one, and Enter sends it. `initial` and `onNote` keep the words
@@ -18,8 +24,8 @@ export interface NoteSend {
 export function NoteBox(props: {
   sends: NoteSend[];
   onClose: () => void;
-  initial?: string;
-  onNote?: (note: string) => void;
+  initial?: Marked;
+  onNote?: (note: Marked) => void;
   label?: string;
   explain?: string;
   context?: ReactNode;
@@ -28,19 +34,20 @@ export function NoteBox(props: {
   const { t } = useWords();
   const id = useId();
   const area = useRef<HTMLTextAreaElement>(null);
-  const [note, setNoteState] = useState(props.initial ?? "");
-  const setNote = (text: string) => {
-    setNoteState(text);
-    props.onNote?.(text);
+  const own = useOwnWords(props.initial);
+  const change = (next: string, kind?: string) => {
+    const box = own.change(next, kind);
+    props.onNote?.(box);
+    return box;
   };
   const [busy, setBusy] = useState(false);
   useEffect(() => area.current?.focus(), []);
-  const text = note.trim();
+  const text = own.box.text.trim();
 
   const send = async (which: NoteSend) => {
     if (!text || busy) return;
     setBusy(true);
-    const result = await which.run(text);
+    const result = await which.run({ ...saidIn(own.box), text });
     if (result === undefined) setBusy(false);
     else props.onClose();
   };
@@ -50,13 +57,12 @@ export function NoteBox(props: {
       <label className="hint" htmlFor={id}>
         {props.label ?? t("note.label")}
       </label>
-      <textarea
+      <OwnWordsArea
         id={id}
         ref={area}
         className="short"
-        value={note}
+        words={{ ...own, change }}
         aria-describedby={`${id}-hint`}
-        onChange={(e) => setNote(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.stopPropagation();
@@ -111,12 +117,28 @@ export function NoteBox(props: {
 
 /** What a toast says after an act that may have carried a note: when the server queued work from the note, the toast
  * says the assistant will read it, and the work shows in What changed at once. */
-export function useNoted(): (message: string, request?: string | null) => string {
-  const { t } = useWords();
+export function useNoted(): (message: string, request?: string | null, questionsClosed?: number) => string {
+  const { t, tn } = useWords();
   const addOwn = useAddOwnRequest();
-  return (message, request) => {
+  return (said, request, questionsClosed) => {
+    const message = questionsClosed ? tn("toast.with_questions_closed", questionsClosed, { message: said }) : said;
     if (!request) return message;
     addOwn(request);
     return t("toast.with_note", { message });
   };
+}
+
+/** The toast after the person answered a question. Words that only put it off until a later day say until when, with Undo
+ * back to what it was held for before; any other answer says `message`, and that its note will be read when one was handed in. */
+export function useAnswered(): (
+  question: string,
+  done: Pick<S["Noted"], "request" | "held_until" | "held_before">,
+  message: string,
+) => { message: string; undo?: () => Promise<Undone> } {
+  const { t } = useWords();
+  const noted = useNoted();
+  return (question, done, message) =>
+    done.held_until
+      ? { message: t("toast.held_for", { date: day(done.held_until) }), undo: () => undone(api.holdQuestion(question, done.held_before ?? null)) }
+      : { message: noted(message, done.request) };
 }

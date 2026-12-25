@@ -233,6 +233,13 @@ def _notice_problem(
     return None
 
 
+def _holds_code(store: Any, cfg: Any, data: dict[str, Any]) -> str | None:
+    """Why the yes can't cover an act that holds a password or a code: each needs the person's tick on that very act."""
+    from engine import act_codes
+
+    return act_codes.problem(cfg, act_codes.codes(store, cfg, data), (), several=False, standing=True)
+
+
 def approval_problem(store: Any, cfg: Any, view: Any, people: Any, act: Any, yes_id: str | None) -> str | None:
     """Why the engine may not approve this act under the standing yes: it must stand and not be stale, and the act must
     be a reminder the engine made, through the yes's channel and account, to the person's own address as the yes
@@ -253,6 +260,8 @@ def approval_problem(store: Any, cfg: Any, view: Any, people: Any, act: Any, yes
     if y["form"] == NOTICE:
         if data.get("made_by") != "notices" or not data.get("notice"):
             return "this standing yes covers only a notice the engine made"
+        if (why := _holds_code(store, cfg, data)) is not None:
+            return why
         return _notice_problem(
             store,
             cfg,
@@ -266,6 +275,8 @@ def approval_problem(store: Any, cfg: Any, view: Any, people: Any, act: Any, yes
         )
     if data.get("made_by") != "reminders" or not data.get("reminder"):
         return "a standing yes covers only a reminder the engine made"
+    if (why := _holds_code(store, cfg, data)) is not None:
+        return why
     return _reminder_problem(
         store,
         cfg,

@@ -81,7 +81,8 @@ def test_a_condition_the_assistant_holds_is_on_hold_from_the_start_waiting_for_i
     made, sent_back = made_from(env, words, hold=words)
     assert sent_back == []
     assert made["status"] == "open" and made["due"] is None and made["due_words"] == words
-    assert made["on_hold"] == {"waiting_for": words, "since": TODAY.isoformat()}
+    # Pasted text is outside content, so the hold keeps which input its words came from.
+    assert made["on_hold"] == {"waiting_for": words, "since": TODAY.isoformat(), "source": made["source"]}
 
 
 @pytest.mark.parametrize("words", ["once the keys arrive", "after the workshop", "until you publish it"])

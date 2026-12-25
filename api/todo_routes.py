@@ -7,10 +7,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
-from api.schemas import TodoAdded, TodoAddIn, TodoDayCheckIn, TodoDayView
+from api.schemas import RepeatShapeView, TodoAdded, TodoAddIn, TodoDayCheckIn, TodoDayView, TodoTitleIn, TodoTitleView
 from api.scoped import read_scoped
-from engine import add_todo
+from engine import add_todo, repeats, todo_title
 from engine.config import Config
+from engine.route_words import refusal_words
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 
@@ -23,6 +24,21 @@ def build_todo_router(cfg: Config, store: Store, events: Events, worker: Worker)
         """What the words typed for a to-do's day are read as, from today on the person's own clock. Nothing is kept."""
         found = add_todo.read_day(store, cfg, body.words)
         return TodoDayView(status=found.status, day=found.day)  # type: ignore[arg-type]
+
+    @r.post("/todos/title")
+    def read_title(body: TodoTitleIn) -> TodoTitleView:
+        """The day or the repeat a to-do's title ends with: where it starts and what it means, from today on the
+        person's own clock. Nothing is kept."""
+        found = todo_title.read_title(store, cfg, body.text)
+        return TodoTitleView(
+            status=found.status,  # type: ignore[arg-type]
+            title=found.title,
+            phrase=found.phrase,
+            day=found.day,
+            time=found.time.strftime("%H:%M") if found.time else None,
+            repeat=found.repeat,
+            shape=RepeatShapeView(**repeats.shape_view(found.shape)) if found.shape else None,
+        )
 
     @r.post("/todos")
     def add(body: TodoAddIn) -> TodoAdded:
@@ -40,8 +56,8 @@ def build_todo_router(cfg: Config, store: Store, events: Events, worker: Worker)
                 effort_minutes=body.effort_minutes,
             )
         except (add_todo.TodoProblem, StoreError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         return TodoAdded(action=action, changesets=changesets)
 
     return r

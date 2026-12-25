@@ -5,10 +5,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
+import { problemText } from "../lib/problem";
 import { projectChoices } from "../lib/project-choices";
+import { OnFile, onFile, saysOnFile, useThatsThem } from "./OnFile";
 import { placeOptions } from "./PlaceOptions";
 import { useRowKeys } from "../lib/keys";
-import { plainDates } from "../lib/read";
 import { useWords } from "../lib/wording";
 import { RowMenu } from "./RowMenu";
 import { Skeleton } from "../ui/Skeleton";
@@ -18,17 +19,18 @@ import { Select } from "../ui/Select";
 import { FormField } from "../ui/FormField";
 import { Actions } from "../ui/Actions";
 import { Item } from "../ui/ItemList";
+import { settled, undoInOrder, undone } from "../lib/undo-outcome";
 /** The form that answers a "Who is this?" question with a new person. It starts from the name as written and whatever the
- * input says about them, and the cursor is in its first field. */
-export function NewPersonForm(props: { question: string; onClose: () => void }) {
+ * input says about them, and the cursor is in its first field. `onThem` hears who it is when they turn out to be saved already. */
+export function NewPersonForm(props: { question: string; onClose: () => void; onThem: (person: { id: string; name: string }) => void }) {
   const { t } = useWords();
   const form = useQuery({ queryKey: ["new-person", props.question], queryFn: () => api.newPersonForm(props.question) });
   if (form.isPending) return <Skeleton rows={1} />;
   if (form.isError || !form.data) return <p className="hint">{t("newperson.load_failed")}</p>;
-  return <NewPersonFields question={props.question} start={form.data} onClose={props.onClose} />;
+  return <NewPersonFields question={props.question} start={form.data} onClose={props.onClose} onThem={props.onThem} />;
 }
 
-function NewPersonFields(props: { question: string; start: S["NewPersonPrefillView"]; onClose: () => void }) {
+function NewPersonFields(props: { question: string; start: S["NewPersonPrefillView"]; onClose: () => void; onThem: (person: { id: string; name: string }) => void }) {
   const { t } = useWords();
   const act = useAct();
   const ids = useId();
@@ -44,9 +46,26 @@ function NewPersonFields(props: { question: string; start: S["NewPersonPrefillVi
   const [busy, setBusy] = useState(false);
   useEffect(() => first.current?.focus(), []);
 
-  const submit = async () => {
-    if (!fullName.trim() || busy) return;
+  const people = useQuery({ queryKey: ["people"], queryFn: api.people });
+  // Pressing Add for someone who is saved already asks first; a change to the form asks again.
+  const [asking, setAsking] = useState("");
+  const [problem, setProblem] = useState("");
+  const thatsThem = useThatsThem();
+  const typed = `${fullName}\n${value}`;
+  const match = onFile(people.data ?? [], fullName, [value]);
+  const found = asking === typed ? match : undefined;
+  const them = async (person: S["PersonView"]) => {
     setBusy(true);
+    const added = !value.trim() || (await thatsThem(person, { full_name: fullName.trim(), aliases: [], how_to_reach: { [kind]: [value.trim()] } }));
+    setBusy(false);
+    if (added) props.onThem(person);
+  };
+
+  const submit = async (distinct = false) => {
+    if (!fullName.trim() || busy) return;
+    if (match && !distinct) return setAsking(typed);
+    setBusy(true);
+    setProblem("");
     const body: S["NewPersonIn"] = {
       full_name: fullName,
       first_name: firstName.trim() || null,
@@ -54,17 +73,23 @@ function NewPersonFields(props: { question: string; start: S["NewPersonPrefillVi
       role: role.trim() || null,
       contact_kind: value.trim() ? kind : null,
       contact_value: value.trim() || null,
+      ...(distinct ? { distinct } : {}),
     };
     const done = await act(
       () => api.addNewPerson(props.question, body),
       (made) => ({
         message: t("toast.person_added", { name: made.name }),
-        // The released items go back first, then the changes that added the person, newest first.
+        // The answer goes back first, in every message it settled, then the changes that added the person, newest first. The person
+        // stays when the answer can't go back: the work it was given to still names them.
         undo: async () => {
-          if (made.changeset && made.released.length) await api.undo(made.changeset, made.released);
-          for (const change of made.undo) await api.undo(change);
+          const answer = await settled(() => undone(api.answerUndo(props.question)));
+          return answer.undo === "done" ? undoInOrder(made.undo.map((change) => () => api.undo(change))) : answer;
         },
       }),
+      (err) => {
+        if (saysOnFile(err)) void people.refetch().then(() => setAsking(typed));
+        else setProblem(problemText(err, t));
+      },
     );
     setBusy(false);
     if (done) props.onClose();
@@ -111,11 +136,17 @@ function NewPersonFields(props: { question: string; start: S["NewPersonPrefillVi
       <FormField id={`${ids}-value`} label={t("newperson.value")}>
         <input id={`${ids}-value`} type="text" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} />
       </FormField>
+      {found && <OnFile found={found} busy={busy} onThem={() => void them(found.person)} onElse={() => void submit(true)} />}
+      {problem && (
+        <p className="problem-note" role="alert">
+          {problem}
+        </p>
+      )}
       <Actions align="end">
         <Button variant="quiet" onClick={props.onClose}>
           {t("action.cancel")}
         </Button>
-        <Button variant="primary" type="submit" disabled={!fullName.trim() || busy}>
+        <Button variant="primary" type="submit" disabled={!fullName.trim() || busy || !!found}>
           {t("newperson.add")}
         </Button>
       </Actions>
@@ -192,7 +223,7 @@ export function ProjectProposalRow(props: { op: S["OpView"]; changeset: string }
         {op.meta.note && <div className="hint">{op.meta.note}</div>}
         {op.evidence && (
           <div className="because">
-            {t("op.because")} <q>{plainDates(op.evidence.quote)}</q>
+            {t("op.because")} <q>{op.evidence.quote}</q>
           </div>
         )}
       </div>

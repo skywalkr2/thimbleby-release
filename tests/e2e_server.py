@@ -17,6 +17,7 @@ import atexit
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -31,45 +32,68 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from api.app import create_app
-from engine.ai.adapters import stand_in
+from engine import report_send, week_plan
+from engine.ai.adapters import GENERIC_ADAPTER, stand_in
 from engine.ai.adapters.stub import set_responder
 from engine.cleaning import normalize
 from engine.cli import KEEP_ALIVE, add_plugin
 from engine.config.yaml_edit import set_key
+from engine.dispatcher import undo_changeset
 from engine.evaluate import load_cases
 from engine.setup import keep_secret, keep_walkthrough, note_set_by_setup, secret_reference
 from engine.storage import WriteContext
 from engine.workspace import init_workspace
-from tests import e2e_costs
+from tests import e2e_costs, e2e_monday
 from tests.conftest import DEMO_B, fixture_records
 from tests.e2e_brief_scope import seed_brief_scope
 from tests.e2e_brief_scope import sources as brief_scope_sources
+from tests.e2e_deliveries import seed_delivery
 from tests.e2e_drop_note import ACCOUNT as DROP_NOTE_ACCOUNT
 from tests.e2e_drop_note import SOURCE as DROP_NOTE_SOURCE
 from tests.e2e_drop_note import seed_drop_note
 from tests.e2e_evidence import seed_evidence
+from tests.e2e_home import use_home
 from tests.e2e_just_me import seed_first_go, seed_just_me, seed_personal_evening, the_person
+from tests.e2e_many_mails import seed_many_mails
 from tests.e2e_many_sides import seed_many_sides
 from tests.e2e_meetings import seed_meetings
+from tests.e2e_one_name import seed_one_name
 from tests.e2e_quality import seed_found_promises
+from tests.e2e_repeating import seed_repeating
+from tests.e2e_repeating import sources as repeating_sources
 from tests.e2e_review_r3 import seed_review_r3
 from tests.e2e_review_r4 import seed_review_r4
 from tests.e2e_sides import calendar_sources, seed_more_clashes, seed_sides, seed_views
 from tests.e2e_sides import names as side_names
-from tests.e2e_waiting import seed_waiting
+from tests.e2e_waiting import news_arrives, seed_waiting
 from tests.e2e_worst_case import ACCOUNTS, seed_worst_case, sign_in_in_background, start_services
 from tests.e2e_worst_case import seed_sides as seed_worst_sides
+from tests.fake_ai_service import FakeAi
 from tests.roundtrip import round_trip
 
 TOKEN = "e2e-token"
 #: The id of the extra stand-in account `--standin-account` adds; the browser test reads its label from the screen.
 STANDIN_ACCOUNT = "standin"
+#: The id of the account `--priced-account` adds.
+PRICED_ACCOUNT = "priced"
 # The longest a run that was told to hold waits for its release.
 HOLD_LIMIT_SECONDS = 60
 #: A question with these words is answered by the stand-in with a question back, for the browser tests of Continue
 #: in a conversation.
 ASK_BACK_MARKER = "ask me back"
+#: A question that says so is answered with every line of what was sent that holds the word, so a browser test sees what
+#: the assistant had to go on; /__e2e/sent-to-ai says all that was sent for it.
+SAY_ALL_MARKER = "what varnish do we have"
+SAY_ALL_WORD = "varnish"
 ASK_BACK_QUESTION = "Which printer is it?"
+
+
+def priced_service() -> str:
+    """Starts the AI service this computer plays for the priced account and gives its address. Each answer costs about
+    half a cent and takes a moment."""
+    service = FakeAi(read=10_000, written=1_000)
+    service.each = lambda _n: time.sleep(0.4)
+    return service.__enter__().url
 
 
 def question_of(request: str) -> str:
@@ -275,11 +299,71 @@ def seed_outgoing(store, cfg):
 #: The mailbox the act journey's saved messages came in on, and the account acting is switched on for.
 ACTS_SOURCE = "e2e-mail"
 ACTS_ACCOUNT = f"mailbox:{ACTS_SOURCE}"
+#: A second mailbox, on the core's own channel and a stand-in mail server that marks no folder as its archive.
+ACTS_UNMARKED = "e2e-unmarked-mail"
+ACTS_UNMARKED_HOST = "imap.unmarked.example.com"
 ACTS_SENDER = "sender.one@example.com"
 ACTS_ORGANIZER = "organizer@example.com"
 ACTS_OWED_SUBJECT = "Cover timing"
 ACTS_OWED_ASK = "Could you tell me when the cover art will be ready?"
 ACTS_OWED_URL = "https" + "://mail.example.com/u/0/#inbox/cover"
+
+
+def _unmarked_mail():
+    """The stand-in mail server of the mailbox that marks no folder as its archive, one of its folders named in letters
+    the mail protocol spells its own way. It answers for every mail server this process signs in to."""
+    import imaplib
+
+    from tests.test_mailbox_channel import LISTING, Mail, imap_class
+
+    mail = Mail()
+    mail.listing = [line for line in LISTING if b"\\Archive" not in line] + [b'(\\HasNoChildren) "/" "Archiv&AOk-"']
+    mail.folders["Archiv&AOk-"] = []
+    imaplib.IMAP4_SSL = imap_class(mail)
+    os.environ.setdefault("E2E_MAIL_PASSWORD", "app-password")
+    return mail
+
+
+def _message_to_everyone(ws, store, cfg, ctx) -> dict:
+    """Save the message a reply to everyone answers; returns its id, its title, who it is from, where it asks for
+    replies and who a reply to everyone goes to, each with their role."""
+    from engine.reply_lines import my_addresses
+    from tests.raw_mail import item, raw
+
+    title, sender, asked = "Launch copies", "no-reply@booking.example.com", "front.desk@booking.example.com"
+    others = [("Smith, Ann", "ann.smith@example.com", "to"), ("Jones, Bo", "bo.jones@example.com", "cc")]
+    me = my_addresses(store.read(), cfg)[0].email
+    now = datetime.now(UTC)
+    read = item(
+        raw(
+            sender=f'"Desk, Booking" <{sender}>',
+            to=f'"Person, The" <{me}>, ' + ", ".join(f'"{n}" <{a}>' for n, a, role in others if role == "to"),
+            cc=", ".join(f'"{n}" <{a}>' for n, a, role in others if role == "cc"),
+            subject=title,
+            at=now,
+            body="How many copies do you need?",
+            key="copies",
+            headers=(f'Reply-To: "Desk, Front" <{asked}>',),
+        )
+    )
+    digest = hashlib.sha256(read.text.encode()).hexdigest()
+    (ws.sources_dir / f"{digest}.txt").write_text(read.text, encoding="utf-8")
+    watched = {"source": ACTS_SOURCE, "key": read.key, "change": "new", "author": read.message.sender}
+    with store.transaction() as tx:
+        found = tx.create(
+            "source",
+            {
+                "received_at": now.isoformat(),
+                "kind": "watched:mailbox",
+                "title": title,
+                "content_hash": digest,
+                "trust": "untrusted",
+                "watched": {**watched, "reply_to": list(read.message.reply_to)},
+            },
+            ctx,
+        ).id
+    going = [{"address": asked, "role": "to"}, *({"address": a, "role": role} for _, a, role in others)]
+    return {"id": found, "title": title, "sender": sender, "asked": asked, "going": going}
 
 
 def seed_acts(ws, store, cfg):
@@ -291,15 +375,26 @@ def seed_acts(ws, store, cfg):
     import engine.connectors.mailbox as mailbox
     from engine.channels import FakeChannel
 
-    channel = FakeChannel(accounts=("mailbox",))
-    store.plugins.core_channels.pop("mailbox", None)
+    own = store.plugins.core_channels.pop("mailbox")
+    served = _unmarked_mail()
+
+    class Routed(FakeChannel):
+        """The stand-in channel, except that the core's own channel serves the mailbox with no archive folder."""
+
+        def send(self, act, attempt_key, context=None):
+            theirs = act.account == f"mailbox:{ACTS_UNMARKED}"
+            return (own.send if theirs else super().send)(act, attempt_key, context)
+
+    channel = Routed(accounts=("mailbox",))
     store.plugins.core_channels["fake"] = channel.registration()
-    mailbox.list_folders = lambda _settings: SimpleNamespace(names=("Inbox", "Projects", "Sent"), sent="Sent")
+    read = mailbox.list_folders
+    fixed = SimpleNamespace(names=("Inbox", "Projects", "Sent"), sent="Sent")
+    mailbox.list_folders = lambda settings: read(settings) if settings.host == ACTS_UNMARKED_HOST else fixed
     pm = cfg.workspace.user.person
     ctx = WriteContext(actor="engine", trust="trusted", op="e2e.acts")
     ws.sources_dir.mkdir(exist_ok=True)
 
-    def message(title: str, text: str, key: str, url: str | None = None) -> str:
+    def message(title: str, text: str, key: str, url: str | None = None, source: str = ACTS_SOURCE) -> str:
         digest = hashlib.sha256(text.encode()).hexdigest()
         (ws.sources_dir / f"{digest}.txt").write_text(text, encoding="utf-8")
         with store.transaction() as tx:
@@ -311,7 +406,7 @@ def seed_acts(ws, store, cfg):
                     "title": title,
                     "content_hash": digest,
                     "trust": "untrusted",
-                    "watched": {"source": ACTS_SOURCE, "key": key, "change": "new", "author": ACTS_SENDER},
+                    "watched": {"source": source, "key": key, "change": "new", "author": ACTS_SENDER},
                     **({"url": url} if url else {}),
                 },
                 ctx,
@@ -328,11 +423,19 @@ def seed_acts(ws, store, cfg):
         f"From: Sender One <{ACTS_SENDER}>\nTo: {me}\nSubject: Printer invoice\n\nThe invoice is attached.",
         "<invoice@example.com>",
     )
+    unmarked = []
+    for title, key in (("Paper samples", "<samples@example.com>"), ("Paper prices", "<prices@example.com>")):
+        text = f"From: Sender One <{ACTS_SENDER}>\nTo: {me}\nSubject: {title}\n\nThese are for your files."
+        unmarked.append({"id": message(title, text, key, source=ACTS_UNMARKED), "title": title, "key": key})
+        served.put("INBOX", key)
     invite = message(
         "Invitation: Planning session",
         f"From: The Organizer <{ACTS_ORGANIZER}>\nTo: {me}\nSubject: Invitation: Planning session\n\nPlease join.",
         "<invite@example.com>",
     )
+    # A message to several people whose names are written with a comma, which asks for replies at another address: read
+    # from its raw bytes by the core's own connector, as a mailbox gives it.
+    everyone = _message_to_everyone(ws, store, cfg, ctx)
     # A reply the person owes, with no draft: the line's sentence, its link to the message in its mail service and the
     # message beside the reply box are what the browser test reads.
     owed = message(
@@ -371,7 +474,10 @@ def seed_acts(ws, store, cfg):
         ).id
     return channel, {
         "account": "E2E mail",
+        "unmarked": unmarked,
+        "unmarked_folders": lambda: {name: served.ids(name) for name in served.folders},
         "reply": {"id": ask, "title": "Interior proofs", "sender": ACTS_SENDER},
+        "everyone": everyone,
         "owed": {"subject": ACTS_OWED_SUBJECT, "ask": ACTS_OWED_ASK, "url": ACTS_OWED_URL},
         "tidy": {"id": tidy, "title": "Printer invoice"},
         "invitation": {"id": entry, "title": "Planning session", "organizer": ACTS_ORGANIZER},
@@ -388,7 +494,7 @@ LIMITS = _form_limits()
 
 
 class FakeForm:
-    """The website's problem-report form, played on this computer: it keeps what each report posted and answers with the
+    """The makers' web form, played on this computer: it keeps what each report posted and answers with the
     status the test sets (200 takes it)."""
 
     def __init__(self) -> None:
@@ -402,9 +508,11 @@ class FakeForm:
             def do_POST(self) -> None:  # noqa: N802
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 sent = json.loads(body)
-                over = any(len(str(v)) > LIMITS.get(k, 0) for k, v in sent.items())
-                # The played form refuses what the website's form refuses: a part over its limit or one it doesn't know.
-                code = 400 if over else form.status
+                known = sent.get("kind", "problem") in ("problem", "comment", "numbers")
+                over = any(len(str(v)) > LIMITS.get(k, 0) for k, v in sent.items() if k != "kind")
+                # The played form refuses what the website's form refuses: a kind it doesn't know, no words, a part over
+                # its limit or one it doesn't know.
+                code = 400 if over or not known or not str(sent.get("words", "")).strip() else form.status
                 if code < 300:
                     form.received.append(sent)
                 self.send_response(code)
@@ -437,6 +545,12 @@ def main() -> None:
         "the line about a gap and the account's card shows it beside the app's own figure",
     )
     parser.add_argument(
+        "--priced-account",
+        action="store_true",
+        help="add an account with a real price, on an AI service played on this computer that takes its time over each "
+        "answer, so a test of its model can be watched and stopped",
+    )
+    parser.add_argument(
         "--fake-report",
         action="store_true",
         help="play the website's problem-report form on this computer and point Report a problem at it; "
@@ -467,6 +581,19 @@ def main() -> None:
         help="serve the stand-in channel for a plain mailbox with acting on, and seed two saved messages and an "
         "invitation for the browser test to reply to, file away and answer; /__e2e/acts says what the channel was "
         "handed and what it took back",
+    )
+    parser.add_argument(
+        "--many-mails",
+        type=int,
+        default=0,
+        help="with --acts: seed this many mails read with nothing to do, listed together in Handled for you, and make "
+        "the stand-in channel slow and refuse to take a few of them back at first",
+    )
+    parser.add_argument(
+        "--delivery",
+        action="store_true",
+        help="seed a delivery with an order number and no tracking number, for the tracking journey; /__e2e/delivery "
+        "says what was seeded",
     )
     parser.add_argument(
         "--meetings",
@@ -560,6 +687,11 @@ def main() -> None:
         "the check on rows of empty parts",
     )
     parser.add_argument(
+        "--own-note",
+        metavar="WORDS",
+        help="with a --just-me workspace, seed one note the person wrote, in these words",
+    )
+    parser.add_argument(
         "--personal-evening",
         action="store_true",
         help="make the workspace as --just-me does and seed one decision on Personal that came in a few minutes before "
@@ -591,12 +723,32 @@ def main() -> None:
         help="start the clock at this ISO 8601 moment in UTC (for example 2026-10-21T00:30:00Z); it keeps ticking",
     )
     parser.add_argument(
+        "--monday",
+        action="store_true",
+        help="with --acts: a job with someone the person reports to, and a stand-in that drafts the week's message, "
+        "for the Monday journey (started on a Monday); /__e2e/monday says what was seeded and what was sent",
+    )
+    parser.add_argument(
         "--brief-scope",
         action="store_true",
         help="make the workspace as --just-me does, add a job as setup adds it, watch three sources (the job's mail, a "
         "calendar for Personal and a spare one for no side) and seed a meeting moved overnight on each side, the job's "
         "overlapping a Personal entry, for the check that a side's briefing holds nothing of the other; "
         "/__e2e/brief-scope says what was seeded",
+    )
+    parser.add_argument(
+        "--repeating",
+        action="store_true",
+        help="make the workspace as --just-me does with two calendars that are real calendar files, read on four "
+        "mornings in a row, for the check that the briefing and Today say each repeating meeting once; "
+        "/__e2e/repeating says what was seeded",
+    )
+    parser.add_argument(
+        "--one-name",
+        action="store_true",
+        help="make the workspace as --just-me does, add a business as setup adds it, and seed one first name in a mail "
+        "of each side and mails from senders nobody knows, for the check that an answer settles only its own message; "
+        "/__e2e/one-name says what was seeded",
     )
     args = parser.parse_args()
     if args.clock_at:
@@ -613,6 +765,8 @@ def main() -> None:
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     atexit.register(shutil.rmtree, tmp, ignore_errors=True)
+    # The app looks in the home folder for cloud drives and earlier folders: this one's is empty and its own.
+    use_home(tmp / "home")
     # Everything that looks for add-ons, before and after the settings load, looks in this app's own folder.
     os.environ["THIMBLEBY__SERVER__ADDONS_DIR"] = str(tmp / "addons")
     capture_folder = tmp / "capture" if args.capture else None
@@ -628,6 +782,8 @@ def main() -> None:
         or args.personal_evening
         or args.sides
         or args.brief_scope
+        or args.one_name
+        or args.repeating
         or args.many_sides
         or args.review_r3
         or args.review_r4
@@ -675,6 +831,10 @@ def main() -> None:
     form = FakeForm() if args.fake_report else None
     if form is not None:
         flags["ui.report_to"] = form.address
+    else:
+        # The form is offered as in the shipped app, but its address answers nobody: no test ever reaches the real one.
+        real = report_send.product
+        report_send.product = lambda *a, **k: {**real(*a, **k), "report_to": "http://127.0.0.1:9/api/report"}
     if args.review_r4 or args.review_r3 or args.worst_case:
         # What the seed adds on its own shows whatever the hour the test runs at, so the lines are read as they stand.
         flags["steward.hold_outside_hours"] = False
@@ -703,9 +863,22 @@ def main() -> None:
         path = ws.config_dir / "watch.yaml"
         watch = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         watch["sources"] = [
-            {"id": ACTS_SOURCE, "connector": "mailbox", "label": "E2E mail", "enabled": False, "every_minutes": 43200}
+            {"id": ACTS_SOURCE, "connector": "mailbox", "label": "E2E mail", "enabled": False, "every_minutes": 43200},
+            {
+                "id": ACTS_UNMARKED,
+                "connector": "mailbox",
+                "label": "E2E unmarked mail",
+                "enabled": False,
+                "every_minutes": 43200,
+                "settings": {
+                    "host": ACTS_UNMARKED_HOST,
+                    "user": "me.unmarked@example.com",
+                    "password": "env:E2E_MAIL_PASSWORD",
+                },
+            },
         ]
-        watch["acting"] = [ACTS_ACCOUNT]
+        # With one account that can act, a new message goes from it; with two, the person picks one first.
+        watch["acting"] = [ACTS_ACCOUNT, *([] if args.monday else [f"mailbox:{ACTS_UNMARKED}"])]
         path.write_text(yaml.safe_dump(watch, sort_keys=False), encoding="utf-8")
     if args.drop_note:
         path = ws.config_dir / "watch.yaml"
@@ -732,6 +905,11 @@ def main() -> None:
         watch = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         watch["sources"] = brief_scope_sources()
         path.write_text(yaml.safe_dump(watch, sort_keys=False), encoding="utf-8")
+    if args.repeating:
+        path = ws.config_dir / "watch.yaml"
+        watch = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        watch["sources"] = repeating_sources(tmp / "calendars")
+        path.write_text(yaml.safe_dump(watch, sort_keys=False), encoding="utf-8")
     if capture_folder is not None:
         path = ws.config_dir / "watch.yaml"
         watch = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -746,6 +924,11 @@ def main() -> None:
             }
         )
         path.write_text(yaml.safe_dump(watch, sort_keys=False), encoding="utf-8")
+        # The stand-in account reads pictures here, so a picture handed in is read as a real one is.
+        path = ws.config_dir / "ai.yaml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data["providers"]["stub"]["image_models"] = ["default"]
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     if args.standin_account:
         # In the settings file, not a flag, so Allow's save is what the app reads afterwards.
         path = ws.config_dir / "ai.yaml"
@@ -759,6 +942,23 @@ def main() -> None:
         }
         data["providers"][e2e_costs.ACCOUNT] = e2e_costs.provider(["open"])
         os.environ.setdefault(e2e_costs.KEY_VARIABLE, "e2e-billing-key")
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    if args.priced_account:
+        path = ws.config_dir / "ai.yaml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data["providers"][PRICED_ACCOUNT] = {
+            "adapter": GENERIC_ADAPTER,
+            "base_url": priced_service(),
+            "label": "Priced account",
+            "models": {"default": "m-1"},
+            "allowed_data": ["open", "internal", "restricted"],
+        }
+        data.setdefault("prices", {})[f"{PRICED_ACCOUNT}/default"] = {
+            "input_per_million": 0.4,
+            "output_per_million": 2.0,
+        }
+        # It says one count for every answer: that stands for a price, not for a request the service cut.
+        data["estimates"] = {**(data.get("estimates") or {}), "cut_share": 0}
         path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     # The browser tests never read the product's own catalog feed over the network. In the settings file, since the
     # Add-ons screen reads the saved settings.
@@ -780,11 +980,23 @@ def main() -> None:
     holds = {"started": 0, "released": 0}
 
     offered: dict[str, str] = {}
+    sent_to_ai: list[str] = []
 
     def responder(task):  # the case whose longest pasted line is in the request
+        if task.image is not None:
+            return f"Stand-in reading of {task.image.name}."
         if task.kind == "offer-draft":
             return json.dumps(stand_in.offer_draft(task.request))
+        if args.monday and task.kind == week_plan.TASK:
+            return e2e_monday.DRAFT
         request = normalize(task.request)
+        if SAY_ALL_MARKER in request:
+            sent = f"{task.stable}\n{task.request}"
+            sent_to_ai.append(sent)
+            held = [line.strip() for line in sent.splitlines() if SAY_ALL_WORD in line.lower() and '"' not in line]
+            words = re.search(rf"\w+ the {SAY_ALL_WORD} [\w ]+", sent)  # the to-do it is asked on
+            told = {"op": "answer", "text": " / ".join(held)[:3900], "cites": [{"quote": words[0] if words else ""}]}
+            return json.dumps({"summary": "Answered.", "ops": [told]})
         if offered and offered["quote"] in task.request:
             op = {
                 "op": "action.add",
@@ -802,11 +1014,17 @@ def main() -> None:
             if ASK_BACK_MARKER in question_of(task.request):
                 body["ops"][0]["asks"] = ASK_BACK_QUESTION
             return json.dumps(body)
+        if "as agreed with the printer" in request and (closing := stand_in.read(task.request)).get("ops"):
+            return json.dumps(closing)  # an answer typed on a question that says so closes the question
         if "hold the assistant" in request:
             with hold:
                 holds["started"] += 1
                 mine = holds["started"]
                 hold.wait_for(lambda: holds["released"] >= mine, timeout=HOLD_LIMIT_SECONDS)
+        if asked := re.search(r"Please send back the form for ([\w ]+)\.", task.request):
+            # A message that asks for something and says nothing of where it belongs: a to-do with its project left out.
+            op = {"op": "action.add", "text": f"Send back the form for {asked[1]}", "owners": ["me"]}
+            return json.dumps({"summary": "Kept it.", "ops": [{**op, "evidence": {"quote": asked[0]}}]})
         for case in cases:
             longest = max(case.get("pasted", "").splitlines() or [""], key=len)
             if longest.strip() and normalize(longest) in request:
@@ -825,7 +1043,8 @@ def main() -> None:
         return json.dumps({"summary": "Filed as a note.", "ops": [note]})
 
     set_responder(responder)
-    app = create_app(ws, cfg, TOKEN, start_worker=True)
+    # The review's lines are all seeded, and what a test brings in is taken back before the assistant starts on it.
+    app = create_app(ws, cfg, TOKEN, start_worker=not args.review_r4)
     # The browser tests' own helpers send this token as the bearer; the product takes only a session there.
     app.state.sessions.pin(TOKEN)
 
@@ -841,13 +1060,19 @@ def main() -> None:
     log_line = seed_log_line(ws) if form is not None else None
     stopped_answer = seed_stopped_answer(store, cfg) if form is not None else None
     acts = seed_acts(ws, store, cfg) if args.acts else None
+    if acts is not None and args.many_mails:
+        acts[1]["many"] = seed_many_mails(ws, store, cfg, acts[0], ACTS_SOURCE, args.many_mails)
     meetings = seed_meetings(store, cfg) if args.meetings else None
+    delivery_seed = seed_delivery(store, cfg) if args.delivery else None
     waiting = seed_waiting(store, cfg) if args.waiting else None
     drop_note = seed_drop_note(store, cfg) if args.drop_note else None
     just_me = seed_just_me(store, cfg) if args.just_me else None
     many_sided = None
     worst_case = None
-    if args.sides or args.brief_scope or args.many_sides or args.review_r3 or args.review_r4 or args.worst_case:
+    monday = None
+    one_name = None
+    makes_sides = args.sides or args.brief_scope or args.many_sides or args.monday or args.one_name
+    if makes_sides or args.review_r3 or args.review_r4 or args.worst_case:
         from starlette.testclient import TestClient
 
         # The sides are made through the setup route, as setup makes them, so the running app takes them in at once.
@@ -856,6 +1081,8 @@ def main() -> None:
         if sided is not None and args.fold_clashes:
             sided["more_clashes"] = seed_more_clashes(store)
         scoped = seed_brief_scope(client, store, cfg) if args.brief_scope else None
+        one_name = seed_one_name(client, store, cfg) if args.one_name else None
+        monday = e2e_monday.seed_monday(client, store) if args.monday else None
         many_sided = seed_many_sides(client) if args.many_sides or args.review_r3 or args.review_r4 else None
         if args.worst_case:
             worst_sides = seed_worst_sides(client)
@@ -863,6 +1090,7 @@ def main() -> None:
     else:
         sided = None
         scoped = None
+    repeating = seed_repeating(ws, store, cfg, tmp / "calendars") if args.repeating else None
     review_r3 = seed_review_r3(ws, store, cfg, many_sided["ids"]) if args.review_r3 else None
     review_r4 = seed_review_r4(ws, store, cfg, many_sided["ids"]) if args.review_r4 else None
     if args.assistant_ready:
@@ -874,6 +1102,9 @@ def main() -> None:
     evidence = seed_evidence(ws, store) if args.evidence else None
     if args.first_day:
         seed_first_go(store)
+    if args.own_note:
+        with store.transaction() as tx:
+            tx.create("note", {"text": args.own_note}, WriteContext(actor="pm", trust="trusted", op="e2e.own-note"))
     if args.personal_evening:
         seed_personal_evening(store, cfg)
     if args.all_clear:
@@ -927,6 +1158,18 @@ def main() -> None:
         """The ledger rows of one record, oldest first."""
         kind, record_id = request.query_params["kind"], request.query_params["id"]
         return JSONResponse(store.read().ledger(kind=kind, record_id=record_id))
+
+    async def in_hand(request):
+        """How many requests the assistant works on now or takes next. One that waits for a set time (a correction for
+        the next learning batch, a pause) is not among them: it does nothing until then."""
+        now = app.state.worker.now()
+        found = []
+        for r in store.read().list("request"):
+            until = (r.data.get("cause") or {}).get("until")
+            waits = until is not None and datetime.fromisoformat(until) > now
+            if r.data["state"] == "running" or (r.data["state"] == "queued" and not waits):
+                found.append(r.id)
+        return JSONResponse(found)
 
     async def closed_by_assistant(request):
         """Close an action the way the assistant's own `action.close` does, quoting words from an input, so a journey
@@ -1072,6 +1315,30 @@ def main() -> None:
             {"enabled": True, "act": made, "person": person, "names": act_sides.names_of(store.read(), cfg, added)}
         )
 
+    async def draft_with_a_code(request):
+        """Draft a message to the same person that holds an alarm code the person wrote down, for the browser test of
+        its tick. With `body` the message says that instead, and nothing is written down. Returns the act and the
+        (made-up) code."""
+        from engine.applier import apply_as_person
+
+        if fake_channel is None:
+            return JSONResponse({"enabled": False})
+        code, body = "90417", request.query_params.get("body")
+        person = next(p["id"] for p in fixture_records(DEMO_B, "person") if p["id"] != cfg.workspace.user.person)
+        if body is None:
+            with store.transaction() as tx:
+                kept = WriteContext(actor="pm", trust="trusted", op="e2e.code")
+                tx.create("note", {"text": f"The studio's alarm code is {code}"}, kept)
+        op = {
+            "op": "act.draft",
+            "channel": "fake",
+            "target": {"kind": "message", "recipients": [{"person": person, "kind": "email"}]},
+            "parts": {"subject": "Getting in", "body": body or f"Get in with {code}."},
+        }
+        cs = apply_as_person(store, cfg, [op], "Drafted a message with a code")
+        made = store.read().get("changeset", cs).data["ops"][0]["records"][0]["id"]
+        return JSONResponse({"enabled": True, "act": made, "code": code})
+
     async def acted(_request):
         """What the act journey's records are, what the stand-in channel was handed (each act with what it is about, who
         it goes to and what it carries) and what it was asked to take back."""
@@ -1097,6 +1364,7 @@ def main() -> None:
             {
                 "enabled": True,
                 **seeded,
+                "unmarked_folders": seeded["unmarked_folders"](),
                 "delivered": [shown(a) for a, _key in channel.delivered],
                 "undone": [shown(a) for a, _service_id in channel.undone],
             }
@@ -1150,6 +1418,10 @@ def main() -> None:
             )
         return JSONResponse({"tour": title, "parking": parking, "entry": twin})
 
+    async def delivery_seeded(_request):
+        """What the tracking journey's delivery is."""
+        return JSONResponse({"enabled": delivery_seed is not None, **(delivery_seed or {})})
+
     async def met(_request):
         """What the meeting journey's records are, and whether what happened at the ended entry was written down."""
         if meetings is None:
@@ -1175,6 +1447,16 @@ def main() -> None:
         """What the put-off journey's person, to-do and question are."""
         return JSONResponse({"enabled": waiting is not None, **(waiting or {})})
 
+    async def waiting_news(request):
+        """That person's message about the to-do comes in and is read, so the to-do has news of today. DELETE takes
+        what it brought back, so the journey can start over."""
+        if request.method == "DELETE":
+            if news := waiting.pop("news", None):
+                undo_changeset(store, news)
+            return JSONResponse({"changeset": None})
+        waiting["news"] = news_arrives(ws, store, cfg, waiting)
+        return JSONResponse({"changeset": waiting["news"]})
+
     async def offered_draft(_request):
         """What the draft-offer journey's request, person and to-do are."""
         return JSONResponse({"enabled": draft_offer is not None, **(draft_offer or {})})
@@ -1187,6 +1469,10 @@ def main() -> None:
         """What the side filter's records are."""
         return JSONResponse({"enabled": sided is not None, **(sided or {})})
 
+    async def with_sent_to_ai(_request):
+        """All that was sent for each question that said `SAY_ALL_MARKER`."""
+        return JSONResponse({"sent": sent_to_ai})
+
     async def with_evidence(_request):
         """What the evidence-links records are."""
         return JSONResponse({"enabled": evidence is not None, **(evidence or {})})
@@ -1194,6 +1480,21 @@ def main() -> None:
     async def with_brief_scope(_request):
         """What the briefing scope's records are."""
         return JSONResponse({"enabled": scoped is not None, **(scoped or {})})
+
+    async def with_one_name(_request):
+        """What the first name in two messages is seeded as."""
+        return JSONResponse(one_name or {})
+
+    async def with_monday(_request):
+        """What the Monday journey's records are, and what the stand-in channel was handed."""
+        sent = (
+            [{"parts": a.parts, "to": [r.address for r in a.recipients]} for a, _ in acts[0].delivered] if acts else []
+        )
+        return JSONResponse({"enabled": monday is not None, **(monday or {}), "delivered": sent})
+
+    async def with_repeating(_request):
+        """What the repeating meetings are called."""
+        return JSONResponse({"enabled": repeating is not None, **(repeating or {})})
 
     async def with_many_sides(_request):
         """The sides the many-sides seed made, with their long names."""
@@ -1256,7 +1557,11 @@ def main() -> None:
             Route("/__e2e/draft-offer", offered_draft),
             Route("/__e2e/sides", with_sides),
             Route("/__e2e/evidence", with_evidence),
+            Route("/__e2e/sent-to-ai", with_sent_to_ai),
             Route("/__e2e/brief-scope", with_brief_scope),
+            Route("/__e2e/one-name", with_one_name),
+            Route("/__e2e/monday", with_monday),
+            Route("/__e2e/repeating", with_repeating),
             Route("/__e2e/many-sides", with_many_sides),
             Route("/__e2e/worst-case", with_worst_case),
             Route("/__e2e/worst-case-ready", worst_case_ready),
@@ -1265,10 +1570,13 @@ def main() -> None:
             Route("/__e2e/delivered", delivered),
             Route("/__e2e/draft-crediting", draft_crediting, methods=["POST"]),
             Route("/__e2e/draft-across-sides", draft_across_sides, methods=["POST"]),
+            Route("/__e2e/draft-with-a-code", draft_with_a_code, methods=["POST"]),
             Route("/__e2e/reports", reports, methods=["GET", "POST"]),
             Route("/__e2e/meetings", met),
+            Route("/__e2e/delivery", delivery_seeded),
             Route("/__e2e/clash-pair", clash_pair, methods=["POST"]),
             Route("/__e2e/waiting", waiting_seed),
+            Route("/__e2e/waiting/news", waiting_news, methods=["POST", "DELETE"]),
             Route("/__e2e/drop-note", drop_note_seed),
             Route("/__e2e/acts", acted),
             Route("/__e2e/capture", capture_fixture, methods=["GET", "POST"]),
@@ -1277,6 +1585,7 @@ def main() -> None:
             Route("/__e2e/request-burst", request_burst, methods=["POST"]),
             Route("/__e2e/cases", case_list),
             Route("/__e2e/ledger", ledger),
+            Route("/__e2e/in-hand", in_hand),
             Route("/__e2e/closed-by-assistant", closed_by_assistant, methods=["POST"]),
             Route("/__e2e/standing", standing),
             Route("/__e2e/round-trip", export_round_trip),

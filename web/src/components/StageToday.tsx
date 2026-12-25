@@ -33,7 +33,7 @@ export function useStageToday() {
   return { waiting, moves, count: waiting.length + moves.length, reads: [requests, records, ready] as const };
 }
 
-export function StageTodayRows(props: { today: ReturnType<typeof useStageToday> }) {
+export function StageTodayRows(props: { today: Pick<ReturnType<typeof useStageToday>, "waiting" | "moves"> }) {
   return (
     <>
       {props.today.waiting.map(({ request, item }) => (

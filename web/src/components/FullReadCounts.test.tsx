@@ -28,7 +28,7 @@ function source(over: Partial<S["WatchSourceView"]> = {}): S["WatchSourceView"] 
 
 const offered: S["FullReadView"] = {
   answered: null,
-  options: [{ days: 30, count: 12, estimate_usd: 0.4, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false }],
+  options: [{ days: 30, count: 12, estimate_usd: 0.4, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 }],
 };
 
 test("the full-read choice asks for its counts once while open: not again on window focus or a change to something else", async () => {

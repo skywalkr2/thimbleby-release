@@ -83,6 +83,7 @@ def test_a_json_task_without_an_effort_sends_the_cached_system_prompt_and_nothin
             {"type": "text", "text": "Reference.", "cache_control": {"type": "ephemeral"}},
         ],
         "messages": [{"role": "user", "content": "Input."}],
+        "stream": True,
     }
 
 

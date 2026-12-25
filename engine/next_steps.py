@@ -13,9 +13,10 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from engine import knowledge, learn
+from engine import knowledge, learn, likely_same
 from engine.applier import (
     OpOutcome,
+    _asks_who,
     _made_by,
     _same_name,
     apply_as_person,
@@ -50,6 +51,8 @@ class NewPersonForm:
     role: str | None = None
     contact_kind: str | None = None
     contact_value: str | None = None
+    #: Someone else than whoever on file has the same name.
+    distinct: bool = False
 
 
 @dataclass
@@ -74,6 +77,7 @@ class NewPersonDone:
     changesets: list[str]
     changeset: str | None
     released: list[int]
+    filled: list[int] = field(default_factory=list)  # the to-dos already made that they were put on
 
 
 def _words(text: str | None) -> str:
@@ -135,14 +139,13 @@ def add_new_person(
     name = _words(form.full_name)
     if not name:
         raise StoreError("Write the person's name.")
-    if any(_same_name(p.data["full_name"], name) for p in store.read().list("person")):
-        raise StoreError(f"{name} is already on file; choose them from the list.")
     value = _words(form.contact_value)
     kind = None
     if value:
         kind = contact_kind(cfg, form.contact_kind or "")
         if kind is None:
             raise StoreError("Choose what kind of contact detail it is.")
+    apart = likely_same.someone_else(store, cfg, name, {kind: [value]} if kind else None, distinct=form.distinct)
     changesets: list[str] = []
     person_op = {
         "op": "person.add",
@@ -150,6 +153,7 @@ def add_new_person(
         "first_name": _words(form.first_name) or None,
         "role": _words(form.role) or None,
         "org": _words(form.org) or None,
+        "not_same_as": apart or None,
     }
     person_cs = apply_as_person(store, cfg, [_without_none(person_op)], "Added a new person")
     changesets.append(person_cs)
@@ -160,15 +164,9 @@ def add_new_person(
             changesets.append(apply_as_person(store, cfg, [contact], "Added a contact detail"))
         held = store.read().get("changeset", resolves["changeset"])
         first = held.data["ops"][resolves["op"]] if held is not None else None
-        ahead = (
-            [
-                o["index"]
-                for o in held.data["ops"]
-                if o["status"] == "held" and o.get("question") == (first or {}).get("question")
-            ]
-            if held is not None
-            else []
-        )
+        about = [o for o in held.data["ops"] if o.get("question") == first.get("question")] if held and first else []
+        ahead = [o["index"] for o in about if o["status"] == "held"]
+        filled = [o["index"] for o in about if _asks_who(o, o.get("question"))]
         release(store, cfg, resolves["changeset"], resolves["op"], person=person_id, now=now, ws=ws)
     except StoreError:
         for cs in reversed(changesets):
@@ -180,6 +178,7 @@ def add_new_person(
         changesets=list(reversed(changesets)),
         changeset=resolves["changeset"],
         released=ahead,
+        filled=filled,
     )
 
 

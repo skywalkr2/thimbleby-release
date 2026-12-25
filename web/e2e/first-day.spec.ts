@@ -43,7 +43,7 @@ test.describe("the first day", () => {
   test("the check finds a run of empty parts, of either kind, and a part with content ends it", async ({ page }) => {
     await page.goto("?token=e2e-token");
     await screenReady(page);
-    await openScreen(page, "records/knowledge", "Knowledge");
+    await openScreen(page, "records/knowledge", /^What .+ has learned$/);
     await page.evaluate(() => {
       const main = document.querySelector("main")!;
       const add = (html: string) => main.insertAdjacentHTML("beforeend", html);
@@ -162,9 +162,9 @@ test.describe("the first day, read as a person reads it", () => {
   // F6: tabs over nothing are not drawn, and neither is the message style; the page is one line and where to go.
   test("Follow-ups with nothing to follow up draws no tabs and no message style, and says where follow-ups come from", async ({ page }) => {
     await openScreen(page, "work/followups", "Follow-ups");
-    await expect(page.getByText("No follow-ups yet. They appear when someone else owes you an answer.")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Go to People" })).toBeVisible();
-    for (const name of ["By person", "By project", "To send", "Later", "Waiting on them", "Message style"]) await expect(page.getByRole("button", { name })).toHaveCount(0);
+    await expect(page.getByText("A follow-up starts when you hand in a message or add a to-do for someone. It shows here until they answer.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Hand something in" }).first()).toBeVisible();
+    for (const name of ["By person", "By project", "To send", "Put off", "Waiting on them", "Change the wording style"]) await expect(page.getByRole("button", { name })).toHaveCount(0);
     await expect(page.locator("summary", { hasText: "How your messages start and end" })).toHaveCount(0);
   });
 });

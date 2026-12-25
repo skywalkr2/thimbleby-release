@@ -12,7 +12,7 @@ const open = async (page: Page, hash: string) => {
 };
 
 test.describe("counts, project status and state words", () => {
-  test("To-dos: the tab's number is the rows it lists, the line under the title adds up to its open count, and the menu badge says what it counts", async ({ page }) => {
+  test("To-dos: the tab's number is the rows it lists, the line under the title says the open count with what is overdue and due today, and the menu badge says what it counts", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await open(page, "work/open");
     await expect(page.getByRole("list", { name: "Open to-dos" }).or(page.locator("[data-needs-date]")).first()).toBeVisible(LOADED);
@@ -23,13 +23,16 @@ test.describe("counts, project status and state words", () => {
     const undated = (await dateLine.count()) === 0 ? 0 : Number((await dateLine.first().innerText()).match(/\d+/)?.[0] ?? 0);
     // Under the default filters the tab holds every row the list shows, the undated ones included.
     expect(grouped + undated).toBe(tabCount);
-    // "11 open: 6 overdue · 1 coming up · 4 need a date": the parts add up to the number before them.
+    // "11 open · 6 overdue · 2 due today": the parts are never more than the open count and do not add up to it.
     const rowsOpen = Number(/^(\d+) open/.exec(await page.getByText(/^\d+ open\b/).first().innerText())?.[1]);
     expect(rowsOpen).toBe(tabCount);
     const parts = page.locator("[data-open-parts]");
     if (await parts.count()) {
-      const said = (await parts.innerText()).replace(/^:\s*/, "").split(" · ").reduce((n, p) => n + Number(/^(\d+)/.exec(p)?.[1] ?? 0), 0);
-      expect(said).toBe(rowsOpen);
+      const said = (await parts.innerText()).replace(/^\s*·\s*/, "").split(" · ");
+      for (const part of said) {
+        expect(part).toMatch(/^\d+ (overdue|due today)$/);
+        expect(Number(/^(\d+)/.exec(part)?.[1])).toBeLessThanOrEqual(rowsOpen);
+      }
     }
     // The menu's badge counts every open to-do and question, as the tab does (S-1242): its link says so in words.
     const link = page.locator("nav a[data-view='work/open']");

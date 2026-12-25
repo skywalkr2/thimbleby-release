@@ -9,13 +9,15 @@ import pytest
 
 from engine import entry_ties
 from engine.ai.adapters.stub import set_responder
-from engine.applier import Context, Inputs, apply_changeset, check
+from engine.applier import MADE_WAITS, Context, Inputs, apply_changeset, check, release
 from engine.dispatcher import undo_changeset
+from engine.held_ask import reason_of
 from engine.names import People
 from engine.ops import CHANGESET, OP_MODELS, TIERS
 from engine.packet import _open_actions
 from engine.storage import Store, WriteContext
 from engine.tasks import TASKS
+from engine.today import zone
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, fixture_records
 from tests.test_knowledge_records import request as make_request
@@ -71,6 +73,19 @@ def apply(env, ops) -> tuple[str, list[str]]:
     return cs_id, [o["status"] for o in store.read().get("changeset", cs_id).data["ops"]]
 
 
+def apply_and_keep(env, ops) -> str:
+    """Apply ops read from mail to a to-do the person made: each waits for their Keep, and the person keeps each
+    one."""
+    _, cfg, store = env
+    cs_id, statuses = apply(env, ops)
+    assert statuses == ["held"] * len(ops)
+    assert all(reason_of(o) == MADE_WAITS for o in store.read().get("changeset", cs_id).data["ops"])
+    for index in range(len(ops)):
+        release(store, cfg, cs_id, index)
+    assert [o["status"] for o in store.read().get("changeset", cs_id).data["ops"]] == ["applied"] * len(ops)
+    return cs_id
+
+
 def refusals(env, op) -> list[str]:
     _, _, store = env
     cs = CHANGESET.validate_python({"ops": [op]}, context={"op_models": store.plugins.ops})
@@ -87,8 +102,11 @@ def test_the_assistant_ties_a_to_do_to_an_entry_and_it_does_what_the_persons_tie
     _, _, store = env
     found = entry(store)
     mine = todo(store, proposed_event=found)
-    cs_id, statuses = apply(env, [tie_op(mine, found)])
-    assert statuses == ["applied"]
+    before = dict(store.read().get("action", mine).data)
+    _, statuses = apply(env, [tie_op(mine, found)])
+    assert statuses == ["held"], "a tie read from mail on the person's own to-do waits for their Keep"
+    assert store.read().get("action", mine).data == before
+    cs_id = apply_and_keep(env, [tie_op(mine, found)])
     tied = store.read().get("action", mine).data
     assert (tied["due_event"], tied["due"], tied["due_check"], tied["proposed_event"]) == (
         found,
@@ -96,7 +114,7 @@ def test_the_assistant_ties_a_to_do_to_an_entry_and_it_does_what_the_persons_tie
         False,
         None,
     )
-    assert entry_ties.tied_fields(store.read().get("event", found)) == {
+    assert entry_ties.tied_fields(store.read().get("event", found), zone(env[1])) == {
         "due_event": found,
         "due": "2026-11-16",
         "due_check": False,
@@ -113,7 +131,7 @@ def test_a_tied_to_do_then_moves_with_its_entry(env):
     _, _, store = env
     found = entry(store)
     mine = todo(store)
-    apply(env, [tie_op(mine, found)])
+    apply_and_keep(env, [tie_op(mine, found)])
     with store.transaction() as tx:
         current = tx.get("event", found)
         tx.update("event", found, {"start": "2026-11-18T14:00:00+00:00"}, _PM, read_version=current.version)
@@ -177,7 +195,7 @@ def test_the_packet_shows_the_assistant_the_proposal_so_it_can_confirm_it(env):
     lines = {line.split()[1]: line for line in _open_actions(store, People(store, cfg)).splitlines()}
     assert f"may be due at calendar entry {found}, not tied yet" in lines[proposed]
     assert "not tied yet" not in lines[plain]
-    apply(env, [tie_op(proposed, found)])
+    apply_and_keep(env, [tie_op(proposed, found)])
     assert "not tied yet" not in _open_actions(store, People(store, cfg))
 
 

@@ -275,6 +275,8 @@ def _from_words(text: str, day: date) -> dict[str, str]:
     match = re.fullmatch(rf"(?:every|each) (?:(other) )?({_WORDS})", text)
     if match and (listed := _weekday_list(match.group(2))) is not None:
         return {"FREQ": "WEEKLY", "INTERVAL": _interval(match.group(1)), "BYDAY": _code_list(listed)}
+    if match := re.fullmatch(rf"(?:every|each) (?:the )?({_SUFFIXED_DAYS})", text):
+        return {"FREQ": "MONTHLY", "INTERVAL": "1", **_month_day_parts(_days_of_month(match.group(1)))}
     match = re.fullmatch(rf"(?:on )?({_WORDS})", text)
     if match and (listed := _weekday_list(match.group(1), plural=True)) is not None:
         return {"FREQ": "WEEKLY", "BYDAY": _code_list(listed)}

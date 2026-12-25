@@ -210,6 +210,24 @@ def clashes_between(store: Any, cfg: Any, now: datetime, first: date, last: date
     return [f for f in found if f.key not in fine]
 
 
+def clashes_and_left_out(
+    store: Any, cfg: Any, now: datetime, start: date | None = None, days: int | None = None
+) -> tuple[list[day_clashes.Found], list[day_clashes.LeftOut]]:
+    """The clashes `clashes` gives, and the pairs of entries on the same days that are on at the same time but make no
+    clash, each with why (`engine.day_clashes.LeftOut`), so a screen that draws two entries over one another can say
+    why they are not a clash. A clash the person said is fine is one of those pairs, named `fine`."""
+    here = zone(cfg)
+    first = start or now.astimezone(here).date()
+    count = max(1, min(MOST_DAYS, days if days is not None else cfg.ui.today.schedule_days))
+    found, left = day_clashes.in_range_with_left_out(store, cfg, now, first, first + timedelta(days=count - 1))
+    fine = suggestions.fine_clashes(store.read())
+    left += [
+        day_clashes.LeftOut(f.first, f.second, f.day, "fine") for f in found if f.key in fine and f.state == "overlap"
+    ]
+    left.sort(key=lambda p: (p.first.start, p.second.start, p.first.item.snapshot, p.second.item.snapshot))
+    return [f for f in found if f.key not in fine], left
+
+
 def work_days(cfg: Any) -> list[int]:
     """The days of the working week, Monday as 0, from the configured first day through the last (a week that runs past
     Sunday wraps round to Monday)."""

@@ -21,7 +21,8 @@ from typing import Any
 
 from engine import contact_tally
 from engine import people_suggestions as ps
-from engine.connectors import MESSAGE_PLACES, ConnectorError
+from engine.connectors import MESSAGE_PLACES, ConnectorError, ReadTimeUp
+from engine.gate import reason_code
 from engine.source_intake import CONTINUES
 from engine.storage import StoreError, WriteContext
 
@@ -51,7 +52,16 @@ def asker(store: Any, source: Any) -> Any:
 
 
 def _fetch(
-    ws: Any, store: Any, cfg: Any, source: Any, now: datetime, since: date, before: date, limit: int, room: int
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    source: Any,
+    now: datetime,
+    since: date,
+    before: date,
+    limit: int,
+    room: int,
+    resume: dict[str, Any] | None = None,
 ) -> tuple[int, int, date | None, ConnectorError | None]:
     """Ask the source once for the newest `limit` headers of these days and keep them, no more than `room` (a message a
     snapshot or an earlier header already stands for is not kept again). Returns how many were kept, how many the source
@@ -69,6 +79,7 @@ def _fetch(
         timezone=cfg.workspace.user.timezone,
         hosted=cfg.server.mode == "hosted",
         fetch_deadline_seconds=cfg.steward.fetch_deadline_minutes * 60.0,
+        resume=resume,
     )
     try:
         answer = asking(_settings_of(store, source), since, before, limit, context)
@@ -146,7 +157,7 @@ def read_after_first(
         return
     rest_before = until
     if stop is not None and stop.kind not in CONTINUES:
-        log.warning("The sample of headers of %s stopped (%s) and is not carried on", source.id, stop.kind)
+        log.warning("The sample of headers of %s stopped (%s) and is not carried on", source.id, reason_code(stop))
         return
     if stop is None and sample > 0 and (got < sample or oldest is None or oldest <= since):
         return  # the sample was everything the source holds of those days
@@ -177,7 +188,10 @@ def _sweep_state(
 
 def _stopped(cfg: Any, state: dict[str, Any], stop: ConnectorError, now: datetime, progressed: bool) -> dict[str, Any]:
     """The state after the service slowed the read down or failed: a wait is never a try, a failure or no network is,
-    and only when nothing moved on in a row; after the last try it waits for the person."""
+    and only when nothing moved on in a row; after the last try it waits for the person. A read that ran out of its own
+    time stopped at nothing: it carries on at once from where it got to."""
+    if isinstance(stop, ReadTimeUp):
+        return {**state, "kind": "reading", "tries": 0, "at": now.isoformat(), "gave_up": False, "resume": stop.resume}
     tries = int(state.get("tries", 0))
     if stop.kind == "throttled":
         tries = 0 if progressed else tries
@@ -233,21 +247,33 @@ def sweep_due(view: Any, cfg: Any, now: datetime) -> list[str]:
     """The sources whose rest of headers is to be read and whose time has come."""
     due = []
     for source in cfg.watch.sources:
+        if not source.enabled:
+            continue  # turned off: the rest of its headers waits until it is turned back on
         waiting = sweep_waiting(view, source.id)
         if waiting and waiting.get("at") and now >= datetime.fromisoformat(str(waiting["at"])):
             due.append(source.id)
     return due
 
 
+def slice_failed(store: Any, cfg: Any, source_id: str, now: datetime) -> None:
+    """A slice of the rest of the headers failed in a way nothing expected: it counts as a try and is made again later,
+    until the last try."""
+    state = sweep_waiting(store.read(), source_id)
+    if state is not None:
+        _set_sweep(store, source_id, _stopped(cfg, state, ConnectorError("outage"), now, progressed=False))
+
+
 def sweep_slice(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime) -> bool:
     """Read one page of the rest of a source's headers, under its read lock (nothing is done while it is being read),
     when its time has come. A stop keeps what was read and carries on at its time; the source's own read is never
-    touched. Returns whether a page was asked for."""
+    touched. Returns whether a page was asked for; a refused write raises, and the lane counts the try."""
     from engine import watch
 
     source = next((s for s in cfg.watch.sources if s.id == source_id), None)
+    if source is None or not source.enabled:
+        return False
     lock = watch._read_lock(ws, source_id)
-    if source is None or not lock.acquire(blocking=False):
+    if not lock.acquire(blocking=False):
         return False
     try:
         state = sweep_waiting(store.read(), source_id)
@@ -258,11 +284,9 @@ def sweep_slice(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime) ->
         if left <= 0 or since >= before or asker(store, source) is None:
             _set_sweep(store, source_id, None)
             return False
-        try:
-            kept, got, oldest, stop = _fetch(ws, store, cfg, source, now, since, before, size, left)
-        except StoreError as err:
-            log.warning("The headers of %s couldn't be kept: %s", source_id, err)
-            return True
+        kept, got, oldest, stop = _fetch(
+            ws, store, cfg, source, now, since, before, size, left, resume=state.get("resume")
+        )
         taken = int(state.get("taken", 0)) + kept
         moved = min(before, oldest + timedelta(days=1)) if oldest is not None else before
         state = {**state, "left": left - kept, "taken": taken, "before": moved.isoformat()}
@@ -270,7 +294,9 @@ def sweep_slice(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime) ->
             state["kept_at"] = now.isoformat()  # the look at who the person deals with may read what came in
         if stop is not None:
             if stop.kind not in CONTINUES:
-                log.warning("The rest of the headers of %s stopped (%s) and is not carried on", source_id, stop.kind)
+                log.warning(
+                    "The rest of the headers of %s stopped (%s) and is not carried on", source_id, reason_code(stop)
+                )
                 _set_sweep(store, source_id, None)
             else:
                 _set_sweep(store, source_id, _stopped(cfg, state, stop, now, progressed=kept > 0))

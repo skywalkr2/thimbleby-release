@@ -9,6 +9,7 @@ from typing import Any
 
 from engine import area_readers, areas
 from engine.config import Config
+from engine.facts import told_words
 from engine.knowledge_section import (
     _active,
     _id_key,
@@ -58,7 +59,9 @@ def _sources(view: Any, cfg: Config, project_id: str) -> list[dict[str, Any]]:
     return sorted(groups.values(), key=lambda g: (str(g["last"]["received_at"]), g["key"]), reverse=True)
 
 
-def _facts(view: Any, project_id: str, chain: list[str], here: Any = None) -> list[dict[str, Any]]:
+def _facts(
+    view: Any, project_id: str, chain: list[str], here: Any = None, pm: str | None = None, cfg: Any = None
+) -> list[dict[str, Any]]:
     """The project's facts that no newer fact replaces, key facts first, then newest. A fact of a project above it
     is here only when it says it holds for the projects inside."""
     all_facts = view.list("fact")
@@ -75,9 +78,9 @@ def _facts(view: Any, project_id: str, chain: list[str], here: Any = None) -> li
             {
                 "id": fact.id,
                 "version": fact.version,
-                "text": fact.data["text"],
+                "text": told_words(view, cfg, fact.data, pm),
                 "key": bool(fact.data.get("key")),
-                "source": fact_source(view, fact, here),
+                "source": fact_source(view, fact, here, pm),
             }
         )
     rows.sort(key=lambda r: _id_key(r["id"])[1], reverse=True)
@@ -209,7 +212,7 @@ def knows(view: Any, project_id: str, cfg: Config) -> dict[str, Any] | None:
         return None
     chain = with_ancestors(view, [project_id])
     here = zone_of(cfg)
-    facts = _facts(view, project_id, chain, here)
+    facts = _facts(view, project_id, chain, here, cfg.workspace.user.person, cfg)
     text = _words(view, project_id, facts)
     glossary = _terms(view, project_id, chain, text, kinds=("active",))
     unknown_terms = [

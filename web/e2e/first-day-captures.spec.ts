@@ -31,7 +31,7 @@ const shots = (day: FirstDay): Shot[] => [
   { name: "person", hash: `records/person/${encodeURIComponent(day.person)}`, heading: /./ },
   { name: "organizations", hash: "records/people", heading: "People", of: (page) => page.getByRole("region", { name: "Organizations", exact: true }) },
   { name: "follow-ups", hash: "work/followups", heading: "Follow-ups" },
-  { name: "knowledge", hash: "records/knowledge", heading: "Knowledge" },
+  { name: "knowledge", hash: "records/knowledge", heading: /^What .+ has learned$/ },
   { name: "what-changed", hash: "work/changed", heading: "What changed" },
   { name: "schedule", hash: "schedule", heading: "Schedule" },
   { name: "settings", hash: "settings", heading: "Settings" },

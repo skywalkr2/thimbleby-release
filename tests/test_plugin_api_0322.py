@@ -120,7 +120,9 @@ def test_unpriced_work_can_wait_for_the_go(tmp_path):
 
 
 def test_collections_sort_numbers_as_numbers():
+    from engine.config import FILES, Config
     from engine.plugin_api import Record
+    from engine.secrets_readable import Cover
     from engine.sync import Entry, _collection_files, _Names
 
     class Step(Record):
@@ -137,7 +139,17 @@ def test_collections_sort_numbers_as_numbers():
 
     files, index = {}, {}
     records = [Stored("STP-1", 10), Stored("STP-2", 9), Stored("STP-3", None)]
-    _collection_files({}, Step, records, lambda r: "_workspace", None, _Names(), files, index)
+    _collection_files(
+        {},
+        Step,
+        records,
+        lambda r: "_workspace",
+        None,
+        _Names(),
+        files,
+        index,
+        Cover(Config(files={name: model() for name, model in FILES.items()})),
+    )
     assert [e["order"] for e in yaml.safe_load(files["_workspace/plan/steps.yaml"]) if "order" in e] == [9, 10]
     assert isinstance(next(iter(index.values())), Entry)
 

@@ -12,6 +12,7 @@ import { Pill } from "../ui/Pill";
 import { Skeleton } from "../ui/Skeleton";
 import styles from "./ProjectEndingDetail.module.css";
 import { shortTitle } from "../lib/title-dates";
+import { undoInOrder, undone } from "../lib/undo-outcome";
 
 export function ProjectEndingDetail(props: { line: QueueLine }) {
   const { t, tn } = useWords();
@@ -45,9 +46,7 @@ export function ProjectEndingDetail(props: { line: QueueLine }) {
       () => api.chooseProjectEnding(cs, index, { end: false, keep: [] }),
       () => ({
         message: t("project_ending.kept_project", { project: view.project_name }),
-        undo: async () => {
-          for (const i of indexes) await api.undeclineOp(cs, i);
-        },
+        undo: () => undoInOrder(indexes.map((i) => () => undone(api.undeclineOp(cs, i)))),
       }),
     );
   };

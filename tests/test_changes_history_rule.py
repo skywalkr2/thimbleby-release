@@ -1,7 +1,7 @@
 """What changed is the history of the assistant's work (design 7.3): queued or running work is never a row, whatever it
-waits for; the list, the menu badge and the "not yet checked" count leave rows out through one function, the age window
-included; a retired attempt is not listed; a change whose every item was refused reads "Not done" and offers no Looks
-good; the row's Looks good is learned from like Keep all; and nothing waiting is silent once it leaves the history."""
+waits for; the list, the menu badge and the count of what is new leave rows out through one function, the age window
+included; a retired attempt is not listed; a change whose every item was refused reads "Not done"; no
+row asks for an approval; and nothing waiting is silent once it leaves the history."""
 
 from __future__ import annotations
 
@@ -170,51 +170,17 @@ def test_an_all_refused_change_is_not_done_and_not_counted_and_a_mixed_one_still
     _changeset(store, refused, [("action.add", "refused"), ("question.add", "refused")])
     _changeset(store, mixed, [("action.add", "applied"), ("question.add", "refused")])
     shown = _rows(client)
-    assert shown[refused]["review"] == "not_done" and shown[mixed]["review"] == "unchecked"
-    assert _counted(client) == 1, "only the mixed change waits for a Looks good"
+    assert shown[refused]["review"] == "not_done" and shown[mixed]["review"] == "new"
+    assert _counted(client) == 1, "only the mixed change is new"
 
 
-def test_review_of_and_waits_for_looks_good_agree_on_all_refused():
+def test_review_of_and_is_new_agree_on_all_refused():
     refused = {"status": "applied", "ops": [{"op": {"op": "action.add"}, "status": "refused"}]}
     assert review_batches.review_of(refused) == "not_done"
-    assert not review_batches.waits_for_looks_good({"state": "review"}, refused)
+    assert not review_batches.is_new({"state": "review"}, refused)
     mixed = {"status": "applied", "ops": [*refused["ops"], {"op": {"op": "action.add"}, "status": "applied"}]}
-    assert review_batches.review_of(mixed) == "unchecked"
-    assert review_batches.waits_for_looks_good({"state": "review"}, mixed)
-
-
-# ---- B1.6: the row's Looks good records the same signal Keep all records, and its Undo takes it back ----------------
-
-
-def _confirmed(store) -> list[dict]:
-    return [s.data for s in store.read().list("signal") if s.data["kind"] == "confirmed"]
-
-
-def test_looks_good_on_a_row_records_a_confirmed_signal_and_its_undo_takes_it_back(served):
-    client, store, _ws = served
-    request = _request(store, task="extract", origin="input", source=source(store))
-    cs = _changeset(store, request, _unchecked_ops())
-    assert client.post(f"/api/changesets/{cs}/looks-good").status_code == 200
-    (signal,) = _confirmed(store)
-    assert signal["changeset"] == cs and signal["refs"] == [request] and signal.get("note") != review_batches.TAKEN_BACK
-    client.post(f"/api/changesets/{cs}/looks-good")
-    assert len(_confirmed(store)) == 1, "pressing it twice records nothing the second time"
-    assert client.post(f"/api/changesets/{cs}/reopen").status_code == 200
-    (taken,) = _confirmed(store)
-    assert taken["note"] == review_batches.TAKEN_BACK
-    assert store.read().get("changeset", cs).data["reviewed"] is False
-
-
-def test_keep_all_and_the_rows_looks_good_record_the_same_signal(served):
-    client, store, _ws = served
-    one = _changeset(store, _request(store, task="extract", origin="input", source=source(store)), _unchecked_ops())
-    two = _changeset(store, _request(store, task="extract", origin="input", source=source(store)), _unchecked_ops())
-    client.post(f"/api/changesets/{one}/looks-good")
-    client.post("/api/changesets/confirm", json={"changesets": [two]})
-    first, second = _confirmed(store)
-    assert {k: v for k, v in first.items() if k not in ("id", "refs", "changeset", "run", "at")} == {
-        k: v for k, v in second.items() if k not in ("id", "refs", "changeset", "run", "at")
-    }
+    assert review_batches.review_of(mixed) == "new"
+    assert review_batches.is_new({"state": "review"}, mixed)
 
 
 # ---- B1.9: every state, on each of two sides: the rows, the badge and the count agree ---------------------------
@@ -229,7 +195,7 @@ def test_the_rows_the_badge_and_the_count_agree_for_every_state_on_each_of_two_s
     old = (NOW - timedelta(days=cfg.ui.changes_recent_days + 5)).isoformat()
     before = set(_rows(client))  # what the setup itself made
     expected_rows: set[str] = set()
-    expected_looks: dict[str, str] = {}  # request id to its side, for each row that carries Looks good
+    expected_looks: dict[str, str] = {}  # request id to its side, for each row that is new
     for project in (personal, business):
         mine = {"task": "extract", "origin": "input", "source": source(store), "project": project}
         settled = _request(store, **mine)
@@ -255,7 +221,7 @@ def test_the_rows_the_badge_and_the_count_agree_for_every_state_on_each_of_two_s
     shown = {i: row for i, row in _rows(client).items() if i not in before}
     assert set(shown) == expected_rows
     carries = {i for i, row in shown.items() if row["state"] == "review" and row["review"] != "not_done"}
-    carries |= {i for i, row in shown.items() if row["state"] == "done" and row["review"] == "unchecked"}
+    carries |= {i for i, row in shown.items() if row["state"] == "done" and row["review"] == "new"}
     assert carries == set(expected_looks)
     counted = client.get("/api/waiting").json()["changed"]
     assert counted["total"] == len(carries)

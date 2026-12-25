@@ -79,6 +79,7 @@ def test_close_date_and_routing_holds_are_asked_as_what_they_would_change(env):
         "item": " ".join(mine["text"].split()),
         "quote": "done",
         "record": mine["id"],
+        "record_kind": "action",
         "owners": owners,
         "reporter": None,
     }
@@ -90,8 +91,8 @@ def test_close_date_and_routing_holds_are_asked_as_what_they_would_change(env):
     target = next(p for p in view.list("person") if p.id != question.data["to"])
     sent = held_ask.describe(view, people, {"op": "question.move", "id": question.id, "to": target.id})
     assert sent["ask"] == "routing" and sent["to_name"] == target.data["full_name"]
-    assert held_ask.describe(view, people, {"op": "note", "text": "x"}) is None
-    assert held_ask.describe(view, people, {"op": "action.close", "id": "ACT-999"}) is None
+    kept = held_ask.describe(view, people, {"op": "note", "text": "x"})
+    assert (kept["ask"], kept["step"], kept["item"]) == ("step", "note", "x")
 
 
 def test_keeping_things_as_they_are_leaves_the_list_and_records_one_correction(env):
@@ -131,10 +132,11 @@ def test_the_changes_card_carries_the_same_question_and_the_reason_in_todays_wor
     cs_id, index, action = held_drop(env)
     outcome = dict(store.read().get("changeset", cs_id).data["ops"][index])
     outcome["reason"] = "Someone has already been sent this: look at it before dropping it?"  # an older wording
-    shown = _op_view(outcome, store, People(store, cfg), {})
+    asked_at = store.read().get("changeset", cs_id).data["created_at"]
+    shown = _op_view(outcome, store, People(store, cfg), {}, cfg=cfg, asked_at=asked_at)
     line = next(line for line in queue(ws, store, cfg, NOW) if line.kind == "held")
-    assert shown.held is not None and shown.held.model_dump(exclude_none=True) == {
-        k: v for k, v in line.held.items() if v is not None
+    assert shown.held is not None and shown.held.model_dump(exclude_defaults=True) == {
+        k: v for k, v in line.held.items() if v
     }
     assert shown.reason == REACHED_WAITS and "?" not in shown.reason
 
@@ -190,4 +192,4 @@ def test_a_day_the_rules_found_is_asked_as_a_question_about_that_day_and_its_hol
     assert shown["quote"] == "Your next payment is due 2026-12-01."
     assert "input" not in DATED_WAITS.lower()
     # A fact with no such group is not this question.
-    assert held_ask.describe(store.read(), None, {**op, "group": None}) is None
+    assert held_ask.describe(store.read(), None, {**op, "group": None})["step"] == "fact"

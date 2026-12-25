@@ -2,7 +2,7 @@
 // Project, Question, the day first put to the person, Link and "Your answer". The same data the message holds, in two shapes: an HTML table for
 // mail and chat (link names kept, the fill-in column tinted, overdue in words and colour) and tab-separated cells for a
 // spreadsheet (full web addresses, which a spreadsheet turns into links). The project is on every row, so there are no merged
-// cells; nothing in either copy is a title, an instruction or placeholder text. The screen shows these tables before anything is
+// cells. The words are the ones that go out (`outgoing`), never the item's own, which may hold a password or a code. Nothing in either copy is a title, an instruction or placeholder text. The screen shows these tables before anything is
 // copied, and nothing here calls an AI.
 import type { S } from "./api";
 import { escapeHtml } from "./copy";
@@ -65,7 +65,7 @@ export function tablesOf(section: S["FollowupSection"], w: TableWords, today: st
   const heads = (columns: string[]) => (w.project === null ? columns : [w.project, ...columns]);
   const fill = w.project === null ? 3 : 4;
   const actions = section.actions
-    .filter((a) => a.to_send)
+    .flatMap((a) => (a.to_send && a.outgoing ? [{ ...a, ...a.outgoing }] : []))
     .sort((a, b) => (a.due ?? "9999-99-99").localeCompare(b.due ?? "9999-99-99") || a.text.localeCompare(b.text));
   if (actions.length) {
     tables.push({
@@ -87,7 +87,7 @@ export function tablesOf(section: S["FollowupSection"], w: TableWords, today: st
     });
   }
   const questions = section.questions
-    .filter((q) => q.status === "open")
+    .flatMap((q) => (q.status === "open" && q.outgoing ? [{ ...q, ...q.outgoing, title: q.outgoing.text }] : []))
     .sort((a, b) => (a.sent ?? "9999-99-99").localeCompare(b.sent ?? "9999-99-99") || a.title.localeCompare(b.title));
   if (questions.length) {
     tables.push({

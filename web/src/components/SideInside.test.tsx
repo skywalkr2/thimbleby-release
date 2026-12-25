@@ -132,7 +132,7 @@ test("a side's Edit details is a small drawer with only Name, Other names and De
   expect(screen.queryByRole("dialog", { name: "Edit project" })).toBeNull();
 });
 
-test("saving a side's details sends only its name, other names and description", async () => {
+test("saving a side's details sends only what was changed", async () => {
   const user = userEvent.setup();
   const calls = show(SIDE.project, SIDE.name, [SIDE], {}, { [`POST projects/${SIDE.project}`]: () => ({ ok: true }) });
   await user.click(await screen.findByRole("button", { name: "Edit details" }));
@@ -142,7 +142,7 @@ test("saving a side's details sends only its name, other names and description",
   await user.type(description, "A small publisher.");
   await user.click(within(drawer).getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.some((c) => c.route === `POST projects/${SIDE.project}`)).toBe(true));
-  expect(calls.find((c) => c.route === `POST projects/${SIDE.project}`)?.body).toEqual({ name: SIDE.name, aliases: ["Orchard"], summary: "A small publisher." });
+  expect(calls.find((c) => c.route === `POST projects/${SIDE.project}`)?.body).toEqual({ summary: "A small publisher.", read_version: 1 });
 });
 
 test("a side's Details list shows no project-only rows, only its name, other names and description", async () => {

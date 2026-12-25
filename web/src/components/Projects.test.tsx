@@ -1,9 +1,9 @@
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { person, project, unfiledItem, unfiledView } from "../lib/records-fixtures";
-import { fakeApi, renderApp, type Routes, snapshotOf } from "../test-utils";
+import { Refuse, fakeApi, renderApp, type Routes, snapshotOf } from "../test-utils";
 import { groupProjects, Projects } from "./Projects";
 
 const first = project("PRJ-1", "First project");
@@ -290,8 +290,8 @@ test("a project's status, phase and group are chosen from their lists, and the c
   await user.selectOptions(phase, "Underway");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST projects/PRJ-1")).toBe(true));
-  // The group it still held is kept; nothing is lost by editing something else.
-  expect(calls.find((c) => c.route === "POST projects/PRJ-1")?.body).toMatchObject({ name: "Book one", status: "At risk", phase: "Underway", group: "Old shelf" });
+  // Only what was changed is sent, so the group it still held, and anything changed on it since, stays as it is.
+  expect(calls.find((c) => c.route === "POST projects/PRJ-1")?.body).toEqual({ status: "At risk", phase: "Underway", read_version: 1 });
 });
 
 test("a new project with nothing chosen sends no status, phase or group", async () => {
@@ -308,7 +308,7 @@ test("a new project with nothing chosen sends no status, phase or group", async 
 
 test("the project form offers Priority from its list, sends it, and Undo puts the old one back", async () => {
   const user = userEvent.setup();
-  const calls = api([project("PRJ-1", "Book one", { priority: "High" })], { "GET lists": projectLists, "POST projects/PRJ-1": () => ({ ok: "PRJ-1" }) });
+  const calls = api([project("PRJ-1", "Book one", { priority: "High" })], { "GET lists": projectLists, "POST projects/PRJ-1": () => ({ ok: "PRJ-1", changeset: "CS-1" }), "POST changesets/CS-1/undo": () => ({ restored: ["PRJ-1"], skipped: [] }) });
   renderApp(<Projects />);
   const dialog = await edit(user, "Book one");
   const priority = within(dialog).getByRole("combobox", { name: "Priority" });
@@ -317,10 +317,11 @@ test("the project form offers Priority from its list, sends it, and Undo puts th
   await user.selectOptions(priority, "Low");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST projects/PRJ-1")).toBe(true));
-  expect(calls.find((c) => c.route === "POST projects/PRJ-1")!.body).toMatchObject({ priority: "Low" });
+  expect(calls.find((c) => c.route === "POST projects/PRJ-1")!.body).toEqual({ priority: "Low", read_version: 1 });
   await user.click(await screen.findByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(calls.filter((c) => c.route === "POST projects/PRJ-1")).toHaveLength(2));
-  expect(calls.filter((c) => c.route === "POST projects/PRJ-1")[1].body).toMatchObject({ priority: "High" });
+  // Undo takes that change back, and never sends the values the form was opened with.
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/undo")).toBe(true));
+  expect(calls.filter((c) => c.route === "POST projects/PRJ-1")).toHaveLength(1);
 });
 
 test("removing a project acts at once and Undo restores it", async () => {
@@ -391,7 +392,7 @@ test("the owner list in the project form has Add a person…: a second drawer op
 
 test("a project's other names are a list in its form, saved as the aliases and put back by Undo", async () => {
   const user = userEvent.setup();
-  const calls = api([project("PRJ-1", "Book one", { aliases: ["B1"] })], { "POST projects/PRJ-1": () => ({ ok: "PRJ-1" }) });
+  const calls = api([project("PRJ-1", "Book one", { aliases: ["B1"] })], { "POST projects/PRJ-1": () => ({ ok: "PRJ-1", changeset: "CS-1" }), "POST changesets/CS-1/undo": () => ({ restored: ["PRJ-1"], skipped: [] }) });
   renderApp(<Projects />);
   const dialog = await edit(user, "Book one");
   const aliases = within(dialog).getByRole("textbox", { name: /Other names/ });
@@ -400,10 +401,50 @@ test("a project's other names are a list in its form, saved as the aliases and p
   await user.type(aliases, "B1, BOOK-1 , ");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST projects/PRJ-1")).toBe(true));
-  expect(calls.find((c) => c.route === "POST projects/PRJ-1")?.body).toMatchObject({ aliases: ["B1", "BOOK-1"] });
+  expect(calls.find((c) => c.route === "POST projects/PRJ-1")?.body).toEqual({ aliases: ["B1", "BOOK-1"], read_version: 1 });
   await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/undo")).toBe(true));
+});
+
+test("a project's day changed while its form is open is not sent back with another name, and the version the form was opened on is", async () => {
+  const user = userEvent.setup();
+  let now = project("PRJ-1", "Book one", { version: 3, target: "2027-01-10" });
+  const calls = api([], { "GET projects": () => [now], "POST projects/PRJ-1": () => ({ ok: "PRJ-1", changeset: "CS-1" }) });
+  const { client } = renderApp(<Projects />);
+  const dialog = await edit(user, "Book one");
+  await user.type(within(dialog).getByRole("textbox", { name: /Other names/ }), "BK");
+  now = { ...now, version: 5, target: "2027-03-01", status: "On hold" };
+  await act(() => client.invalidateQueries());
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST projects/PRJ-1")).toBe(true));
+  expect(calls.find((c) => c.route === "POST projects/PRJ-1")?.body).toEqual({ aliases: ["BK"], read_version: 3 });
+});
+
+test("a save refused because the same detail changed keeps the form open with what was typed, and shows the rest as it is now", async () => {
+  const user = userEvent.setup();
+  let now = project("PRJ-1", "Book one", { version: 3, target: "2027-01-10" });
+  const calls = api([], {
+    "GET projects": () => [now],
+    "POST projects/PRJ-1": (body) => {
+      if ((body as { read_version: number }).read_version !== 5) {
+        now = { ...now, version: 5, target: "2027-03-01", summary: "Two volumes." };
+        return new Refuse(409, "That changed since you last looked.", { "X-Cockpit-Needs": "look-again" });
+      }
+      return { ok: "PRJ-1", changeset: "CS-1" };
+    },
+  });
+  renderApp(<Projects />);
+  const dialog = await edit(user, "Book one");
+  const target = within(dialog).getByLabelText("Target date");
+  await user.clear(target);
+  await user.type(target, "2027-02-02");
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("This changed somewhere else while you were editing");
+  expect(target).toHaveValue("Feb 2, 2027");
+  await waitFor(() => expect(within(dialog).getByRole("textbox", { name: /[Ss]ummary|Description/ })).toHaveValue("Two volumes."));
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST projects/PRJ-1")).toHaveLength(2));
-  expect(calls.filter((c) => c.route === "POST projects/PRJ-1")[1].body).toMatchObject({ aliases: ["B1"] });
+  expect(calls.filter((c) => c.route === "POST projects/PRJ-1")[1].body).toEqual({ target: "2027-02-02", read_version: 5 });
 });
 
 test("a new project can be given other names, and none is sent as an empty list", async () => {
@@ -457,6 +498,21 @@ test("a side is a heading with its projects under it, never a row, and the count
   expect(screen.getByText("3 projects")).toBeInTheDocument();
 });
 
+test("the Projects page lists Personal and each side first, in the person's order and each with its own dot, so a side's page is reached from here", async () => {
+  const SECOND = project("PRJ-second", "Quarry Lane Studio", { side: true });
+  const business = { business: true, name: FIRM.name, personal: PERSONAL.id, sides: [FIRM, SECOND].map((p) => ({ project: p.id, kind: "business", name: p.name })), chosen: "work" };
+  // The server lists them in another order: the page follows the person's.
+  api([SECOND, BOOK, FIRM, PERSONAL, HOME], { "GET setup/business": () => business, "GET views": () => [] });
+  renderApp(<Projects />);
+  await row("The spring catalog");
+  const bodies = screen.getAllByRole("rowgroup").filter((g) => g.tagName === "TBODY");
+  expect(bodies.map((b) => b.getAttribute("aria-label"))).toEqual(["Personal", FIRM.name, SECOND.name]);
+  await waitFor(() => expect(bodies.every((b) => b.querySelector("[data-mark='side']"))).toBe(true));
+  const colors = bodies.map((b) => b.querySelector("[data-mark='side']")?.getAttribute("data-color"));
+  expect(new Set(colors).size).toBe(3);
+  for (const side of [PERSONAL, FIRM, SECOND]) expect(within(bodies[[PERSONAL, FIRM, SECOND].indexOf(side)]).getByRole("link", { name: side.name })).toHaveAttribute("href", expect.stringMatching(new RegExp(`#records/project/${side.id}$`)));
+});
+
 test("a side's heading has no Edit or Remove; only a project's row has a menu", async () => {
   api([FIRM, BOOK]);
   renderApp(<Projects />);
@@ -473,6 +529,18 @@ test("a side with no project yet is still a heading, and a project on no side fo
   const bodies = screen.getAllByRole("rowgroup").filter((g) => g.tagName === "TBODY");
   expect(bodies.map((b) => b.getAttribute("aria-label"))).toEqual(["Orchard Press", "Other projects"]);
   expect(screen.getByText("1 project")).toBeInTheDocument();
+});
+
+test("every side's heading has its own Add a project, which opens the form inside that side", async () => {
+  const user = userEvent.setup();
+  api([PERSONAL, FIRM, BOOK]);
+  renderApp(<Projects />);
+  await row("The spring catalog");
+  // Both sides, the one with a project and the one with none, offer it by name.
+  expect(screen.getByRole("button", { name: "Add a project to Personal" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Add a project to Orchard Press" }));
+  const drawer = await screen.findByRole("dialog", { name: "Add a project" });
+  expect(drawer).toBeInTheDocument();
 });
 
 test("a finished project stays under Completed after the sides", async () => {

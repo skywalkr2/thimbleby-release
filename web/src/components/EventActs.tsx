@@ -7,7 +7,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import { useAct } from "../lib/act";
-import { inputOn, momentOf } from "../lib/dates";
+import { useFormSave } from "../lib/form-save";
+import { addDays, day, inputOn, momentOf } from "../lib/dates";
 import { useActOptions, useDraftAct } from "../lib/acts";
 import { settingsView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
@@ -37,6 +38,13 @@ export function localInput(iso: string | null | undefined): string {
   return Number.isNaN(when.getTime()) ? "" : inputOn(when);
 }
 
+/** When a date of a repeating entry ends: as long after `was` as the entry's own end is after its start. Nothing for one with no end. */
+export function endOf(was: string, start?: string | null, end?: string | null): string | null {
+  const [at, from, to] = [was, start ?? "", end ?? ""].map((x) => new Date(x).getTime());
+  if ([at, from, to].some(Number.isNaN)) return null;
+  return was.length === 10 ? addDays(was, Math.round((to - from) / 86_400_000)) : new Date(at + to - from).toISOString();
+}
+
 /** What a `datetime-local` box holds as ISO text, on the person's own clock, or nothing when it holds no moment. */
 export function isoInput(local: string): string {
   return momentOf(local)?.toISOString() ?? "";
@@ -51,6 +59,8 @@ export function useEventActs(
   link?: string | null,
   /** For one date of an entry that repeats: when the rule had it (`occurrence` of the schedule's entry), and when that date starts and ends. */
   date?: { was: string; start: string; end?: string | null },
+  /** On the entry's own page, which is about all of its dates: calling the whole entry off is offered there, whatever date it shows. */
+  page = false,
 ): EventActs {
   const { t } = useWords();
   const found = useActOptions(entry, enabled);
@@ -74,6 +84,8 @@ export function useEventActs(
       done.refused || !done.changeset ? { message: t(`calendar.own.refused.${done.refused ?? "changed"}`) } : { message, undo: () => api.undo(done.changeset ?? "") };
     // An entry that repeats is changed one date at a time or all of its dates together; the date is the one the person opened.
     const one = date?.was;
+    // Moving every date starts from the one the person opened, where the rule had it (a date moved alone says nothing about the others).
+    const whole = moving === "all" && one ? { start: one, end: endOf(one, start, end) } : null;
     // Calling an entry off keeps it, waiting for a new date; this takes it out for good (Undo brings it back). The first is the one way to
     // call a meeting off, so the second is worded as removing it.
     const cancelAll = {
@@ -90,21 +102,21 @@ export function useEventActs(
                   {
                     id: "event-cancel-one",
                     label: t("acts.event.cancel_one"),
-                    run: () => void act(() => api.cancelEvent(entry, { read_version: version, occurrence: one }), (done) => said(done, t("calendar.own.cancelled_one"))),
+                    run: () => void act(() => api.cancelEvent(entry, { read_version: version, occurrence: one }), (done) => said(done, t("calendar.own.cancelled_one", { day: day(date?.start ?? one) }))),
                   },
                 ]
               : []),
             { id: "event-move", label: t(one ? "acts.event.move_all" : "acts.event.move"), run: () => setMoving("all") },
             // The place and the repeat belong to the entry as a whole, so they are changed from any one of its dates too.
             { id: "event-edit", label: t("acts.event.edit"), run: () => setEditing(true) },
-            ...(record.data?.fields.cancelled || calledNow === entry || one
+            ...(record.data?.fields.cancelled || calledNow === entry || (one && !page)
               ? []
               : [{ id: "event-call-off", label: t("calledoff.call_off"), run: () => void act(() => api.callOffEvent(entry), (done) => {
                 const toast = said(done, t("calledoff.called_off", { title: (record.data?.fields.title as string | undefined) ?? "" }));
                 if (done.refused || !done.changeset) return toast;
                 setCalledNow(entry);
                 const undo = toast.undo;
-                return { ...toast, undo: undo ? async () => { await undo(); setCalledNow(null); } : undefined };
+                return { ...toast, undo: undo ? async () => { const came = await undo(); setCalledNow(null); return came; } : undefined };
               }, undefined, { key: entry, kinds: ["event"] }) }]),
             cancelAll,
           ]
@@ -114,18 +126,16 @@ export function useEventActs(
       form: editing && version && record.data ? (
         <EntryEditForm entry={entry} version={version} fields={record.data.fields as EntryFields} onClose={() => setEditing(false)} />
       ) : moving && version ? (
-        <MoveForm
-          start={localInput(moving === "one" && date ? date.start : start)}
-          end={localInput(moving === "one" && date ? date.end : end)}
-          go={t("calendar.own.move.go")}
-          onCancel={() => setMoving(false)}
-          onSubmit={async (from, to) => {
-            const done = await act(
-              () => api.moveEvent(entry, { start: from, end: to || null, read_version: version, ...(moving === "one" && one ? { occurrence: one } : {}) }),
-              (result) => said(result, t(moving === "one" ? "calendar.own.moved_one" : "calendar.own.moved")),
-            );
-            if (done) setMoving(false);
-          }}
+        <OwnMoveForm
+          key={moving}
+          entry={entry}
+          version={version}
+          start={localInput(whole ? whole.start : moving === "one" && date ? date.start : start)}
+          end={localInput(whole ? whole.end : moving === "one" && date ? date.end : end)}
+          occurrence={moving === "one" ? one : undefined}
+          // With no date to go by, the one that moves is the first one, which is what the form shows.
+          opened={moving === "all" ? (one ?? (record.data?.fields.repeat ? start : undefined)) : undefined}
+          onClose={() => setMoving(false)}
         />
       ) : null,
     };
@@ -146,7 +156,7 @@ export function useEventActs(
             </>
           ) : (
             <>
-              {t("acts.event.why.app_only")} {link && <SafeLink label={t("schedule.open_calendar")} url={link} />}
+              {link ? <SafeLink label={t("schedule.open_calendar")} url={link} /> : t("acts.event.why.app_only")}
             </>
           )}
         </p>
@@ -176,8 +186,43 @@ export function useEventActs(
   };
 }
 
+/** The move form of an entry the app keeps itself: saved against the version it opened on, and open until what it holds is saved. */
+function OwnMoveForm(props: { entry: string; version: number; start: string; end: string; occurrence?: string; opened?: string; onClose: () => void }) {
+  const { t } = useWords();
+  const live = { start: props.start, end: props.end };
+  const [typed, setTyped] = useState(live);
+  // The start and the end are one time, so what the form holds is what it saves: neither is replaced under the person.
+  const form = useFormSave({ kind: "event", id: props.entry, version: props.version, live, typed, take: () => undefined, close: props.onClose });
+  return (
+    <MoveForm
+      start={props.start}
+      end={props.end}
+      go={t("calendar.own.move.go")}
+      problem={form.problem}
+      onTyped={(start, end) => setTyped({ start, end })}
+      onCancel={props.onClose}
+      onSubmit={(from, to) =>
+        form.save(
+          (version) => api.moveEvent(props.entry, { start: from, end: to || null, read_version: version, ...(props.occurrence ? { occurrence: props.occurrence } : {}), ...(props.opened ? { opened: props.opened } : {}) }),
+          (done) => ({ message: t(props.occurrence ? "calendar.own.moved_one" : "calendar.own.moved"), undo: () => api.undo(done.changeset ?? "") }),
+        )
+      }
+    />
+  );
+}
+
 /** The new start and end, with the entry's own time to begin with; the cursor starts in the start. */
-export function MoveForm(props: { start: string; end: string; go: string; onCancel: () => void; onSubmit: (start: string, end: string) => Promise<void> }) {
+export function MoveForm(props: {
+  start: string;
+  end: string;
+  go: string;
+  onCancel: () => void;
+  onSubmit: (start: string, end: string) => Promise<void>;
+  /** Told what the form holds whenever it changes. */
+  onTyped?: (start: string, end: string) => void;
+  /** Why the last try didn't work, said in the form. */
+  problem?: string | null;
+}) {
   const { t } = useWords();
   const base = useId();
   const [start, setStart] = useState(props.start);
@@ -185,15 +230,22 @@ export function MoveForm(props: { start: string; end: string; go: string; onCanc
   // Moving the start moves the end with it, so the entry keeps its length. The start last whole is what it moves from: the boxes are
   // empty for a moment while a day or a time is typed over, and that moment is no start.
   const settled = useRef(props.start);
+  const changeEnd = (next: string) => {
+    setEnd(next);
+    props.onTyped?.(start, next);
+  };
   const changeStart = (next: string) => {
+    let ends = end;
     const to = momentOf(next);
     if (to) {
       const was = momentOf(settled.current);
       const ending = momentOf(end);
-      if (was && ending && ending > was && to.getTime() !== was.getTime()) setEnd(inputOn(new Date(ending.getTime() + (to.getTime() - was.getTime()))));
+      if (was && ending && ending > was && to.getTime() !== was.getTime()) ends = inputOn(new Date(ending.getTime() + (to.getTime() - was.getTime())));
       settled.current = next;
     }
     setStart(next);
+    setEnd(ends);
+    props.onTyped?.(next, ends);
   };
   const [busy, setBusy] = useState(false);
   const [bad, setBad] = useState(false);
@@ -227,18 +279,23 @@ export function MoveForm(props: { start: string; end: string; go: string; onCanc
         <DateField id={`${base}-start`} kind="datetime-local" autoFocus value={start} onChange={(e) => changeStart(e.target.value)} />
       </FormField>
       <FormField id={`${base}-end`} label={t("acts.propose.end")}>
-        <DateField id={`${base}-end`} kind="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
+        <DateField id={`${base}-end`} kind="datetime-local" value={end} onChange={(e) => changeEnd(e.target.value)} />
       </FormField>
       {bad && (
         <p className="problem-note" role="alert">
           {t("acts.event.move.bad")}
         </p>
       )}
+      {props.problem && !bad && (
+        <p className="problem-note" role="alert">
+          {props.problem}
+        </p>
+      )}
       <Actions align="end">
         <Button variant="quiet" onClick={props.onCancel}>
           {t("acts.cancel")}
         </Button>
-        <Button variant="primary" type="submit" disabled={busy || !start}>
+        <Button variant="primary" type="submit" disabled={busy || !start} reason={busy ? t("text.saving") : undefined}>
           {props.go}
         </Button>
       </Actions>

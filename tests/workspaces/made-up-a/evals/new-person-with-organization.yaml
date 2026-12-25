@@ -1,5 +1,5 @@
 id: new-person-with-organization
-title: A new person with their organization is proposed for the person to add, never added unasked
+title: Someone the person never wrote to is not added, and the to-do that names them is made and asks who they are
 skills: [structured-answers]
 received: '2026-10-14'
 given_file: busy-portfolio.yaml
@@ -8,10 +8,10 @@ pasted: |-
 
   Riley Ashby from Harrowfield Couriers will drive the pallet audit by the 20th. Riley runs their depot.
 expect:
-- held: person.add
+- set_aside: person.add
+- op: action.add
   text_has:
-  - Riley Ashby
-  - Harrowfield Couriers
+  - pallet audit
 - held: who-is
   options: 0
   count: 1

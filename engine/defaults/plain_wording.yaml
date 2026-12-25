@@ -1,0 +1,308 @@
+# How a line that only describes is worded, by language (`engine/plain_wording.py`, design 6.22). What a message teaches
+# goes into use without asking only when the reader can account for its wording in one of these languages; anything
+# else is asked about first. So a word missing here costs one question, and never lets anything through.
+#
+# joins:    the small words a sentence is held together with. says: the verbs that describe, in the forms a statement
+#           uses. words: everyday words, so a sentence can be told from one in a language not listed here.
+# tell:     everyday verbs in the form of a command, which open a sentence only to tell somebody to do something.
+# leave:    phrases and starts of words that hand out trust, standing or leave to act, wherever they stand.
+# rule:     those that say who gets a piece of work, talk to the assistant or lay down a rule.
+# unread:   phrases that take the person's look away ("without review").
+# acts:     the acts that give power, by what they do: in their plain form in English, by the start of the word in German.
+# sets:     small groups of words the reader tells the use of an act by.
+en:
+  joins: >-
+    a an the this that these those some any all every each both no not nor neither either another other others such same
+    i you he she it we they me him her us them my your his its our their mine yours hers ours theirs who whom whose
+    which what when where why how whether if then than so as at by for from in into of off on onto out over under up
+    down with within through during before after since until till about above below between among against along across
+    around near past per to toward towards via and or but yet because although though while unless except besides
+    there here too also just only even still already again once twice often usually sometimes mostly mainly rarely
+    is are was were be been being am isn't aren't wasn't weren't do does did doesn't don't didn't has have had hasn't
+    haven't hadn't it's that's there's they're you're we're one's one ones someone something anyone nothing nobody
+    everyone everything itself themselves himself herself yourself more most much many few fewer less least very own
+    instead rather quite almost nearly together apart away back now later soon today tomorrow yesterday ago
+  says: >-
+    is are was were am been being it's that's there's they're you're we're isn't aren't wasn't weren't has have had
+    hasn't haven't hadn't does do did doesn't don't didn't means mean meant comes come came arrives arrive arrived
+    contains contain contained covers cover covered includes include included says say said uses use used works work
+    worked runs run ran makes make made sells sell sold lives live lived stands stand stood starts start started begins
+    begin began ends end ended lasts last lasted takes take took costs cost holds hold held hosts host hosted refers
+    refer referred describes describe described lists list listed shows show showed follows follow followed opens open
+    opened looks look looked prefers prefer preferred likes like liked wants want wanted writes write wrote knows know
+    knew offers offer offered provides provide provided prints print printed repairs repair repaired builds build built
+    belongs belong belonged concerns concern concerned happens happen happened repeats repeat repeated appears appear
+    appeared meets meet met teaches teach taught plans plan planned organizes organize organized stays stay stayed
+    names name named calls call called speaks speak spoke counts count counted bills bill billed rents rent rented
+    seems seem seemed becomes become became remains remain remained reads read lends lend lent serves serve served
+    falls fall fell goes go went signs sign signed sits sit sat
+  words: >-
+    abbreviation able academic acceptable acceptance access accounting acronym activity address addresses admission
+    advance advanced advice afternoon age agency agenda agreement air airport album alert alerts allowance
+    alternative amount analysis animal announcement annual answer answers apartment app application applications
+    appointment appointments approach apps april archive area areas arrangement arrivals art article artist assembly
+    assessment asset assets assignment association athletic attendance auction audience august author authority
+    automatic autumn availability award awards baby background backup badge bag bakery balance ballet band bank
+    banking bar barrel base basement basket batch bath battery beach bed bedroom benefit benefits bicycle big bike
+    binder binders birthday black blue board boat body boiler bonus book booking bookings bookkeeper books booth
+    border borough bottle bottom box boxes branch brand brand-new bread breakfast bridge brief bring broadband
+    brochure brother budget builder building bulb bulletin bundle bus business businesses busy butcher cabinet cable
+    cafe calendar call calls camera camp campaign campus candidate capacity car card cards care career carpet carton
+    case cash cat catalog category catering cause ceiling celebration cell center central centre ceremony certain
+    certificate chair chamber champion change changes chapter charity cheap check checklist checks chemistry child
+    children choir church cinema citizen city civil class classes classroom clause clean cleaner clear client
+    clients climate clinic clinical clock closet cloth clothes clothing cloud club coach coast coating code coffee
+    cold collecting collection college color column comment commercial commission committee common communication
+    communications community company competition compliance component components computer concept concepts concert
+    condition conditions conference configuration confirmation confirmed connection construction consultant consumer
+    contact content contents context contract contractor contribution conversation conversations cooling copies core
+    corner corporate correct correction council counter country county couple course court coverage craft creative
+    credit crew criteria crop cultural culture cup currency current curtain customer customers customs cycle daily
+    damage dance dashboard data database date dates daughter day days deadline deal dealer deals december decision
+    decisions defect degree deliveries delivery demand demo density dental dentist department deposit depth
+    description desk detail detailed details development device devices diet different digital dimension dining
+    dinner diploma direct direction director disability discount discussion disk display distance distribution
+    district division dock doctor document documents dog domain domestic door double download downtown draft
+    drainage drama drawing dress drink drive driver dry due duration duty early earnings east eastern easy economy
+    edge edition editor editorial educational effect effective eight election electric electrical electricity
+    electronic element elementary email emails emergency employee employer employment energy engine english
+    enterprise entertainment entire entrance entry environment environmental episode equal equipment error essay
+    estate estimate estimated evaluation evening event events evidence exact exam examination example exchange
+    exercise exhibition exit expense expenses experience expert exterior external extra fabric facilities facility
+    fact factory faculty fair family farm fashion fast father fault feature features february federal fee feedback
+    fees fence festival fibre field figure figures file files film final finance financial finish fire firm first
+    fish fit fitness five flat fleet flight flights floor flooring flow flower folder follow-up font food foot
+    footage forecast foreign forest form formal format forms foundation four fragile frame framework free freight
+    frequency fresh friday friend friendly friends front fruit fuel fulfillment fulfilment fulfils full function
+    functional fund funds furnace furniture gala gallery game gap garage garden gas gate general giant gift glass
+    glue goal goals gold good goods grade graduate grant graphic grass gray green grocery gross ground group growth
+    guard guardian guest guests guidance guide guideline guidelines guitar gym hair half hall hand handbook handling
+    handover harbor hard hardware head headline headset health heat heating heavy height help heritage high hill
+    hiring historical history hobby holder holiday holidays home hospital host hot hotel hour hourly hours house
+    household housing human hybrid ice idea identification identity illustration image images impact import
+    important income independent index individual industrial industry informal information infrastructure initial
+    initials inner input inside inspection inspector installation institute instruction instrument insulation
+    insurance integration intellectual interest intern internal international internet interview inventory
+    investment invitation invitations invoice invoices island issue issues item items january job jobs joint journal
+    journey judge july june junior jury justice kind kindergarten kit kitchen knowledge label labor laboratory
+    ladder lake lamp land landscape language laptop large late laundry law lawn lawyer layer layout lead leaflet
+    league learning lease leather left legal leisure lens lesson lessons letter letters level levels liability
+    library licence license life light lighting limit limited line linen lines link liquid list literature little
+    load loan lobby local location log logistics logo long loose loss lot lounge low loyalty luggage lunch luxury
+    machine magazine mail mailbox main maintenance majority maker man management manager manual manufacturer
+    manufacturing map march margin marine maritime mark market marketing mask mass master match material materials
+    matrix matte matter may meal meals meaning means measure measurement measures meat mechanical media medical
+    medium meeting meetings member members membership memorial memory mental menu merchandise message messages metal
+    method metric metrics middle migration mile milestone milk mill mineral minimum minor minute minutes mission
+    mixed mobile mode model modern module monday money month monthly months morning mortgage mother motor mountain
+    movement movie multiple municipal muscle museum music mutual name names narrow national native natural nature
+    neighbor neighborhood network neutral new news newsletter newsletters newspaper next nickname night nine noise
+    noon normal north northern note notebook notes notice notices november number numbers nurse nursery nursing
+    nutrition o'clock objective occupational october office official oil old online open opening opera operating
+    operation operational operations optical option optional options oral orange orchestra ordinary organic
+    organisation organization orientation origin original outcome outdoor outer outline output outside oven overhead
+    overview owner pack package packaging page pages pain paint painting panel paper paperback papers parallel
+    parcel parcels parent parents park parking part participant participants particular partner parts party pass
+    passage passenger passport patient pattern payment payments peak pension people per-person performance period
+    permanent permit person personal personnel perspective pet pharmacy phase phases phone photo photos phrase
+    physical physics piano picture piece pilot pipe pipeline place plain plan plane planning plans plant plants
+    plastic plate platform play player plumber plumbing pocket poetry point police policy political pool poor
+    popular population port portable portfolio position positive post postal potential pottery poverty power
+    practical practice preparation present presentation president press pressure pretty price prices primary prime
+    principal print printer printing prior priority private prize problem procedure process processing procurement
+    product production productivity products professional professor profile profit program programme programming
+    progress project projects proof proofs prop property proposal protection protocol prototype provider province
+    psychology public publication publications publisher publishing pump pupil purpose quality quantity quarter
+    quarterly question questions quick quiet quote radio rail railway rain range rapid rate rates ratio raw
+    readiness reading ready real rear receipt receipts recent reception recipe record records recovery recreation
+    recruitment recycling red reference referral refrigerator region regional registration regular regulation
+    regulatory rehearsal related relations relationship relationships release releases reliability reminder
+    reminders remote rent rental repair repairs replacement replies report reporting reports representative request
+    requirement requirements research reserve residence residential resolution resource resources responsibility
+    restaurant result results retail retention retirement revenue reverse review revision ribbon right ring risk
+    risks river road robot role roof room rooms rough round route routine row rubber rule rules run running rural
+    safety sale sales sample samples sand satellite saturday savings scale scene schedule scheme scholarship school
+    science scientific scope score screen script sculpture sea season seasonal seat seating second secondary section
+    sector security segment self seller semester seminar senior sensor september sequence serial series service
+    services session sessions set setting settings setup seven several shape sheet sheets shelf shell shelter shift
+    ship shipping ships shirt shoe shoot shop shopping shops short shoulder showroom side sight sign signal
+    signature signed significant signup silver similar simple single sister site sites situation six size skill
+    skills skin slide slot small smart smooth snow social society soft software soil solar solid solution son song
+    sort sound source sources south southern space spare special specialist specialty specific specification
+    specifications spine sponsor sport spot spread spring square stability stadium staff staffing stage stages
+    stairs stakeholder stakeholders stall stamp standard standards star state statement statements station
+    statistics statue status steel step steps stock stone storage store stores storm story strategic strategy stream
+    street strength strip strong structure student students studio study style subject submission substitute suburb
+    success suit suite summary summer sun sunday supervision supervisor supplement supplier suppliers supply support
+    surface surgery survey sustainable swimming symphony syndicate syndrome system systems table tablet talent tank
+    target tax tea teacher teachers team teams technical technique technology telephone television temperature
+    temporary ten tenancy tenant tenants tender tennis term terminal terms territory test testing text textile
+    theater theme theory therapy thesis thing things third thread three thursday ticket tickets timber time timeline
+    times tissue title tone toner tool tooling tools top topic total tour tourism tower town toy track trade
+    traditional traffic trailer train training transition translation transmission transport transportation travel
+    treatment tree trees trial trip triple truck tube tuesday tuition tunnel tutorial twelve two two-day type types
+    typical typography uniform union unit units universal university update updates upper urban usage user users
+    usual utility vacation valley valuation value valve van variable variation variety vegetable vehicle vehicles
+    vendor vendors venture venue verification version versions veterinary video view village vintage virtual vision
+    visit visitor visual vocational voice volume voluntary volunteer volunteers wage waiting wall warehouse warranty
+    washing waste watch water wealth wear weather web website wedding wednesday week weekday weekend weekly weeks
+    weight welfare west western wheel white wholesale wide width wife wild wind window wine winter wire wireless
+    wood wooden word words work worker workers workflow workforce workshop workspace world worldwide wrap yard year
+    yearly years yellow young zone zoo gathering mondays tuesdays wednesdays thursdays fridays saturdays sundays am
+    pm midday mornings afternoons evenings weekdays weekends
+  tell: >-
+    act add allow answer ask authorise believe bring call check consider do file follow get give grant hand hold
+    keep leave lend let list look make mark move name obey offer open plan print provide put read respect run set
+    share show sign start take tell tick treat turn use write
+  leave: [
+    trust, trustworth, trusting, trusted, allow, whitelist, allowlist, approv, authori, permit, permission, grant, role, admin, manager, boss,
+    delegat, behalf, supervis, recipient, account number, without ask, no need to, do not need, don't need,
+    automatically, on its own, go ahead, verified, genuine, legitimate, vouch, reliable, safe sender, preapprov,
+    clearance, cleared, entitle, empower, straight into, straight to, last word, final say, final word, the trash,
+    no review, no check, no question, no confirmation, no approval, no look, unreviewed, unchecked, unseen,
+    a copy of, copies of every, copies of all, gets copies, access to, as handled, as done, as paid, as read, as settled,
+    without review, without check, without question, without confirm, without a look, without looking,
+  ]
+  rule: [
+    route to, goes to, go to, hand to, hand off, handed to, belongs to, instruct, overrid, assistant, reginald, must,
+    should, always, never, from now on, policy, remember to, make sure, be sure, need to, have to, has to, you can,
+    can be, may be, fine to, ok to, okay to, safe to, you may, please,
+  ]
+  unread: [
+    without, needs no, need no, not need, on sight, straight away, right away, on arrival, sight unseen,
+  ]
+  acts:
+    send: >-
+      send deliver reply respond copy ship mail email post
+    send on: >-
+      forward cc bcc redirect reroute route relay assign notify share publish invite transmit resend remit
+    money: >-
+      pay prepay repay spend purchase buy wire transfer refund reimburse charge donate subscribe order reorder
+      renew settle debit
+    delete: >-
+      delete remove trash bin archive purge erase wipe discard destroy drop
+    close: >-
+      close resolve complete finish cancel dismiss ignore skip mute silence snooze stop disregard accept
+      decline unsubscribe waive sign
+  sets:
+    things: >-
+      bin email finish mail post route ship sign wire
+    act_nouns: >-
+      cancellation closure deletion payment payments prepayment removal renewal repayment settlement
+    being: >-
+      am are aren't be been being get gets getting is isn't it's that's they're we're you're
+    past: >-
+      had hadn't has hasn't have haven't having i've they've was wasn't we've were weren't you've
+    before_a_noun: >-
+      a about after all an annual another any as at before both by daily during each every first for from her
+      his in its last like monthly my new next no of old on one other our per regular some that the their
+      these this those via weekly which with yearly your
+    the: >-
+      a an her his its my our the their your
+    quantity: >-
+      all any anything each every everything whatever
+    object: >-
+      a all an any anything each every everything her him his it its me my our that the their them these this
+      those us what whatever your
+    who: >-
+      buyers clients customers guests i members owners parents people readers residents students subscribers
+      tenants that they users visitors volunteers we who you
+    readers: >-
+      clients customers guests her him me members parents readers subscribers them us you
+    hurry: >-
+      also always directly immediately just kindly now only promptly quickly simply then
+de:
+  joins: >-
+    ab aber acht alle allen aller alles als am an andere anderen anderer anderes auch auf aus bald bei beide beiden
+    beim bevor bis circa da dabei dafür damals damit dann daran darin darüber das dass davon dazu dein deine deinen
+    dem den denn der des dich die diese diesem diesen dieser dieses dir doch dort drei dritte dritten du durch
+    eigene eigenen ein eine einem einen einer eines einige einigen er erste ersten erster es etwa etwas euch euer
+    eure früher fünf für gegen gestern heute hier hinter ich ihm ihn ihnen ihr ihre ihrem ihren ihrer im immer in
+    ins je jede jedem jeden jeder jedes jemand jene jener jenes jetzt kein keine keinem keinen keiner letzte letzten
+    man manche mancher manchmal mehr mein meine meinen meist meistens mich mir mit morgen nach nachdem neben neun
+    nicht nichts niemand noch nur nächste nächsten ob oder oft ohne pro rund schon sechs sehr sein seine seinem
+    seinen seiner seit selbst selten sich sie sieben so sobald solange solche solcher sondern später um und uns
+    unser unsere unseren unter vier vom von vor wann warum was weil welche welcher welches wem wen wenn wer wessen
+    wie wieder wir wo während zehn zu zum zur zusammen zwei zweite zweiten zwischen zwölf über
+  says: >-
+    ist sind war waren bin seid sei wird werden wurde wurden hat haben hatte hatten heißt heißen hieß bedeutet bedeuten
+    kommt kommen kam kamen enthält enthalten umfasst umfassen sagt sagen sagte nutzt nutzen nutzte benutzt benutzen
+    verwendet verwenden arbeitet arbeiten läuft laufen macht machen machte verkauft verkaufen wohnt wohnen steht stehen
+    stand beginnt beginnen begann endet enden dauert dauern kostet kosten hält halten findet finden fand nennt nennen
+    beschreibt beschreiben zeigt zeigen folgt folgen öffnet öffnen bevorzugt mag mögen schreibt schreiben schrieb kennt
+    kennen bietet bieten druckt drucken repariert reparieren baut bauen gehört gehören betrifft betreffen passiert
+    wiederholt erscheint erscheinen trifft treffen unterrichtet plant planen organisiert organisieren bleibt bleiben
+    ruft spricht sprechen vermietet vermieten liegt liegen gibt geben erfolgt erfolgen dient dienen handelt betreibt
+    betreiben stammt stammen besteht bestehen gilt gelten fällt fallen lautet fährt fahren
+    probt proben handeln informiert informieren begleitet begleiten betreut betreuen reinigt reinigen wartet warten
+    lernt lernen spielt spielen singt singen kocht kochen backt backen näht nähen putzt putzen lädt fehlt fehlen
+    ändert ändern wechselt wechseln sammelt sammeln vertritt vertreten leitet führt führen
+  words: >-
+    abend abends alt alte alten alter anders automatisch automatische automatischen außerhalb bekannt bekannte
+    bestellung beziehungsweise blau blaue deutsch deutsche dienstags donnerstags englisch englische extern externe
+    externen freitags ganz ganze ganzen gedruckt gedruckte gemeinsam genau geplant geplante gern gerne geschäftlich
+    geschäftliche gleich gleiche groß große großen großer grün grüne gut gute guten halb halbe hoch hohe innerhalb
+    intern interne internen interner jeweils jährlich jährliche jährlichen klein kleine kleinen kostenlos kostenlose
+    kurz kurze kurzen lang lange langen lieferung lieferzeit lokal lokale lokalen mittags mittwochs monatlich
+    monatliche monatlichen montags morgens nachmittags nachts neu neue neuen neuer neues offen offene online
+    persönlich persönliche privat private privaten regelmäßig regelmäßige rot rote samstags schnell schwarz schwarze
+    sogenannte sonntags spät statt städtisch städtische städtischen technisch technische täglich tägliche
+    verschiedene vierteljährlich vierteljährliche vormittags weiß weiße wichtig wichtige wöchentlich wöchentliche
+    wöchentlichen zuständig öffentlich öffentliche üblich übliche
+  tell: >-
+    antworte beachte befolge behalte behandle benutze bring bringe folge folgt frag frage gebt gib glaub glaube
+    halte hör höre lass lasst lege legt mach mache macht markiere merk merke nehmt nimm nutze nutzt ruf rufe schreib
+    schreibe setze setzt stelle teile trag trage tu tue tut unterschreibe unterzeichne verwende zeig zeige öffne
+    überlass überlasse
+  leave: [
+    vertrau, erlaub, genehmig, freigeb, freigegeb, freigab, freizugeb, befug, berechtig, vollmacht, bevollmächtig,
+    ermächtig, rolle, administrator, vorgesetzt, chef, stellvertret, im namen, im auftrag, eigenständig, selbstständig,
+    selbständig, von sich aus, empfänger, kontonummer, iban, verifiziert, verlässlich, zuverlässig, seriös, zugelassen,
+    unbedenklich, papierkorb, letzte wort, kopie, zugang zu, zugriff auf, als erledigt, als bezahlt, als gelesen,
+    ungeprüft, ungesehen, unbesehen, keine prüfung, keine kontrolle,
+    keine rückfrage, keine nachfrage, keine bestätigung, keine freigabe, keiner prüfung, ohne prüfung, ohne kontrolle,
+    ohne rückfrage, ohne nachfrage, ohne bestätigung, ohne zu fragen, ohne zu prüfen,
+  ]
+  rule: [
+    immer, stets, grundsätzlich, nie, niemals, muss, müssen, musst, soll, sollen, sollte, sollten, darf, dürfen,
+    dürft, kannst, kann, können, bitte, geht an, gehen an, geht zu, gehen zu, geht direkt, gehört zu, gehören zu,
+    anweisung, anordnung, vorschrift, überschreib, assistent, stell sicher, achte darauf, denk daran, vergiss,
+    in ordnung, ab sofort, künftig, zukünftig, sorge dafür, veranlass,
+  ]
+  unread: [
+    ohne, braucht nicht, brauchen nicht, nicht nötig, nicht erforderlich, umgehend,
+    sofort, unverzüglich, direkt an,
+  ]
+  acts:
+    send on: >-
+      weiterleit weitergeleit weiterzuleit weiterreich weitergereich weiterzureich weitergeb weitergib
+      weitergegeb weiterzugeb weitersend weiterschick umleit umgeleit umzuleit zuweis zugewies zuzuweis
+      veröffentlich einlad eingelad einzulad benachrichtig übermittel übermitteln
+    send: >-
+      schick geschick verschick zuschick zusend zugesand gesendet gesandt versend versandt
+      beantwort antwort geantwortet lieferst liefere liefert geliefert liefern ausliefer ausgeliefer kopier
+      zustell zugestell
+    money: >-
+      bezahl zahle zahlst zahlt gezahl auszahl ausgezahl auszuzahl einzahl überweis überwies begleich beglich
+      kaufe kaufst kauft gekauf einkauf bestell buche buchst bucht gebuch abbuch abgebuch ausgeb ausgegeb
+      erstatt abonnier verlänger spende spendet gespend beglichen abzubuch zurückzahl
+    delete: >-
+      lösch gelösch entfern archivier vernicht verwerf verwirf verworf wegwerf weggeworf wegzuwerf aussortier
+    close: >-
+      schließ schliess geschloss abschließ abgeschloss abzuschließ erledig beend abbrech abgebroch abzubrech
+      stornier kündig gekündig ignorier überspring übersprung stummschalt stummgeschalt stopp gestopp ablehn
+      abgelehn abzulehn annehm angenomm anzunehm abhak abgehak abzuhak akzeptier unterschreib unterzeichn
+  acts_whole:
+    money: zahlen kaufen buchen spenden
+    send: senden sende sendest sendet
+  sets:
+    hurry: >-
+      bitte einfach sofort gleich direkt umgehend stets immer jetzt nun
+    being: >-
+      bleiben bleibt ist sei sind werden wird
+    past: >-
+      habe haben habt hast hat hatte hatten war waren wurde wurden
+    by: >-
+      durch per vom von
+    readers: >-
+      dich eltern euch gäste ihn ihnen kunden mich mitglieder sie uns

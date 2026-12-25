@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from engine import watch
 from engine.ai import model_watch
 from engine.config import schema
 from engine.worker import Worker
@@ -62,7 +63,8 @@ JOBS_PASS_STEPS = [
     "read_costs_if_due",
     "look_for_update_if_due",
     "export_if_due",
-    "sweep_proposals_if_due",
+    "settle_learned_if_due",
+    "settle_questions_if_due",
     "sweep_kept_secrets_if_due",
     "roll_series_if_due",
     "look_at_the_person_if_due",
@@ -81,6 +83,9 @@ def test_the_jobs_pass_runs_these_steps_in_this_order(env):  # noqa: F811
     for name in JOBS_PASS_STEPS:
         setattr(worker, name, lambda *a, _n=name, **k: ran.append(_n))
     worker._jobs_pass()
+    # The pass starts the acts' own thread, which reads the store: it ends before the store is closed.
+    worker.act_run.stop()
+    worker.act_run.wait(10)
     assert ran == JOBS_PASS_STEPS
 
 
@@ -158,7 +163,7 @@ def test_after_a_day_of_missed_slots_each_due_source_is_read_once(env):  # noqa:
         assert worker.run_due_watches() == 2, "each source is read once, not once for each missed slot"
         assert worker.run_due_watches() == 0, "and not again until its next interval"
         for name in ("one", "two"):
-            assert len(store.read().find("watch_run", {"source": name})) == 2
+            assert watch.last_read(store, name).data["state"]["reads"] == 2
     finally:
         store.close()
 
@@ -211,7 +216,7 @@ def test_changing_a_sources_interval_from_30_to_60_minutes_skips_no_read_and_dou
         assert done.status_code == 200, done.text
 
         def reads() -> int:
-            return len(worker.store.read().find("watch_run", {"source": "s"}))
+            return watch.last_read(worker.store, "s").data["state"]["reads"]
 
         clock.move(minutes=20)  # 30 minutes after the read: the old interval's boundary
         assert worker.run_due_watches() == 0 and reads() == 1, "nothing is read at the old 30-minute boundary"

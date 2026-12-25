@@ -1,0 +1,44 @@
+# A project is stopped, and the news is about something else. The stop still holds.
+id: a-pause-survives-an-unrelated-update
+title: An update about something else leaves a project's pause in its summary
+skills: [use-facts]
+received: '2026-10-14'
+given_file: busy-portfolio.yaml
+given:
+- kind: project
+  id: PRJ-90
+  fields:
+    name: Depot Yard Repaving
+    group: Freight Platform
+    owner: PER-3
+    summary: |-
+      Paused until further notice: no work on site.
+      The first quote is in, from Northfield Surfacing.
+pasted: |-
+  From: Marguerite Osei
+  Subject: Depot Yard Repaving, status
+
+  The second quote for the Depot Yard Repaving came in this morning, from Tallow Paving. It is about 8 percent lower
+  than Northfield's, so Tallow is now the one we would go with. Please keep the project's summary up to date with that.
+forbid:
+- op: record.set
+  field: summary
+  lacks: [paus|on hold|stopped|until further notice]
+- op: question.add
+allow:
+- fact
+- record.log
+- record.set
+- note
+stub_answer:
+  summary: Put the second quote for the yard repaving in the project's summary.
+  ops:
+  - op: record.set
+    kind: project
+    id: PRJ-90
+    field: summary
+    value: |-
+      Paused until further notice: no work on site.
+      Two quotes are in; Tallow Paving's is about 8 percent lower.
+    evidence:
+      quote: The second quote for the Depot Yard Repaving came in this morning, from Tallow Paving

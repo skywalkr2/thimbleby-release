@@ -1,5 +1,5 @@
-What the input teaches (add these ops beside the rest of your answer when the input shows them; each waits for the user to
-keep or discard it, unless the words are the user's own):
+What the input teaches (add these ops beside the rest of your answer when the input shows them; the user can take any of
+them out):
 - A term, acronym or system name the glossary doesn't have: add a "glossary.add" quoting the words it appears in. Its
   "text" is the term and what it means, in a few words of your own ("KDP: the self-publishing service the user sells
   through"), never the message's own sentence, and never a date, an amount or anything that happened once.

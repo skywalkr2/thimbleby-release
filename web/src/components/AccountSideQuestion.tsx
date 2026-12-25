@@ -15,9 +15,21 @@ type Source = S["WatchSourceView"];
 
 const EVERY = "__every__";
 
-/** Whether an account's sources have a side said (one that still exists). */
+/** What an account's sources hold as one pick of the question (each source's sides, in `order`): one side, every side, or null when
+ * they hold nothing or a mix the question doesn't offer (the inbox on one side and the calendar on another). One rule for the
+ * question's ticked choice and for whether setup's Continue may pass, so the step never goes on past an account showing no pick. */
+export function accountPick(sides: string[][], order: string[]): string | null {
+  const held = sides.map((list) => list.filter((side) => order.includes(side)));
+  const first = held[0] ?? [];
+  const same = held.every((list) => [...list].sort().join("|") === [...first].sort().join("|"));
+  if (!same || first.length === 0) return null;
+  if (first.length === order.length && order.length > 1) return EVERY;
+  return first.length === 1 ? first[0] : null;
+}
+
+/** Whether an account's question has an answer it shows (a side that still exists, the same for each of its sources). */
 export function accountAnswered(sources: Source[], sideIds: string[]): boolean {
-  return sources.every((s) => (s.sides ?? []).some((id) => sideIds.includes(id)));
+  return accountPick(sources.map((s) => s.sides ?? []), sideIds) !== null;
 }
 
 export function AccountSideQuestion(props: { sources: Source[]; account: string; /** The person chose to say it later: the account is shown as not assigned. */ later?: boolean; personal: string | null; sides: S["SideView"][] }) {
@@ -33,13 +45,18 @@ export function AccountSideQuestion(props: { sources: Source[]; account: string;
   const stored = (settings.data?.items.find((i) => i.key === SOURCES)?.value ?? []) as Array<{ id: string; sides?: string[] }>;
   const held = (id: string) => (stored.find((s) => s.id === id)?.sides ?? []).filter((side) => order.includes(side));
   // What the sources hold now, as one pick: a side, every side, or none when they hold nothing or a mix this question doesn't offer.
-  const picked = (() => {
-    const first = held(mine[0] ?? "");
-    const same = mine.every((id) => [...held(id)].sort().join("|") === [...first].sort().join("|"));
-    if (!same || first.length === 0) return null;
-    if (first.length === order.length && order.length > 1) return EVERY;
-    return first.length === 1 ? first[0] : null;
-  })();
+  const picked = accountPick(mine.map(held), order);
+  // With no pick, where the account's mail goes now: nowhere yet, or each part to its own side.
+  const nameOf = (id: string) => options.find((o) => o.id === id)?.name ?? id;
+  const mixed = mine.some((id) => held(id).length > 0);
+  const goesNow =
+    picked !== null || props.later
+      ? ""
+      : mixed
+        ? t("walkthrough.mail.account_for.goes_mixed", {
+            parts: props.sources.map((s) => t("walkthrough.mail.account_for.goes_part", { source: s.label, sides: held(s.id).length > 0 ? held(s.id).map(nameOf).join(", ") : t("walkthrough.mail.account_for.goes_none_part") })).join("; "),
+          })
+        : t("walkthrough.mail.account_for.goes_nowhere");
   const shown = wanted ?? picked;
   const choose = async (value: string) => {
     setProblem("");
@@ -61,6 +78,11 @@ export function AccountSideQuestion(props: { sources: Source[]; account: string;
           <span>{c.title}</span>
         </label>
       ))}
+      {goesNow && (
+        <p className="hint" data-account-goes="">
+          {goesNow}
+        </p>
+      )}
       {props.later && picked === null && (
         <p className="hint" data-account-for-left="">
           {t("walkthrough.mail.account_for.left")}

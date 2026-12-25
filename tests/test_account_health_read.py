@@ -220,3 +220,26 @@ def detailed_list(tmp_path) -> str:
 def test_the_detailed_source_list_answers_exactly_as_it_did_before_the_grouped_read(tmp_path):
     """Reading the settings, names and sign-ins once for the request changes no answer of the source list."""
     assert detailed_list(tmp_path) == GOLDEN.read_text(encoding="utf-8")
+
+
+def test_the_source_list_works_each_source_out_from_its_own_settings_and_reads_no_message_to_count_them(
+    tmp_path, monkeypatch
+):
+    """The list's work grows with the sources, not with their square, and a source's messages are counted in the
+    database, however many there are."""
+    from engine.config.schema import WatchSource
+    from engine.storage.store import Tx
+
+    ws = _workspace(tmp_path / "many", 60)
+    cfg = ws.config(env={}, flags={"server.base_path": "/"})
+    app = create_app(ws, cfg, TOKEN, ui_dist=tmp_path / "no-ui")
+    dumped, read = [], []
+    dump, find = WatchSource.model_dump, Tx.find
+    monkeypatch.setattr(WatchSource, "model_dump", lambda self, **kw: dumped.append(self.id) or dump(self, **kw))
+    monkeypatch.setattr(Tx, "find", lambda self, kind, equals: read.append(kind) or find(self, kind, equals))
+    with TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}) as client:
+        dumped.clear()
+        read.clear()
+        assert len(client.get("/api/watch").json()) == 60
+    assert len(dumped) <= 2 * 60
+    assert "snapshot" not in read

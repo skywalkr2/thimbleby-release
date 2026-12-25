@@ -4,6 +4,23 @@ Thimbleby runs on your own computer (Windows, macOS or Linux). The installed app
 version opens in your browser. Neither needs Node or a copy of the source code: one package file holds the app and its
 screens.
 
+## Before you install
+
+- **A computer it runs on:** a Mac with an Apple chip and macOS 15 or later, or Windows. The table below says which
+  download is yours.
+- **On Windows, the Microsoft Edge WebView2 Runtime**, which draws the window. Windows 11 has it, and so do most Windows
+  10 computers. If yours doesn't, the setup says so and opens the page to install it from:
+  <https://developer.microsoft.com/microsoft-edge/webview2/>.
+- **An AI account of your own.** Thimbleby comes with none, and nothing is read for you until one works. Any one of these
+  will do:
+  - a key for an AI service, paid by what you use (the setup steps show where to make the account, add credit and make the key);
+  - an AI program on your computer that you are already signed in to;
+  - **no key, and nothing to pay:** a free key from a service with a free tier (up to a limit each day, and the service may
+    keep what you send and learn from it), or a free program that runs the AI on your computer (nothing leaves it; it is
+    slower, minutes for a long message, and makes more mistakes). Setup offers both under **No key yet?**.
+- **Your mail and calendar, if you want them read.** You can skip them and hand things in by pasting instead.
+- **What this alpha doesn't do yet** is one list, in the notes on the download page and in the app under Help. Read it first.
+
 ## The installers
 
 Each version's three installers are downloads on its release, on the repository's Releases page. A build started by
@@ -17,12 +34,15 @@ confirm the first open:
 | Download | For |
 | --- | --- |
 | `Thimbleby-<version>-macos-arm64.dmg` | a Mac with an Apple chip, macOS 15 or later |
-| `Thimbleby-<version>-macos-x86_64.dmg` | a Mac with an Intel chip, macOS 15 or later |
 | `Thimbleby-<version>-windows-x64-setup.exe` | Windows, installed for you alone, with no administrator password |
+
+If your Mac has an Intel chip, this alpha has no installer for it: use Thimbleby on a Mac with an Apple chip or on
+a Windows computer. To see which chip a Mac has, open the Apple menu › **About This Mac**: a line **Chip** naming Apple
+M1 or later is an Apple chip; a line **Processor** naming Intel is an Intel chip.
 
 Each comes with `SHA256SUMS.txt`. Open the app: it opens in its own window (no browser), with a menu-bar or tray item to open,
 restart and quit it. Closing the window leaves it running; the first time it makes your workspace in the system's app-data folder. No Python, uv or
-terminal is needed. To remove it, delete the app (Mac) or use Windows' app list; your workspace stays in the app-data folder
+terminal is needed. To remove it, delete the app (Mac) or use Windows' app list, which quits it first if it is open; your workspace stays in the app-data folder
 (`~/Library/Application Support/thimbleby` or `%LOCALAPPDATA%\thimbleby`) until you delete it inside the app. How they are
 built is in `deploy/desktop/README.md`. The steps below are for the command-line install.
 
@@ -74,11 +94,10 @@ opens it; after that it reopens the workspace you used last. If your browser los
 opens it signed in again; a browser stays signed in for `server.cookie_max_age_days` (30) days. `thimbleby erase` lists exactly what
 a workspace holds and deletes the workspace, its history and its backups after you confirm. For a workspace elsewhere: `thimbleby init <folder>`, then `thimbleby serve -w <folder>`.
 
-The workspace starts empty, and nothing in it needs a file edited. The first screen is the setup walkthrough: Welcome,
-your name, what you will use it for (your own life, a job, a business), your AI account (with a test), your mail and
-calendar, a backup folder and the people in your life, then Done (six steps in all; the first look back over your mail is
-Today's Start line, which waits for your Start and shows its cost). Each step can
-be skipped and done later from Settings. Keep workspaces in your home folder, not in a temporary folder.
+The workspace starts empty, and nothing in it needs a file edited. The first screen is the setup walkthrough: your name,
+what you will use it for (your own life, a job, a business), your AI account (with a check, and **Turn on**, which is when
+the AI may start reading), your mail and calendar, the people in your life and a backup folder (six steps in all, with a short
+wait for the first reading after your mail), then Done. Each step can be skipped and done later from Settings. Keep workspaces in your home folder, not in a temporary folder.
 [`getting-started.md`](getting-started.md) follows the same path step by step, with what each step costs.
 
 ## What leaves your computer
@@ -120,7 +139,9 @@ turn it on in the app (Add-ons, or the walkthrough's Mail and calendar step); it
 Backups are dated folders in the backup folder you chose. **To go back to one in the app:** Settings, Backups, then
 **Restore this copy** on the copy you want (a copy that is encrypted asks for its key). The app checks the copy and
 stages it; nothing changes until you choose **Restart now**. At the next start the workspace as it is now is set aside in
-`.thimbleby/before-restore/<time>/` (nothing is deleted) and the copy takes its place.
+`.thimbleby/before-restore/<time>/` (nothing is deleted; the last few of these are kept) and the copy takes its place. A
+settings file in the copy that this version can't use is kept beside the others as `<file>.yaml.set-aside`, its settings
+start at their defaults, and the app says so.
 
 **To make a new workspace from one instead,** on the command line:
 
@@ -129,10 +150,20 @@ thimbleby restore --backup ~/Backups/cockpit-20261009-140000 ~/cockpit-restored
 thimbleby serve -w ~/cockpit-restored
 ```
 
+Add `--files-only` to only open an encrypted backup's files into the folder, without making a workspace of them.
+
 The command checks the backup's database first, then copies it, with the settings, sources, files and texts the backup
 holds, into the new folder. It refuses a folder that already has files and never changes the backup or the workspace
 you are running. The restored workspace is free to open on this computer even if the backup was made while another
-computer had it open.
+computer had it open. It carries the id of the workspace that made the backup, so the first time it opens it asks whether
+it was moved or copied (Today says so) and makes no backup until you answer: Moved keeps the backup history, Copy starts
+its own and never touches the original's copies. A backup holds the workspace's own add-ons and prompts but not your
+sign-ins, so enter those again. From an unlocked copy another workspace made, add-ons are left out; add them again in
+Settings, Add-ons.
+
+**On a new or reinstalled computer, without the command line:** choose the same backup folder in setup (or Settings,
+Backups). The copies another workspace made there are listed as **Copies made by another copy of the app**, each with **Restore this
+copy** (an encrypted one asks for its key); the restore is staged and finishes when you choose Restart now.
 
 ## Uninstall
 

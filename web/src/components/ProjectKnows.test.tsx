@@ -125,6 +125,21 @@ test("a fact has its source label in the meta line, key facts are marked, and wh
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-5/undo")).toBe(true));
 });
 
+test("a fact the person told in their own mail reads 'You said' and is from their email, never from them by name", async () => {
+  const told = {
+    id: "FACT-9",
+    version: 1,
+    text: "Robin, your daughter, plays the cello.",
+    key: false,
+    source: { basis: "said", by: "Pat Example", sender: "Pat Example", kind: "email", by_you: true, from_you: true, on: "2026-10-12", origin: { kind: "source", source: "SRC-1" } },
+  } as S["KnowsFact"];
+  show({ ...FULL, facts: [told] });
+  const [row] = within(await section("Facts")).getAllByRole("listitem");
+  expect(row).toHaveTextContent("You said: Robin, your daughter, plays the cello.");
+  expect(within(row).getByRole("button", { name: `from your email, ${monthDay("2026-10-12")}` })).toBeInTheDocument();
+  expect(row).not.toHaveTextContent("Pat Example");
+});
+
 test("the source label is kept out of what is copied: it is its own marked element and the fact's text stands alone", async () => {
   show(FULL);
   const facts = await section("Facts");
@@ -289,17 +304,17 @@ describe("the accounts that may read an area", () => {
     expect(within(group).getByRole("checkbox", { name: "Hosted service: sends it away from this computer" })).toBeChecked();
   });
 
-  test("unticking an account saves who may read the area at once, and Undo asks for who read it before", async () => {
+  test("unticking an account saves who may read the area at once, and Undo gives back that account alone", async () => {
     const user = userEvent.setup();
     const after: S["ProjectReading"] = { state: "local", levels: ["area-harbor"], readers: [{ account: "localbox", name: "Local server", leaves: false, unknown: false }], choices: choices.map((c) => (c.account === "hosted" ? { ...c, reads: false } : c)) };
     const calls = show(area(), { "POST projects/PRJ-1/readers": () => after });
     await user.click(await screen.findByRole("checkbox", { name: "Hosted service: sends it away from this computer" }));
     await waitFor(() => expect(calls.filter((c) => c.route === "POST projects/PRJ-1/readers")).toHaveLength(1));
-    expect(calls.find((c) => c.route === "POST projects/PRJ-1/readers")?.body).toEqual({ accounts: ["localbox"] });
+    expect(calls.find((c) => c.route === "POST projects/PRJ-1/readers")?.body).toEqual({ account: "hosted", may_read: false });
     expect(await screen.findByText("Changed which accounts may read Harbor.")).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Undo" }));
     await waitFor(() => expect(calls.filter((c) => c.route === "POST projects/PRJ-1/readers")).toHaveLength(2));
-    expect(calls.filter((c) => c.route === "POST projects/PRJ-1/readers")[1].body).toEqual({ accounts: ["localbox", "hosted"] });
+    expect(calls.filter((c) => c.route === "POST projects/PRJ-1/readers")[1].body).toEqual({ account: "hosted", may_read: true });
   });
 
   test("a refusal says why and a project that isn't an area has no boxes", async () => {

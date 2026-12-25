@@ -6,15 +6,19 @@ written into new config files, the settings forms and `thimbleby config show`.
 
 from __future__ import annotations
 
+import math
 import re
 import string
 from datetime import date
 from typing import Any, ClassVar, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, field_validator, model_validator
 
+from engine.config import fill_ins
 from engine.due_phrases import DEFAULT_PHRASE_WORDS
+from engine.extract.core import PDF_BLANK_PAGES, PDF_MAX_MB, PDF_PAGE_MAX_MB
+from engine.scan_limits import SCAN_MAX_CHARS, TERM_SCAN_SECONDS
 from engine.secrets import SecretHint
 
 MAIL_IMPORT_MAX_DAYS = 14  # the furthest back the first onboarding import of mail may reach
@@ -226,6 +230,14 @@ class CatalogSettings(ConfigModel):
         description="How old the kept copy of a feed may be before opening the screen reads it again.",
         json_schema_extra={"enabled_by": "enabled"},
     )
+    refused_retry_minutes: int = Field(
+        10,
+        ge=1,
+        le=1440,
+        description="How many minutes after a newer copy of a feed couldn't be checked the app reads it again; the "
+        "copy kept earlier is shown meanwhile.",
+        json_schema_extra={"enabled_by": "enabled", "advanced": True},
+    )
     release_tokens: dict[str, str] = Field(
         default_factory=dict,
         description=SecretHint(
@@ -293,8 +305,17 @@ class PluginSettings(ConfigModel):
     failures_before_off: int = Field(
         3,
         ge=1,
-        description="How many times in a row a plugin's Today lines, interface items, event handler or job may fail "
-        "before the plugin is turned off; each failure is noted on the plugin.",
+        description="How many separate times a plugin's Today lines, interface items, event handler or job may fail "
+        "before it is turned off; each failure is noted on the plugin. A call that only reads or shows (Today lines, "
+        "a panel, interface items) is turned off on its own and the plugin keeps running; the person can start "
+        "either again.",
+    )
+    failure_backoff_seconds: int = Field(
+        60,
+        ge=0,
+        le=3600,
+        description="How many seconds after a plugin's call failed a failure at the same place counts again; it "
+        "doubles with each failure counted, so repeated reads of one fault count once.",
     )
     job_retry_minutes: int = Field(
         10,
@@ -373,7 +394,7 @@ class WorkspaceFile(FileModel):
     @classmethod
     def _owner_format_names_the_person(cls, value: str) -> str:
         fields = {name for _, name, _, _ in string.Formatter().parse(value) if name is not None}
-        if "full_name" not in fields or not fields <= {"full_name", "team"}:
+        if "full_name" not in fields or not fill_ins.fits(value, ["full_name", "team"]):
             raise ValueError("write the owner with {full_name}, and {team} if you like, such as {team} ({full_name})")
         return value
 
@@ -566,13 +587,25 @@ class BackupSettings(ConfigModel):
     every_hours: int = Field(
         24, ge=1, description="How often a full backup is made.", json_schema_extra={"enabled_by": "automatic"}
     )
-    keep: int = Field(14, ge=1, description="How many backups to keep in each target.")
-    local_keep: int = Field(
-        14,
+    keep: int = Field(
+        7,
         ge=1,
-        description="How many copies to keep on this computer itself. The app makes one a day there from the first "
-        "day, and one before every update and every change to how records are saved, so a bad update can be undone "
-        "even before a folder off this computer is chosen.",
+        description="How many daily backups to keep in each target. Every copy is a whole one, so a few keep a small "
+        "disk or cloud folder from filling.",
+    )
+    local_keep: int = Field(
+        3,
+        ge=1,
+        description="How many daily copies to keep on this computer itself. The app makes one a day there from the "
+        "first day, and one before every update and every change to how records are saved, so a bad update can be "
+        "undone even before a folder off this computer is chosen.",
+    )
+    before_keep: int = Field(
+        3,
+        ge=1,
+        description="How many copies made just before a change that is hard to take back (an update, an add-on, "
+        "releasing everything, a large removal) to keep in each place, beside the daily ones. They have their own "
+        "small share, so a day of such changes never pushes the daily copies out.",
     )
     local_folder: str = Field(
         "",
@@ -756,14 +789,49 @@ class FileLimits(ConfigModel):
         ge=1000,
         description="The most text taken from one file. A file with more is cut there, with a mark saying so.",
     )
+    read_pdf_page_max_mb: float = Field(
+        PDF_PAGE_MAX_MB,
+        gt=0,
+        le=100,
+        description="The most content one page of a PDF may hold, unzipped, in megabytes, counting a drawing the page "
+        "repeats each time it is drawn. A page with more is skipped, unread: reading a page takes about a second per "
+        "megabyte.",
+    )
+    read_pdf_max_mb: float = Field(
+        PDF_MAX_MB,
+        gt=0,
+        le=1000,
+        description="The most page content read from one PDF, unzipped, in megabytes. The reading stops there, keeping "
+        "the text it found, with a mark saying the text was cut.",
+    )
+    read_pdf_blank_pages: int = Field(
+        PDF_BLANK_PAGES,
+        ge=1,
+        description="How many pages of a PDF with no text are read before the reading stops. Pages that are only "
+        "pictures have no text to read.",
+    )
+    read_seconds: float = Field(
+        30,
+        gt=0,
+        description="The longest the text of one file is read for, in seconds. A file that takes longer is stopped "
+        "and named as not read; the message or item it came with is still read.",
+    )
+    read_memory_mb: int = Field(
+        1024,
+        ge=64,
+        description="The most memory reading one file may take, in megabytes. A file that needs more is stopped and "
+        "named as not read; the message or item it came with is still read.",
+    )
 
 
 class SyncSettings(ConfigModel):
     folder: str = Field(
         "",
-        description="A folder a file-sync service keeps in step between your computers. After every change your data "
-        "is written there, readable in any editor. Leave it empty to turn this off. It must not be inside the "
-        "folder the app keeps its own data in.",
+        description="A folder a file-sync service keeps in step between your computers. After every change everything "
+        "is written there. Your files, notes, to-dos and people's names stay readable in other "
+        "apps; mail and other saved messages, the words quoted from them and the history of changes are locked with "
+        "your backup key. Anyone who can open the folder can read what stays readable. Leave it empty to turn this "
+        "off. It must not be inside the folder the app keeps its own data in.",
         json_schema_extra={"picker": "folder"},
     )
     watch_outside_edits: bool = Field(
@@ -1058,7 +1126,8 @@ class ProviderSettings(ConfigModel):
     )
     content_levels: list[str] | None = Field(
         None,
-        description="The content levels this account takes (those defined for AI); unset means it takes every level.",
+        description="The content levels this account takes (those defined for AI); unset means it takes every level "
+        "except one made for an area (its name starts with area-), which only an account ticked for that area takes.",
     )
     transcribe_models: list[str] = Field(
         default_factory=list,
@@ -1078,7 +1147,32 @@ class ProviderSettings(ConfigModel):
         "sign-in set for open and internal material only. Work above them waits for you, even where the account is "
         "allowed more. Unset: the sign-in adds no limit of its own.",
     )
-    timeout_seconds: int = Field(90, ge=5, description="How long to wait for an answer.")
+    timeout_seconds: int = Field(
+        90,
+        ge=5,
+        description="How long to wait with nothing coming from the account: between the parts of an answer that has "
+        "started, or for a command-line agent's whole run. Before the first words, and for an answer that comes in "
+        "one piece, it is the least the account gets: it may be silent for its share of one AI step's time allowance, "
+        "which is also the overall cap on an answer that keeps coming. A wait longer than the allowance counts "
+        "instead of it.",
+    )
+    connect_seconds: int = Field(
+        10,
+        ge=1,
+        description="How long to wait for the service to take the connection before the call counts as too slow.",
+    )
+    stream: bool = Field(
+        True,
+        description="Have the service send its answer as it is written, so a long answer from a thinking model or a "
+        "model on this computer isn't cut off while it keeps coming. A service that refuses it is asked without it "
+        "from then on, and the whole answer is waited for; off leaves it out from the start.",
+    )
+    stream_usage: bool = Field(
+        True,
+        description="Ask a chat-completions service to send the token counts at the end of an answer sent as it is "
+        "written. A service that refuses that request field is asked without it from then on; off leaves it out from "
+        "the start. The counts it sends anyway are still read.",
+    )
     json_mode: bool = Field(True, description="Ask the provider for JSON output when it supports that.")
     send_temperature: bool = Field(
         True,
@@ -1138,6 +1232,12 @@ class ProviderSettings(ConfigModel):
         description="Accept this account as a fallback for a kind of work without its connection check. An account "
         "that stands in for another is a switch nobody chose in the moment, so only a checked account may do it "
         "unless you accept it here.",
+    )
+    accepted_unencrypted: bool = Field(
+        False,
+        description="Use this account's http:// address on your own network although nothing protects what is sent to "
+        "it: anyone on that network could read the key and everything the assistant sends. An address on the internet "
+        "has to be https:// whatever this says, and one on this computer needs neither.",
     )
     refused_models: list[str] = Field(
         default_factory=list,
@@ -1275,7 +1375,9 @@ class Budgets(ConfigModel):
     per_task: dict[str, TaskBudget] = Field(
         default_factory=lambda: {"knowledge-person": TaskBudget(per_day_usd=0.25, per_month_usd=2.0)},
         description="Limits for one kind of work, on top of the overall ones. The weekly look at who you deal with "
-        "has its own, so it never uses more than this.",
+        "has its own, so it never uses more than this. A limit named here is laid over the shipped one; write null to "
+        "have none.",
+        json_schema_extra={"laid_over": True},
     )
     per_day_usd: float = Field(
         2.0,
@@ -1295,6 +1397,20 @@ class Budgets(ConfigModel):
     )
     warn_at: float = Field(0.8, gt=0, le=1, description="Warn when this share of a budget is used.")
 
+    #: Whether the person's go already covers everything these settings run: a practice workspace's only, set in the
+    #: running process and never a key a file could hold.
+    _go_given: bool = PrivateAttr(default=False)
+
+    @property
+    def go_given(self) -> bool:
+        return self._go_given
+
+    def give_go(self) -> None:
+        """Take the person's go as given for everything run with these settings: no amount is asked about again. The
+        limits stay as they are."""
+        self._go_given = True
+        self.confirm_above_usd = math.inf
+
     @model_validator(mode="after")
     def _day_within_month(self) -> Budgets:
         if self.per_day_usd > self.per_month_usd:
@@ -1305,6 +1421,11 @@ class Budgets(ConfigModel):
 
 
 class Price(ConfigModel):
+    model: str | None = Field(
+        None,
+        description="The id of the model this price was given for. The price is ignored once its short name stands for "
+        "another model; empty means whichever model the name stands for.",
+    )
     input_per_million: float = Field(
         0.0, ge=0, description="Price in USD per million input tokens.", json_schema_extra=MONEY
     )
@@ -1420,6 +1541,14 @@ class EstimateSettings(ConfigModel):
         "account's own count is asked for (where its service offers one) before the run goes to that model.",
         json_schema_extra={"advanced": True},
     )
+    cut_share: float = Field(
+        0.6,
+        ge=0,
+        le=0.9,
+        description="A run is stopped, and its answer not used, when its service says it read less than this share of "
+        "what the app counts it was sent: the model kept only part of it. 0 turns this off.",
+        json_schema_extra={"advanced": True},
+    )
 
 
 class ModelSettings(ConfigModel):
@@ -1455,11 +1584,15 @@ class AiFile(FileModel):
     providers: dict[str, ProviderSettings] = Field(
         default_factory=dict, description="Every AI account this workspace may use (none until one is added)."
     )
-    tiers: dict[str, TierSettings] = Field(default_factory=_default_tiers, description="What the work needs.")
+    tiers: dict[str, TierSettings] = Field(
+        default_factory=_default_tiers,
+        description="What the work needs.",
+        json_schema_extra={"laid_over": True},
+    )
     tasks: dict[str, TaskSettings] = Field(
         default_factory=_default_tasks,
         description="Tier and settings per task.",
-        json_schema_extra={"new_entries": True},
+        json_schema_extra={"new_entries": True, "laid_over": True},
     )
     roles: Roles = Field(
         default_factory=Roles, description="Tiers by the role a kind of work plays: write, check or research."
@@ -1591,12 +1724,22 @@ class CleaningSettings(ConfigModel):
     remove_quoted: bool = Field(True, description="Remove quoted earlier messages in email threads before AI calls.")
     signature_markers: list[str] = Field(
         default_factory=lambda: ["-- ", "Sent from my "],
-        description="A line starting with one of these ends the message: the rest is a signature.",
+        description="A line starting with one of these, with only a few words after it, starts a signature (one with "
+        "no letters, such as a dash delimiter, only as the whole line or before the sender's own name, so a dash list "
+        "is read): it is dropped with the sender's name and the contact lines right under it (a title, a phone "
+        "number, an address, a link), the text says how many lines were left out, and anything else (a request, a "
+        "forwarded message, more text) is still read. On the first line it is read as the message's own text.",
     )
     remove_patterns: list[str] = Field(
         default_factory=lambda: [r"(?is)^(confidentiality notice|this e-?mail and any attachments).*"],
         description="Regular expressions for disclaimers and footers to remove.",
     )
+
+    @field_validator("remove_patterns")
+    @classmethod
+    def _patterns_compile(cls, value: list[str]) -> list[str]:
+        return fill_ins.check_patterns(value) or []
+
     compare_sources: int = Field(
         200,
         ge=0,
@@ -1644,7 +1787,7 @@ class RefusalsToPacketSettings(ConfigModel):
 
 class AskSettings(ConfigModel):
     guide_max_tokens: int = Field(
-        12000,
+        14000,
         ge=500,
         le=200000,
         description="How much of the guide a question reads. Every question reads the whole user guide and the "
@@ -1747,52 +1890,34 @@ class KnowledgeSettings(ConfigModel):
         ge=1,
         le=730,
         description="How many days a standing rule may be given to runs without ever applying before it is offered "
-        "for review. Keeping it starts the count again.",
+        "for review.",
     )
     rule_review_every_days: int = Field(
         7,
         ge=1,
         le=365,
-        description="How many days must pass after you act on the review of standing rules before Today offers it "
-        "again.",
+        description="How many days must pass after you open the review of standing rules before Today offers it again.",
     )
     discards_hold_days: int = Field(
         90,
         ge=0,
         le=3650,
-        description="For how many days after you discard something the assistant learned, a new suggestion close to "
-        "it is not shown again.",
+        description="For how many days after you say something the assistant learned is wrong, words close to it are "
+        "not learned again. The same words never are.",
     )
     discard_similarity: float = Field(
         0.8,
         ge=0,
         le=1,
-        description="How alike a new suggestion's words must be to something you discarded for it to count as close "
-        "to it: 0 counts any shared word, 1 only the same words.",
-    )
-    corroborate_messages: int = Field(
-        3,
-        ge=2,
-        le=50,
-        description="How many different messages must say the same thing before the assistant uses something it "
-        "learned from incoming mail (a word's meaning, what a sender is). Until then it is kept as tentative and not "
-        "used. Anything that would let mail send, forward, trust, spend, delete or close on its own is never used from "
-        "mail however many messages say it; it is asked about instead.",
-    )
-    proposals_expire_days: int = Field(
-        14,
-        ge=1,
-        le=730,
-        description="How many days a suggestion from an input waits before it expires: something tentative that "
-        "too few messages agreed on, or something you were asked about. Suggestions from your own corrections never "
-        "expire.",
+        description="How alike new words must be to something you said is wrong for them to count as close to it: 0 "
+        "counts any shared word, 1 only the same words.",
     )
     catch_up_max: int = Field(
         20,
         ge=0,
         le=500,
-        description="The most things from corrections made before the assistant could learn from them that are "
-        "offered in one catch-up list, most repeated first. The rest expire with their number shown.",
+        description="The most kinds of corrections, from before the assistant could learn from them, that it learns "
+        "from once it can, the most repeated first. The rest are left out.",
     )
     learn: bool = Field(
         True,
@@ -1823,10 +1948,10 @@ class KnowledgeSettings(ConfigModel):
     )
     apply_guesses: bool = Field(
         True,
-        description="Whether a new to-do that lands on you, where something you taught is still waiting for your Keep, "
-        "is checked against it in a small step of its own. If the to-do is the kind of thing you taught about, it goes "
-        "to the person you taught, marked as a guess you can take back in one click. When this is off, only the step "
-        "that made the to-do sees what you taught.",
+        description="Whether a new to-do that lands on you is checked, in a small step of its own, against what you "
+        "taught the assistant about who does what. If the to-do is the kind of thing you taught about, it goes to the "
+        "person you named, marked as a guess you can take back in one click. When this is off, only the step that made "
+        "the to-do sees what you taught.",
     )
     follow_on_max_tied: int = Field(
         20,
@@ -1851,6 +1976,14 @@ class KnowledgeSettings(ConfigModel):
         description="The most characters of an open question's detail the assistant is shown beside its title, so an "
         "input that settles the problem the question asks about closes it. Longer detail is cut and says so. 0 shows "
         "only the title and the ticket or record keys the question names.",
+    )
+    project_summary_chars: int = Field(
+        300,
+        ge=0,
+        le=5000,
+        description="The most characters of a project's summary the assistant is shown beside the project's name, so a "
+        "new summary keeps what still holds. A longer one is cut and says so, and a line that says the project is "
+        "stopped is never the one cut. 0 shows none.",
     )
     related_mail_items: int = Field(
         5,
@@ -1972,8 +2105,16 @@ class KnowledgeSettings(ConfigModel):
         ge=1,
         le=500,
         description="The most people and companies from the tally of who you deal with (counts and names, never "
-        "message text) that one look shows the assistant: the ones you write to first, then the ones you deal with "
-        "most.",
+        "message text) that one look shows the assistant. The ones who aren't in People yet come first: those you "
+        "write to, then those you deal with most.",
+        json_schema_extra={"internal": True},
+    )
+    person_look_on_file: int = Field(
+        8,
+        ge=0,
+        le=500,
+        description="How many of the entries one look shows may be people already in People, so the assistant can "
+        "learn who answers what. They never take more than half of a look. 0 shows none.",
         json_schema_extra={"internal": True},
     )
     person_look_min_messages: int = Field(
@@ -2004,7 +2145,28 @@ class KnowledgeSettings(ConfigModel):
 
 
 class DispatchFile(FileModel):
-    max_input_chars: int = Field(60000, ge=1000, description="The largest input sent in one call; longer ones split.")
+    max_input_chars: int = Field(
+        60000,
+        ge=1000,
+        description="The largest input read in one call, in characters. A longer mail or other watched item is read "
+        "in part, the newest message first, and its line says what wasn't read; anything longer that you hand in is "
+        "not read, and you are asked for a shorter part.",
+    )
+    scan_max_chars: int = Field(
+        SCAN_MAX_CHARS,
+        ge=10_000,
+        le=50_000_000,
+        description="How many characters of one input are searched for new words, people's names and postal "
+        "addresses: the first part and the last part of a longer input. The whole input is still kept and read by the "
+        "assistant; only the middle of a very long one isn't searched, so a huge message can't hold up the app.",
+    )
+    term_scan_seconds: float = Field(
+        TERM_SCAN_SECONDS,
+        gt=0,
+        le=60,
+        description="The longest the search of one input for words the workspace doesn't know may take, in seconds. "
+        "Past it, the words found so far are the ones offered, so an odd message can't hold up the app.",
+    )
     fix_rounds: int = Field(1, ge=0, le=3, description="How many times a failing answer goes back to the AI.")
     retries: int = Field(
         2,
@@ -2030,8 +2192,9 @@ class DispatchFile(FileModel):
         60,
         ge=5,
         le=3600,
-        description="How long work that found no network connection waits before the assistant looks again. Being "
-        "offline never uses up the automatic tries.",
+        description="How long work that found no network connection waits before the assistant looks again. "
+        "While there still is none it looks less and less often, at most 5 minutes apart. Being offline never uses up "
+        "the automatic tries.",
     )
     offline_line_after_minutes: int = Field(
         60,
@@ -2094,6 +2257,8 @@ def _default_lints() -> dict[str, Severity]:
         "unknown-link": "return",
         "version-number": "return",
         "summary-is-status": "return",
+        "summary-loses-stop": "return",
+        "holds-secret": "return",
         "unlinked-made": "return",
         "watched-project": "return",
         "other-team-item": "return",
@@ -2121,8 +2286,10 @@ def _default_lints() -> dict[str, Severity]:
         "due-reading-differs": "return",
         "undated-todo": "return",
         "message-as-todo": "return",
+        "senders-own-project": "return",
         "hold-as-note": "return",
         "undecided-as-note": "return",
+        "note-on-the-reading": "refuse",
         "owner-asked-after-given": "return",
         "leap-day-without-year": "return",
         "guess-not-applied": "off",
@@ -2216,8 +2383,9 @@ class SeveralQuestionsTuning(ConfigModel):
         2,
         ge=2,
         le=20,
-        description="How many numbered questions in one question's or decision's text make it several questions: "
-        "each is asked on its own, so each has its own answer.",
+        description="How many things a question's or decision's title or text may ask before it counts as several "
+        "questions, which are each asked on their own, so each has its own answer. Two sentences that ask are two, and "
+        "so is one sentence that asks two things; the alternatives of one choice are one question.",
     )
 
 
@@ -2337,7 +2505,12 @@ class LintTuning(ConfigModel):
 
 
 class ChecksFile(FileModel):
-    lints: dict[str, Severity] = Field(default_factory=_default_lints, description="How strict each soft check is.")
+    lints: dict[str, Severity] = Field(
+        default_factory=_default_lints,
+        description="How strict each soft check is. A check named here is laid over the shipped list: one that isn't "
+        "named keeps its shipped severity, and a check is off only where it says off.",
+        json_schema_extra={"laid_over": True},
+    )
     projects: dict[str, dict[str, Severity]] = Field(
         default_factory=dict,
         description="Severities for one project's work, by project id then check, over the ones above (a rule "
@@ -2346,6 +2519,47 @@ class ChecksFile(FileModel):
     tuning: LintTuning = Field(
         default_factory=LintTuning, description="Settings of the soft checks that have more than a severity."
     )
+
+
+#: What the app fills into each of its lines, by the setting that holds the line.
+MESSAGE_BLANKS: dict[str, tuple[str, ...]] = {
+    "quiet_subject": ("text",),
+    "nudge_intro": ("count", "date"),
+    "nudge_intro_one": ("date",),
+    "nudge_promise_intro": ("count", "date"),
+    "nudge_promise_intro_one": ("date",),
+    "nudge_promise_intro_undated": ("count",),
+    "nudge_overdue": ("date",),
+    "nudge_second_intro": ("date",),
+    "called_off_notice": ("item",),
+    "source_by_person": ("who", "date"),
+    "source_input": ("date", "what"),
+    "source_recorded": ("date",),
+    "withheld_where": ("name",),
+    "resourced_summary": ("count",),
+    "stale_fact": ("fact", "as_of", "days", "limit"),
+    "withheld_name": ("where", "name"),
+    "assistant_named_like_person": ("name",),
+    "mentioned_name": ("where", "name"),
+    "folded_note": ("text", "quote"),
+    "merged_note": ("text",),
+    "merged_reason": ("text",),
+    "folded_reason": ("text",),
+    "part_of_meaning": ("project",),
+    "part_of_reason": ("project",),
+    "merged_other": ("facts",),
+    "merged_was": ("facts",),
+    "merged_day": ("day",),
+    "merged_day_unsure": ("day",),
+    "merged_reply": ("name",),
+    "merged_said_by": ("name",),
+    "merged_reminder": ("when",),
+    "merged_effort": ("minutes",),
+    "merged_lead": ("days",),
+    "merged_repeat": ("phrase",),
+    "merged_entry": ("title",),
+    "merged_hold": ("what",),
+}
 
 
 class MessageSettings(ConfigModel):
@@ -2373,7 +2587,7 @@ class MessageSettings(ConfigModel):
     nudge_second_intro_undated: str = Field(
         "Checking in again on:",
         description="The line above the list in a second or later follow-up message when the record does not show "
-        "the day the first message about them went out, so no day is said.",
+        "the day the first message about them went out, or they went out on different days, so no day is said.",
     )
     nudge_promise_intro: str = Field(
         "Checking in on {count} things you said you would do, from {date}:",
@@ -2387,8 +2601,9 @@ class MessageSettings(ConfigModel):
     )
     nudge_promise_intro_undated: str = Field(
         "Checking in on {count} things:",
-        description="The line above the list when the record has no day for the promises it lists, or the list mixes "
-        "promises with things you wrote about: {count} is how many it lists. No day is said.",
+        description="The line above the list when the record has no day for the promises it lists, what it lists went "
+        "out on different days, or the list mixes promises with things you wrote about: {count} is how many it lists. "
+        "No day is said.",
     )
     nudge_promise_intro_one_undated: str = Field(
         "Checking in on this:",
@@ -2507,6 +2722,59 @@ class MessageSettings(ConfigModel):
         description="The line added to an action's notes when another action that said the same is merged into it: "
         "{text} is the other action.",
     )
+    merged_other: str = Field(
+        "The one merged in said: {facts}",
+        description="The line added to an action's notes when another action merged into it held something else than "
+        "it does, where only one can be kept: {facts} is what the other one said.",
+    )
+    merged_was: str = Field(
+        "This one said: {facts}",
+        description="The line added to an action's notes when another action merged into it gave it an earlier or a "
+        "surer day: {facts} is the day it had itself.",
+    )
+    merged_day: str = Field(
+        "due {day}", description="What the note of a merge says of the other one: its due day: {day}."
+    )
+    merged_day_unsure: str = Field(
+        "due {day}, to be checked",
+        description="What the note of a merge says of the other one: its due day, read without being certain: {day}.",
+    )
+    merged_reply: str = Field(
+        "a reply to {name}",
+        description="What the note of a merge says of the other one: a reply it owed to somebody else: {name}.",
+    )
+    merged_said_by: str = Field(
+        "said by {name}", description="What the note of a merge says of the other one: who said it: {name}."
+    )
+    merged_reminder: str = Field(
+        "a reminder on {when}",
+        description="What the note of a merge says of the other one: when it would remind the person: {when}.",
+    )
+    merged_effort: str = Field(
+        "about {minutes} minutes",
+        description="What the note of a merge says of the other one: how long it takes: {minutes}.",
+    )
+    merged_lead: str = Field(
+        "{days} working days to prepare",
+        description="What the note of a merge says of the other one: how many working days before its day it starts.",
+    )
+    merged_repeat: str = Field(
+        "repeats {phrase}",
+        description="What the note of a merge says of the other one: how it repeats, in its words: {phrase}.",
+    )
+    merged_entry: str = Field(
+        "belongs to {title}",
+        description="What the note of a merge says of the other one: the calendar entry it belongs to: {title}.",
+    )
+    merged_hold: str = Field(
+        "waiting for {what}",
+        description="What the note of a merge says of the other one: what it is on hold for: {what}.",
+    )
+    merged_draft: str = Field(
+        "a text the assistant wrote for it, kept on that to-do",
+        description="What the note of a merge says of the other one when both had a text written for them: the kept "
+        "one's stays, and the other's is still on the to-do merged in.",
+    )
     merged_reason: str = Field(
         "Merged into \u201c{text}\u201d",
         description="Why an action that was merged into another is closed as dropped: {text} is the action it went "
@@ -2553,6 +2821,26 @@ class MessageSettings(ConfigModel):
         json_schema_extra={"choices": "date_time_formats"},
     )
 
+    @field_validator("greeting")
+    @classmethod
+    def _greeting_fills_in(cls, value: str) -> str:
+        return fill_ins.check(value, ["first_name"], "a greeting")
+
+    @field_validator("closing")
+    @classmethod
+    def _closing_has_no_blanks(cls, value: str) -> str:
+        return fill_ins.check(value, [], "a closing is sent as it is written, so it")
+
+    @field_validator(*MESSAGE_BLANKS)
+    @classmethod
+    def _message_fills_in(cls, value: str, info: ValidationInfo) -> str:
+        return fill_ins.check(value, MESSAGE_BLANKS[str(info.field_name)], "this line")
+
+    @field_validator("date_format", "date_time_format", "source_date_format")
+    @classmethod
+    def _date_can_be_written(cls, value: str) -> str:
+        return fill_ins.check_date_format(value)
+
 
 SHIPPED_LIST = "Not set by default: the core's shipped list is used, and setting this replaces that whole list."
 SHIPPED_BY_MEANING = (
@@ -2565,6 +2853,184 @@ def word_list(description: str, *, meaning: bool = False) -> Any:
     """A language word list: not set by default, because the core ships it (`engine/language_words.py` reads it, and
     the workspace's own value replaces it)."""
     return Field(None, description=f"{description} {SHIPPED_BY_MEANING if meaning else SHIPPED_LIST}")
+
+
+class SecretWords(ConfigModel):
+    """The words that mark a password, a code or an account number in a text (design 6.7, `engine/secret_words.py`)."""
+
+    words_group: ClassVar[str] = "secrets"
+
+    labels: list[str] | None = word_list(
+        "Words that name a password, an access code, a one-time code or a key ('password', 'alarm code', 'PIN'): the "
+        "value right after one, or before one ('4471 is the alarm code'), is a secret. Whole words, ignoring case."
+    )
+    phrase_labels: list[str] | None = word_list(
+        "The same for a secret made of several words ('passphrase'), so all the words after its colon are the value."
+    )
+    account_labels: list[str] | None = word_list(
+        "Words that name a full account or card number ('account number'). The value counts from eight digits on, so "
+        "the last four alone never do."
+    )
+    code_labels: list[str] | None = word_list(
+        "Words that name a one-time code only when the text around them says so ('code', 'confirmation code'), and "
+        "only when the value is digits."
+    )
+    code_context_words: list[str] | None = word_list(
+        "What the text around such a code says when it is one to get in with ('expires in', 'do not share')."
+    )
+    link_words: list[str] | None = word_list(
+        "Words between the name of a secret and its value ('is', 'changed to', 'will be')."
+    )
+    place_words: list[str] | None = word_list(
+        "Words that lead what a secret is for, between its name and its value ('the code for the side door is')."
+    )
+    lead_words: list[str] | None = word_list(
+        "Words right before the name of a secret when its value came first ('4471 is the alarm code')."
+    )
+    plain_values: list[str] | None = word_list(
+        "Plain words that follow the name of a secret and are never its value ('expired', 'required')."
+    )
+    number_words: list[str] | None = word_list(
+        "Words that lead a number that is no secret ('tracking', 'order', 'room'), so a long one on the same line is "
+        "never read as a card number."
+    )
+    give_words: list[str] | None = word_list(
+        "Words with which the person asks for something to be in a draft ('send', 'tell', 'include')."
+    )
+    keep_back_words: list[str] | None = word_list(
+        "Words with which the person keeps something out of a draft ('without the alarm code', 'don't send it', 'take "
+        "the code out'). ' ... ' stands for up to a few words between two."
+    )
+    refusing_words: list[str] | None = word_list(
+        "Those of `keep_back_words` that only say no ('not', 'never', 'can't'). They keep a thing out where they "
+        "refuse to give it ('don't send the code', 'no code'), and not where they say something else ('she can't get "
+        "in')."
+    )
+    earlier_words: list[str] | None = word_list(
+        "Words before the name of a secret that mean another than the one kept now ('the old alarm code')."
+    )
+    leaving_words: list[str] | None = word_list(
+        "Those of `keep_back_words` that keep a thing out only when it comes right after them ('without the code'), "
+        "and say nothing about it elsewhere ('without a greeting')."
+    )
+    later_words: list[str] | None = word_list(
+        "Words that say a thing is only too early ('not before Friday', 'don't send it yet')."
+    )
+    lacking_words: list[str] | None = word_list(
+        "Words after 'can't' or 'don't' that say the person lacks a thing, and not that they keep it out "
+        "('I can't find the code')."
+    )
+    put_back_words: list[str] | None = word_list(
+        "Words with which the person, sending a draft back, asks for what was left out of it ('you left it out')."
+    )
+    greeted_words: list[str] | None = word_list("Words after a greeting that name nobody ('Hi there', 'Hello again').")
+    cause_words: list[str] | None = word_list(
+        "Words that begin why or what for, after what is asked ('send Ana the code because she can't get in')."
+    )
+    put_words: list[str] | None = word_list(
+        "Those of `give_words` that put a thing in a draft whatever was said before ('yes, put it in', 'add it back')."
+    )
+    reader_words: list[str] | None = word_list(
+        "Words for whoever writes ('send us the code'). In a line that may be somebody else's they mark a pasted "
+        "message."
+    )
+    not_keeping_words: list[str] | None = word_list(
+        "Words that hold one of those and still ask for the thing ('don't forget the alarm code')."
+    )
+    short_labels: list[str] | None = word_list(
+        "Short names for a password that count only with a colon or an equals sign after them ('pw: ...'), since they "
+        "are ordinary words anywhere else."
+    )
+    pair_labels: list[str] | None = word_list(
+        "Words that lead a name and its password on one line ('Wi-Fi: <network> / <password>'): what stands after the "
+        "slash is the value."
+    )
+    place_labels: list[str] | None = word_list(
+        "Places and things a code opens: 'the code for the side door is ...' holds a value, whatever "
+        "stands around them."
+    )
+    lock_labels: list[str] | None = word_list(
+        "Things with a number of their own that a number after a colon opens ('Safe: ...')."
+    )
+    your_words: list[str] | None = word_list(
+        "Words that say a code is the reader's own ('your code is ...'), which makes it one to get in with."
+    )
+    gap_words: list[str] | None = word_list(
+        "Words that may stand between the name of a secret and what says its value ('the password you need is ...')."
+    )
+    plain_code_words: list[str] | None = word_list(
+        "Words before 'code', 'PIN' or 'pass' that make it an ordinary one ('discount code', 'zip code', 'bowling "
+        "pin', 'boarding pass')."
+    )
+    map_words: list[str] | None = word_list("Words after a number that make a pin before it one on a map or a board.")
+    use_words: list[str] | None = word_list(
+        "Words right before a value that is given with no name ('use ... to sign in', 'type ...'). A plain word or a "
+        "short number already known as a secret is found on its own only after one of them."
+    )
+    entry_words: list[str] | None = word_list(
+        "What a number is used for when it is a code to get in with ('use ... to sign in')."
+    )
+    key_starts: list[str] | None = word_list(
+        "How the keys services give out begin, in their exact capitals. One of them and a long run of letters and "
+        "digits is a key, with no word beside it."
+    )
+    link_names: list[str] | None = word_list(
+        "The names of the parts of a link that carry a token or a password ('?token=...'). The value counts from "
+        "sixteen characters on, and from four when the name is a password's."
+    )
+    opening_words: list[str] | None = word_list(
+        "Words that may stand before what the person asks for ('please', 'can you') and still leave it a request."
+    )
+    draft_words: list[str] | None = word_list(
+        "Words with which the person asks for a message ('draft', 'write', 'reply')."
+    )
+    message_words: list[str] | None = word_list(
+        "Words for what is written to someone ('answer this mail'): after one of them, the lines below may be a "
+        "message that was pasted in."
+    )
+    person_words: list[str] | None = word_list(
+        "Words that stand for the people something is given to ('send them the alarm code'), known or not ('the team')."
+    )
+    follow_words: list[str] | None = word_list(
+        "Words a sentence after the request may begin with ('She says it is urgent'), so it isn't read as somebody "
+        "else's words, and words that sign a message ('Thanks, <name>')."
+    )
+    below_words: list[str] | None = word_list(
+        "Words that ask for something to be done with words that stand below ('reply', 'translate'): only the line "
+        "they are in counts as the person's own."
+    )
+    list_labels: list[str] | None = word_list(
+        "Names several codes go by that hardly mean anything else ('backup code', 'recovery code'), each without its "
+        "ending for several: a list under one is codes whatever the rest of its line says."
+    )
+    list_words: list[str] | None = word_list(
+        "Words that say a list of codes follows ('here are', 'below', 'keep'): with one of them near 'backup codes', "
+        "the lines under it are read as the codes."
+    )
+    list_words: list[str] | None = word_list(
+        "Words that say a list of codes follows ('here are', 'below', 'keep'): with one of them near 'backup codes', "
+        "the lines under it are read as the codes."
+    )
+    greeting_words: list[str] | None = word_list(
+        "Words a message to somebody opens with. What follows one in the person's note may be a message they pasted, "
+        "so it never counts as them asking for a secret to be given."
+    )
+    card_names: list[str] | None = word_list("Names for a payment card's number, for one found by its shape alone.")
+    iban_names: list[str] | None = word_list("Names for a bank account's number, for one found by its shape alone.")
+    key_names: list[str] | None = word_list(
+        "Names for a key, a token or a link with one in it, for one found by its shape alone."
+    )
+    to_words: list[str] | None = word_list("Words before the person something is given to ('the alarm code to Ana').")
+    for_words: list[str] | None = word_list(
+        "Words before what a password or a code is for, or whose it is ('the password for the studio'). One known for "
+        "something else is not the one asked for."
+    )
+    and_words: list[str] | None = word_list(
+        "Words that join two things in one sentence ('leave the plan out and send her the alarm code')."
+    )
+    pointing_words: list[str] | None = word_list(
+        "Words that point at something said before or pasted below ('reply to this', 'don't send it')."
+    )
 
 
 class ReportedSpeech(ConfigModel):
@@ -2598,6 +3064,12 @@ class ReportedSpeech(ConfigModel):
         "time and the name of who wrote it. A note with enough such lines is a chat pasted in, which is someone "
         "else's words as a whole."
     )
+
+    @field_validator("chat_line_patterns")
+    @classmethod
+    def _chat_patterns_compile(cls, value: list[str] | None) -> list[str] | None:
+        return fill_ins.check_patterns(value)
+
     chat_min_lines: int = Field(
         2,
         ge=1,
@@ -2674,10 +3146,41 @@ class LanguageFile(FileModel):
         "The characters that end a question in the language. A question's title that doesn't end in one "
         "(a closing quote or bracket may follow) is a statement, and is returned to be asked as a question."
     )
+    question_words: dict[str, list[str]] | None = word_list(
+        "The words that show how many things a question asks, by what they do: ask (who, when, how), open (the start "
+        "of a question answered yes or no) and join (the words that put a second question beside the first). A "
+        "sentence with a second ask joined to it holds two questions. Case is ignored."
+    )
     ask_lead_words: list[str] | None = word_list(
         "Words a sentence starts with when it asks someone to do something. In mail the person sent, an "
         "action quoting such a sentence (or one that ends in a question mark) is the person asking someone else, not "
         "their own promise. Matched as whole words, ignoring case."
+    )
+    limiting_words: dict[str, list[str]] | None = word_list(
+        "The words that turn a sentence round or narrow it, by what they mean: no, without, unless, except and only. "
+        "A text the assistant writes from your note, where someone else's words sat beside it, counts as yours only "
+        "when it keeps each of these that the note's sentence has. Case is ignored."
+    )
+    limiting_word_exceptions: list[str] | None = word_list(
+        'The phrases that hold a limiting word but limit nothing ("don\'t forget", "no problem"). Case is ignored.'
+    )
+    move_words: dict[str, list[str]] | None = word_list(
+        'The words that move an item from the day or time it has now ("push it back a day", "two hours earlier"), by '
+        "what they mean: later, earlier, onward (a move with no direction said, read as later), either_way (read as "
+        "no direction, so the change waits), the units minutes, weeks and months, one (a, an), half and and_half, more "
+        '(may stand before a unit, "two more weeks") and it (points back at the item the sentence before named). The '
+        "units hours, days and working days are the date phrases' own. Up to five other words may stand inside a "
+        "phrase of a direction. Case is ignored."
+    )
+    clearing_words: list[str] | None = word_list(
+        'The words that ask for a value to be taken away ("remove", "no longer"). Up to five other '
+        'words may stand inside a phrase ("take the date off"). Case is ignored.'
+    )
+    asked_field_words: dict[str, list[str]] | None = word_list(
+        "The words by which a note speaks of a field, by the field's name: a value is taken away, or something is "
+        "turned on, beside someone else's words only when the note says so with one of them. action.close, action.drop "
+        "and action.hold are the words for finishing, dropping and pausing an item: a no beside one in your own note "
+        "stops that. A field with none is spoken of by its own name. Case is ignored."
     )
     asking_words: list[str] | None = word_list(
         "Words that frame a question rather than say what it is about; they are left out when checking "
@@ -2797,6 +3300,12 @@ class LanguageFile(FileModel):
         "person reports, whatever button it was typed on: facts and dates from it apply, but a rule or lesson from it "
         "waits for the person.",
     )
+    secrets: SecretWords = Field(
+        default_factory=SecretWords,
+        description="The words that mark a password, a code or an account number. One that is recognized in an outside "
+        "message is never written down, and goes into words for someone else or the readable export only when the "
+        "person asks for it there. No list finds every one.",
+    )
     already_sent_phrases: list[str] | None = word_list(
         "Phrases that say the person already sent something. When an input says so and names no one it "
         "went to, a question or action that names a recipient for it is returned: the assistant asks the person "
@@ -2829,6 +3338,23 @@ class LanguageFile(FileModel):
         "when they name none, or more than one, it has no date and keeps its words. Followed by a written date, "
         'one of these words means the day before it ("before November" is the last day of October, "before '
         'November 5" is November 4). Case is ignored.'
+    )
+    title_day_stop_words: list[str] | None = word_list(
+        "The words that, just before a day at the end of a to-do's title, show it isn't the day the to-do is due "
+        '("move the meeting from Tuesday to Thursday", "the minutes of Monday"): the title is kept as typed, with no '
+        "day. Case is ignored."
+    )
+    title_day_keep_words: list[str] | None = word_list(
+        "The words that, just before a day at the end of a to-do's title, say it is the day and are part of the title "
+        '("buy a present for Friday"): the to-do is due that day and its title stays whole. Case is ignored.'
+    )
+    title_day_hint_words: dict[str, list[str]] | None = word_list(
+        "The words that, with month names, weekdays and numbers, say when something is due at the end of a to-do's "
+        'title: time (the spans, "month"), which (what tells one from another, "end", "next") and small (the words '
+        'between, "the"). After "by", "due", "before" or "in", words that are all of these and still name no day that '
+        'can be read ("by mid-June", "in two months") are named under the add box, so you know that the to-do has no '
+        "day yet. Case is ignored.",
+        meaning=True,
     )
     due_span_words: list[str] | None = word_list(
         'The words before a span that says how far ahead a day is ("in 2 days", "in two working days"). With '
@@ -2899,6 +3425,11 @@ class LanguageFile(FileModel):
         'pick"). An answer to such a note of notes and facts alone goes back once, asking whether it is a decision '
         "for you to make (the lint `undecided-as-note`). Case is ignored."
     )
+    reading_remark_words: list[str] | None = word_list(
+        'The phrases that show a note is about the reading itself and not about what was read ("the input", "message '
+        'body", "actions are unchanged"). A note the assistant writes with one is sent back once, then refused (the '
+        "lint `note-on-the-reading`), unless what was read holds those words itself. Case is ignored."
+    )
     message_recipient_followers: list[str] | None = word_list(
         'The words that can follow the person or role a message goes to ("write the editor about the cover", "email '
         'the printer that the proofs are late"). A role in your notes counts as who a message goes to only when it '
@@ -2912,13 +3443,34 @@ class LanguageFile(FileModel):
     answer_later_words: list[str] | None = word_list(
         'The words of an answer that put a question off to a later day ("let\'s follow up on this in 2 days"). '
         "An answer to a question put to you with one of them, as whole words, and a later day (a weekday, a date, "
-        '"in 2 days", or after a meeting) holds that question until that day instead of closing it. Case is ignored.'
+        '"in 2 days", or after a meeting) holds that question until that day instead of closing it, when that is all '
+        "the answer says. Case is ignored."
+    )
+    answer_later_fill_words: dict[str, list[str]] | None = word_list(
+        "The words that may stand around those in an answer that only puts a question off, by where they stand: "
+        'sentence (the words the sentence is made of: "let\'s", "on", "this"), meeting (what may follow the day '
+        'after "after": "after Thursday\'s meeting"), polite ("please", "thanks") and not_yet ("not yet", which with a '
+        'day alone is a put-off too: "not yet, Friday"). An answer with any other word in it is an answer, not a '
+        "put-off. Case is ignored.",
+        meaning=True,
+    )
+    not_known_words: dict[str, list[str]] | None = word_list(
+        "The words of an answer that gives no meaning when you are asked what a word means, by what they are: phrases "
+        '("I don\'t know", "no idea"), unsure (words that say it alone or before a mark, "Unsure, ask me later", and '
+        'open a real meaning otherwise, "Unsure if final"), wondering (what follows those when you still don\'t know: '
+        '"who uses it"), shrugs (answers that say nothing on their own: "n/a", "skip", "ok"), ask (the words before '
+        'who would know: "ask Dana") and around (the words that may stand beside any of them: "sorry", "what that '
+        "means\"). Such an answer is never kept as the word's meaning, and one that says nothing more closes the "
+        "question. Case is ignored.",
+        meaning=True,
     )
     due_phrase_words: dict[str, list[str]] | None = word_list(
         "The words of the day-and-time phrases the date reader knows, by what they mean: "
         'day_after_tomorrow, later_today, tonight, noon, midnight, first_thing ("first thing Monday"), '
-        'end_of_month, end_of_next_month, this_weekend, within ("within 48 hours") and the units hours, days and '
-        "working_days. Each is a list of whole phrases; a meaning left out keeps its default, and an empty list turns "
+        "end_of_month, end_of_next_month, end_of_year, this_weekend, this_week and next_week (after a weekday, "
+        '"Monday next week"), within ("within 48 hours"), the units hours, days, working_days and weeks, one (the '
+        'words for a single one, "in a week") and time_leads (the words before a time, "Friday at 5"). Each is a '
+        "list of whole phrases; a meaning left out keeps its default, and an empty list turns "
         "it off. Case is ignored.",
         meaning=True,
     )
@@ -2982,10 +3534,36 @@ class LanguageFile(FileModel):
         'neither delivery words nor called-off words is neither done nor called off: you are asked "Done by the owner, '
         'or no longer needed?", even for your own note. Case is ignored.'
     )
+    unsure_words: list[str] | None = word_list(
+        "Words that leave what a message says open ('maybe', 'if', 'should'). A step read from a sentence with one is "
+        "asked about instead of done. Matched as whole words, ignoring case."
+    )
+    not_yet_words: list[str] | None = word_list(
+        "Words that speak of something still to come ('will', 'once', 'need'). A sentence with one doesn't say a to-do "
+        "is done, so you are asked. Matched as whole words, ignoring case."
+    )
+    part_words: list[str] | None = word_list(
+        "Words that speak of a part of something, or of the rest of it ('some of', 'the last one'). When a message "
+        "that says a to-do is done holds one, you are asked. Matched as whole words, ignoring case."
+    )
+    project_over_words: list[str] | None = word_list(
+        "Words that say a project has ended ('wrapped up', 'over'). A project that a message closes without one is "
+        "asked about. Matched as whole words, ignoring case."
+    )
     limit_markings: list[str] | None = word_list(
         "Phrases (whole words, ignoring case) with which a sender limits who may see a message. When the "
         "new text of a message holds one, the message is limited to the people it went to and came from: a question "
         "or reply drafted from it to anyone else is refused, until the person widens the limit."
+    )
+    own_document_phrases: list[str] | None = word_list(
+        "What the note typed with a document says when the document is the person's own ('I wrote this', 'my notes'). "
+        "It counts only as a sentence, or the start of one before a comma, and never in a question or a note that "
+        "repeats someone else. Case is ignored."
+    )
+    others_document_words: list[str] | None = word_list(
+        "Words that, anywhere in the note typed with a document, say it came from somebody else ('from', 'sent me'), "
+        "so it is read as someone else's and nothing is asked, even when it carries their name. Matched as whole "
+        "words, ignoring case; a phrase that says the person wrote it comes first."
     )
     away_words: list[str] | None = word_list(
         "Words that, in the title of an entry of an absence calendar, say the person is away (vacation, leave, out of "
@@ -3003,6 +3581,16 @@ class LanguageFile(FileModel):
         "{day}, {month} (the month's full or short name) and {year} standing for the day being looked for. When a "
         "date moves, records on the same project whose words match the old day are brought to the assistant as "
         "tied to it. Case is ignored."
+    )
+    project_stop_words: list[str] | None = word_list(
+        "Words that say, in a project's summary, that its work is stopped ('paused', 'on hold', 'until further "
+        "notice'). A new summary that leaves such a line out, when the input says nothing of it, goes back once. "
+        "Matched as whole words, ignoring case."
+    )
+    project_restart_words: list[str] | None = word_list(
+        "Words that say a stop is over ('resumed', 'lifted', 'back on'). An input that holds one, or one of "
+        "`project_stop_words`, speaks of the stop, so what the assistant writes in the summary then stands. Matched as "
+        "whole words, ignoring case."
     )
     findings_words: list[str] | None = word_list(
         "Words that show a project's summary holds findings instead of its status (a discrepancy found, "
@@ -3045,6 +3633,26 @@ class LanguageFile(FileModel):
         "Everyday words that can start a sentence or a phrase and are never part of a person's name. The "
         "check that names are spelled as the workspace has them ignores them at the edges of a capitalized phrase. "
         "Case is ignored."
+    )
+    name_title_words: list[str] | None = word_list(
+        "Titles, jobs and family words that stand before a name or in place of one, such as Mr, Coach or Aunt. A name "
+        "that starts or ends with one is not written in full: when two messages have it, each is asked about on its "
+        "own, and an answer about one leaves the other. Case and a full stop are ignored."
+    )
+    name_lead_words: list[str] | None = word_list(
+        "Words before a name that are no first name, such as van, de or little. A name is written in full only when a "
+        "first and a last name are left without them, and only such a name is asked about once for several messages. "
+        "Case is ignored."
+    )
+    name_end_words: list[str] | None = word_list(
+        "Words after a name that are no last name, such as Jr, or as often the second half of a first name, such as "
+        "Ann. A name is written in full only when a first and a last name are left without them, and only such a name "
+        "is asked about once for several messages. Case is ignored."
+    )
+    quote_skip_words: list[str] | None = word_list(
+        "The plainest words (the, it is, and you): a quote of nothing else is in almost any message, so it proves "
+        "nothing and the change resting on it is sent back. Plain words that are all somebody said there ('Will do.') "
+        "still count. Case is ignored."
     )
     bare_confirmation_words: int | None = Field(
         None,
@@ -3161,8 +3769,9 @@ class ScheduleSettings(ConfigModel):
         2,
         ge=1,
         le=10,
-        description="How many entries a day in the calendar page's Month view lists before it says how many more there "
-        "are.",
+        description="The fewest entries a day in the calendar page's Month view lists before it says how many more "
+        "there are; a day lists more, one line each, when its row has room. The weeks share the window's height, and "
+        "grow together where that is too little for this many.",
     )
     timeline_range: Literal["two_weeks", "ten_weeks", "quarter"] = Field(
         "ten_weeks",
@@ -3194,6 +3803,15 @@ class CarrierPage(ConfigModel):
         "and with {number} where the tracking number goes. The schedule's Track link opens it and shows its real "
         "domain.",
     )
+    name: str = Field(
+        "",
+        description="How the carrier is written on a delivery when the app works it out from a tracking number.",
+    )
+    number: str = Field(
+        "",
+        description="A pattern (a regular expression, matched against the whole number, capitals ignored) that only "
+        "this carrier's tracking numbers fit; with it, a delivery given just a tracking number gets this carrier.",
+    )
 
     @field_validator("page")
     @classmethod
@@ -3202,6 +3820,17 @@ class CarrierPage(ConfigModel):
             "://" in value or value.startswith("/") or "{number}" not in value or "." not in value.split("/")[0]
         ):
             raise ValueError("a tracking page is a web address without https://, with {number} where the number goes")
+        return value
+
+    @field_validator("number")
+    @classmethod
+    def _number_pattern(cls, value: str) -> str:
+        import re
+
+        try:
+            re.compile(value)
+        except re.error as err:
+            raise ValueError(f"a tracking number pattern must be a valid regular expression ({err})") from None
         return value
 
 
@@ -3622,10 +4251,8 @@ class NotificationsSettings(ConfigModel):
     @field_validator("message_one", "message_many", "test_message")
     @classmethod
     def _fills_in(cls, value: str) -> str:
-        try:
-            value.format(count=1)
-        except (KeyError, IndexError, ValueError):
-            raise ValueError("a notice can only use {count}") from None
+        if not fill_ins.fits(value, ["count"]):
+            raise ValueError("a notice can only use {count}")
         return value
 
 
@@ -3653,9 +4280,16 @@ class UiFile(FileModel):
         default_factory=dict,
         description="Overrides for the UI's wording sheet, by key (by key, from the screens' wording sheet).",
     )
+
+    @field_validator("wording")
+    @classmethod
+    def _wording_can_be_filled(cls, value: dict[str, str]) -> dict[str, str]:
+        return fill_ins.own_sheet(value)
+
     shortcuts: dict[str, str] = Field(
         default_factory=lambda: dict(DEFAULT_SHORTCUTS),
         description="Single-key shortcuts by action; they never fire while typing.",
+        json_schema_extra={"laid_over": True},
     )
     handled_group: Literal["kind", "reason", "sender", "account"] = Field(
         "kind",
@@ -3668,6 +4302,12 @@ class UiFile(FileModel):
         ge=5,
         le=500,
         description="How many rows a group on the Handled for you screen shows before Show more.",
+    )
+    handled_groups_shown: int = Field(
+        20,
+        ge=5,
+        le=200,
+        description="How many groups the Handled for you screen lists before Show more groups.",
     )
     handled_preview_lines: int = Field(
         3,
@@ -3769,29 +4409,31 @@ class UiFile(FileModel):
     feedback_to: str | None = Field(
         None,
         pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
-        description="The address the feedback button writes its email to. Empty uses the address the app was "
-        "packaged with, if any; with neither, feedback is drafted to copy.",
+        description="The address an idea or a comment is emailed to when there is no form to send it to (report_to, "
+        "or the one the app was packaged with). Empty uses the address the app was packaged with, if any; with "
+        "neither, it is drafted to copy.",
     )
     report_to: str = Field(
         "",
-        description="Where Report a problem sends a report, after you have read all of it and pressed Send, when it "
-        "isn't the address the app was packaged with. An address that starts with https, or one on this computer. "
-        "Leave it empty to use the built-in one.",
+        description="Where Send feedback sends a problem report, an idea or a comment, and the numbers you share, "
+        "after you have read all of it and pressed Send, when it isn't the address the app was packaged with. An "
+        "address that starts with https, or one on this computer. Leave it empty to use the built-in one.",
     )
     feedback_problem_days: int = Field(
         3,
         ge=1,
         le=60,
         description="How many days back Send feedback looks for failed work to offer to add: a failed request to an "
-        "AI account, account check, source read or error in the app, with its settings and the service's error text "
-        "but never what you wrote or read.",
+        "AI account, account check, source read or error in the app, with its settings, the kind of error and the "
+        "status the service answered with, but never the service's own words or what you wrote or read.",
     )
     feedback_problem_max: int = Field(
         20,
         ge=1,
         le=100,
-        description="The most failures Send feedback offers to add, newest first. The app also keeps five times this "
-        "many app errors on this computer.",
+        description="The most failures Send feedback offers to add, newest first. A failure that happened again is "
+        "one line with how many times and when first and last, so each kind of failure is offered. The app also keeps "
+        "five times this many kinds of app error on this computer.",
     )
 
     @field_validator("links")
@@ -3829,6 +4471,11 @@ class UiFile(FileModel):
         "comfortable",
         description="How much fits on screen, with comfortable rows or compact ones that show more.",
     )
+    text_size: Literal["normal", "larger", "largest"] = Field(
+        "normal",
+        description="How big everything is drawn in the installed app's window, at the usual size, one and a half "
+        "times or twice. Cmd or Ctrl with plus, minus and zero, and the View menu on a Mac, change it too.",
+    )
     time_format: Literal["auto", "12h", "24h"] = Field(
         "auto",
         description="How times of day are written, by your language or always 12-hour or 24-hour.",
@@ -3837,7 +4484,7 @@ class UiFile(FileModel):
         15,
         ge=1,
         le=120,
-        description="The minutes between the times offered in a time box's list (a time can still be typed to the "
+        description="The minutes between the times offered in a list of times (a time can still be typed to the "
         "minute).",
     )
     short_wait_minutes: int = Field(
@@ -3938,6 +4585,7 @@ class StagesFile(FileModel):
     wording: dict[str, str] = Field(
         default_factory=lambda: dict(STAGE_WORDING),
         description="Stage explanations by key; workspace values override the default wording.",
+        json_schema_extra={"laid_over": True},
     )
     moves: Literal["person", "rule"] = Field(
         "person", description="Who advances records: the person, or deterministic rules."
@@ -4117,22 +4765,30 @@ class WatchSource(ConfigModel):
     capture: bool = Field(
         False,
         description="For a mail source: everything it reads is mail you put there for yourself to keep track of (a "
-        "folder or label you move mail to, set where the source reads). Mail in it from one of your own addresses is "
-        "handed in as your own words, like a note you typed; mail from anyone else is read as usual, as outside "
-        "content.",
+        "folder or label you move mail to, set where the source reads). Mail in it from one of your own addresses, "
+        "when your mail service proved you sent it and a copy is in your Sent folder, is handed in as your own words, "
+        "like a note you typed; any other mail is read as usual, as outside content, and what it asks to change waits "
+        "for you.",
     )
     capture_address: str | None = Field(
         None,
         description="For a mail source: an address that mail to is yours to keep track of, such as an alias of your "
-        "own address (name+capture@example.com). Mail to it from one of your own addresses is handed in as your own "
-        "words; mail to it from anyone else, and mail to any other address, is read as usual.",
+        "own address (name+capture@example.com). Mail to it from one of your own addresses, when your mail service "
+        "proved you sent it and a copy is in your Sent folder, is handed in as your own words; any other mail is read "
+        "as usual, as outside content.",
+    )
+    mailbox: str | None = Field(
+        None,
+        description="For a source that reads another folder of a mailbox that is connected (the mail you sent, say): "
+        "the id of that mailbox's source. It serves the same sides, is as private, signs in the same way and is turned "
+        "off and removed with it. Empty: a source of its own.",
     )
     role: Literal["sent", "deleted"] | None = Field(
         None,
-        description="For a mail source a sign-in started: what its mail is. sent: the account's own sent mail "
-        "(credited to you, read for the promises you made and the replies you sent). deleted: mail you deleted, "
-        "read over first_run_days for your schedule and for learning what you ignore, and never for to-dos. Empty: "
-        "an ordinary source.",
+        description="For a mail source the app started beside a mailbox: what its mail is. sent: the account's own "
+        "sent mail (credited to you, read for the promises you made and the replies you sent). deleted: mail you "
+        "deleted, read over first_run_days for your schedule and for learning what you ignore, and never for to-dos. "
+        "Empty: an ordinary source.",
     )
     author: str | None = Field(
         None,
@@ -4157,6 +4813,12 @@ class TriageRule(ConfigModel):
         default_factory=dict, description="The matcher's settings (terms, patterns, senders, domains, categories)."
     )
     why: str = Field("", description="What the person reads; {reason} is the matcher's own words. Empty: just those.")
+
+    @field_validator("why")
+    @classmethod
+    def _why_fills_in(cls, value: str) -> str:
+        return fill_ins.check(value, ["reason"], "what a rule says")
+
     sources: list[str] = Field(default_factory=list, description="The sources it applies to; empty: all of them.")
     projects: list[str] = Field(
         default_factory=list,
@@ -4189,14 +4851,23 @@ class VersionLink(ConfigModel):
 class VersionFamilies(FileModel):
     enabled: bool = Field(
         True,
-        description="Treat files in a watched folder that differ only by version marks, dates or the words below as "
-        "versions of one document: only the current copy is read, and a change to an older copy closes itself.",
+        description="Treat files in a watched folder that differ only by version marks or the words below as versions "
+        "of one document: only the current copy is read, and a change to an older copy closes itself. Files of one "
+        "name with different dates and no version mark are each their own document, and each is read.",
         json_schema_extra={"advanced": True},
     )
     ignore_words: list[str] = Field(
         default_factory=lambda: ["FOR REVIEW", "DRAFT", "FINAL", "ARCHIVE", "ARCHIVED", "COPY", "SUPERSEDED"],
         description="Words in a file name that mark a version and are left out when files are grouped into one "
-        "document's versions. Version marks (v3, v3_1) and dates are always left out; a bare number is an id.",
+        "document's versions. Version marks (v3, v3_1) and dates are always left out; a bare number is an id. "
+        "Files with different dates and no version mark are never grouped.",
+        json_schema_extra={"advanced": True},
+    )
+    final_words: list[str] = Field(
+        default_factory=lambda: ["FINAL"],
+        description="Which of those words say a document is finished. When an earlier file of the same name isn't "
+        "marked so, the assistant is told that it may be a draft of the finished one, or a document of its own, and "
+        "judges by what each says. No file closes for it.",
         json_schema_extra={"advanced": True},
     )
     archive_folders: list[str] = Field(
@@ -4430,7 +5101,16 @@ class MailService(ConfigModel):
         description="Short plain lines, in order, on finding the private address of the service's calendar; empty "
         "when the service has none to give.",
     )
-    sent_folder: str | None = Field(None, description="The usual name of the service's sent folder, when it has one.")
+    sent_folder: str | None = Field(
+        None,
+        description="The usual name of the service's sent folder, when it has one and keeps it in every language. "
+        "Empty: the folder the server marks as sent mail.",
+    )
+    archive_to_all_mail: bool = Field(
+        False,
+        description="Whether the service keeps all mail in one folder and marks none as the archive, so Archive moves "
+        "messages to the folder the server marks as all mail.",
+    )
 
     @field_validator("app_password_page")
     @classmethod
@@ -4511,6 +5191,21 @@ class WatchFile(FileModel):
         description="When one read of a watched page, feed or tracker hands in more changed items than this, they are "
         "filed as one input for each project, every item its own block in it, instead of one input each. Mail, "
         "calendars and folders always stay one input per item.",
+    )
+    settle_after_seconds: int = Field(
+        60,
+        ge=5,
+        le=3600,
+        description="When a send got no clear answer (the connection dropped, or the service did not say), the app "
+        "asks the service whether the message went out after this many seconds, and again after twice as long each "
+        "time it still says nothing. It never sends the message again.",
+    )
+    settle_tries: int = Field(
+        5,
+        ge=1,
+        le=20,
+        description="How many times the app asks the service whether a message went out, after a send with no clear "
+        "answer, before it shows the message as possibly sent and asks you to check.",
     )
     propose_days: int = Field(
         14,
@@ -4688,6 +5383,13 @@ class WatchFile(FileModel):
     arrival_max_parcels: int = Field(
         10, ge=1, le=50, description="The most parcels whose carrier page is read in one pass."
     )
+    arrival_weeks: int = Field(
+        6,
+        ge=1,
+        le=52,
+        description="For how many weeks from the day its mail came a parcel with no arrival day is looked up on its "
+        "carrier's page. After that it keeps its Track link and is not looked up again.",
+    )
     arrival_page_max_chars: int = Field(
         6000,
         ge=500,
@@ -4714,6 +5416,14 @@ class WatchFile(FileModel):
         le=5000,
         description="How many messages a day to count on when the app shows what the assistant's sorting costs a day, "
         "until it has read enough of your mail to count them itself.",
+    )
+    estimate_message_chars: int = Field(
+        4000,
+        ge=200,
+        le=100_000,
+        description="How long a message is counted as, in characters, in the most a read could cost while none of the "
+        "source's mail has been read yet. Afterwards its own messages are counted.",
+        json_schema_extra={"advanced": True},
     )
     estimate_kept_share: float = Field(
         0.5,
@@ -4762,8 +5472,8 @@ class WatchFile(FileModel):
         ge=1,
         le=3650,
         description="How many days an item stays listed on Handled for you after the app set it aside, a rule closed "
-        "it or the assistant read it with nothing to do. Then it leaves the list; the original stays where it came "
-        "from (your mailbox, say).",
+        "it or the assistant read it with nothing to do. Then it leaves the list, and for mail set aside before it was "
+        "read the app deletes its own copy; the original stays where it came from (your mailbox, say).",
     )
     public_mail_domains_extra: list[str] = Field(
         default_factory=list,
@@ -4774,6 +5484,13 @@ class WatchFile(FileModel):
         3,
         ge=1,
         description="Failed reads in a row before the person is asked about a source; one question, not one per read.",
+    )
+    crash_wait_max_hours: int = Field(
+        24,
+        ge=1,
+        le=168,
+        description="The longest a source waits before it is read again after reads that stopped with an error nothing "
+        "expected: one read interval after the first, doubled after each one in a row, up to this many hours.",
     )
     mail_read_minutes: int = Field(
         10,
@@ -4908,7 +5625,8 @@ class RemindersSettings(ConfigModel):
         ge=1,
         le=168,
         description="How far ahead a reminder is drafted: a reminder that comes due within this many hours gets its "
-        "mail or event, so it can reach you while the computer sleeps.",
+        "mail or event. An event goes on the calendar then. A mail goes at the reminder's time while the app runs, or "
+        "earlier as the app closes, so it can still reach you.",
     )
     allowed_data: DataLevel = Field(
         "internal",
@@ -5008,7 +5726,11 @@ class BriefSettings(ConfigModel):
         "more there are on Today.",
     )
     goals_min: int = Field(
-        3, ge=1, le=10, description="The fewest goals for the week you confirm. Fewer is not kept as the week's goals."
+        1,
+        ge=1,
+        le=10,
+        description="The fewest goals for the week you confirm. One is enough. Fewer than this is not kept as the "
+        "week's goals.",
     )
     goals_max: int = Field(
         5, ge=1, le=10, description="The most goals for the week you confirm, and how many the briefing proposes."
@@ -5206,15 +5928,6 @@ class ImportanceSettings(ConfigModel):
     stale: float = Field(
         0.4, ge=0, le=1, description="How much it matters to be told of to-dos nothing has touched for a while."
     )
-    learned: float = Field(
-        0.3, ge=0, le=1, description="How much it matters to look over what the assistant learned from your inputs."
-    )
-    catch_up: float = Field(
-        0.2,
-        ge=0,
-        le=1,
-        description="How much it matters to look over what the assistant learned from your corrections.",
-    )
     area: float = Field(
         0.3,
         ge=0,
@@ -5339,6 +6052,13 @@ class AttentionSettings(ConfigModel):
         description="How many times you can put off the same kind of suggestion before Today asks whether to stop "
         "offering that kind at all, on Today and in the brief. Nothing is stopped until you say yes. Zero never asks.",
     )
+    question_again_days: int = Field(
+        2,
+        ge=1,
+        le=30,
+        description="After Not now on a question, how many days it stays off Today before it comes back. Nothing it "
+        "asks about changes meanwhile.",
+    )
     learn_days: int = Field(
         30,
         ge=1,
@@ -5420,11 +6140,13 @@ class DatesSettings(ConfigModel):
         5,
         ge=1,
         le=50,
-        description="The most dates the rules offer from one input. The assistant's own reading is not counted.",
+        description="The most dates the rules offer from one message, note or file. The assistant's own reading is not "
+        "counted.",
     )
     suggest_reminders: bool = Field(
         True,
-        description="A deadline, renewal or bill an input names gets a reminder offered with it, waiting for your yes.",
+        description="A deadline, renewal or bill named in a message, note or file gets a reminder offered with it, "
+        "waiting for your yes.",
     )
     lead_days: LeadDaysSettings = Field(
         default_factory=LeadDaysSettings,
@@ -5436,7 +6158,8 @@ class DatesSettings(ConfigModel):
         ge=0,
         le=52,
         description="How many weeks ahead the assistant is told the days off (holidays, closures, time away) of the "
-        "people an input names, so a to-do is given the working day that fits whoever does it. Zero tells it none.",
+        "people a message, note or file names, so a to-do is given the working day that fits whoever does it. Zero "
+        "tells it none.",
     )
     undated_line_days: int = Field(
         7,
@@ -5509,6 +6232,14 @@ class AreasSettings(ConfigModel):
         "an area of your life for them (health, home, money). Nothing is moved until you say yes. Zero never offers "
         "one.",
     )
+    declined_share: float = Field(
+        0.5,
+        ge=0,
+        le=1,
+        description="After you turn an area down for good, how much of a later suggestion must come from the same "
+        "senders or conversations as the one you turned down (0.5 is half of it) for it not to be made. Zero turns "
+        "this off, so only the exact items and name are remembered.",
+    )
 
 
 class CaptureSettings(ConfigModel):
@@ -5556,6 +6287,14 @@ class StewardFile(FileModel):
         "stuck, on the assistant's status and on Today. One AI task can run several minutes, so keep this longer "
         "than the longest you expect. The app never restarts itself; you choose Restart now.",
     )
+    background_failing_after: int = Field(
+        5,
+        ge=2,
+        le=1000,
+        description="How many times in a row one step of the background work may fail before Today says it keeps "
+        "failing and offers to report it. The log keeps the error's full detail the first time and "
+        "every this-many times after, so a step that fails on every pass doesn't fill it.",
+    )
     fetch_deadline_minutes: int = Field(
         5,
         ge=1,
@@ -5600,7 +6339,8 @@ class StewardFile(FileModel):
         le=30,
         description="After a screen has been answered, the assistant's background work keeps waiting this many seconds "
         "before its next step, so a screen that reads several things one after another is not slowed by work in the "
-        "gaps. The wait is still bounded by the longest wait above and nothing is skipped; 0 waits only while a "
+        "gaps. Work you asked for yourself, a note or a question, doesn't wait for it. The wait is still bounded by "
+        "the longest wait above and nothing is skipped; 0 waits only while a "
         "screen is being answered.",
     )
     packet_helpers: int = Field(
@@ -5615,7 +6355,8 @@ class StewardFile(FileModel):
         ge=10,
         le=600,
         description="The most seconds one of those processes may take to build what the assistant is shown. After "
-        "that it is stopped and the app builds it itself, so the work is never lost.",
+        "that it is stopped and the app builds it itself, within the same time; work that runs over that too waits "
+        "for you with the reason, so nothing else waits behind it.",
     )
     restart_wait_seconds: int = Field(
         20,

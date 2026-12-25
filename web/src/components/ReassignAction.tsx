@@ -7,60 +7,67 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { ownersAfter } from "../lib/open-items";
+import { useOpenedVersion } from "../lib/opened-version";
 import { useWords } from "../lib/wording";
 import { PersonPicker } from "./PersonPicker";
 import type { MenuAction } from "./RowMenu";
 import { Button } from "../ui/Button";
-import { Select } from "../ui/Select";
-import { FormField } from "../ui/FormField";
+import { WhosePart } from "./WhosePart";
 import { Actions } from "../ui/Actions";
 type Target = { id: string; version: number; owners: S["OpenActionView"]["owners"] };
 
 /** The picker and its Undo, for a place that shows the form itself (Today's suggested escalation); the menu entry below
  * wraps it. `from` is the owner being replaced: the first one when the action has just one. */
-export function ReassignForm(props: { action: Target; from?: string; onDone?: () => void; onCancel?: () => void; label?: string }) {
+export function ReassignForm(props: { action: Target; from?: string; onDone?: () => void; onCancel?: () => void; label?: string; /** False where the form is only shown, not opened by the person: the list then doesn't take the cursor. */ autoFocus?: boolean }) {
   const { t } = useWords();
   const act = useAct();
   const people = useQuery({ queryKey: ["people"], queryFn: api.people });
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const { action } = props;
+  const opened = useOpenedVersion(action.version, "action");
   const [from, setFrom] = useState(props.from ?? (action.owners.length === 1 ? action.owners[0].person : ""));
+  // The person picked before anyone's part was: kept on the form, and saved once the part is chosen.
+  const [waiting, setWaiting] = useState("");
+  const takesCursor = props.autoFocus ?? true;
   useEffect(() => {
-    box.current?.querySelector<HTMLElement>("[data-ui=select]")?.focus();
-  }, []);
-  const choose = async (to: string) => {
-    if (!to || !from && action.owners.length > 0) return;
-    const name = people.data?.find((p) => p.id === to)?.name ?? "";
-    const owners = action.owners.length === 0 ? [{ person: to }] : ownersAfter(action.owners, from, to);
+    if (takesCursor) box.current?.querySelector<HTMLElement>("[data-ui=select]")?.focus();
+  }, [takesCursor]);
+  const nameOf = (person: string) => people.data?.find((p) => p.id === person)?.name ?? "";
+  const choose = async (to: string, part: string) => {
+    const asks = !part && action.owners.length > 0;
+    setWaiting(asks ? to : "");
+    if (!to || asks) return;
+    const name = nameOf(to);
+    const owners = action.owners.length === 0 ? [{ person: to }] : ownersAfter(action.owners, part, to);
     const done = await act(
-      () => api.editRecord({ kind: "action", id: action.id, fields: { owners }, read_version: action.version }),
+      () => api.editRecord({ kind: "action", id: action.id, fields: { owners }, read_version: opened.version }),
       (result) => ({ message: t("open.reassigned", { name }), undo: () => api.undo(result.changeset) }),
       undefined,
-      { once: `reassign:${action.id}:${to}` },
+      { once: `reassign:${action.id}:${to}`, key: `todo:${action.id}`, changed: opened.changed },
     );
     if (done) props.onDone?.();
   };
   return (
     <div className="answer-form" ref={box} onKeyDown={(e) => e.key === "Escape" && props.onCancel?.()}>
       {action.owners.length > 1 && !props.from && (
-        <FormField id={`${id}-from`} label={t("open.reassign.from")}>
-          <Select id={`${id}-from`} value={from} onChange={(e) => setFrom(e.target.value)}>
-            <option value="">{t("person.choose")}</option>
-            {action.owners.map((o) => (
-              <option key={o.person} value={o.person}>
-                {o.name}
-              </option>
-            ))}
-          </Select>
-        </FormField>
+        <WhosePart
+          id={`${id}-from`}
+          owners={action.owners}
+          value={from}
+          onChange={(part) => {
+            setFrom(part);
+            if (part && waiting) void choose(waiting, part);
+          }}
+          ask={waiting ? t("open.reassign.whose", { name: nameOf(waiting) }) : null}
+        />
       )}
       <PersonPicker
         label={props.label ?? t("open.reassign.to")}
-        value=""
+        value={waiting}
         suggested={[]}
         people={(people.data ?? []).filter((p) => p.status !== "left")}
-        onChange={(to) => void choose(to)}
+        onChange={(to) => void choose(to, from)}
       />
       {props.onCancel && (
         <Actions align="end">

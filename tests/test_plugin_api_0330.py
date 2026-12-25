@@ -43,7 +43,7 @@ def test_a_validator_with_a_settings_parameter_gets_the_plugins_settings(tmp_pat
             context={"op_models": store.plugins.ops},
         )
         assert store.plugins.validators(cs.ops[0]) == ["Too long."]
-        seen = next(m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "SEEN")).SEEN
+        seen = [m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "SEEN")][-1].SEEN
         assert seen[-1].longest == 5
         assert store.plugins.active("p18")  # the two-argument validator still runs without settings
     finally:

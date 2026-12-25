@@ -7,6 +7,9 @@ import { SideHolidays } from "./SideHolidays";
 
 const SIDE = "PRJ-side";
 const business = () => ({ business: true, name: "Side one", personal: "PRJ-personal", sides: [{ project: SIDE, kind: "job", name: "Side one" }] });
+async function openList(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "Change" }));
+}
 const holiday = (name: string, over: Partial<S["SideHolidayView"]> = {}): S["SideHolidayView"] => ({ name, label: name, observed: true, chosen: false, ...over });
 
 function api(holidays: S["SideHolidayView"][], extra: Routes = {}, personal = false) {
@@ -20,6 +23,8 @@ function api(holidays: S["SideHolidayView"][], extra: Routes = {}, personal = fa
 test("each holiday is a row saying whether the side takes it off, and whether that is the person's choice or the calendar's", async () => {
   api([holiday("Veterans Day"), holiday("Labor Day", { observed: false, chosen: true })]);
   renderApp(<SideHolidays side={SIDE} />);
+  const user = userEvent.setup();
+  await openList(user);
   expect(await screen.findByRole("heading", { name: "Holidays" })).toBeInTheDocument();
   const veterans = screen.getByText("Veterans Day").closest("li")!;
   expect(veterans).toHaveTextContent("From your holiday calendar");
@@ -36,6 +41,7 @@ test("choosing Working day acts at once with the version it read, says so, and U
     "POST changesets/CS-1/undo": () => ({ restored: [SIDE], skipped: [] }),
   });
   renderApp(<SideHolidays side={SIDE} />);
+  await openList(user);
   await user.click(await screen.findByRole("combobox", { name: /Veterans Day/ }));
   await user.click(await screen.findByRole("option", { name: "Working day" }));
   await waitFor(() => expect(calls.find((c) => c.route.startsWith(`POST sides/${SIDE}/holidays`))?.body).toEqual({ observed: false, read_version: 4 }));
@@ -50,6 +56,7 @@ test("As the calendar has it is offered only on the person's own choice, and sen
     [`POST sides/${SIDE}/holidays/Labor%20Day`]: () => ({ changeset: "CS-2" }),
   });
   renderApp(<SideHolidays side={SIDE} />);
+  await openList(user);
   await user.click(await screen.findByRole("combobox", { name: /Veterans Day/ }));
   expect(screen.queryByRole("option", { name: "As the calendar has it" })).toBeNull();
   await user.keyboard("{Escape}");
@@ -64,6 +71,7 @@ test("a refused change says why in plain words", async () => {
     [`POST sides/${SIDE}/holidays/Veterans%20Day`]: () => new Refuse(409, "Personal keeps the workspace's holidays."),
   });
   renderApp(<SideHolidays side={SIDE} />);
+  await openList(user);
   await user.click(await screen.findByRole("combobox", { name: /Veterans Day/ }));
   await user.click(await screen.findByRole("option", { name: "Working day" }));
   expect(await screen.findByText(/Personal keeps the workspace's holidays\./)).toBeInTheDocument();
@@ -82,4 +90,14 @@ test("a calendar with no holidays says so", async () => {
   api([]);
   renderApp(<SideHolidays side={SIDE} />);
   expect(await screen.findByText("Your holiday calendar has no holidays to choose from.")).toBeInTheDocument();
+});
+
+test("twelve holidays are one line with a Change button until the person opens them (S-1355)", async () => {
+  const user = userEvent.setup();
+  api(Array.from({ length: 12 }, (_, i) => holiday(`Holiday ${i + 1}`)));
+  renderApp(<SideHolidays side={SIDE} />);
+  expect(await screen.findByText("12 holidays on your calendar.")).toBeInTheDocument();
+  expect(screen.queryByText("Holiday 1")).toBeNull();
+  await openList(user);
+  expect(screen.getByText("Holiday 12")).toBeInTheDocument();
 });

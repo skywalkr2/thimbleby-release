@@ -309,6 +309,38 @@ def test_a_reply_that_leans_on_material_it_names_no_link_for_keeps_the_question_
     assert not [f for f in store.read().list("fact") if "Which day" in f.data["text"]]
 
 
+def test_an_answer_that_settles_nothing_reopens_the_assistants_question_without_waiting(env):
+    """The answer being judged put the state and the answer on the question, so opening it again, reworded or with
+    what couldn't be read, is not a change to something the person set. A title they typed themselves still asks."""
+    from engine.storage import WriteContext
+
+    _, cfg, store, here, _ = env
+
+    def asked() -> str:
+        made = WriteContext(actor="ai:stub", trust="untrusted", op="question.add")
+        with store.transaction() as tx:
+            return tx.create("question", {"to": cfg.workspace.user.person, "title": TITLE, "projects": [here]}, made).id
+
+    def reword(qid: str) -> dict:
+        return {"op": "question.update", "id": qid, "title": "Which day, the 3rd or the 10th?"}
+
+    qid = asked()
+    run(env, answer(env, qid, "Yes please"), [reword(qid)])
+    found = question_of(store, qid)
+    assert (found["status"], found["title"]) == ("open", "Which day, the 3rd or the 10th?")
+
+    qid = asked()
+    run(env, answer(env, qid, POINTER), [keep_open(qid, POINTER)])
+    assert question_of(store, qid)["status"] == "open"
+
+    qid = asked()
+    with store.transaction() as tx:
+        cur = tx.get("question", qid)
+        tx.update("question", qid, {"title": "My own words?"}, PERSON, read_version=cur.version)
+    run(env, answer(env, qid, "Yes please"), [reword(qid)])
+    assert question_of(store, qid)["title"] == "My own words?"
+
+
 def test_the_free_text_pointer_joins_the_references_that_were_not_read_without_repeating_one(env):
     _, _, store, _, _ = env
     qid = ask(env)

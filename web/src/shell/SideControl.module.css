@@ -1,0 +1,48 @@
+/* The "Filter by side" control: in the header's row, a button of two lines (the control's name over the side picked) at least 44px
+   high and at most 280px wide, the side's name wrapping rather than being cut. The search field gives up its width before this
+   does. On a phone it is a full-width strip of its own at the top of the page. */
+.control { display: flex; align-items: center; flex: 0 1 auto; min-width: 9rem; max-width: 280px; }
+.control[data-side-pending] { min-height: var(--tap-min); width: 9rem; }
+.trigger {
+  display: grid; gap: 0; width: 100%; min-width: 0; min-height: var(--tap-min); padding: var(--space-1) var(--space-3); box-sizing: border-box;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--text);
+  font-family: var(--font-ui); text-align: left; cursor: pointer;
+}
+.trigger:hover { border-color: var(--accent); background: var(--surface-hover); }
+.trigger[data-focus-visible] { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.trigger[data-pressed] { background: var(--surface-sunk); }
+.label { display: flex; align-items: center; gap: var(--space-1); color: var(--text-muted); font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); white-space: nowrap; }
+.value { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-semibold); }
+/* The whole name, wrapping onto more lines when it is long: never cut, never only on hover. */
+.current { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.caret { flex: none; color: var(--text-muted); }
+
+/* On a phone: a strip of its own at the top of the page, the button as wide as the page. */
+.strip { max-width: none; width: 100%; }
+
+/* The open list: its heading, one row per choice, the line that says what a pick does, and Done. Long lists scroll inside it. */
+.panel { display: grid; gap: var(--space-2); overflow-y: auto; padding: var(--space-3); }
+.heading { margin: 0; font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--weight-semibold); }
+.group { display: grid; gap: var(--space-1); }
+.option {
+  display: flex; align-items: center; gap: var(--space-3); min-height: var(--tap-min); padding: var(--space-2); border-radius: var(--radius-md);
+  color: var(--text); font-size: var(--text-sm); line-height: var(--lh-sm); cursor: pointer; outline: none;
+}
+.option[data-hovered] { background: var(--surface-hover); }
+.option[data-selected] { background: var(--accent-soft); color: var(--accent-text); font-weight: var(--weight-semibold); }
+.option[data-focus-visible] { box-shadow: inset 0 0 0 2px var(--focus-ring); outline: var(--focus-outline); outline-offset: -2px; }
+/* A view sits a step in under its side. */
+.sub { padding-left: calc(var(--space-2) + var(--space-6)); }
+/* The radio: an open ring, with a check in it for the choice in force (a mark, not a color, says which). */
+.radio {
+  display: grid; place-items: center; flex: none; width: 20px; height: 20px; box-sizing: border-box;
+  border: 1.5px solid var(--border-strong); border-radius: var(--radius-full); background: var(--surface);
+}
+.radio[data-checked] { border-color: var(--accent); background: var(--accent); color: var(--text-on-accent); }
+/* Where a choice has no dot (All, Not assigned) the names still start on one edge. */
+.noDot { flex: none; width: 8px; }
+.name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.count { flex: none; color: var(--text-muted); font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
+.hint { margin: 0; color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }
+.done { display: flex; justify-content: flex-end; }
+.done button { min-height: var(--tap-min); }

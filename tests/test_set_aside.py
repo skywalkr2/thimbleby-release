@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from engine.config import load_config
 from engine.connectors.mailbox import message_item
 from engine.learn import is_learning
+from engine.storage import WriteContext
 from tests.conftest import DEMO_B
 
 NOW = datetime.now(UTC).replace(microsecond=0)
@@ -882,5 +883,85 @@ def test_a_notice_to_the_person_alone_is_read_and_handed_to_the_assistant_not_fi
         assert set(by_title) == {"Some fixes failed on your site", "Your weekly digest"}
         assert all(not r.data.get("set_aside") for r in by_title.values())
         assert all(r.data["state"] == "queued" for r in by_title.values())
+    finally:
+        store.close()
+
+
+# ---- set-aside mail nobody confirmed is deleted with its days (S-1450) -----------------------------------------------
+
+
+def test_the_text_of_set_aside_mail_goes_with_its_days_and_the_row_stays_and_says_so(tmp_path):
+    """Nobody confirms anything: when the days are over the words of the mail are gone from the database, its history
+    and the kept files, the item's row stays as a marker that says it aged out (which is nobody's yes), and the next
+    read neither hands the mail in nor brings it back."""
+    from engine import closes, handled
+    from engine.set_aside import deleted_count, purge_due
+    from engine.watch import refresh
+
+    ws, cfg, store = make(tmp_path, [mail("bulk", f"a@{LISTS}", bulk=True), mail("work", WORK)])
+    try:
+        refresh(ws, store, cfg, "m", NOW)
+        days = cfg.watch.handled_keep_days
+        assert purge_due(ws, store, cfg, NOW + timedelta(days=days - 1)) == 0
+        assert "Subject of bulk" in all_text(ws)
+        late = NOW + timedelta(days=days, minutes=1)
+        assert handled.listing(ws, store, cfg, "set_aside", "reason", "", late)["counts"]["set_aside"] == 0
+        assert purge_due(ws, store, cfg, late) == 1 == deleted_count(store)
+        text = all_text(ws)
+        assert "Subject of bulk" not in text and "Subject of work" in text
+        row = next(s for s in store.read().list("snapshot") if s.data["key"] == "bulk").data
+        assert row["deleted"] and not row["content_hash"]
+        assert row["set_aside"]["aged_out_at"] == late.isoformat() and row["set_aside"]["rule"] == "Bulk mail"
+        assert [c.silent for c in closes.collect(store.read()) if c.kind == "set_aside"] == [True]
+        written = [e for e in store.read().ledger(kind="snapshot") if e["op"] == "set_aside.delete"]
+        assert written and {e["actor"] for e in written} == {"engine"}
+        again = refresh(ws, store, cfg, "m", late)
+        assert again.new == [] and again.changed == []
+        assert purge_due(ws, store, cfg, late) == 0
+    finally:
+        store.close()
+
+
+def test_mail_set_aside_after_something_was_recorded_from_it_keeps_the_text_that_is_cited(tmp_path):
+    from engine.set_aside import purge_due, set_aside_item
+    from engine.watch import refresh
+
+    ws, cfg, store = make(tmp_path, [mail("work", WORK)])
+    try:
+        made = refresh(ws, store, cfg, "m", NOW).new[0]
+        context = WriteContext("engine", "trusted", "test")
+        with store.transaction() as tx:
+            cs = tx.create(
+                "changeset",
+                {
+                    "request": made,
+                    "trust": "untrusted",
+                    "summary": "A to-do",
+                    "status": "applied",
+                    "created_at": NOW.isoformat(),
+                    "ops": [{"op": "note"}],
+                },
+                context,
+            )
+            request = tx.get("request", made)
+            tx.update("request", made, {"state": "done", "changeset": cs.id}, context, read_version=request.version)
+        (snap,) = store.read().list("snapshot")
+        set_aside_item(store, snap.id, "sales", NOW)
+        assert purge_due(ws, store, cfg, NOW + timedelta(days=cfg.watch.handled_keep_days + 5)) == 0
+        assert "Subject of work" in all_text(ws)
+    finally:
+        store.close()
+
+
+def test_a_long_backlog_of_aged_mail_goes_a_pass_at_a_time(tmp_path, monkeypatch):
+    from engine import set_aside
+    from engine.watch import refresh
+
+    monkeypatch.setattr(set_aside, "AGED_AT_ONCE", 2)
+    ws, cfg, store = make(tmp_path, [mail(f"bulk{n}", f"a@{LISTS}", bulk=True) for n in range(3)])
+    try:
+        refresh(ws, store, cfg, "m", NOW)
+        late = NOW + timedelta(days=cfg.watch.handled_keep_days + 1)
+        assert [set_aside.purge_due(ws, store, cfg, late) for _ in range(3)] == [2, 1, 0]
     finally:
         store.close()

@@ -809,13 +809,13 @@
  "promise_words": [
   "will",
   "'ll",
-  "\u2019ll",
+  "’ll",
   "'d",
-  "\u2019d",
+  "’d",
   "is going to",
   "are going to",
   "'s going to",
-  "\u2019s going to",
+  "’s going to",
   "promised to",
   "promises to",
   "agreed to",
@@ -991,6 +991,31 @@
    "working day",
    "business days",
    "business day"
+  ],
+  "weeks": [
+   "weeks",
+   "week"
+  ],
+  "one": [
+   "a"
+  ],
+  "time_leads": [
+   "at",
+   "by",
+   "around",
+   "about"
+  ],
+  "end_of_year": [
+   "end of year",
+   "end of the year",
+   "end of this year"
+  ],
+  "this_week": [
+   "this week"
+  ],
+  "next_week": [
+   "next week",
+   "the next week"
   ]
  },
  "due_number_words": {
@@ -1302,12 +1327,12 @@
   "us to"
  ],
  "reported_speech.chat_line_patterns": [
-  "^\\s*[\\[(]?\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s?[AaPp][Mm])?(?:,\\s?[\\d/.-]{6,10})?[^\\w\\n:]{0,4}[^\\W\\d_][\\w'’. -]{0,40}:\\s+\\S",
-  "^\\s*[^\\W\\d_][\\w'’.-]*(?:\\s+[^\\W\\d_][\\w'’.-]*){0,2}\\s+[\\[(]?\\d{1,2}:\\d{2}(?::\\d{2})?\\s?[AaPp][Mm][\\])]?\\s*$"
+  "^[ \\t]*[\\[(]?\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s?[AaPp][Mm])?(?:,\\s?[\\d/.-]{6,10})?[^\\w\\n:]{0,4}[^\\W\\d_][\\w'’. -]{0,40}:\\s+\\S",
+  "^[ \\t]*[^\\W\\d_][\\w'’.-]*(?:\\s+[^\\W\\d_][\\w'’.-]*){0,2}\\s+[\\[(]?\\d{1,2}:\\d{2}(?::\\d{2})?\\s?[AaPp][Mm][\\])]?\\s*$"
  ],
  "address_patterns": [
-  "\\b\\d{1,6}[ \\t]+[^\\n]{1,80}?(?:\\n[ \\t]*[^\\n]{1,60}?)?[ \\t,]+(?:{region})[ \\t]+(?:{postal})\\b(?:[ \\t,]*\\n?[ \\t]*(?:{country})(?!\\w))?",
-  "\\b[A-Z][A-Za-z.'-]+(?:[ \\t]+[A-Z][A-Za-z.'-]+){0,3},?[ \\t]+(?:{region})[ \\t]+(?:{postal})\\b(?:[ \\t,]*\\n?[ \\t]*(?:{country})(?!\\w))?",
+  "\\b\\d{1,6}[ \\t]+[^\\n]{1,80}?(?:\\n[ \\t]*[^\\n]{1,60}?)?[ \\t,]{1,3}(?=[^\\W\\d_])(?:{region})[ \\t]+(?:{postal})\\b(?:[ \\t,]*\\n?[ \\t]*(?:{country})(?!\\w))?",
+  "\\b[A-Z][A-Za-z.'-]{1,40}(?:[ \\t]+[A-Z][A-Za-z.'-]{1,40}){0,3},?[ \\t]+(?:{region})[ \\t]+(?:{postal})\\b(?:[ \\t,]*\\n?[ \\t]*(?:{country})(?!\\w))?",
   "\\b[A-Z][a-z.'-]+(?:[ \\t]+[A-Z][a-z.'-]+){0,3},[ \\t]+(?:{region})\\b(?![ \\t]+[a-z])(?:[ \\t,]*\\n?[ \\t]*(?:{country})(?!\\w))?",
   "\\bP\\.?O\\.?[ \\t]+Box[ \\t]+\\d+\\b"
  ],

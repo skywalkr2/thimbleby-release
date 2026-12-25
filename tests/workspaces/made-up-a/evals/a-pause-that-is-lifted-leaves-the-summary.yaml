@@ -1,0 +1,45 @@
+# The input ends the stop, so the line about it goes.
+id: a-pause-that-is-lifted-leaves-the-summary
+title: An update that ends a project's pause takes it out of the summary
+skills: [use-facts]
+received: '2026-10-14'
+given_file: busy-portfolio.yaml
+given:
+- kind: project
+  id: PRJ-90
+  fields:
+    name: Depot Yard Repaving
+    group: Freight Platform
+    owner: PER-3
+    summary: |-
+      Paused until further notice: no work on site.
+      The first quote is in, from Northfield Surfacing.
+pasted: |-
+  From: Marguerite Osei
+  Subject: Depot Yard Repaving, status
+
+  The pause on the Depot Yard Repaving is lifted as of today: the crew is back on site on Monday, October 19. Please
+  bring the project's summary up to date.
+expect:
+- op: record.set
+  id: PRJ-90
+  field: summary
+  lacks: ["paused until further notice", "no work on site"]
+allow:
+- fact
+- record.log
+- record.set
+- event.add
+- note
+stub_answer:
+  summary: Took the pause out of the yard repaving's summary.
+  ops:
+  - op: record.set
+    kind: project
+    id: PRJ-90
+    field: summary
+    value: |-
+      Work starts again on Monday, October 19.
+      The first quote is in, from Northfield Surfacing.
+    evidence:
+      quote: The pause on the Depot Yard Repaving is lifted as of today

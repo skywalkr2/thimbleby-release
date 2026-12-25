@@ -99,7 +99,7 @@ test.describe("The review shell for one review of 41 items", () => {
         return [...list.querySelectorAll<HTMLElement>("li, button, span:not(.sr)")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline").length;
       });
       expect(fits, "nothing in the review is cut off sideways").toBe(0);
-      const keep = page.locator("[data-batch-detail]").getByRole("button", { name: /^Keep all 41$/ });
+      const keep = page.locator("[data-batch-detail]").getByRole("button", { name: "Dismiss", exact: true });
       await expect(keep).toBeVisible();
       expect(await sideways(page)).toBe(true);
       await shot(page, `review-${width}`);
@@ -119,7 +119,7 @@ test.describe("The review shell for one review of 41 items", () => {
       expect(Math.round(s.width)).toBe(width);
       expect(Math.round(s.height)).toBe(height);
       const close = sheet.getByRole("button", { name: "Close", exact: true });
-      const keep = sheet.getByRole("button", { name: /^Keep all 41$/ });
+      const keep = sheet.getByRole("button", { name: "Dismiss", exact: true });
       await expect(close).toBeVisible();
       await expect(keep).toBeVisible();
       for (const target of [close, keep]) {
@@ -137,8 +137,7 @@ test.describe("The review shell for one review of 41 items", () => {
       await expect(last).toBeInViewport();
       expect(await box(heading)).toEqual(h0);
       expect(await box(keep)).toEqual(k0);
-      const count = await sheet.locator("[data-review-count]").innerText();
-      expect(count).toMatch(/of 41/);
+      await expect(sheet.locator("[data-review-count]"), "no pager or range: the items are a plain list").toHaveCount(0);
       expect(await sideways(page)).toBe(true);
       expect(await scroller.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
       // Keyboard: from the top, Tab reaches item 41's control inside the sheet, and never leaves it.
@@ -195,8 +194,8 @@ test.describe("The review shell for one review of 41 items", () => {
 
 });
 
-// The long-title companion of the 41-item review: a review of three items with long titles, item-level evidence (where each came
-// from, the draft's own words) and one held item that waits for the person's explicit yes before anyone is told.
+// The long-title companion of the 41-item review: a review of three items with long titles and item-level evidence (where each came
+// from, the draft's own words). With `asks` one held item beside them waits for the person's explicit yes before anyone is told.
 const WORDS = "the venue's loading dock closes at four so the proof boxes have to arrive before the afternoon shift, and the hall manager wants the signed floor plan and the insurance certificate confirmed in writing before any of it is unloaded";
 const companion = {
   ...base,
@@ -213,13 +212,22 @@ const companion = {
     { ...item(0), key: "item:CS-2:0", changeset: "CS-2", request: "REQ-2", text: `Confirm in writing that ${WORDS}`, project_name: "Autumn catalogue launch event", title: { kind: "email", person_name: "Robin Sample", topic: "Notes from the venue walkthrough" } },
     { ...item(1), key: "item:CS-2:1", changeset: "CS-2", request: "REQ-2", op: 1, what: "draft", text: `The reply to the hall manager about ${FILE}`, draft: `Thank you for the walkthrough. To be clear on the open points: ${WORDS}. I will send the signed floor plan, the insurance certificate and ${FILE} by Thursday morning.` },
     { ...item(2), key: "item:CS-2:2", changeset: "CS-2", request: "REQ-2", op: 2, text: `Check ${FILE} against the hall's fire-safety capacity limits for the evening reading` },
+  ],
+};
+const asking = {
+  ...companion,
+  // Something in it waits for an answer, so the server names nothing to dismiss.
+  changesets: [],
+  items: [
+    ...companion.items,
     { ...base, key: "held:CS-8:0", group: "review", kind: "held", changeset: "CS-8", op: 0, request: "REQ-8", text: "Drop 'Confirm the seating plan for the launch reading'", untrusted: true,
       held: { ask: "drop", item: "Confirm the seating plan for the launch reading", quote: "the seating plan is no longer needed, we dropped the reading", record: "ACT-4", owners: ["Robin Sample"], reporter: "Robin Sample", told: ["Casey Moor"], told_on: "2026-10-10" } },
   ],
 };
 
-async function openCompanion(page: Page, width: number, height: number, log: string[] = []) {
-  await page.route("**/api/today/queue", (route) => route.fulfill({ json: [lines[0], companion] }));
+async function openCompanion(page: Page, width: number, height: number, asks = false) {
+  const log: string[] = [];
+  await page.route("**/api/today/queue", (route) => route.fulfill({ json: [lines[0], asks ? asking : companion] }));
   await page.route("**/api/changes", (route) => route.fulfill({ json: [] }));
   // Every write the review makes is logged with its body, and answered as the server does.
   await page.route("**/api/changesets/**", async (route) => {
@@ -368,8 +376,8 @@ test.describe("The narrow sheet keeps the review's workflow: evidence, correctio
   }
 
   for (const [width, height] of [[390, 844], [300, 568]] as [number, number][]) {
-    test(`at ${width}x${height} an approval that tells someone keeps its own control: Keep all and the sheet's opening and closing approve nothing`, async ({ page }) => {
-      const log = await openCompanion(page, width, height);
+    test(`at ${width}x${height} an approval that tells someone keeps its own control: the sheet's opening and closing approve nothing, and nothing beside it asks to be kept`, async ({ page }) => {
+      const log = await openCompanion(page, width, height, true);
       const sheet = page.locator("[data-review-sheet]");
       await expect(sheet).toBeVisible();
       const approve = sheet.getByRole("button", { name: "Drop it and draft a note to them", exact: true });
@@ -387,20 +395,15 @@ test.describe("The narrow sheet keeps the review's workflow: evidence, correctio
       await page.goBack();
       await expect(sheet).toBeHidden();
       expect(log, "nothing was written by opening and closing").toEqual([]);
-      // Keep all confirms the batch's own change and not the held one; nothing is approved by it.
+      // Beside a question there is nothing to keep or dismiss: what was done asks for nothing, and the question has its own answers.
       await row(page).getByRole("button", { name: "Look over", exact: true }).click();
-      // The label counts what it keeps: three to-dos, not the held item that waits for its own yes.
-      await sheet.getByRole("button", { name: "Keep 3 review items", exact: true }).click();
-      await expect.poll(() => log.length).toBe(1);
-      console.log(`APPROVAL LOG after Keep all: ${JSON.stringify(log)}`);
-      expect(log[0]).toMatch(/^changesets\/confirm /);
-      expect(JSON.parse(log[0].replace(/^[^ ]+ /, ""))).toEqual({ changesets: ["CS-2"] });
-      expect(log.some((l) => /release|decline/.test(l))).toBe(false);
+      await expect(sheet.locator("[data-batch-end]")).toHaveCount(0);
+      await expect(sheet.getByRole("button", { name: /^(Keep( all.*| \d+.*| the \d+.*)?|Looks good)$/ })).toHaveCount(0);
       // Its own control is the only thing that approves it.
       await sheet.getByRole("button", { name: "Drop it and draft a note to them", exact: true }).click();
-      await expect.poll(() => log.length).toBe(2);
+      await expect.poll(() => log.length).toBe(1);
       console.log(`APPROVAL LOG after the explicit click: ${JSON.stringify(log)}`);
-      expect(log[1]).toMatch(/^changesets\/CS-8\/ops\/0\/release-with-note/);
+      expect(log[0]).toMatch(/^changesets\/CS-8\/ops\/0\/release-with-note/);
     });
   }
 });
@@ -414,11 +417,11 @@ const scroller = (page: Page) => page.locator("[data-queue-inspector] > section 
 
 test.describe("B2.1 and B2.2: the desktop panel scrolls only its items, and says where the person is", () => {
   for (const width of [1280, 1440, 1680]) {
-    test(`at ${width}px the heading, Close and Keep all 41 stay where they are while item 41 is scrolled to`, async ({ page }) => {
+    test(`at ${width}px the heading, Close and Dismiss stay where they are while item 41 is scrolled to`, async ({ page }) => {
       await open(page, width);
       const panel = page.locator("[data-queue-inspector]");
       const heading = panel.getByRole("heading").first();
-      const keep = panel.getByRole("button", { name: "Keep all 41", exact: true });
+      const keep = panel.getByRole("button", { name: "Dismiss", exact: true });
       const close = panel.getByRole("button", { name: "Close", exact: true });
       const hasClose = (await close.count()) > 0;
       const still = async () => ({ panel: await box(panel), heading: await box(heading), keep: await box(keep), close: hasClose ? await box(close) : null });
@@ -439,42 +442,48 @@ test.describe("B2.1 and B2.2: the desktop panel scrolls only its items, and says
       await shot(page, `b2-panel-${width}`);
     });
 
-    test(`at ${width}px the range shows in the panel and follows the scroll, Go to item moves to an item and focuses it, and the position is announced politely`, async ({ page }) => {
+    test(`at ${width}px the items are a plain list: no range, no picker, and several items are in view at once (S-1263)`, async ({ page }) => {
       await open(page, width);
       const panel = page.locator("[data-queue-inspector]");
-      const range = panel.locator("[data-review-count]");
-      await expect(range).toHaveText(/^Items 1 to \d+ of 41$/);
-      const status = panel.getByRole("status").filter({ hasText: /^Items/ });
-      await expect(status).toHaveAttribute("aria-live", "polite");
-      await expect(status).toHaveText(/^Items 1 to \d+ of 41$/);
-      expect(await range.getAttribute("aria-live"), "the visible range is not read on every scroll frame").not.toBe("polite");
-      // A sweep of the list in many frames is announced once, where it ended.
-      const heard = await page.evaluate(async () => {
-        const area = document.querySelector<HTMLElement>("[data-queue-inspector] > section > :last-child")!;
-        const live = document.querySelector<HTMLElement>("[data-queue-inspector] [role=status]")!;
-        const texts = new Set<string>([live.textContent ?? ""]);
-        new MutationObserver(() => texts.add(live.textContent ?? "")).observe(live, { childList: true, characterData: true, subtree: true });
-        for (let i = 0; i < 12; i++) {
-          area.scrollTop += 150;
-          await new Promise((r) => requestAnimationFrame(() => r(null)));
-        }
-        return { texts: [...texts], area: area.scrollTop };
-      });
-      expect(heard.texts.length, `announced ${JSON.stringify(heard.texts)}`).toBeLessThanOrEqual(2);
-      await expect(status).toHaveText(/^Items (?!1 to)\d+ to \d+ of 41$/);
-      await expect(range).toHaveText(await status.innerText());
-      // Go to item.
-      const go = panel.getByRole("combobox", { name: "Go to item" }).or(panel.getByRole("button", { name: /^Go to item/ })).first();
-      await go.click();
-      await page.getByRole("option", { name: "Item 30", exact: true }).click();
-      const target = panel.locator("[data-batch-item]").nth(29);
-      await expect(target).toBeFocused();
-      const a = await box(scroller(page));
-      const t = await box(target);
-      const head = await box(range);
-      expect(t.y, "not under the range").toBeGreaterThanOrEqual(head.y + head.height - 1);
-      expect(t.y + t.height).toBeLessThanOrEqual(a.y + a.height + 1);
-      await expect(range).toContainText("30");
+      await expect(panel.locator("[data-review-count]")).toHaveCount(0);
+      await expect(panel.getByRole("combobox", { name: "Go to item" })).toHaveCount(0);
+      await expect(panel.getByText(/^Items \d+ to \d+ of/)).toHaveCount(0);
+      const area = await box(scroller(page));
+      const rows = await panel.locator("[data-batch-item]").evaluateAll((els) => els.map((e) => e.getBoundingClientRect()));
+      const inView = rows.filter((r) => r.top >= area.y - 1 && r.bottom <= area.y + area.height + 1).length;
+      console.log(`MEASURE S-1263 ${width} rows fully in view: ${inView} of ${rows.length}, scroll area ${Math.round(area.width)}x${Math.round(area.height)}`);
+      expect(inView, "more than two items are in view at a time").toBeGreaterThan(2);
+    });
+  }
+});
+
+// S-1263: what could not be recorded is one row at the full width of the row, never a column a few letters wide.
+test.describe("S-1263: a row that could not be recorded is not squeezed", () => {
+  const refusedLine = {
+    ...review,
+    count: 2,
+    outcome: { actions_added: 1, refused: 1 },
+    items: [
+      item(1),
+      { ...item(2), what: "refused", text: "Not recorded: a word list from a survey (Glossary: PECO)", quote: undefined, evidence_source: undefined },
+    ],
+  };
+  for (const [width, height] of [[1500, 900], [390, 844]] as const) {
+    test(`at ${width}px the not-recorded row's words and its note are as wide as the row`, async ({ page }) => {
+      await page.route("**/api/today/queue", (route) => route.fulfill({ json: [lines[0], refusedLine] }));
+      await page.setViewportSize({ width, height });
+      await openScreen(page, "today");
+      await row(page).getByRole("button", { name: "Look over", exact: true }).click();
+      const refused = page.locator('[data-batch-item="refused"]');
+      await expect(refused).toBeVisible();
+      const li = await box(refused);
+      const widths = await refused.evaluate((el) => [...el.children].map((c) => Math.round(c.getBoundingClientRect().width)));
+      console.log(`MEASURE S-1263 ${width} refused row ${Math.round(li.width)} children ${JSON.stringify(widths)}`);
+      const note = await box(refused.locator("p.hint"));
+      expect(note.width, "the note is at least most of the row").toBeGreaterThan(li.width * 0.6);
+      const text = await box(refused.locator("span").nth(1));
+      expect(text.width, "the words are wider than a word").toBeGreaterThan(Math.min(180, li.width * 0.5));
+      expect(await sideways(page)).toBe(true);
     });
   }
 });
@@ -608,8 +617,8 @@ test.describe("B2.6 and B2.7: Correct, Send correction, and one receipt", () => 
     });
   }
 
-  test("Keep, Correct and an exact approval each have their own receipt, each said once", async ({ page }) => {
-    const log = await openCompanion(page, 1440, 900);
+  test("Correct and an exact approval each have their own receipt, each said once", async ({ page }) => {
+    const log = await openCompanion(page, 1440, 900, true);
     const panel = panelOf(page, 1440);
     const toast = page.locator("[data-toast]");
     const said: string[] = [];
@@ -624,15 +633,61 @@ test.describe("B2.6 and B2.7: Correct, Send correction, and one receipt", () => 
     await expect(toast).toHaveCount(1);
     await expect(toast).not.toHaveText(said[0]);
     said.push(await toast.innerText());
-    await panel.locator("[data-batch-end] button").click();
-    await expect.poll(() => log.filter((l) => l.startsWith("changesets/confirm")).length).toBe(1);
-    await expect(toast).toHaveCount(1);
-    await expect(toast).not.toHaveText(said[1]);
-    await expect(toast).not.toHaveText(said[0]);
-    said.push(await toast.innerText());
     console.log(`RECEIPTS ${JSON.stringify(said)}`);
-    expect(new Set(said).size, "three different receipts").toBe(3);
+    expect(new Set(said).size, "two different receipts").toBe(2);
     expect(said[0]).toMatch(/revisit/);
     expect(said[1]).toMatch(/Confirm the seating plan/);
   });
+});
+
+// S-1262: Today after two weeks of two mailboxes read says each line once, in plain words, and carries only what the person does.
+test.describe("S-1262: Today after reading two mailboxes", () => {
+  const found = (id: string, subject: string) => ({
+    ...base,
+    key: `intake_review:${id}`,
+    group: "review",
+    kind: "intake_review",
+    source: id,
+    subject,
+    count: 19,
+    outcome: { actions_added: 2, held: 16, refused: 1 },
+    items: [],
+  });
+  const names = [
+    "Pay the bookseller 41.00 for the order by 2026-12-19",
+    "Order number 4411 shipped on 2026-12-02",
+    "Track the parcel",
+    "Parcel is expected on 2026-12-21",
+    "Ask about the other volume",
+    "Reorder on Sunday",
+  ];
+  const area = { ...base, key: "area:AREA-1", group: "review", kind: "area", text: "Book buying", subject: "AREA-1", reason: "All six are about buying books.", count: 6, names };
+  for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+    test(`at ${width}px each line says its verb once, an area names three items, and no status is a line`, async ({ page }) => {
+      await page.route("**/api/today/queue", (route) => route.fulfill({ json: [found("m1", "pat.writer"), found("m2", "sam.work"), area] }));
+      await page.route("**/api/today/learning", (route) => route.fulfill({ json: { active: true, state: "done", read: 8, of: 8 } }));
+      await page.setViewportSize({ width, height });
+      await openScreen(page, "today");
+      const intake = page.locator('[data-queue-line="intake_review"]');
+      await expect(intake).toHaveCount(2);
+      for (const line of await intake.all()) {
+        const text = (await line.innerText()).replace(/\s+/g, " ");
+        expect(text.match(/look over/gi) ?? [], text).toHaveLength(1);
+        expect(text).toContain("19 items found in");
+        expect(text).not.toMatch(/@|waiting for you|couldn't be recorded/);
+      }
+      const card = page.locator('[data-queue-line="area"]');
+      await expect(card.locator("[data-area-item]")).toHaveCount(3);
+      expect(await card.innerText()).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+      await card.getByRole("button", { name: "Show the other 3" }).click();
+      await expect(card.locator("[data-area-item]")).toHaveCount(6);
+      expect(await card.innerText()).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+      await expect(card.getByRole("button", { name: "Start it" })).toBeVisible();
+      await expect(page.getByText(/Your older mail is read/)).toBeVisible();
+      await page.reload();
+      await expect(page.locator('[data-queue-line="area"]')).toBeVisible();
+      await expect(page.getByText(/Your older mail is read/)).toHaveCount(0);
+      expect(await sideways(page)).toBe(true);
+    });
+  }
 });

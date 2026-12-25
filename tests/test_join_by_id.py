@@ -292,3 +292,96 @@ def test_names_already_stored_in_the_watch_settings_and_in_rules_become_ids_when
     (rule,) = [r for r in active_rules(store.read()) if r.id == "old-rule"]
     assert rule.applies_to.filter == {"project": PROJECT["id"]}
     assert references.join_stored_names(ws, store) == []  # running it again changes nothing
+
+
+# ---- S-1771: a removed record named by one source or rule never blocks saving the others ---------------------------
+
+
+def _made(store, kind, data):
+    with store.transaction() as tx:
+        made = tx.create(kind, data, _TEST)
+    return made.id if hasattr(made, "id") else made
+
+
+def _gone(store, kind, record_id):
+    with store.transaction() as tx:
+        tx.delete(kind, record_id, _TEST, read_version=tx.get(kind, record_id).version)
+
+
+def test_a_source_that_names_a_removed_project_never_blocks_saving_another_source(env):
+    ws, cfg, store = env
+    stray = _made(store, "project", {"name": "Made by mistake"})
+    first = {
+        "id": "notes",
+        "connector": "folder",
+        "label": "Notes",
+        "settings": {"path": str(ws.root)},
+        "project": stray,
+    }
+    save_changes(ws, cfg, store, {"watch.sources": [first]})
+    _gone(store, "project", stray)  # removed before anything checked the sources (an older install)
+    second = {"id": "more", "connector": "folder", "settings": {"path": str(ws.root)}, "project": PROJECT["name"]}
+    save_changes(ws, cfg, store, {"watch.sources": [first, second]})
+    stored = {s.id: s.project for s in load_config(ws.config_dir, env={}).watch.sources}
+    assert stored == {"notes": stray, "more": PROJECT["id"]}, "the unchanged id passes through as it was"
+
+
+def test_choosing_a_removed_project_for_a_source_is_refused_naming_the_source_never_the_id(env):
+    ws, cfg, store = env
+    stray = _made(store, "project", {"name": "Made by mistake"})
+    _gone(store, "project", stray)
+    source = {
+        "id": "notes",
+        "connector": "folder",
+        "label": "Notes",
+        "settings": {"path": str(ws.root)},
+        "project": stray,
+    }
+    with pytest.raises(SettingsError) as refused:
+        save_changes(ws, cfg, store, {"watch.sources": [source]})
+    assert "Notes" in str(refused.value) and "Made by mistake" in str(refused.value)
+    assert stray not in str(refused.value)
+
+
+def test_a_rule_that_names_a_removed_person_never_blocks_saving_a_change_to_it_or_another_rule(env):
+    ws, cfg, store = env
+    stray = _made(store, "person", {"full_name": "Typed Twice"})
+    rule = {**NOT_OURS, "people": [stray]}
+    save_changes(ws, cfg, store, {"watch.triage": [rule]})
+    _gone(store, "person", stray)
+    other = {"name": "Another", "kind": "terms-absent", "projects": [PROJECT["name"]]}
+    save_changes(ws, cfg, store, {"watch.triage": [{**rule, "projects": [PROJECT["name"]]}, other]})
+    stored = load_config(ws.config_dir, env={}).watch.triage
+    assert stored[0].people == [stray] and stored[0].projects == stored[1].projects == [PROJECT["id"]]
+    with pytest.raises(SettingsError) as refused:
+        save_changes(ws, cfg, store, {"watch.triage": [{**other, "people": [stray]}]})
+    assert "Another" in str(refused.value) and "Typed Twice" in str(refused.value)
+    assert stray not in str(refused.value)
+
+
+def test_removing_a_project_a_source_files_into_or_a_person_a_rule_names_is_refused_naming_them(env):
+    ws, cfg, store = env
+    project = _made(store, "project", {"name": "Filed into"})
+    person = _made(store, "person", {"full_name": "Looked for"})
+    source = {
+        "id": "notes",
+        "connector": "folder",
+        "label": "Notes",
+        "settings": {"path": str(ws.root)},
+        "project": project,
+    }
+    rule = {**NOT_OURS, "people": [person]}
+    save_changes(ws, cfg, store, {"watch.sources": [source], "watch.triage": [rule]})
+    store.close()
+    client, api = client_for(ws, cfg)
+    with client:
+        gone = client.post(f"{api}/projects/{project}/remove")
+        assert gone.status_code == 409 and "Notes" in gone.text and project not in gone.text
+        gone = client.post(f"{api}/people/{person}/remove")
+        assert gone.status_code == 409 and NOT_OURS["name"] in gone.text and person not in gone.text
+        assert client.get(f"{api}/projects").status_code == 200
+    kept = Store(ws.db_path, cfg=cfg)
+    try:
+        assert kept.read().get("project", project) is not None and kept.read().get("person", person) is not None
+    finally:
+        kept.close()

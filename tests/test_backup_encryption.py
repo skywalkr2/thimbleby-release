@@ -114,9 +114,8 @@ def test_a_copy_that_was_changed_or_cut_short_is_refused(encrypted, tmp_path):
     note.write_bytes(sealed[:-1] + bytes([sealed[-1] ^ 1]))
     with pytest.raises(RestoreError, match="note.md is damaged"):
         restore_backup(folder, tmp_path / "two", SECRET)
-    note.write_bytes(sealed)
-    (folder / "texts" / "moved.md").write_bytes(sealed)  # sealed for another place
-    with pytest.raises(RestoreError, match="moved.md is damaged"):
+    note.write_bytes((folder / "thimbleby.db").read_bytes())  # a file sealed for another place stands in for it
+    with pytest.raises(RestoreError, match="note.md is damaged"):
         restore_backup(folder, tmp_path / "three", SECRET)
     assert not (tmp_path / "one").exists() and not (tmp_path / "two").exists() and not (tmp_path / "three").exists()
 

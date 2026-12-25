@@ -80,6 +80,9 @@ class Hold:
     #: Its durable note's id, and which account, model, tier and request it was for (for the record of a cut-off call).
     ref: str = ""
     about: dict[str, Any] = field(default_factory=dict)
+    #: What the same call holds in the person's own spending, when it is made in a practice workspace (a check of a
+    #: model): it is given back with this one.
+    outer: Hold | None = None
 
 
 _LOCK = threading.RLock()
@@ -327,6 +330,7 @@ def release(hold: Hold | None) -> None:
     if hold is None:
         return
     with _LOCK:
+        release(hold.outer)
         calls = _HELD.get(hold.key)
         if calls is not None:
             calls.pop(hold.token, None)

@@ -7,11 +7,24 @@ import { dayAndTime } from "../lib/dates";
 import { useRowKeys } from "../lib/keys";
 import { useEstimate } from "../lib/money";
 import { upperFirst, useGo, useTaskWords, type StageRequest, type StageView } from "../lib/stages";
+import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
+import { SafeText } from "./SafeText";
 import { Skeleton } from "../ui/Skeleton";
 import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
 import { ItemList, Item } from "../ui/ItemList";
+/** What stops an item moving on, with a link to its own page, where what is missing is added. */
+export function BlockingReason(props: { reason: string; view: StageView }) {
+  const { t } = useWords();
+  return (
+    <>
+      <SafeText text={props.reason} />{" "}
+      <a href={viewHref(recordView(props.view.record.kind, props.view.record.id))}>{t("stages.fix")}</a>
+    </>
+  );
+}
+
 export function WaitingLine(props: { request: StageRequest }) {
   const { t } = useWords();
   const task = useTaskWords();

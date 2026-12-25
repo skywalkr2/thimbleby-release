@@ -10,7 +10,7 @@ export function ScheduleSkeleton(props: { view: "grid" | "month" | "list"; days:
   const columns = Math.max(1, props.days);
   return (
     <div>
-    {/* The line that holds "Show all hours" once the grid is there, so the grid does not move down when it comes. */}
+    {/* The line that holds "Earlier" once the grid is there, so the grid does not move down when it comes. */}
     <div className={styles.hoursSwitch} aria-hidden="true" data-hours-held="">
       <span className={styles.hoursHeld} />
     </div>

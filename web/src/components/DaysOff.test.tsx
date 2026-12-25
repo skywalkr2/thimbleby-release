@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { person, project } from "../lib/records-fixtures";
-import { fakeApi, renderApp, snapshotOf } from "../test-utils";
+import { fakeApi, Refuse, renderApp, snapshotOf, type Routes } from "../test-utils";
 import { RecordPage } from "./RecordPage";
 
 // A team's days off and a person's time away (design 5.1, 7.14): each period is a row with Edit and Remove, Add opens a form
@@ -26,7 +26,7 @@ const teamFields = [field("name", "text"), field("members", "list"), field("holi
 
 type Sent = { kind: string; id: string; fields: Record<string, unknown>; read_version: number };
 
-function serve(kind: "team" | "person", id: string, fields: Record<string, unknown>, sent: Sent[], details: S["RecordPageView"]["details"] = []) {
+function serve(kind: "team" | "person", id: string, fields: Record<string, unknown>, sent: Sent[], details: S["RecordPageView"]["details"] = [], extra: Routes = {}) {
   const k = kind;
   fakeApi({
     [`GET record?kind=${k}&id=${id}`]: () => ({ kind, id, version: 6, fields: { id, ...fields }, long_text: [] }),
@@ -48,6 +48,7 @@ function serve(kind: "team" | "person", id: string, fields: Record<string, unkno
       return { changeset: "CS-9" };
     },
     "POST changesets/CS-9/undo": () => ({ restored: [0], skipped: [] }),
+    ...extra,
   });
 }
 
@@ -245,4 +246,112 @@ test("a person's page says every team they are on, each a link", async () => {
   const row = teams.closest("div")!;
   expect(within(row).getByRole("link", { name: "Lantern Design" })).toHaveAttribute("href", expect.stringContaining("TEAM-2"));
   expect(within(row).getByRole("link", { name: "Night Desk" })).toBeInTheDocument();
+});
+
+/** A team's page whose days off can be changed somewhere else; a save is refused as the server does, by the version its field last changed at. */
+async function movableTeam() {
+  const sent: Sent[] = [];
+  let now = { version: 6, fields: { id: "TEAM-2", ...team } as Record<string, unknown> };
+  let listAt = 0;
+  serve("team", "TEAM-2", team, sent, [], {
+    "GET record?kind=team&id=TEAM-2": () => ({ kind: "team", id: "TEAM-2", long_text: [], ...now }),
+    "POST records/edit": (body) => {
+      sent.push(body as Sent);
+      if ("days_off" in (body as Sent).fields && listAt > (body as Sent).read_version) return new Refuse(409, "That changed since you last looked. It is up to date now, so look again and choose again.", { "X-Cockpit-Needs": "look-again" });
+      return { changeset: "CS-9" };
+    },
+  });
+  const { client } = renderApp(<RecordPage kind="team" id="TEAM-2" onBack={() => {}} />);
+  const section = await screen.findByRole("region", { name: "Days off" });
+  const elsewhere = async (days_off: unknown[], shows: string) => {
+    now = { version: now.version + 1, fields: { ...now.fields, days_off } };
+    listAt = now.version;
+    await client.invalidateQueries();
+    await within(section).findByText(shows);
+  };
+  return { sent, section, elsewhere };
+}
+const listOf = (sent: Sent) => (sent.fields.days_off as Array<{ start: string; label: string | null }>).map((p) => p.label ?? p.start);
+const FAIR = { start: "2027-03-01", end: null, label: "Trade fair" };
+
+test("a day off added elsewhere while the form is open is not saved over: the form says so, keeps what was typed, and Save again keeps both (S-2050)", async () => {
+  const user = userEvent.setup();
+  const { sent, section, elsewhere } = await movableTeam();
+  await user.click(within(section).getByRole("button", { name: "Add days off" }));
+  fireEvent.change(await within(section).findByLabelText("First day"), { target: { value: "2027-02-01" } });
+  await user.type(within(section).getByLabelText(/What it is/), "Conference");
+  await elsewhere([...team.days_off, FAIR], "Trade fair");
+  await user.click(within(section).getByRole("button", { name: "Save" }));
+  expect(await within(section).findByRole("alert")).toHaveTextContent("nothing was saved. What you typed is still here. Save again to keep it.");
+  expect(sent).toHaveLength(1);
+  expect(sent[0].read_version).toBe(6);
+  expect(within(section).getByLabelText(/What it is/)).toHaveValue("Conference");
+  await user.click(within(section).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent[1].read_version).toBe(7);
+  expect(listOf(sent[1])).toEqual(["Office move", "2027-01-04", "Trade fair", "Conference"]);
+  await waitFor(() => expect(within(section).queryByLabelText("First day")).toBeNull());
+});
+
+test("editing a period while an earlier one is taken out elsewhere changes that period, never its neighbor, and keeps the words typed (S-2050)", async () => {
+  const user = userEvent.setup();
+  const { sent, section, elsewhere } = await movableTeam();
+  const rows = () => within(section).getAllByRole("listitem").filter((r) => r.hasAttribute("data-row"));
+  await user.click(within(rows()[1]).getByRole("button", { name: "Edit" }));
+  await user.type(within(section).getByLabelText(/What it is/), "Stocktake");
+  await elsewhere([team.days_off[1], FAIR], "Trade fair");
+  expect(within(rows()[0]).getByLabelText(/What it is/)).toHaveValue("Stocktake");
+  await user.click(within(section).getByRole("button", { name: "Save" }));
+  await within(section).findByRole("alert");
+  await user.click(within(section).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(listOf(sent[1])).toEqual(["Stocktake", "Trade fair"]);
+});
+
+test("a save that fails keeps the form open with what was typed and says it wasn't saved (S-2050)", async () => {
+  const user = userEvent.setup();
+  serve("team", "TEAM-2", team, [], [], { "POST records/edit": () => new Refuse(503, "") });
+  renderApp(<RecordPage kind="team" id="TEAM-2" onBack={() => {}} />);
+  const section = await screen.findByRole("region", { name: "Days off" });
+  await user.click(within(section).getByRole("button", { name: "Add days off" }));
+  fireEvent.change(await within(section).findByLabelText("First day"), { target: { value: "2027-02-01" } });
+  await user.type(within(section).getByLabelText(/What it is/), "Conference");
+  await user.click(within(section).getByRole("button", { name: "Save" }));
+  expect(await within(section).findByRole("alert")).toHaveTextContent("That didn't work.");
+  expect(within(section).getByLabelText(/What it is/)).toHaveValue("Conference");
+});
+
+test("what is typed while a day off is still being saved stays in the form, and the next Save changes that same day off (S-2057)", async () => {
+  const user = userEvent.setup();
+  let release = () => {};
+  const first = new Promise<void>((resolve) => (release = resolve));
+  let days: unknown[] = team.days_off;
+  let version = 6;
+  const sent: Sent[] = [];
+  serve("team", "TEAM-2", team, [], [], {
+    "GET record?kind=team&id=TEAM-2": () => ({ kind: "team", id: "TEAM-2", long_text: [], version, fields: { id: "TEAM-2", ...team, days_off: days } }),
+    "POST records/edit": async (body) => {
+      sent.push(body as Sent);
+      if (sent.length === 1) await first;
+      days = (body as Sent).fields.days_off as unknown[];
+      version += 1;
+      return { changeset: "CS-1" };
+    },
+  });
+  renderApp(<RecordPage kind="team" id="TEAM-2" onBack={() => {}} />);
+  const section = await screen.findByRole("region", { name: "Days off" });
+  await user.click(within(section).getByRole("button", { name: "Add days off" }));
+  fireEvent.change(await within(section).findByLabelText("First day"), { target: { value: "2027-02-01" } });
+  const what = () => within(section).getByLabelText(/What it is/);
+  await user.type(what(), "Fair");
+  await user.click(within(section).getByRole("button", { name: "Save" }));
+  await user.type(what(), " day");
+  release();
+  await waitFor(() => expect(within(section).getByRole("button", { name: "Save" })).toBeEnabled());
+  expect(what()).toHaveValue("Fair day");
+  await waitFor(() => expect(within(section).getAllByRole("listitem").filter((r) => r.hasAttribute("data-row"))).toHaveLength(team.days_off.length + 1));
+  await user.click(within(section).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent[1].read_version).toBe(7);
+  expect(listOf(sent[1])).toEqual(["Office move", "2027-01-04", "Fair day"]);
 });

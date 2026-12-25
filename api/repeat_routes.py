@@ -16,9 +16,33 @@ from api.scoped import read_scoped
 from engine import repeats
 from engine.applier import apply_as_person
 from engine.config import Config
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
+
+
+def repeat_op(store: Store, cfg: Config, action_id: str, phrase: str, start: date | None) -> dict[str, Any]:
+    """The op that makes an open to-do repeat as the words say, or, with no words, stops it. Without `start` the to-do's
+    own day is the first one. Words that aren't clear, or a day that isn't one of theirs, are refused in plain words."""
+    record = store.read().get("action", action_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id))
+    if not phrase.strip():
+        return {"op": "action.repeat", "id": action_id}
+    if start is None and record.data.get("due"):
+        start = date.fromisoformat(str(record.data["due"]))
+    found = repeats.read_phrase(phrase, start, repeats.local_today(store, cfg))
+    if found.status == "unclear":
+        raise HTTPException(status_code=409, detail=said("routes.that_repeat_isnt_clear_try_something_like"))
+    if found.status == "off_start":
+        raise HTTPException(status_code=409, detail=said("routes.the_todos_day_isnt_one_of_those", start=found.start))
+    return {
+        "op": "action.repeat",
+        "id": action_id,
+        "rule": found.rule,
+        "phrase": phrase,
+        "start": found.start.isoformat(),
+    }
 
 
 def build_repeat_router(cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
@@ -28,7 +52,7 @@ def build_repeat_router(cfg: Config, store: Store, events: Events, worker: Worke
         try:
             return fn()
         except (StoreError, ValueError, KeyError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
 
     @r.post("/repeats/check")
     def check(body: RepeatCheckIn) -> RepeatCheckView:
@@ -45,42 +69,17 @@ def build_repeat_router(cfg: Config, store: Store, events: Events, worker: Worke
     def set_repeat(action_id: str, body: RepeatSetIn) -> Applied:
         """Make an open to-do repeat as the words say, with Undo. A to-do with no day is due on the first day the words
         fall on; words that aren't clear, or a day that isn't one of theirs, are refused in plain words."""
-        record = store.read().get("action", action_id)
-        if record is None:
-            raise HTTPException(
-                status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
-            )
-        start = body.start
-        if start is None and record.data.get("due"):
-            start = date.fromisoformat(str(record.data["due"]))
-        found = repeats.read_phrase(body.phrase, start, repeats.local_today(store, cfg))
-        if found.status == "unclear":
-            raise HTTPException(status_code=409, detail=said("routes.that_repeat_isnt_clear_try_something_like"))
-        if found.status == "off_start":
-            raise HTTPException(
-                status_code=409, detail=said("routes.the_todos_day_isnt_one_of_those", start=found.start)
-            )
-        op = {
-            "op": "action.repeat",
-            "id": action_id,
-            "rule": found.rule,
-            "phrase": body.phrase,
-            "start": found.start.isoformat(),
-        }
+        op = repeat_op(store, cfg, action_id, body.phrase, body.start)
         cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Set how a to-do repeats"))
-        events.changed()
+        events.wrote()
         return Applied(changeset=cs_id)
 
     @r.post("/actions/{action_id}/repeat/stop")
     def stop_repeat(action_id: str) -> Applied:
         """Stop an open to-do repeating, with Undo. It stays as it is; no next one is made when it ends."""
-        if store.read().get("action", action_id) is None:
-            raise HTTPException(
-                status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
-            )
-        op = {"op": "action.repeat", "id": action_id}
+        op = repeat_op(store, cfg, action_id, "", None)
         cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Stopped a to-do repeating"))
-        events.changed()
+        events.wrote()
         return Applied(changeset=cs_id)
 
     return r

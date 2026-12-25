@@ -92,22 +92,24 @@ test("Open the question opens the question, and Leave it dismisses the request w
   await waitFor(() => expect(calls.some((c) => c.route === "POST requests/REQ-9/undismiss")).toBe(true));
 });
 
-test("Leave it reads again Today and what shows requests, and not a screen of other records (people, settings)", async () => {
+test("Leave it reads again Today and what shows requests, and not a screen of other records (people, files)", async () => {
   const user = userEvent.setup();
   const { calls, client } = show([said], {
     "POST requests/REQ-9/dismiss": () => ({ ok: "REQ-9", version: 5 }),
   });
   // Two open screens of other records, counting their reads.
-  const other: Record<string, number> = { people: 0, settings: 0 };
+  const other: Record<string, number> = { people: 0, files: 0 };
   for (const family of Object.keys(other)) {
     new QueryObserver(client, { queryKey: [family], queryFn: () => Promise.resolve(++other[family]) }).subscribe(() => undefined);
   }
   await screen.findByText("Check what your answer changed: Which day suits the handover?");
-  await waitFor(() => expect(other).toEqual({ people: 1, settings: 1 }));
+  await waitFor(() => expect(other).toEqual({ people: 1, files: 1 }));
   const reads = (route: string) => calls.filter((c) => c.route === route).length;
-  const before = { queue: reads("GET today/queue"), changes: reads("GET changes/REQ-9") };
+  const before = { queue: reads("GET today/queue"), changes: reads("GET changes/REQ-9"), settings: reads("GET settings") };
   await user.click(await within(row("no_effect")).findByRole("button", { name: "Leave it" }));
   await waitFor(() => expect(reads("GET today/queue")).toBeGreaterThan(before.queue));
   expect(reads("GET changes/REQ-9")).toBeGreaterThan(before.changes);
-  expect(other).toEqual({ people: 1, settings: 1 });
+  expect(other).toEqual({ people: 1, files: 1 });
+  // Today holds the settings for a meeting's usual length: they were read for that, and not again.
+  expect(reads("GET settings")).toBe(before.settings);
 });

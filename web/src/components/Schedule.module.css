@@ -19,8 +19,11 @@
 .back svg { transform: rotate(180deg); }
 .range { margin: 0; flex: 1 1 12rem; min-width: 0; font-size: var(--text-lg); line-height: var(--lh-lg); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 .views { max-width: 100%; }
-/* The Timeline's range is its own group, set off from the views by a rule, so two switches never read as one row of tabs. */
-.rangeSwitch { display: inline-flex; align-items: center; padding-left: var(--space-4); border-left: 1px solid var(--border-strong); }
+/* On the Timeline the dates are the button of the menu that picks how many weeks: the heading's own size, with a chevron after it. */
+.range .rangeButton { gap: var(--space-1); max-width: 100%; padding: 0 var(--space-2); margin-left: calc(-1 * var(--space-2)); font: inherit; font-weight: inherit; white-space: nowrap; }
+.range .rangeButton svg { flex: none; }
+/* The Timeline's Lanes / List choice is its own group, set off from the views by a rule, so two switches never read as one row of tabs. */
+.rangeSwitch { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; max-width: 100%; padding-left: var(--space-4); border-left: 1px solid var(--border-strong); }
 /* On a phone the view switch is one row of segments that share the width, never a second line with one view on it. */
 @media (max-width: 639.98px) {
   /* The moves and the range are one row that never wraps: the range is short and gives way with an ellipsis. */
@@ -29,12 +32,10 @@
   .range { flex: 1 1 0; min-width: 0; font-size: var(--text-md); line-height: var(--lh-md); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row { column-gap: var(--space-2); }
   .rangeSwitch { display: flex; width: 100%; padding-left: 0; border-left: 0; }
-  /* The views and Filter are one row: the views share what the button leaves. */
-  .viewsRow { flex-wrap: nowrap; }
-  .viewsRow .views { flex: 1 1 0; width: auto; min-width: 0; gap: 0; }
-  .viewsRow .views > button { padding-inline: var(--space-1); }
+  .row:empty { display: none; }
   .views { display: flex; width: 100%; justify-content: space-between; gap: var(--space-2); }
-  .views > button { flex: 1 1 auto; min-width: 0; padding-inline: var(--space-1); justify-content: center; }
+  /* A view is never narrower than its word, so two never lie over each other; where the row can't hold them all it scrolls by itself. */
+  .views > button { flex: 1 0 auto; padding-inline: var(--space-1); justify-content: center; }
 }
 .frame { min-width: 0; touch-action: pan-y; }
 /* The meeting count stays whole, so it moves to the next line as one piece rather than splitting from its number. */
@@ -63,10 +64,14 @@
 .when { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 /* The grid's block: the title in the control weight, the time and the calendar on a line under it. A block too short for two lines
    runs them on after the title. */
-.block { display: grid; align-content: start; align-items: start; gap: 0; border-radius: var(--radius-md); overflow: hidden; }
+/* Each line of a block (its title, its time and place, a calendar's sign-in notice) has a row as tall as the line: a row never shrinks
+   under its words, so no line is drawn over another, and a block whose lines need more than its height overflows it, which asks for the room. */
+.block { display: grid; grid-auto-rows: max-content; align-content: start; align-items: start; gap: 0; border-radius: var(--radius-md); overflow: hidden; }
 .block[data-color] { background: color-mix(in srgb, var(--cal) 24%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cal) 70%, var(--surface)); }  /* a tile's own edge: it is told from the page at 3:1 by night as well as by day */
 .block[data-color]:hover { background: color-mix(in srgb, var(--cal) 32%, var(--surface)); }
 .block .name { font-weight: var(--weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+/* A block tall enough for more than a line lets its title wrap, and cuts only the end of it. */
+.block:not([data-short]) .name { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
 .line { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-meta); line-height: var(--lh-meta); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .lineTime { white-space: nowrap; }  /* the time is never cut or broken across two lines; the place after it is what gives way */
 .block:not([data-short]) .line { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
@@ -98,9 +103,23 @@
 /* A clash: the card is as tall as its rows, never taller, so no part of it is empty tint; it starts where the first meeting starts.
    The meetings that overlap that overlap are one card naming them all, with the word and an icon, so it is never told by color alone. */
 .slot[data-clash] { z-index: 2; }
-.clash { container-type: inline-size; box-sizing: border-box; height: 100%; margin: 0; padding: var(--space-2); border: 1px solid var(--danger); border-radius: var(--radius-md); background: var(--danger-soft); overflow: hidden; min-width: 0; }  /* exactly the meetings' span: a card never covers the next entry; rows that don't fit whole are counted in its "+N more" */
+.clash { position: relative; container-type: inline-size; box-sizing: border-box; height: auto; max-height: 100%; margin: 0; padding: var(--space-2); border: 1px solid var(--danger); border-radius: var(--radius-md); background: var(--danger-soft); overflow: hidden; min-width: 0; }  /* as tall as its rows and never past its entries' span: a card never covers the next entry; rows that don't fit whole are counted in its "+N more" */
+/* Under a card shorter than its entries' span, a thin edge in the card's color runs on to their last end, so the time they take still shows. */
+.slot:is([data-overlap], [data-clash]:not([data-side]))::before { content: ""; position: absolute; top: var(--space-2); bottom: var(--hairline); left: 0; width: 3px; border-radius: var(--radius-full); background: var(--danger); }
+.slot[data-overlap]::before { background: var(--border-strong); }
 .clashHead { display: flex; align-items: flex-start; gap: var(--space-1); min-width: 0; margin: 0; font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-medium); color: var(--danger); }
 .clashHead svg { flex: none; }
+.clashHead[hidden] { display: none; }  /* a card with no room for a row under its heading gives the heading's place to its first entry */
+/* With no room for even one row above "+N more", the first entry and "+N more" share one line; the title ends in an ellipsis there and is
+   whole in its hover text and name. */
+.clash[data-tight] { display: flex; align-items: flex-start; gap: var(--space-1); padding: var(--space-1); }
+.clash[data-tight] .clashRows { flex: 1 1 auto; margin: 0; }
+.clash[data-tight] .clashRow .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden; }
+.clash[data-tight] .groupMore { flex: none; }
+/* A clash's heading is a button into the clash panel; it looks as the heading did. */
+.clashHeadButton { width: 100%; min-width: 0; min-height: 0; padding: 0; border: 0; background: transparent; font: inherit; font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-medium); text-align: left; cursor: pointer; }
+.clashHeadButton:hover .clashText { text-decoration: underline; }
+.clashHeadButton:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .clashHeadPart { display: flex; align-items: flex-start; gap: var(--space-1); min-width: 0; }
 .clashHeadPart[hidden] { display: none; }
 .clashText { min-width: 0; overflow-wrap: anywhere; }
@@ -151,7 +170,7 @@
 
 /* The time grid: an hour column and a column for each day, in three rows: the day headings, the all-day strip and the hours. */
 .grid {
-  --hour: max(4.5rem, calc((100vh - 22rem) / var(--rows, 12))); --hours-w: 4rem; --entry-min: 1.75rem;
+  --hour: max(2.75rem, calc((100vh - 17rem) / var(--rows, 12))); --hours-w: 4rem; --entry-min: 1.75rem;
   display: grid; grid-template-columns: var(--hours-w) repeat(var(--cols, 1), minmax(0, 1fr)); min-width: 0;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
 }
@@ -206,7 +225,9 @@
 .agendaNote { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
 .agendaSub { margin: var(--space-1) 0 0; font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); color: var(--danger); }
 @media (max-width: 719.98px) { .agendaDay { grid-template-columns: minmax(0, 1fr); } }
-.slot { position: absolute; min-width: 0; min-height: 2rem; padding: 0 var(--hairline) var(--hairline) 0; box-sizing: border-box; border: 0; }  /* a 1px gap under and beside it: back-to-back meetings stay apart, with their times true */
+.slot { position: absolute; min-width: 0; min-height: min(2rem, calc(var(--hour) / 2)); padding: 0 var(--hairline) var(--hairline) 0; box-sizing: border-box; border: 0; }  /* a 1px gap under and beside it: back-to-back meetings stay apart, with their times true */
+/* A block is never taller than its time asks: at the smallest hour a half-hour meeting is one line, so the next one starts under it, not over it. */
+.slot .chip { min-height: 0; }
 .hour[data-first] { transform: none; margin-top: var(--space-1); }
 .now { position: absolute; left: 0; right: 0; height: 0; border-top: 2px solid var(--danger); z-index: 2; pointer-events: none; }
 .now::before { content: ""; position: absolute; left: -0.3rem; top: -0.3rem; width: 0.6rem; height: 0.6rem; border-radius: var(--radius-full); background: var(--danger); }
@@ -217,7 +238,7 @@
 .weekdays > span { padding: var(--space-1) calc(2 * var(--space-1)); text-align: left; font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--text-subtle); font-weight: var(--weight-semibold); overflow: hidden; }
 /* A weekday is centered over the day number's own box, so the name and the numbers below it share one edge and one center. */
 .weekdayName { display: block; width: 1.75rem; text-align: center; overflow: hidden; text-overflow: clip; white-space: nowrap; }
-.cells { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: minmax(6.5rem, auto); }  /* a week is as tall as its fullest day, an empty week no taller than a day needs */
+.cells { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: minmax(var(--row, 6.5rem), auto); }  /* the weeks share the window's height (`--row`, measured); a day lists what its row holds, and only a day opened in place makes its week taller */
 .cell { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; min-height: 6.5rem; padding: var(--space-1); border-left: 1px solid var(--border); border-top: 1px solid var(--border); }
 .cell:nth-child(7n + 1) { border-left: 0; }
 .cell[data-outside] { color: var(--text-muted); }
@@ -226,6 +247,11 @@
 .cell > .offLabel { margin: 0; padding: 0 var(--space-1); }
 .cell[data-outside] .dayNumber { font-weight: var(--weight-regular); }
 .dayButton { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1); width: 100%; min-height: 2rem; padding: var(--space-1); font: inherit; font-size: var(--text-sm); color: inherit; background: transparent; border: 0; border-radius: var(--radius-sm); cursor: pointer; text-align: left; }
+.dayRow { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.dayRow > .dayButton { flex: 1 1 0; width: auto; min-width: 0; }
+.clashMarkButton { flex: none; margin: 0; padding: var(--space-1); border: 0; border-radius: var(--radius-sm); background: transparent; font: inherit; font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); cursor: pointer; }
+.clashMarkButton:hover { background: var(--surface-hover); }
+.clashMarkButton:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .dayButton:hover { background: var(--surface-hover); }
 .dayButton:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .dayNumber { font-weight: var(--weight-semibold); }
@@ -244,6 +270,9 @@
 .titles .chip { position: relative; height: auto; flex-wrap: wrap; }
 /* A title that does not fit takes another line, and a second; past two lines it ends in an ellipsis, and the chip's `title` says it whole. */
 .titles .name { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 1.25rem); overflow-wrap: anywhere; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+/* A day with more entries than its row holds lists them one line each (the title cut with an ellipsis, the time after it), so twice as many show. */
+.cell[data-full] .titles .chip { flex-wrap: nowrap; align-items: center; min-height: 1.5rem; padding-top: var(--space-0); padding-bottom: var(--space-0); }  /* still a 24px target */
+.cell[data-full] .titles .name { -webkit-line-clamp: 1; line-clamp: 1; }
 /* A to-do due that day has no time after its title, so its title keeps the whole width the time would have taken; its check takes room
    beside the chip, so the chip's side padding is narrower and a common title still fits two lines at 1440px in wider fonts too. */
 .titles .dueRow .name { max-width: 100%; }
@@ -318,6 +347,9 @@
 .listNone { margin: 0; padding: var(--space-3) var(--space-4); background: var(--surface-sunk); color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); border-top: 1px solid var(--border); }
 .listClash { background: linear-gradient(90deg, var(--danger-soft) 0, transparent 70%), var(--surface); box-shadow: inset 3px 0 0 var(--danger); }
 .listClashHead { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-3) var(--space-4) 0; font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-medium); }
+.listClashButton { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-medium); text-align: left; cursor: pointer; }
+.listClashButton:hover span { text-decoration: underline; }
+.listClashButton:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .listClashHead svg { color: var(--danger); flex: none; }
 .listClash .listButton { padding-block: var(--space-1); }
 .listClash .listRows { padding-bottom: var(--space-2); }
@@ -354,7 +386,7 @@
 
 /* A clash where the column has room: each meeting at its own start and end, side by side, with a danger outline, and one "Clash" marker
    (an icon and a word) on the first. Narrower, the one card above holds them all. */
-.slot[data-clash][data-side] { min-height: 2rem; }
+.slot[data-clash][data-side] { min-height: min(2rem, calc(var(--hour) / 2)); }
 .clashSide { list-style: none; margin: 0; padding: 0; position: relative; height: 100%; }
 .clashMember { position: absolute; min-width: 0; box-sizing: border-box; padding: 0; border: 1.5px solid var(--danger); border-radius: var(--radius-md); background: var(--surface); }
 .clashMember[data-plain] { border-color: var(--border-strong); }  /* shares the time with a clash but is no part of it */
@@ -381,6 +413,8 @@
 /* Entries that overlap without clashing and are too many for the day's width: one card, in the neutral edge. */
 .overlapCard { border-color: var(--border-strong); background: var(--surface-sunk); }
 .overlapCard .clashHead { color: var(--text-muted); }
+/* Why entries on at once are no clash: its own line under the card's heading, in the body's weight. */
+.overlapWhy { display: block; font-weight: var(--weight-regular); color: var(--text); overflow-wrap: anywhere; }
 .clashRow { flex-wrap: wrap; }
 .clashRow .when { flex: none; }
 /* A title that has no room beside its time goes under it, whole, rather than breaking a word in a narrow column. */
@@ -408,7 +442,7 @@
 
 /* A clash card too short for its meetings in full draws each on one line: its title (the time and place are in the row's hover text, its
    name and the pane), under the short heading. */
-.clash[data-compact] .clashRow { min-height: 0; }
+.clash[data-compact] .clashRow { min-height: 1.5rem; }  /* a row stays a 24px target (WCAG 2.2 target size) */
 /* The time is out of sight and still in the row's name: no width, no text size, so nothing of it is drawn or cut. */
 .clash[data-compact] .clashRow .when { flex: none; width: 0; overflow: hidden; font-size: 0; line-height: 0; margin: 0; padding: 0; }
 /* A title is never cut (the card lists every title whole): it is one line when it fits and wraps when it does not. */
@@ -424,3 +458,16 @@
 /* Past a phone the key to the sides is the last thing in the views row, taking what is left and never wrapping. */
 .keyInRow { flex: 1 1 8rem; min-width: 0; display: flex; }
 .keyInRow:empty { display: none; }
+
+/* The "Showing" menu: the sides, then the calendars, one list under the other; the weekends switch stands beside it on the tab row. */
+.showing { display: inline-flex; min-width: 0; max-width: 100%; }
+.showingBody { display: grid; gap: var(--space-3); min-width: 0; }
+.weekends { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--btn-h-sm); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--text); cursor: pointer; }
+.weekends input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.tabsRow { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2) var(--space-4); min-width: 0; }
+.lane[data-add-slot] { cursor: cell; }
+/* An empty day: one line in words, with the way to add to it. */
+.emptyDay { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-width: 0; padding: var(--space-2) var(--space-3); border: 1px dashed var(--border-strong); border-radius: var(--radius-md); color: var(--text-muted); }
+.emptyDay p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+/* The panel's primary: the way to the entry's own calendar, with the address it goes to beside it. */
+.paneOut { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }

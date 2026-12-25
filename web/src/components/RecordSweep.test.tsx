@@ -39,7 +39,7 @@ const kinds: Kind[] = [
         { id: "ACT-2", text: "Check the cover", owners: [], origin: null },
       ],
       completed_actions: [{ id: "ACT-3", text: "Book the printer", project: "PRJ-1", project_name: "Harbor", done_by: ["Robin Sample"], done_on: "2026-10-12" }],
-      activity: [{ at: "2026-10-12T09:00:00Z", kind: "person", id: "PER-1", name: "Robin Sample", op: "record.set", field: "why_they_matter", actor: "assistant", by_assistant: true }],
+      activity: [{ at: "2026-10-12T09:00:00Z", kind: "person", id: "PER-1", name: "Robin Sample", op: "record.set", fields: ["why_they_matter"], actor: "assistant", by_assistant: true }],
     },
   },
   {
@@ -91,7 +91,7 @@ function serve(k: Kind, id: string) {
     open_questions: [],
     completed_actions: [],
     fact_source: null,
-    activity: [{ at: "2026-10-12T09:00:00Z", kind: k.kind, id, name, op: "record.edit", field: "due", actor: "assistant", by_assistant: true }],
+    activity: [{ at: "2026-10-12T09:00:00Z", kind: k.kind, id, name, op: "record.edit", fields: ["due"], actor: "assistant", by_assistant: true }],
     ...k.page,
   };
   const routes: Routes = {
@@ -115,7 +115,11 @@ test.each(kinds.map((k) => [k.kind, k] as const))("the page of a %s record says 
   const view = renderApp(<RecordPage kind={k.kind} id={id} onBack={() => {}} />);
   await screen.findByRole("region", { name: "Details" });
   await screen.findByRole("region", { name: "Activity" });
-  if (k.page?.open_actions) await screen.findByRole("region", { name: /Open with/ });
+  if (k.page?.open_actions) {
+    // A person's overview links to the Open items tab, which holds the list.
+    if (k.kind === "person") await userEvent.click(await screen.findByRole("button", { name: /open with Robin: see/ }));
+    await screen.findByRole("region", { name: /Open with/ });
+  }
   if (k.kind === "fact") await screen.findByRole("button", { name: /^from / });
   const stored = k.views.filter((f) => f.type === "choice" && !f.value_list).flatMap((f) => f.options ?? []);
   sweep(view.container, stored);

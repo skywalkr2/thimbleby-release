@@ -39,13 +39,13 @@ describe("the view tabs", () => {
     await open();
     const list = screen.getByRole("tablist", { name: "View" });
     const tabs = within(list).getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual(["Day", "Work week", "Week", "Month", "Timeline"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["Day", "Week", "Month", "Timeline"]);
     expect(tabs.filter((t) => t.tabIndex === 0)).toHaveLength(1);
-    expect(screen.getByRole("tab", { name: "Work week" })).toHaveAttribute("aria-selected", "true");
-    screen.getByRole("tab", { name: "Work week" }).focus();
-    await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("tab", { name: "Week" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: "Week" })).toHaveFocus();
+    screen.getByRole("tab", { name: "Week" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Month" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Month" })).toHaveFocus();
     await user.keyboard("{End}");
     expect(screen.getByRole("tab", { name: "Timeline" })).toHaveAttribute("aria-selected", "true");
     await user.keyboard("{ArrowRight}");
@@ -141,7 +141,7 @@ describe("a grid cut at the bottom", () => {
     const scrolled = vi.fn();
     Element.prototype.scrollBy = scrolled as unknown as typeof Element.prototype.scrollBy;
     await open(WEEK);
-    const cue = await screen.findByRole("button", { name: /more meetings? below$/ });
+    const cue = await screen.findByRole("button", { name: /more (entry|entries) below$/ });
     await user.click(cue);
     expect(scrolled).toHaveBeenCalled();
     spy.mockRestore();

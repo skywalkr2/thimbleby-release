@@ -25,7 +25,7 @@ from engine.applier import apply_as_person
 from engine.config import Config
 from engine.intake import IntakeError
 from engine.names import People
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.today import zone
 from engine.worker import Events, Worker
@@ -39,7 +39,7 @@ def build_reminder_router(ws: Workspace, cfg: Config, store: Store, events: Even
         try:
             return fn()
         except (StoreError, IntakeError, ValueError, KeyError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
 
     def text_of(form: reminder_template.Rendered) -> ReminderTextView:
         return ReminderTextView(subject=form.subject, body=form.body, event_title=form.event_title)
@@ -70,23 +70,29 @@ def build_reminder_router(ws: Workspace, cfg: Config, store: Store, events: Even
             if not act_accounts.acting_on(cfg, chosen.where_account):
                 stale = ["acting"]
         known = act_accounts.known(store, cfg)
+        carriers = [
+            (
+                a,
+                ReminderAccountView(
+                    id=a.id,
+                    label=a.label,
+                    mail=reminder_content.channel_for(store.plugins, a.id, "mail") is not None,
+                    calendar=reminder_content.channel_for(store.plugins, a.id, "calendar") is not None,
+                ),
+            )
+            for a in known
+        ]
+        accounts = [v for a, v in carriers if a.acting and (v.mail or v.calendar)]
+        switch_on = [v for a, v in carriers if not a.acting and (v.mail or v.calendar)]
+        # Each form has its own reason: an account that could never carry it is no reason to be asked to switch it on.
         missing: dict[str, str] = {}
         for form in ("mail", "calendar"):
-            if any(a.acting and reminder_content.channel_for(store.plugins, a.id, form) for a in known):
+            if any(getattr(v, form) for v in accounts):
                 continue
-            missing[form] = (
-                "no_account" if not known else "acting_off" if not any(a.acting for a in known) else "no_channel"
-            )
-        accounts = [
-            ReminderAccountView(
-                id=a.id,
-                label=a.label,
-                mail=reminder_content.channel_for(store.plugins, a.id, "mail") is not None,
-                calendar=reminder_content.channel_for(store.plugins, a.id, "calendar") is not None,
-            )
-            for a in act_accounts.known(store, cfg)
-            if a.acting
-        ]
+            # A plain mailbox holds no calendar, so with nothing else connected no calendar is signed in.
+            holds = [a for a in known if form == "mail" or act_accounts.kind_of(a.id) != act_accounts.MAILBOX]
+            off = any(getattr(v, form) for v in switch_on)
+            missing[form] = "acting_off" if off else "no_channel" if holds else "no_account"
         shown = reminder_template.example(root, at=worker.now(), tz=zone(cfg), app=cfg.workspace.name)
         return ReminderWhereView(
             where=chosen.where,
@@ -94,7 +100,8 @@ def build_reminder_router(ws: Workspace, cfg: Config, store: Store, events: Even
             account_label=act_accounts.label_of(store, cfg, chosen.where_account or None),
             standing=standing,
             stale=stale,
-            accounts=[a for a in accounts if a.mail or a.calendar],
+            accounts=accounts,
+            switch_on=switch_on,
             missing=missing,
             template_version=reminder_template.version(root),
             example=ReminderExampleView(item=text_of(shown["item"]), plain=text_of(shown["plain"])),
@@ -164,7 +171,7 @@ def build_reminder_router(ws: Workspace, cfg: Config, store: Store, events: Even
             "read_version": body.read_version or record.version,
         }
         cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Changed on screen"))
-        events.changed()
+        events.wrote()
         return Applied(changeset=cs_id)
 
     return r

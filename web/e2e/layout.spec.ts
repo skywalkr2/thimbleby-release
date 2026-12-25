@@ -47,14 +47,14 @@ const SCREENS: Array<{ name: string; hash: string; ready: (page: Page) => Promis
   },
   { name: "Follow-ups", hash: "work/followups", ready: (page) => heading(page, "Follow-ups") },
   { name: "To-dos and questions", hash: "work/open", ready: (page) => heading(page, "To-dos and questions") },
-  { name: "What changed", hash: "work/changed", ready: (page) => heading(page, "What changed") },
-  { name: "Handled for you", hash: "work/handled", ready: (page) => heading(page, "Handled for you") },
+  { name: "What changed", hash: "work/changed", ready: (page) => heading(page, /^What .+ did$/) },
+  { name: "Taken care of", hash: "work/handled", ready: (page) => heading(page, /^What .+ did$/) },
   { name: "Stages", hash: "work/stages", ready: (page) => heading(page, "Stages") },
   { name: "Projects", hash: "records/projects", ready: (page) => text(page, strings["token-02"]) },
   { name: "People", hash: "records/people", ready: (page) => text(page, strings["email-03"]) },
   { name: "Files", hash: "records/files", ready: (page) => heading(page, "Files") },
   { name: "Notes", hash: "records/notes", ready: (page) => heading(page, "Notes") },
-  { name: "Knowledge", hash: "records/knowledge", ready: (page) => heading(page, "Knowledge") },
+  { name: "Knowledge", hash: "records/knowledge", ready: (page) => heading(page, /^What .+ has learned$/) },
   {
     name: "Connections",
     hash: "settings/connections",
@@ -67,13 +67,14 @@ const SCREENS: Array<{ name: string; hash: string; ready: (page: Page) => Promis
   },
   { name: "Add-ons", hash: "settings/addons", ready: (page) => section(page, "Add-ons") },
   { name: "Settings", hash: "settings", ready: (page) => heading(page, "Settings") },
-  { name: "Quality", hash: "quality", ready: (page) => expect(page.getByRole("heading", { level: 1, name: /^How .+ is doing$/ })).toBeVisible(LOADED) },
+  { name: "Quality", hash: "quality", ready: (page) => expect(page.getByRole("heading", { level: 1, name: /^.+ accuracy and costs$/ })).toBeVisible(LOADED) },
+  { name: "User guide", hash: "guide", ready: (page) => expect(page.getByRole("heading", { level: 2, name: "When something goes wrong" })).toBeVisible(LOADED) },
   // Each section of Settings, with its help beside the settings or under them.
   {
-    name: "Settings: AI accounts",
+    name: "Settings: AI and spending",
     hash: "settings/ai",
     ready: async (page) => {
-      await section(page, "AI accounts");
+      await section(page, "AI and spending");
       // Under the accounts, behind a closed disclosure: which model does what, with its lists and the routing rules.
       await page.getByText("Choose which account does each kind of work", { exact: true }).click();
       await expect(page.getByRole("heading", { level: 3, name: "Which model does what" })).toBeVisible(LOADED);
@@ -81,7 +82,7 @@ const SCREENS: Array<{ name: string; hash: string; ready: (page: Page) => Promis
     },
   },
   { name: "Settings: Backups", hash: "settings/backups", ready: (page) => section(page, "Backups") },
-  { name: "Settings: Notices", hash: "settings/today", ready: (page) => section(page, "Notices") },
+  { name: "Settings: Your day", hash: "settings/today", ready: (page) => section(page, "Your day") },
   { name: "Settings: Appearance", hash: "settings/appearance", ready: (page) => section(page, "Appearance") },
   { name: "Settings: Quick links", hash: "settings/links", ready: (page) => section(page, "Quick links") },
   { name: "Settings: Advanced", hash: "settings/advanced", ready: (page) => section(page, "Advanced") },
@@ -108,9 +109,9 @@ test.describe("no screen is wider than the window", () => {
     // The assistant's work on a note: a Today line to review, whose items the details pane shows.
     const handed = await page.request.post("api/handin", { data: { note: strings["web-02"] } });
     expect(handed.ok()).toBe(true);
-    // A batch that needs no decision is Handled's (design 7.7), so wait for it by what the server says there.
+    // What was done needs no decision (design 7.7), so wait for it by what the server lists as done.
     await expect
-      .poll(async () => ((await (await page.request.get("api/handled/batches")).json()) as Array<{ kind: string }>).some((line) => line.kind === "review"), {
+      .poll(async () => ((await (await page.request.get("api/handled/work?q=")).json()) as { days: unknown[] }).days.length > 0, {
         timeout: 30_000,
       })
       .toBe(true);
@@ -140,25 +141,49 @@ test.describe("no screen is wider than the window", () => {
           await page.evaluate(() => document.querySelectorAll<HTMLElement>("body *").forEach((e) => (e.style.letterSpacing = "")));
         }
       }
-      // The batch looked over, under its row on Handled.
+      // A row of what the assistant did, open into its steps.
       await page.evaluate(() => {
         window.location.hash = "work/handled";
       });
-      // A batch that needs no decision is Handled's (design 7.7): its items open under its row there.
-      const review = page.locator("[data-handled-batches] li[data-row]").first();
-      await expect(review).toBeVisible(LOADED);
-      await review.getByRole("button", { name: "Look over", exact: true }).click();
-      await expect(page.locator("[data-batch-detail]").first()).toBeVisible(LOADED);
-      await expect(page.locator("[data-batch-detail]").first().getByRole("button", { name: /^Correct: / }).first()).toBeVisible(LOADED);
+      await page.getByRole("group", { name: "Which list" }).getByRole("button", { name: /^What .+ did/ }).click();
+      const newest = page.locator("[data-handled-work] [data-standing]").first();
+      await expect(newest).toBeVisible(LOADED);
+      // Found again by its own key: another row may arrive above it while it opens.
+      const key = await newest.evaluate((row) => row.getAttribute("aria-labelledby") ?? "");
+      const did = key ? page.locator(`[data-handled-work] [data-standing][aria-labelledby="${key}"]`) : newest;
+      await did.getByRole("button", { name: /^What .+ did \(\d+\)/ }).click();
+      await expect(did.locator("[data-handled-result] [data-item]").first()).toBeVisible(LOADED);
       const found = await overflow(page);
       if (tooWide(found)) wide.push(`Details at ${size.width}: ${JSON.stringify(found)}`);
-      // Left before the next width: below 1280px the review is a sheet with a history entry of its own, which it takes
-      // back off when a wider window turns it into the panel; a page load started while that step is under way would be
-      // cut short. Going to another screen closes it without that step.
-      await page.evaluate(() => {
-        window.location.hash = "work/open";
-      });
-      await expect(page.locator("[data-batch-detail]")).toHaveCount(0);
+    }
+    expect(wide).toEqual([]);
+  });
+
+  // The text size (S-1852) is the installed window's own zoom: at a size it draws the page that many times bigger, so the page
+  // lays out in the window's width divided by it, as a browser's zoom does. The window is never narrower than 760 by 560 and
+  // opens at up to 1280 by 860 (engine/appwindow_backends.py), so the largest size (twice) lays out in 380 by 280 up to 640
+  // by 430, and the larger (one and a half times) in 507 by 373 up to 853 by 573. Every main screen is measured there.
+  test("at each larger text size every main screen fits the room the installed window leaves it, with nothing sideways", async ({ page }) => {
+    test.setTimeout(240_000);
+    const wide: string[] = [];
+    const installed = [
+      { width: 760, height: 560 },
+      { width: 1280, height: 860 },
+    ];
+    for (const zoom of [2, 1.5]) {
+      for (const size of installed) {
+        const room = { width: Math.floor(size.width / zoom), height: Math.floor(size.height / zoom) };
+        await page.setViewportSize(room);
+        await page.goto("?token=e2e-token");
+        for (const screen of SCREENS) {
+          await page.evaluate((hash) => {
+            window.location.hash = hash;
+          }, screen.hash);
+          await screen.ready(page);
+          const found = await overflow(page);
+          if (tooWide(found)) wide.push(`${screen.name} at ${zoom}x in a ${size.width}px window: ${JSON.stringify(found)}`);
+        }
+      }
     }
     expect(wide).toEqual([]);
   });
@@ -267,14 +292,21 @@ test.describe("no screen is wider than the window", () => {
       // The address is changed only once the first screen is ready: the app takes a change of it from then on, and a change made
       // sooner is lost (a busy machine drew the first screen late, and the test then waited on a screen that never opened).
       await openScreen(page, "settings/ai");
-      await section(page, "AI accounts");
+      await section(page, "AI and spending");
       await page.getByRole("button", { name: "Add an account" }).first().click();
       const panel = page.getByRole("dialog", { name: "Add an account" });
       await expect(panel).toBeVisible(LOADED);
       await check(`${width}px, as opened`);
+      // Choosing a service shows it alone; this goes back to the list when one is chosen.
+      const toList = async () => {
+        const back = panel.getByRole("button", { name: "Choose a different service" });
+        if (await back.isVisible()) await back.click();
+      };
+      await toList();
       // Open every line under Something else, so the longest cards show.
       const more = panel.getByRole("radio", { name: /Something else/ });
       if (await more.count()) await more.first().click();
+      await toList();
       for (const line of await panel.getByRole("button", { name: /^(Another service|An app or program|One on this computer)/ }).all()) {
         if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
       }
@@ -282,21 +314,23 @@ test.describe("no screen is wider than the window", () => {
       // Each kind in turn, since choosing one opens its own fields.
       const kinds = await panel.locator('input[type="radio"][name^="ai-kind"]').evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value));
       for (const kind of new Set(kinds.filter(Boolean))) {
-        await panel.locator(`input[type="radio"][name^="ai-kind"][value="${kind}"]`).first().click({ force: true });
+        await toList();
+        await panel.locator(`input[type="radio"][name^="ai-kind"][value="${kind}"]`).first().evaluate((el) => (el as HTMLInputElement).click());
         await check(`${width}px, kind ${kind}`);
       }
-      // A key typed into a service that takes one, then Check: the model list holds a long id, then the service refuses with a long reason.
+      // A key typed into a service that takes one, then Enter, which checks it: the model list holds a long id, then the service refuses with a long reason.
       const key = panel.locator("input#ai-key");
-      await panel.locator('input[type="radio"][name^="ai-kind"]').first().click({ force: true });
+      await toList();
+      await panel.locator('input[type="radio"][name^="ai-kind"]').first().evaluate((el) => (el as HTMLInputElement).click());
       if (await key.count()) {
         await key.first().fill("secret-value");
-        await panel.getByRole("button", { name: "Check", exact: true }).click();
+        await key.first().press("Enter");
         await expect(panel.locator("#ai-model")).toBeAttached(LOADED);
         // What a closed disclosure holds is measured too.
         await page.evaluate(() => document.querySelectorAll('[role="dialog"] details').forEach((d) => d.setAttribute("open", "")));
         await check(`${width}px, models listed, a long id`);
         listed = { models: [], problem: long };
-        await panel.getByRole("button", { name: "Check", exact: true }).click();
+        await key.first().press("Enter");
         await expect(panel.getByText(long.slice(0, 20)).first()).toBeVisible(LOADED);
         await check(`${width}px, the service refused with a long reason`);
       }
@@ -310,7 +344,7 @@ test.describe("no screen is wider than the window", () => {
       await page.evaluate(() => {
         window.location.hash = "quality";
       });
-      await expect(page.getByRole("heading", { level: 1, name: /^How .+ is doing$/ })).toBeVisible(LOADED);
+      await expect(page.getByRole("heading", { level: 1, name: /^.+ accuracy and costs$/ })).toBeVisible(LOADED);
       expect(tooWide(await overflow(page)), `Quality at ${width}px`).toBe(false);
     }
   });
@@ -326,7 +360,7 @@ test.describe("no screen is wider than the window", () => {
       await page.evaluate(() => {
         window.location.hash = "work/changed";
       });
-      await heading(page, "What changed");
+      await heading(page, /^What .+ did$/);
       await expect(page.locator("ol[data-row-list]:not([data-detail]) > li [data-expander]").first()).toBeVisible(LOADED);
       // Each row is as tall as its title and what is under it: no line is cut by a row that keeps one height.
       const rows = await page.evaluate(() =>
@@ -368,16 +402,28 @@ test.describe("no screen is wider than the window", () => {
       await page.evaluate(() => {
         window.location.hash = "work/changed";
       });
-      await heading(page, "What changed");
-      await expect(page.locator("ol[data-row-list]:not([data-detail]) > li [data-expander]").first()).toBeVisible(LOADED);
-      // Beside the list the detail is already there; on a narrow window the row opens it as a drawer.
-      if (size.width < 1024) await page.locator("ol[data-row-list]:not([data-detail]) > li [data-expander]").first().click();
+      await heading(page, /^What .+ did$/);
+      // The assistant's own change with nothing waiting: a change that waits for the person keeps its list open, and the
+      // person's own change (their note, their edit) is never folded. A row's words do not say which it is, so the rows are
+      // tried in turn until one shows its list folded.
+      const rows = page.locator("ol[data-row-list]:not([data-detail]) > li").filter({ has: page.locator("[data-expander]") }).filter({ hasNotText: /waits for you/ });
+      await expect(rows.first()).toBeVisible(LOADED);
       const card = size.width >= 1024 ? page.locator("[data-detail-pane]") : page.getByRole("dialog");
       const account = card.locator("[data-assistant-account]").first();
+      const fold = card.getByRole("button", { name: /^What .+ did \(\d+\)$/ }).first();
+      let found = false;
+      const tried = Math.min(await rows.count(), 80);
+      for (let at = 0; at < tried && !found; at++) {
+        if (at > 0 && size.width < 1024) await page.keyboard.press("Escape");
+        await rows.nth(at).locator("[data-expander]").first().click();
+        // The card draws its sentence and its folded list in one render: once the sentence is there, the fold is or is not.
+        // (a change with nothing done has no sentence: it is passed over)
+        await account.waitFor({ state: "visible", timeout: 5000 }).catch(() => undefined);
+        found = (await fold.count()) > 0;
+      }
+      expect(found, `a change with its list folded was found among ${tried} rows at ${size.width}px`).toBe(true);
       await expect(account).toBeVisible(LOADED);
       expect(((await account.innerText()) ?? "").trim().length).toBeGreaterThan(0);
-      const fold = card.getByRole("button", { name: /^What .+ did \(\d+\)$/ }).first();
-      await expect(fold).toBeVisible(LOADED);
       await expect(fold).toHaveAttribute("aria-expanded", "false");
       expect(tooWide(await overflow(page)), `closed at ${size.width}px`).toBe(false);
       await fold.click();

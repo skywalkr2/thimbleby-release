@@ -4,6 +4,8 @@ source. Built on the setup tests' workspace."""
 
 from __future__ import annotations
 
+import pytest
+
 from engine.config import load_config
 from tests.test_setup import client, make
 from tests.test_typed_secrets import mailbox_kind, new_source
@@ -27,6 +29,7 @@ def added(c, api, **more):
     return c.post(f"{api}/watch/sources", json=body)
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_a_mail_source_is_added_as_capture_and_says_so(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -38,6 +41,7 @@ def test_a_mail_source_is_added_as_capture_and_says_so(tmp_path):
     assert listed["capture"] is True and listed["capture_address"] == "name+capture@example.com"
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_the_setting_is_changed_later_with_undo_and_each_part_alone(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -70,6 +74,7 @@ def test_the_setting_is_changed_later_with_undo_and_each_part_alone(tmp_path):
     assert back.status_code == 200 and source_of(ws, "work-mail").capture_address == "me+notes@example.com"
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_an_address_that_is_not_one_and_a_source_that_does_not_read_mail_are_refused_in_plain_words(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)

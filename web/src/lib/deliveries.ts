@@ -1,7 +1,7 @@
 // A parcel or order on the schedule (design 7.7): its date range, who carries it and its tracking number as text, and how
 // far it has got in words. Every word comes from the wording sheet; nothing here is told apart by color alone.
 import type { S } from "./api";
-import { clockDay, monthDay } from "./dates";
+import { clockDay, monthDays } from "./dates";
 import type { useWords } from "./wording";
 
 type T = ReturnType<typeof useWords>["t"];
@@ -21,7 +21,7 @@ export function deliveryRange(item: Item, t: T): string | null {
   if (!item.delivery?.dated || !item.end) return null;
   const first = clockDay(item.start);
   const last = clockDay(item.end);
-  return first === last ? null : t("today.agenda.range", { start: monthDay(first), end: monthDay(last) });
+  return first === last ? null : t("today.agenda.range", monthDays(first, last));
 }
 
 /** The carrier as it is written, for the line under the title. The tracking number is never shown as text: the carrier's
@@ -39,7 +39,7 @@ export function deliveryStatusWord(item: Pick<S["AgendaItemView"], "delivery">, 
 }
 
 /** A delivery as the lines of a record page's details: its status, carrier, tracking number and order number in plain
- * words, and that its date is not known yet; never the stored object. Its own page is the one place the tracking number is
+ * words (a delivery with no tracking number says so beside its control to add one, not here), and that its date is not known yet; never the stored object. Its own page is the one place the tracking number is
  * written out: the schedule's rows link to the carrier's page instead. */
 export function deliveryLines(delivery: DeliveryFields | null | undefined, t: T): string[] {
   if (!delivery) return [];
@@ -48,7 +48,10 @@ export function deliveryLines(delivery: DeliveryFields | null | undefined, t: T)
     status,
     !delivery.dated && delivery.status !== "arrived" ? t("today.agenda.delivery.no_date") : null,
     delivery.carrier ? t("record.delivery.carrier", { carrier: delivery.carrier }) : null,
-    delivery.tracking ? t("record.delivery.tracking", { number: delivery.tracking }) : t("record.delivery.no_tracking"),
+    delivery.tracking ? t("record.delivery.tracking", { number: delivery.tracking }) : null,
     delivery.order ? t("record.delivery.order", { number: delivery.order }) : null,
   ].filter((x): x is string => !!x);
 }
+
+/** What a person pasted as a tracking number: the spaces around and inside it are not part of it. */
+export const pastedNumber = (value: string): string => value.replace(/\s+/g, "");

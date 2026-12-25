@@ -4,6 +4,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type S } from "../lib/api";
+import { placeCursorNextFrame } from "../lib/cursor";
 import { listsOn, offers, useListChange, useValueLists, type ListsPlace, type ValueList } from "../lib/lists";
 import { readable, readableTail } from "../lib/records";
 import { useSides } from "../lib/sides";
@@ -100,7 +101,7 @@ function ListBlock(props: { list: ValueList }) {
   const meaning: Meaning | null = list.status ? (chosenMeaning ?? suggestion.data?.meaning ?? "open") : null;
 
   // After a change the row that held focus may be gone, so focus goes to the list's own name.
-  const settle = () => window.requestAnimationFrame(() => document.getElementById(`${base}-name`)?.focus());
+  const settle = () => placeCursorNextFrame(() => document.getElementById(`${base}-name`)?.focus());
 
   const run = async (go: () => Promise<S["Applied"]>, message: string) => {
     setProblem("");

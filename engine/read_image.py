@@ -143,6 +143,35 @@ def hand_in(
     return HandedPicture("queued", request.id, stored.id, None)
 
 
+def task_for(ws: Workspace, store: Store, cfg: Config, stored: Any, data: bytes) -> AiTask:
+    """The one call that reads a kept picture."""
+    instructions = render(
+        TASK,
+        {"assistant_name": cfg.workspace.assistant_name},
+        workspace_root=ws.root,
+    )
+    knowledge_section = "Knowledge section:\nNo workspace knowledge is needed to read the picture."
+    stable = "\n\n".join(part for part in (practice(TASK), knowledge_section) if part)
+    knowledge = RunKnowledge(stable_chars=len(knowledge_section))
+    from engine.tasks import settings
+
+    kind_settings = settings(cfg, store.plugins.tasks.get(TASK), TASK)
+    return AiTask(
+        kind=TASK,
+        instructions=instructions,
+        stable=stable,
+        request="Read all visible words in the picture and briefly describe other meaningful content.",
+        output_schema={},
+        temperature=kind_settings.temperature,
+        max_output=kind_settings.max_output,
+        output="text",
+        expected_output=kind_settings.expected_output,
+        knowledge=knowledge.model_dump(),
+        image=Image(data, stored.data["media_type"], stored.data["name"]),
+        min_context=kind_settings.min_context,
+    )
+
+
 def process(
     ws: Workspace,
     store: Store,
@@ -164,6 +193,7 @@ def process(
         _data_level_cause,
         _set,
         about,
+        is_waiting_for_network,
         needs_you,
         person_is_set,
         wait_for_network,
@@ -189,31 +219,7 @@ def process(
         return needs_you(store, request_id, str(err), cause=_data_level_cause(err))
 
     _, data = read_bytes(store, stored.id)
-    instructions = render(
-        TASK,
-        {"assistant_name": cfg.workspace.assistant_name},
-        workspace_root=ws.root,
-    )
-    knowledge_section = "Knowledge section:\nNo workspace knowledge is needed to read the picture."
-    stable = "\n\n".join(part for part in (practice(TASK), knowledge_section) if part)
-    knowledge = RunKnowledge(stable_chars=len(knowledge_section))
-    from engine.tasks import settings
-
-    kind_settings = settings(cfg, store.plugins.tasks.get(TASK), TASK)
-    task = AiTask(
-        kind=TASK,
-        instructions=instructions,
-        stable=stable,
-        request="Read all visible words in the picture and briefly describe other meaningful content.",
-        output_schema={},
-        temperature=kind_settings.temperature,
-        max_output=kind_settings.max_output,
-        output="text",
-        expected_output=kind_settings.expected_output,
-        knowledge=knowledge.model_dump(),
-        image=Image(data, stored.data["media_type"], stored.data["name"]),
-        min_context=kind_settings.min_context,
-    )
+    task = task_for(ws, store, cfg, stored, data)
     estimate = router.estimate(task, data_level=level)
     _set(store, request_id, range_usd=[round(estimate, 4), round(estimate, 4)] if estimate is not None else None)
     budgets = cfg.ai.budgets
@@ -232,12 +238,7 @@ def process(
         return None
     from engine import setup
 
-    if (
-        setup.first_go_holds(ws, cfg)
-        and not granted
-        and (estimate is None or estimate > 0)
-        and not store.read().has("run")
-    ):
+    if setup.first_go_holds(ws, cfg) and not granted:
         _set(store, request_id, state="needs_you", approval="required", waiting=FIRST_GO)
         return None
     if estimate is not None and estimate > budgets.confirm_above_usd and not granted:
@@ -250,9 +251,11 @@ def process(
             waiting=f"{about(estimate, None)} Waiting for you to start it.",
         )
         return None
-    _set(store, request_id, state="running", waiting="With the assistant now", cause=None)
-    if started is not None:
-        started()
+    offline = is_waiting_for_network(req.data)  # then it goes on saying so, and nothing is written, until a call went
+    if not offline:
+        _set(store, request_id, state="running", waiting="With the assistant now", cause=None)
+        if started is not None:
+            started()
     try:
         result, _, _ = router.call(
             task,
@@ -260,13 +263,15 @@ def process(
             data_level=level,
             spend_limit=budgets.per_run_usd if granted else min(budgets.per_run_usd, budgets.confirm_above_usd),
             unpriced_ok=granted,
+            offline_known=offline,
         )
     except AccountPaused as err:
         cause = {"kind": "paused", "account": err.account, "until": err.until.isoformat(), "tier": err.tier or None}
         _set(store, request_id, state="queued", waiting=str(err), cause=cause)
         return None
     except NetworkOffline:
-        return wait_for_network(store, cfg, request_id, now)
+        since = req.data["cause"]["since"] if offline else None
+        return wait_for_network(store, cfg, request_id, now, since=since)
     except CannotReadImages:
         return needs_you(store, request_id, CANNOT_READ_IMAGES)
     except (BudgetReached, NoProvider) as err:
@@ -289,7 +294,7 @@ def process(
         data_level=req.data.get("sensitivity") or stored.data.get("sensitivity"),
         now=now,
     )
-    _set(store, request_id, state="done", waiting=_TURNED)
+    _set(store, request_id, state="done", waiting=_TURNED, cause=None)
     return handed.request
 
 
@@ -323,7 +328,7 @@ def _keep_for_message(
                 _PERSON,
                 read_version=asked.version,
             )
-    _set(store, request_id, state="done", waiting=_TURNED)
+    _set(store, request_id, state="done", waiting=_TURNED, cause=None)
     return None
 
 

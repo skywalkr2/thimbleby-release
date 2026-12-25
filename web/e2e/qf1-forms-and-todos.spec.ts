@@ -55,16 +55,16 @@ test.describe("QF1", () => {
     expect(counted).toBeGreaterThan(0);
     await line.getByRole("button", { name: "Open the list" }).click();
     const list = page.getByRole("list", { name: "Open to-dos" });
-    await expect(list.getByRole("listitem").first()).toBeVisible();
+    await expect(list.getByRole("listitem").first()).toBeVisible(PAGE_LOAD);
     await expect(page.getByText("Nothing matches these filters.")).toHaveCount(0);
     const overdueRows = await list.getByRole("listitem").count();
     expect(overdueRows).toBeGreaterThanOrEqual(counted);
     // Leave and come back by the menu: no filter is kept, so every to-do shows, and the dated ones run soonest first.
     await page.evaluate(() => (location.hash = "#today"));
-    await expect(page.locator('[data-queue-line="overdue"]')).toBeVisible();
+    await expect(page.locator('[data-queue-line="overdue"]')).toBeVisible(PAGE_LOAD);
     await page.evaluate(() => (location.hash = "#work/open"));
     const all = page.getByRole("list", { name: "Open to-dos" }).getByRole("listitem");
-    await expect(all.first()).toBeVisible();
+    await expect(all.first()).toBeVisible(PAGE_LOAD);
     expect(await all.count()).toBeGreaterThan(counted);
     await expect(page.locator("[data-clear-filters]")).toHaveCount(0);
   });

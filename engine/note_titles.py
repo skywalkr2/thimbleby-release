@@ -8,9 +8,9 @@ wrote in its own words is left as written. Pure functions over the input's text;
 from __future__ import annotations
 
 import re
-from email.utils import parseaddr
 from typing import Any
 
+from engine.mail_addresses import name_and_address
 from engine.reply_lines import leading_headers
 from engine.sides import word
 from engine.titles import TOPIC_WORDS, _clean_subject, _who
@@ -49,7 +49,7 @@ def sender_name(sender: str, people: Any) -> str:
         return shown
     from engine.titles import readable_sender
 
-    return readable_sender(parseaddr(sender)[1])
+    return readable_sender(name_and_address(sender)[1])
 
 
 def title_of(cfg: Any, people: Any, raw_input: str | None) -> str | None:

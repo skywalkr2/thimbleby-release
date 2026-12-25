@@ -8,9 +8,9 @@ Editing, closing, reassigning, holding and dropping from a row use the routes th
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from api.schemas import (
     ActionMergeIn,
@@ -20,12 +20,14 @@ from api.schemas import (
     DoneActionView,
     DoneItemsView,
     GuessView,
+    NotShownView,
     OpenActionView,
     OpenItemsView,
     OpenQuestionView,
     OwnerNameView,
 )
 from api.scoped import read_scoped
+from engine import safe_lists
 from engine.applier import apply_as_person
 from engine.config import Config
 from engine.open_items import (
@@ -38,7 +40,7 @@ from engine.open_items import (
     open_questions,
     waits_on_person,
 )
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.today import zone
 from engine.worker import Events, Worker
@@ -96,7 +98,7 @@ def build_open_items_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         try:
             return fn()
         except (StoreError, ValueError, KeyError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
 
     @r.get("/open-items")
     def open_items() -> OpenItemsView:
@@ -105,13 +107,31 @@ def build_open_items_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         question still waiting, with who it waits on and since when."""
         now = worker.now()
         today = now.astimezone(zone(cfg)).date()
-        with store.read_scope():
+
+        def listed() -> OpenItemsView:
             return OpenItemsView(
                 actions=[_action(a, cfg.workspace.user.person) for a in open_actions(store, cfg, today, now=now)],
                 questions=[_question(q) for q in open_questions(store, cfg, today, now)],
                 stale_days=cfg.ui.today.stale_after_days,
                 rows_shown=cfg.ui.open_rows_shown,
             )
+
+        with store.read_scope():
+            return safe_lists.build(store, safe_lists.OPEN_ITEMS, listed)
+
+    @r.get("/left-out")
+    async def left_out(
+        listed: Annotated[
+            Literal["followups", "open-items", "today/todo", "today/queue", "brief"],
+            Query(alias="list", description="The list, by the path that answers it."),
+        ],
+    ) -> list[NotShownView]:
+        """The records a list couldn't show the last time it was made, for the list to say so with a way to open or
+        remove each. Kept in memory by the read of the list itself, so this reads no record."""
+        return [
+            NotShownView(kind=x.kind, id=x.id, title=x.title, can_remove=x.kind in ("action", "question"))
+            for x in safe_lists.left_out(store, listed)
+        ]
 
     @r.get("/open-items/done")
     def done_items() -> DoneItemsView:
@@ -136,19 +156,20 @@ def build_open_items_router(ws: Workspace, cfg: Config, store: Store, events: Ev
             raise HTTPException(status_code=409, detail=said("routes.there_is_no_guess_on_this_todo"))
         op = {"op": "action.owners", "id": action_id, "owners": mark["owners_before"]}
         done = guard(lambda: apply_as_person(store, cfg, [op], "Took back a guess"))
-        events.changed()
+        events.wrote()
         return Applied(changeset=done)
 
     @r.post("/actions/{action_id}/merge")
     def merge(action_id: str, body: ActionMergeIn) -> Applied:
-        """Keep this action and close the one it nearly repeats, as one change with one Undo. Its notes gain the other's
-        words, it takes the earlier date, and the other is dropped, which is a correction the assistant learns from."""
+        """Keep this action and close the one it nearly repeats, as one change with one Undo. It takes what it hasn't
+        and the other has, its notes say the rest, and the other is dropped, which is a correction the assistant learns
+        from."""
         if store.read().get("action", action_id) is None:
             raise HTTPException(
                 status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
             )
         done = guard(lambda: merge_actions(store, cfg, action_id, body.other, body.read_version, body.other_version))
-        events.changed()
+        events.wrote()
         return Applied(changeset=done)
 
     return r

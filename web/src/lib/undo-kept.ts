@@ -1,6 +1,7 @@
 // What an Undo left behind (design 7.6): a note the change drafted or sent can outlive the Undo. The one shared Undo toast says
 // where each stands (already sent, may have gone out, or not sent yet and still able to go), and for one that can still go it
-// offers "Withdraw it". Withdrawn is said only when the server withdrew it; a refusal reads the note again and says what it is.
+// offers "Withdraw it". A detail that was changed since stays as it is, and that is said the same way.
+// Withdrawn is said only when the server withdrew it; a refusal reads the note again and says what it is.
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { ApiError, api, type S } from "./api";
@@ -16,6 +17,12 @@ const STATES: readonly StateName[] = ["sent", "unsure", "can_go"];
 export function keptOf(result: unknown): Kept[] {
   const kept = (result as { kept?: unknown } | null | undefined)?.kept;
   return Array.isArray(kept) ? (kept as Kept[]).filter((k) => !!k && typeof k.act === "string" && STATES.includes(k.state)) : [];
+}
+
+/** How many details an Undo left as they are because they were changed since, and whether a sorting rule couldn't be put back. */
+export function leftOf(result: unknown): { left: number; rules: boolean } {
+  const { left, rules_left } = (result ?? {}) as { left?: unknown; rules_left?: unknown };
+  return { left: Array.isArray(left) ? left.length : 0, rules: rules_left === true };
 }
 
 /** Says what an Undo left. Returns true when it had something to say (the shared "Undone." is then not added). */
@@ -57,18 +64,21 @@ export function useSayKept(): (result: unknown) => boolean {
   return useCallback(
     (result: unknown) => {
       const kept = keptOf(result);
-      if (kept.length === 0) return false;
+      const { left, rules } = leftOf(result);
+      if (kept.length === 0 && left === 0 && !rules) return false;
       const parts = STATES.flatMap((state) => {
         const n = kept.filter((k) => k.state === state).length;
         return n > 0 ? [tn(`undo.kept.${state}`, n)] : [];
       });
+      if (left > 0) parts.push(tn("undo.left", left));
+      if (rules) parts.push(t("undo.rules_left"));
       const canGo = kept.filter((k) => k.state === "can_go");
       const buttons = canGo.map((k) => ({ label: t("undo.kept.withdraw"), run: () => withdraw(k.act) }));
       const toast: ToastInput = {
         message: [t("toast.undone"), ...parts].join(" "),
         action: buttons[0],
         more: buttons.slice(1),
-        tone: canGo.length > 0 || kept.some((k) => k.state === "unsure") ? "warn" : "done",
+        tone: rules || left > 0 || canGo.length > 0 || kept.some((k) => k.state === "unsure") ? "warn" : "done",
       };
       push(toast);
       return true;

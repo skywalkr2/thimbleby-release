@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
+from engine import closes
 from engine.promises import is_promise
 from engine.quality import at_of, week_of, weeks_in
 from engine.storage import StoreError, WriteContext
@@ -109,7 +110,7 @@ def promises_kept(view: Any, me: str | None, now: datetime, days: int, here: tzi
             continue
         if not any(o.get("person") == me for o in d.get("owners") or []):
             continue
-        closed = [r for r in changes.get(record.id, []) if r["field"] == "status" and r["after"] == "done"]
+        closed = [r for r in changes.get(record.id, []) if closes.closing(r)]
         when = _within(closed[-1]["at"], start, now) if closed else None
         if when is not None:
             counts[week_of(when, here)] = counts.get(week_of(when, here), 0) + 1
@@ -123,9 +124,7 @@ def false_alerts(view: Any, now: datetime, days: int, here: tzinfo) -> tuple[dic
     corrected: dict[date, int] = {}
     for signal in view.list("signal"):
         kind = signal.data["kind"]
-        if (kind not in FALSE_ALERT_CORRECTIONS and kind != "suggestion_chosen") or (
-            kind == "pulled_back" and signal.data.get("note") == TAKEN_BACK
-        ):
+        if kind not in FALSE_ALERT_CORRECTIONS | {"suggestion_chosen"} or signal.data.get("note") == TAKEN_BACK:
             continue
         when = _within(signal.data["at"], start, now)
         if when is None:

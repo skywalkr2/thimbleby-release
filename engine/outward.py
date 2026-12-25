@@ -110,7 +110,7 @@ def not_people(view: Any, names: list[str], also: Iterable[str] = ()) -> list[st
 
 
 #: Names that are also ordinary words ("an executive assistant"): in free text they count only where they attribute
-#: something, never as a word in a sentence.
+#: something, never as a word in a sentence, nor where it is somebody's job or title (`_is_someones`).
 GENERIC_NAMES = frozenset({"assistant", "the assistant", "your assistant"})
 #: Where a generic name attributes: after "by", "from" or "per", or before a date, "'s" or "judgment".
 _BEFORE = (
@@ -174,8 +174,79 @@ def _pattern(names: Iterable[str], attribution_only: bool = False) -> re.Pattern
     return re.compile("|".join(parts), re.IGNORECASE | re.MULTILINE)
 
 
+_GROUPS = ("s", "g1", "g2", "g3", "g4")
+#: What may stand right before an ordinary word that is still the app: a word that opens a clause, or an article.
+_APP_BEFORE = frozenset(
+    [
+        "that",
+        "as",
+        "and",
+        "but",
+        "because",
+        "so",
+        "when",
+        "if",
+        "while",
+        "since",
+        "which",
+        "who",
+        "then",
+        "though",
+        "although",
+        "the",
+        "your",
+        "ai",
+    ]
+)
+_WORD_BEFORE = re.compile(r"([\w'\u2019-]+)[ \t]+$")
+#: A dated or judged attribution is the app's whatever stands before it, unless that says whose assistant it is.
+_DATED = re.compile(r"(?:'s|\u2019s)?\s*(?:,\s*\d|\d{1,2}/\d{1,2}|(?:pm\s+)?judge?ment\b)", re.IGNORECASE)
+_WHOSE = re.compile(r"(?:my|our|his|her|their|\w+(?:'s|\u2019s))", re.IGNORECASE)
+#: The rest of a job or a title: a name or a word of the title right after ("Assistant Dean Lopez", "assistant
+#: manager"), never a word that only joins what follows.
+_TITLE_AFTER = re.compile(
+    r"[ \t]+(?!(?:" + _NOT_A_VERB + r"|i|we|they|he|she|today|yesterday)\b)[^\W\d_]", re.IGNORECASE
+)
+#: What an ordinary word does as the subject of a clause: a verb of the past, not the rest of a job's name.
+_DID = re.compile(
+    r"(?:\s+(?:and|&)\s+(?:I|we|me|us|the team))?\s+(?:(?:has|have|had)\s+)?(?:\w+ly\s+)?"
+    r"(?:\w+ed|wrote|written|made|put|found|built|did|done|sent|gave|told|thought|chose|took|says?|thinks?|helps?)\b",
+    re.IGNORECASE,
+)
+#: What a person in that job does as much as the app: passing on what they said.
+_PASSED_ON = re.compile(
+    r"\s+(?:says|said|notes|noted|reports|reported|confirmed|explained|advised|pointed out|put it)\b", re.IGNORECASE
+)
+
+
+def _is_someones(text: str, group: str, start: int, end: int, outgoing: bool) -> bool:
+    """Whether an ordinary word ("assistant") that seems to attribute something is a person: somebody's own assistant
+    ("my assistant said"), a job or a title ("the dental assistant", "Assistant Dean Lopez") and, in what the person
+    sends, the assistant of a place passing something on ("the assistant said she would call")."""
+    after = text[end:]
+    if group == "g1":
+        return _TITLE_AFTER.match(after) is not None
+    found = _WORD_BEFORE.search(text[max(0, start - 60) : start])
+    before = found.group(1) if found is not None else None
+    if _DATED.match(after):
+        return before is not None and _WHOSE.fullmatch(before) is not None
+    if before is not None and before.casefold() not in _APP_BEFORE:
+        return True
+    if group == "g3" and _DID.match(after) is None:
+        return True
+    return outgoing and before is not None and before.casefold() in ("the", "your") and bool(_PASSED_ON.match(after))
+
+
+def _counts(text: str, found: re.Match[str], outgoing: bool) -> bool:
+    """Whether a place the pattern found names the assistant, and not a person in that job."""
+    group = next(k for k in _GROUPS if k in found.groupdict() and found.group(k))
+    if group == "s" or found.group(group).casefold() not in GENERIC_NAMES:
+        return True
+    return not _is_someones(text, group, found.start(group), found.end(group), outgoing)
+
+
 def _matched(found: re.Match[str]) -> str:
-    return next(found.group(k) for k in ("s", "g1", "g2", "g3", "g4") if k in found.groupdict() and found.group(k))
+    return next(found.group(k) for k in _GROUPS if k in found.groupdict() and found.group(k))
 
 
 def name_in(text: str, names: Iterable[str], attribution_only: bool = False) -> str | None:
@@ -184,7 +255,9 @@ def name_in(text: str, names: Iterable[str], attribution_only: bool = False) -> 
     every name only where it attributes something). Case is ignored."""
     names = list(names)
     pattern = _pattern(names, attribution_only)
-    found = pattern.search(text) if pattern is not None and isinstance(text, str) else None
+    if pattern is None or not isinstance(text, str):
+        return None
+    found = next((m for m in pattern.finditer(text) if _counts(text, m, attribution_only)), None)
     if found is None:
         return None
     word = _matched(found)
@@ -375,7 +448,9 @@ def _resourced(text: str, names: list[str], label: str) -> str:
     )
     text = phrase.sub(lambda _m: label, text)
     pattern = _pattern(names)
-    return pattern.sub(lambda _m: label, text) if pattern is not None else text
+    if pattern is None:
+        return text
+    return pattern.sub(lambda m: label if _counts(text, m, False) else m.group(0), text)
 
 
 def sweep(store: Any, cfg: Any) -> str | None:
@@ -387,14 +462,13 @@ def sweep(store: Any, cfg: Any) -> str | None:
     view = store.read()
     names = assistant_names(view, cfg.workspace.assistant_name)
     labels = SourceLabels(view, cfg)
-    pattern = _pattern(names)
     fixes: list[tuple[Any, list[dict[str, Any]]]] = []
     count = 0
     for project in view.list("project"):
         lines = [dict(entry) for entry in project.data.get("log") or []]
         changed = False
         for entry in lines:
-            if pattern is None or not pattern.search(entry["text"]):
+            if name_in(entry["text"], names) is None:
                 continue
             row = _line_row(view, project.id, entry)
             label = labels(row) if row is not None else labels.recorded(_day(entry["on"]))
@@ -456,9 +530,10 @@ def sweep(store: Any, cfg: Any) -> str | None:
 _REWORD = WriteContext("engine", "trusted", "outward.reword")
 
 
-def _relabel(outcome: Mapping[str, Any], view: Any, store: Any, by_prefix: Mapping[str, str]) -> str:
+def _relabel(outcome: Mapping[str, Any], view: Any, store: Any, by_prefix: Mapping[str, str], given: set[str]) -> str:
     """An op's label as it is made now (by title), from the op the changeset kept; where the op can't be read again,
-    the old label with each id replaced by the record's name."""
+    the old label with each id replaced by the record's name. Words in `given` (ones the op's own evidence quotes)
+    are the input's, never taken for ids."""
     from engine.applier import _label
 
     label = str(outcome["label"])
@@ -467,16 +542,26 @@ def _relabel(outcome: Mapping[str, Any], view: Any, store: Any, by_prefix: Mappi
         fresh = _label(model.model_validate(outcome["op"]), view, store) if model is not None else None
     except Exception:
         fresh = None
-    if fresh and not id_words.ids_in(fresh, view, by_prefix):
+    if fresh and not id_words.ids_in(fresh, view, by_prefix, skip=given):
         return fresh
-    return id_words.reword(label, view, by_prefix)
+    return id_words.reword(label, view, by_prefix, skip=given)
+
+
+def _made_by_person(view: Any, changeset: Any) -> bool:
+    """Whether the person made a change themselves, on a screen, with no AI run: its labels are their own words."""
+    if changeset.data.get("run") or changeset.data.get("trust") != "trusted":
+        return False
+    request = view.get("request", changeset.data.get("request") or "")
+    return request is not None and request.data.get("origin") == "pm"
 
 
 def sweep_ids(store: Any, cfg: Any) -> int:
     """Re-make each stored op label that holds the id of a record as labels are made now, naming the record by its
     title. A label is the app's own words, so this changes nothing anyone wrote: record titles are never touched, since
-    a title the person typed is theirs, and the invariant keeps the assistant from writing an id into one. Returns how
-    many changes had a label re-made; 0 when none holds an id."""
+    a title the person typed is theirs, and the invariant keeps the assistant from writing an id into one. The labels
+    of the person's own changes are left as they are, and so is a word the op's own evidence quotes (an outside
+    tracker's key, such as Q-3) and any id of a change, request, run or saved input. Returns how many changes had a
+    label re-made; 0 when none holds an id."""
     view = store.read()
     by_prefix = id_words.prefixes(store.plugins.records)
     label_fixes: list[tuple[Any, list[dict[str, Any]]]] = []
@@ -485,8 +570,11 @@ def sweep_ids(store: Any, cfg: Any) -> int:
         changed = False
         for outcome in ops:
             label = outcome.get("label")
-            if label and id_words.ids_in(label, view, by_prefix):
-                fresh = _relabel(outcome, view, store, by_prefix)
+            given = id_words.given_ids(*id_words.quotes_in(outcome.get("op") or {}))
+            if label and id_words.ids_in(label, view, by_prefix, skip=given):
+                if _made_by_person(view, changeset):
+                    break
+                fresh = _relabel(outcome, view, store, by_prefix, given)
                 if fresh != label:
                     outcome["label"] = fresh
                     changed = True

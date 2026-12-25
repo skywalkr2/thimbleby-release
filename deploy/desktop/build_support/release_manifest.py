@@ -10,9 +10,12 @@ of the repository; it is never written anywhere by this script except by `keygen
   sign    --manifest FILE --out FILE [--public KEY]
                                                   sign it; with --public, refuse a key that isn't that one's pair
   verify  --manifest FILE --signature FILE --public KEY
+  shipped-key --facts FILE                        print the public key the app carries that a release is signed with:
+                                                  the first of `release_key`; refuse one that isn't a key
   keygen  --private-out FILE                      a new key pair: the private key into FILE, the public key printed
 
-Needs only the standard library and `cryptography`."""
+Needs only the standard library and `cryptography`, except `shipped-key`, which reads the build's facts as the app
+does."""
 
 from __future__ import annotations
 
@@ -101,6 +104,24 @@ def verify(content: bytes, signature: str, public: str) -> bool:
     return True
 
 
+def shipped_key(facts: Path) -> str:
+    """The first public key the build's facts carry, which releases are signed with; empty when they carry none. Every
+    one must be a key: a spare written wrong would be found only on the day it is needed."""
+    import yaml
+
+    from engine.shipped import release_keys
+
+    keys = release_keys(yaml.safe_load(facts.read_text(encoding="utf-8")) or {})
+    for key in keys:
+        try:
+            raw = base64.b64decode(key, validate=True)
+        except ValueError:
+            raw = b""
+        if len(raw) != 32:
+            raise SystemExit("release_key holds something that is not a raw 32-byte Ed25519 public key as base64 text")
+    return keys[0] if keys else ""
+
+
 def keygen(private_out: Path) -> str:
     """A new key pair: the private key (base64 text) into a file only its owner can read, the public key returned."""
     from cryptography.hazmat.primitives import serialization
@@ -116,13 +137,14 @@ def keygen(private_out: Path) -> str:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("step", choices=("make", "sign", "verify", "keygen"))
+    parser.add_argument("step", choices=("make", "sign", "verify", "shipped-key", "keygen"))
     parser.add_argument("--version")
     parser.add_argument("--dir")
     parser.add_argument("--out")
     parser.add_argument("--manifest")
     parser.add_argument("--signature")
     parser.add_argument("--public", default="")
+    parser.add_argument("--facts")
     parser.add_argument("--private-out")
     args = parser.parse_args(argv)
     if args.step == "make":
@@ -145,6 +167,10 @@ def main(argv: list[str] | None = None) -> None:
         if not verify(Path(args.manifest).read_bytes(), signature, args.public):
             raise SystemExit("the signature does not verify")
         print("the signature verifies")
+    elif args.step == "shipped-key":
+        if not args.facts:
+            parser.error("shipped-key needs --facts")
+        print(shipped_key(Path(args.facts)))
     else:
         if not args.private_out:
             parser.error("keygen needs --private-out")

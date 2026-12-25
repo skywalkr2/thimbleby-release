@@ -15,10 +15,22 @@ test("a day's entries are in the order they start, the app's own among a calenda
       entry("Tablets", "2026-11-10T08:00:00", "2026-11-10T08:15:00", { own: true }),
     ],
     NOW,
+    60,
   );
   expect(day.allDay.map((e) => e.title)).toEqual(["All day"]);
   expect(day.past.map((e) => e.title)).toEqual(["Tablets"]);
   expect(day.upcoming.map((e) => e.title)).toEqual(["Review", "Class"]);
-  expect(hasEnded(entry("Review", "2026-11-10T15:30:00", "2026-11-10T16:30:00"), NOW)).toBe(false);
-  expect(hasEnded(entry("Day", "2026-11-10", undefined, { all_day: true }), NOW)).toBe(false);
+  expect(hasEnded(entry("Review", "2026-11-10T15:30:00", "2026-11-10T16:30:00"), NOW, 60)).toBe(false);
+  expect(hasEnded(entry("Day", "2026-11-10", undefined, { all_day: true }), NOW, 60)).toBe(false);
+});
+
+test("an entry with no end is over once a meeting's usual length has passed, not the moment it starts (S-2431)", () => {
+  const open = entry("Workshop", "2026-11-10T15:30:00");
+  expect(hasEnded(open, NOW, 60)).toBe(false);
+  expect(hasEnded(open, NOW, 35)).toBe(true);
+  expect(hasEnded(open, NOW, 30)).toBe(true);
+  // An end that is given is the end, whatever the usual length is.
+  expect(hasEnded(entry("Call", "2026-11-10T15:30:00", "2026-11-10T16:00:00"), NOW, 240)).toBe(true);
+  const day = layOutDay([open, entry("Early", "2026-11-10T14:00:00")], NOW, 60);
+  expect([day.past.map((e) => e.title), day.upcoming.map((e) => e.title)]).toEqual([["Early"], ["Workshop"]]);
 });

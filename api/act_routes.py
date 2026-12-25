@@ -9,7 +9,8 @@ Only the publisher calls a channel, and only for an act whose yes still covers i
 
 from __future__ import annotations
 
-from email.utils import parseaddr
+import os
+from collections.abc import Iterable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -23,19 +24,23 @@ from api.schemas import (
     ActAccountView,
     ActAllowSidesIn,
     ActApproveIn,
+    ActArchiveFolderIn,
     ActBatchIn,
     ActBatchOptionsView,
     ActBatchResultView,
     ActBatchSkipped,
+    ActBatchUndoIn,
     ActBatchView,
     ActBatchYesIn,
     ActCalendarOptionsView,
     ActChangeView,
+    ActCodeView,
     ActDraftIn,
     ActEditIn,
     ActFailureView,
     ActListView,
     ActOptionsView,
+    ActPickFolderView,
     ActRecipientView,
     ActResultView,
     ActSendOptionsView,
@@ -46,31 +51,43 @@ from api.schemas import (
     FreeSlotsView,
     FreeSlotView,
 )
-from api.scoped import read_scoped
+from api.scoped import read_scoped, waits_outside
 from engine import (
     act_accounts,
+    act_codes,
+    act_run,
     act_sides,
     acts,
+    archive_folders,
     own_accounts,
     person_facts,
     propose_times,
+    reminder_acts,
     reply_recipients,
+    secrets_kept,
     sides,
+    source_trial,
 )
 from engine.applier import apply_as_person, release
 from engine.channel_folders import FolderLists, lists_folders
 from engine.channels import COPY
 from engine.channels_mailbox import ANSWERS as MAILBOX_ANSWERS
 from engine.channels_mailbox import NO_PROPOSE
+from engine.channels_mailbox import for_workspace as mailbox_channel
 from engine.config import Config
+from engine.connectors import ConnectorError
+from engine.connectors.folder_names import spelled
+from engine.connectors.mailbox import list_folders
+from engine.contacts import one_email_address
 from engine.drop_notes import chosen_account, note_the_drops
-from engine.drop_notes import serving as carrier_for
+from engine.entry_state import on_connected_calendar
 from engine.local_day import day_text, zone_of
+from engine.mail_addresses import name_and_address
 from engine.names import People
-from engine.ops import ACT_ACTIONS, ACT_REPLY_ACTIONS, ActDraftOp
+from engine.ops import ACT_ACTIONS, ACT_REPLY_ACTIONS, ActDraftOp, ActRecipientIn
 from engine.publisher import Publisher
 from engine.reminder_content import OWN_CALENDAR
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -79,12 +96,13 @@ from engine.workspace import Workspace
 def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
     r = APIRouter(prefix="/api", route_class=read_scoped(store))
     folder_lists = FolderLists(store, cfg)
+    mailbox_settings = mailbox_channel(store, lambda: cfg).settings_of
 
     def guard(fn: Any) -> Any:
         try:
             return fn()
         except (StoreError, ValueError, KeyError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
 
     def about_of(rid: str) -> ActAboutView:
         """One thing an act is about, labeled for the screen."""
@@ -106,6 +124,19 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
                 id=rid, kind="event", title=entry.data["title"], when=entry.data["start"], end=entry.data.get("end")
             )
         return ActAboutView(id=rid, kind="missing", title="")
+
+    def pick_folder(data: Any) -> ActPickFolderView | None:
+        """Where the archive folder is picked, for an Archive the mailbox had no folder for."""
+        if data["status"] != "failed" or (data.get("failure") or {}).get("kind") != "no_folder":
+            return None
+        settings = mailbox_settings(data.get("account") or "")
+        if settings is None:
+            return None
+        return ActPickFolderView(
+            source=act_accounts.name_of(data["account"]),
+            reading=spelled(settings.folder),
+            chosen=spelled(settings.archive_folder) if settings.archive_folder else None,
+        )
 
     def changes_of(view: Any, data: Any) -> list[ActChangeView]:
         """What is different now in a stale act from what the yes was given on: the exact content and target kept on the
@@ -129,7 +160,8 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         view = store.read()
         data = found.data
         people = People(store, cfg)
-        called = {c.key: c.reasons for c in acts.callouts(view, people.pm, data, act_id=found.id)}
+        limited = acts.limited_recipients(view, people, data)
+        called = {c.key: c.reasons for c in acts.callouts(view, people.pm, data, act_id=found.id, limited=limited)}
         recipients = []
         act_side = person_facts.side_of(view, data)
         side_titles = sides.side_names(view, cfg)
@@ -146,6 +178,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
                     address=address,
                     role=rec["role"],
                     reasons=list(called.get(key, ())),
+                    limited_by=limited.get(key) if key in called else None,
                     side_names=[side_titles[i] for i in sides.person_sides(view, cfg, known.data) if i in side_titles]
                     if known is not None
                     else [],
@@ -157,9 +190,9 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         channel = acts.channel_of(store.plugins, data["channel"])
         target = data["target"]
         account = data.get("account")
-        undo_channel = channel is not None and channel.undo is not None
         approval = data.get("approved")
         failure = data.get("failure")
+        elsewhere = reply_recipients.asked_elsewhere(ws, view, data)
         return ActView(
             id=found.id,
             version=found.version,
@@ -172,6 +205,10 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             account_label=act_accounts.label_of(store, cfg, account),
             acting=act_accounts.acting_on(cfg, account),
             copied_because="acting_off" if data.get("intended_channel") else None,
+            reply_from=elsewhere[0] if elsewhere else None,
+            reply_address=elsewhere[1] if elsewhere else None,
+            left_out=reply_recipients.left_out(ws, view, data),
+            goes_at=reminder_acts.goes_at(store, cfg, view, people, found),
             intended_channel=data.get("intended_channel"),
             label=target.get("label"),
             start=target.get("start"),
@@ -181,17 +218,16 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             answer=target.get("answer"),
             proposed_start=target.get("proposed_start"),
             proposed_end=target.get("proposed_end"),
-            undoable=data["status"] == "sent"
-            and data.get("sent_by") == "publisher"
-            and undo_channel
-            and acts.undoable(data)
-            and not data.get("undo_requested_at"),
+            undoable=can_take_back(data),
             undone_at=data.get("undone_at"),
             undo_failure=ActFailureView(**data["undo_failure"]) if data.get("undo_failure") else None,
             uncertain_reason=data.get("uncertain_reason") if data["status"] == "uncertain" else None,
             status=data["status"],
             parts=dict(data["parts"]),
             recipients=recipients,
+            codes=[ActCodeView(key=c.key, name=c.name) for c in act_codes.codes(store, cfg, data)]
+            if data["status"] not in ("sent", "withdrawn", "undone")
+            else [],
             calendar=data["target"].get("calendar"),
             when=data["target"].get("when"),
             folder=data["target"].get("folder"),
@@ -204,7 +240,10 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             withheld=acts.name_problem(view, cfg, data),
             credited_name=acts.credited_name(view, cfg, data),
             mention=acts.name_mention(view, cfg, data),
+            secret_left_out=data.get("secret_left_out") or None,
+            week=data.get("week"),
             failure=ActFailureView(**failure) if failure else None,
+            pick_folder=pick_folder(data),
             why=list(data.get("why") or []),
             changes=changes_of(view, data),
             changes_known=bool(data["status"] == "stale" and (data.get("was_approved") or {}).get("shown")),
@@ -237,11 +276,31 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             raise HTTPException(status_code=404, detail=said("routes.act_actid_doesnt_exist", act_id=act_id))
         return found
 
+    def can_take_back(data: dict[str, Any]) -> bool:
+        """Whether a sent act can be taken back now: its channel can, for what it did, and nobody has asked yet."""
+        channel = acts.channel_of(store.plugins, data["channel"])
+        return (
+            data["status"] == "sent"
+            and data.get("sent_by") == "publisher"
+            and channel is not None
+            and channel.undo is not None
+            and acts.undoable(data)
+            and not data.get("undo_requested_at")
+        )
+
     def status_of(act_id: str) -> str:
         return store.read().get("act", act_id).data["status"]
 
     def serving(account: str, kind: str, action: str) -> tuple[str, Any] | None:
-        return carrier_for(store, account, kind, action)
+        return act_accounts.serving(store.plugins, account, kind, action)
+
+    def check_typed(recipients: Iterable[ActRecipientIn], held: Iterable[str] = ()) -> None:
+        """Refuse a recipient typed as an address that isn't one address; `held` are the ones the act has already."""
+        known = {a.casefold() for a in held}
+        for r in recipients:
+            address = (r.address or "").strip()
+            if not r.person and address.casefold() not in known and not one_email_address(address):
+                raise HTTPException(status_code=409, detail=said("routes.that_doesnt_look_like_an_email_address"))
 
     def message_of(view: Any, record: str) -> str:
         """The saved message or entry a record stands for: a reply owed stands for the message that asked."""
@@ -252,7 +311,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         """Whether a calendar entry is the person's own on a connected calendar: it was read from one, it isn't called
         off, and it isn't an invitation from someone else."""
         data = entry.data
-        if not data.get("source") or not data.get("key") or data.get("cancelled"):
+        if not on_connected_calendar(data) or data.get("cancelled"):
             return False
         if not data.get("invitation"):
             return True
@@ -287,7 +346,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         )
         if kind == "message":
             author = ((view.get("source", rid).data.get("watched") or {}).get("author")) or ""
-            address = parseaddr(str(author))[1] or str(author)
+            address = name_and_address(str(author))[1] or str(author)
             out.from_automated = (
                 address.strip().lower().startswith(tuple(w.lower() for w in cfg.watch.automated_mail.senders))
             )
@@ -313,7 +372,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             out.propose_refusal = NO_PROPOSE if mailbox else None
         if kind == "event":
             entry = view.get("event", rid)
-            out.event_own = not entry.data.get("source") and not entry.data.get("key")
+            out.event_own = not on_connected_calendar(entry.data)
             if account and mine(entry):
                 for a in ("move", "cancel"):
                     carrier = serving(account, "calendar", a)
@@ -369,6 +428,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         )
 
     @r.get("/acts/accounts/{account:path}/folders")
+    @waits_outside
     def account_folders(account: str) -> AccountFoldersView:
         """The folders and labels the account's channel lists, for Move to and Label: asked when the person opens the
         form and kept for `watch.folders_cache_minutes`. An account whose channel can't list them is `listed: false`;
@@ -444,39 +504,117 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         if not ops:
             return ActBatchView(acts=[], skipped=skipped)
         cs = guard(lambda: apply_as_person(store, cfg, ops, "Drafted acts"))
-        events.changed()
+        events.wrote()
         made = store.read().get("changeset", cs).data["ops"]
         return ActBatchView(acts=[view_of(need(m["records"][0]["id"])) for m in made], skipped=skipped, changeset=cs)
+
+    #: How long an answer about several acts waits for them to be carried out, so a few quick ones need no second look.
+    batch_wait_seconds = 2.0
+
+    def already(found: Any, fingerprint: str) -> bool:
+        """The person said yes to exactly this act before and it went out, is going, or may have gone: a second click
+        on a slow page. It is answered with where the act is; nothing is sent again."""
+        yes = found.data.get("approved")
+        return (
+            found.data["status"] in ("sending", "sent", "uncertain") and bool(yes) and yes["fingerprint"] == fingerprint
+        )
+
+    def in_line(found: Any, fingerprint: str) -> bool:
+        """The person's yes to exactly this act stands and it waits for its turn."""
+        yes = found.data.get("approved")
+        return act_run.waiting(found.data) and bool(yes) and yes["fingerprint"] == fingerprint
+
+    def progress_of(ids: list[str], refused: dict[str, str], changes: dict[str, str]) -> ActBatchResultView:
+        view = store.read()
+        results = []
+        for act_id in ids:
+            data = view.get("act", act_id).data
+            waits = act_id not in refused and act_run.waiting(data)
+            results.append(
+                ActResultView(
+                    id=act_id,
+                    status=data["status"],
+                    reason=refused.get(act_id) or (None if waits else act_run.reason_of(data)),
+                    changeset=changes.get(act_id),
+                    waiting=waits,
+                    unclear=act_id not in refused and act_run.unclear(data),
+                    undoable=can_take_back(data),
+                )
+            )
+        done = sum(not one.waiting for one in results)
+        return ActBatchResultView(results=results, done=done, finished=done == len(results))
 
     @r.post("/acts/batch/send")
     def send_batch(body: ActBatchYesIn) -> ActBatchResultView:
         """The person's one yes on several acts, each with the fingerprint their screen showed: each is approved as its
-        own act (its own change, each in the ledger) and then sent by the publisher, one after another. One that was
-        different from what the person saw, or that the channel refused or couldn't do, says why and doesn't stop the
-        others. Each sent one can be taken back with `/acts/{id}/undo` where its channel can."""
+        own act (its own change, each in the ledger), then the publisher sends them one after another in the background.
+        One that was different from what the person saw, or that the channel refused or couldn't do, says why and
+        doesn't stop the others; one already sent on the same yes answers that it is. The answer comes at once, or once
+        they are done when that is quick: GET /acts/batch/progress says how far it is. Closing the page or the app
+        loses nothing. Each sent one can be taken back with `/acts/{id}/undo` where its channel can."""
         for one in body.acts:
             need(one.id)
-        results: list[ActResultView] = []
+        refused: dict[str, str] = {}
+        changes: dict[str, str] = {}
         for one in body.acts:
             found = need(one.id)
-            cs: str | None = None
+            if already(found, one.fingerprint):
+                continue
+            covered = found.data.get("approved") if found.data["status"] == "approved" else None
             try:
-                if found.data["status"] != "approved":
-                    op = {
-                        "op": "act.approve",
-                        "id": one.id,
-                        "fingerprint": one.fingerprint,
-                        "acknowledged": one.acknowledged,
-                    }
-                    cs = apply_as_person(store, cfg, [op], "Said yes to an act")
-                elif found.data["approved"]["fingerprint"] != one.fingerprint:
+                if covered is not None and covered["fingerprint"] != one.fingerprint:
                     raise StoreError("This act is different from the one you were shown.")
-                sent = Publisher(store, cfg, now=worker.now).send(one.id)
-                results.append(ActResultView(id=one.id, status=sent.status, reason=sent.reason, changeset=cs))
+                if in_line(found, one.fingerprint):
+                    continue
+                op = {
+                    "op": "act.approve",
+                    "id": one.id,
+                    "fingerprint": one.fingerprint,
+                    "acknowledged": one.acknowledged,
+                    "in_turn": True,
+                }
+                changes[one.id] = apply_as_person(store, cfg, [op], "Said yes to an act")
             except (StoreError, ValueError, KeyError) as err:
-                results.append(ActResultView(id=one.id, status=status_of(one.id), reason=str(err), changeset=cs))
-        events.changed()
-        return ActBatchResultView(results=results)
+                # Another answer to the same yes, given at the same moment, may have put it in line or sent it.
+                now = need(one.id)
+                if not already(now, one.fingerprint) and not in_line(now, one.fingerprint):
+                    refused[one.id] = str(err)
+        events.wrote()
+        worker.act_run.carry_on()
+        worker.act_run.wait(batch_wait_seconds)
+        return progress_of([one.id for one in body.acts], refused, changes)
+
+    @r.post("/acts/batch/undo")
+    def undo_batch(body: ActBatchUndoIn) -> ActBatchResultView:
+        """Take back several sent acts: the person's request is recorded on each, then the channel is asked for one
+        after another in the background, as for `/acts/batch/send`. One already taken back answers that it is; one that
+        can't be says why and doesn't stop the others."""
+        for act_id in body.acts:
+            need(act_id)
+        refused: dict[str, str] = {}
+        changes: dict[str, str] = {}
+        for act_id in body.acts:
+            data = need(act_id).data
+            if data["status"] == "undone" or (data["status"] == "sent" and act_run.waiting(data)):
+                continue
+            try:
+                op = {"op": "act.undo", "id": act_id, "in_turn": True}
+                changes[act_id] = apply_as_person(store, cfg, [op], "Asked to take an act back")
+            except (StoreError, ValueError, KeyError) as err:
+                now = need(act_id).data  # asked back at the same moment by another click: not refused
+                if now["status"] != "undone" and not act_run.waiting(now):
+                    refused[act_id] = str(err)
+        events.wrote()
+        worker.act_run.carry_on()
+        worker.act_run.wait(batch_wait_seconds)
+        return progress_of(body.acts, refused, changes)
+
+    @r.get("/acts/batch/progress")
+    def batch_progress(act: Annotated[list[str], Query(min_length=1)]) -> ActBatchResultView:
+        """How far several acts the person said yes to, or took back, together are (`act` repeated for each)."""
+        for act_id in act:
+            need(act_id)
+        return progress_of(act, {}, {})
 
     @r.get("/acts/send-options")
     def send_options() -> ActSendOptionsView:
@@ -504,7 +642,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             raise HTTPException(status_code=409, detail=said("routes.that_isnt_a_drop_waiting_for_you"))
         guard(lambda: release(store, cfg, cs_id, index, ws=ws))
         drafted = note_the_drops(store, cfg, cs_id, [op["id"]])
-        events.changed()
+        events.wrote()
         return DropNoteDone(changesets=[cs_id, *drafted.changesets], acts=drafted.acts)
 
     @r.get("/acts/accounts")
@@ -527,20 +665,36 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             )
         return ActAccountsView(accounts=found)
 
+    @r.get("/acts/{act_id}/accounts")
+    def accounts_for_act(act_id: str) -> ActAccountsView:
+        """The accounts this message can be sent from after the person's yes: acting is on for each, and its channel
+        does what the act does. A reply or a forward through a signed-in service is only offered the account its
+        message came in on. Empty for an act that isn't a message."""
+        found = acts.accounts_for(store, cfg, need(act_id).data)
+        return ActAccountsView(accounts=[ActAccountView(id=a.id, label=a.label, acting=True) for a in found])
+
     @r.get("/acts/free-slots")
     def free_slots(about: str) -> FreeSlotsView:
         """The free times to offer when proposing another time for the calendar entry `about`: each as long as the
         entry, starting a gap in the working week, earliest first."""
-        found = propose_times.slots(store.read(), cfg, worker.now(), about)
+        found = propose_times.slots(store, cfg, worker.now(), about)
         return FreeSlotsView(slots=[FreeSlotView(start=s.start.isoformat(), end=s.end.isoformat()) for s in found])
+
+    def waiting_for_week(week: str) -> ActView | None:
+        """The message for that week that still waits to go out, if there is one."""
+        found = acts.of_week(store.read(), week)
+        return view_of(found) if found is not None and found.data["status"] in acts.WEEK_WAITING else None
 
     @r.post("/acts")
     def draft(body: ActDraftIn) -> ActView:
         """The person drafts an act, applied as theirs with the account and channel chosen as the engine does: the
         account named, else the one the message or invitation came in on. Acting off for the account makes it a Copy
         act (`copied_because`). Nothing is sent. A draft its channel can't carry (proposing a time through a plain
-        mailbox, a move the channel doesn't do) is refused with the reason."""
+        mailbox, a move the channel doesn't do) is refused with the reason. The week's message (`week`) is drafted
+        once: asked for again while it waits, the one that waits is the answer."""
         view = store.read()
+        if body.week is not None and (waits := waiting_for_week(body.week)) is not None:
+            return waits
         what = body.action or ACT_ACTIONS[body.kind][0]
         account = body.account
         if account is None:
@@ -553,6 +707,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
                 account = act_accounts.last_picked(view)
         if body.answer == "propose" and account is not None and act_accounts.kind_of(account) == act_accounts.MAILBOX:
             raise HTTPException(status_code=409, detail=NO_PROPOSE)
+        check_typed(body.recipients)
         recipients = [r.model_dump(mode="json", exclude_none=True) for r in body.recipients]
         if body.kind == "message" and not recipients and what in ("reply", "reply_all") and body.in_reply_to:
             recipients = reply_recipients.of_message(ws, view, cfg, body.in_reply_to, what)
@@ -590,21 +745,31 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             op["account"] = account
         if body.in_reply_to:
             op["in_reply_to"] = body.in_reply_to
+        if body.week:
+            op["week"] = body.week
         try:
             ActDraftOp.model_validate(op)
         except ValidationError as err:
             # The rule's own words ("a move names the folder"), never the raw input the validator echoes.
             reason = "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in err.errors())
             raise HTTPException(status_code=409, detail=reason) from None
-        cs = guard(lambda: apply_as_person(store, cfg, [op], "Drafted an act"))
-        events.changed()
+        try:
+            cs = guard(lambda: apply_as_person(store, cfg, [op], "Drafted an act"))
+        except HTTPException:
+            # Another press made the week's message at the same moment: that one is the answer.
+            if body.week is not None and (waits := waiting_for_week(body.week)) is not None:
+                return waits
+            raise
+        if body.secret_left_out:
+            secrets_kept.note_on_draft(store, cs)
+        events.wrote()
         made = store.read().get("changeset", cs).data["ops"][0]["records"][0]["id"]
         return view_of(need(made))
 
     def _recheck_approved() -> None:
         """A yes whose act changed since (an address moved) no longer stands: it goes stale before acts are read."""
         if Publisher(store, cfg, now=worker.now).stale_check():
-            events.changed()
+            events.wrote()
 
     @r.get("/acts")
     def list_acts(
@@ -613,7 +778,8 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         """The acts, newest first; with `status` (repeat it for several), only those in one of those states (Waiting to
         go out reads draft, approved, stale, failed and uncertain), and with `limit`, at most that many."""
         _recheck_approved()
-        found = [a for a in store.read().list("act") if not status or a.data["status"] in status]
+        view = store.read()
+        found = view.find_any("act", "status", status) if status else view.list("act")
         found.sort(key=lambda a: int(a.id.rpartition("-")[2]), reverse=True)
         return ActListView(acts=[view_of(a) for a in found[:limit]])
 
@@ -630,7 +796,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         need(act_id)
         op = {"op": "act.approve", "id": act_id, "fingerprint": body.fingerprint, "acknowledged": body.acknowledged}
         cs = guard(lambda: apply_as_person(store, cfg, [op], "Said yes to an act"))
-        events.changed()
+        events.wrote()
         return ActResultView(id=act_id, status=status_of(act_id), changeset=cs)
 
     @r.post("/acts/{act_id}/allow-sides")
@@ -649,17 +815,21 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             **({"fingerprint": body.fingerprint} if body.allow and body.fingerprint is not None else {}),
         }
         guard(lambda: apply_as_person(store, cfg, [op], "Allowed information from other sides in an act"))
-        events.changed()
+        events.wrote()
         return view_of(need(act_id))
 
     @r.post("/acts/{act_id}/edit")
     def edit(act_id: str, body: ActEditIn) -> ActView:
-        """The person's own rewording of a draft's content. It clears any yes: the act is a draft again, and Undo puts
-        the old content back. A version that is not the one now is refused."""
-        need(act_id)
-        op = {"op": "act.edit", "id": act_id, "read_version": body.read_version, "parts": body.parts}
-        guard(lambda: apply_as_person(store, cfg, [op], "Reworded an act"))
-        events.changed()
+        """The person's own change to a draft: its content, who it goes to or the account that sends it, whichever are
+        given. It clears any yes: the act is a draft again and needs a new one, and Undo puts back what was there. A
+        version that is not the one now is refused. A message the person was to copy goes by the channel that serves
+        the account named, when acting is on for it."""
+        found = need(act_id)
+        check_typed(body.recipients or [], {r["address"] for r in found.data["target"].get("recipients") or []})
+        change = body.model_dump(mode="json", exclude_none=True)
+        summary = "Reworded an act" if body.parts is not None else "Changed who an act goes to or what sends it"
+        guard(lambda: apply_as_person(store, cfg, [{"op": "act.edit", "id": act_id, **change}], summary))
+        events.wrote()
         return view_of(need(act_id))
 
     @r.post("/acts/{act_id}/name-is-a-person")
@@ -672,7 +842,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             raise HTTPException(status_code=409, detail=said("routes.nothing_in_this_act_credits_the_assistant"))
         op = {"op": "person.add", "full_name": name}
         guard(lambda: apply_as_person(store, cfg, [op], f"Added {name} to People"))
-        events.changed()
+        events.wrote()
         return view_of(need(act_id))
 
     @r.post("/acts/{act_id}/withdraw")
@@ -680,36 +850,74 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         """Take an act back: it will not go. Undo brings it back as it was."""
         need(act_id)
         cs = guard(lambda: apply_as_person(store, cfg, [{"op": "act.withdraw", "id": act_id}], "Took an act back"))
-        events.changed()
+        events.wrote()
         return ActResultView(id=act_id, status=status_of(act_id), changeset=cs)
 
     @r.post("/acts/{act_id}/send")
+    @waits_outside
     def send(act_id: str, body: ActApproveIn) -> ActResultView:
         """Approve and send in one, after the yes. An act already approved is sent as it stands, and only when the
-        fingerprint named is the one the yes covers. The publisher checks again at send time."""
+        fingerprint named is the one the yes covers; one already sent on this yes answers that it is, and nothing goes
+        twice. The publisher checks again at send time."""
         found = need(act_id)
         cs: str | None = None
+        if already(found, body.fingerprint):
+            return ActResultView(id=act_id, status=found.data["status"])
         if found.data["status"] != "approved":
             op = {"op": "act.approve", "id": act_id, "fingerprint": body.fingerprint, "acknowledged": body.acknowledged}
             cs = guard(lambda: apply_as_person(store, cfg, [op], "Said yes to an act"))
         elif found.data["approved"]["fingerprint"] != body.fingerprint:
             raise HTTPException(status_code=409, detail=said("routes.this_act_is_different_from_the_one"))
         sent = guard(lambda: Publisher(store, cfg, now=worker.now).send(act_id))
-        events.changed()
+        events.wrote()
+        return ActResultView(id=act_id, status=sent.status, reason=sent.reason, changeset=cs)
+
+    @r.post("/acts/{act_id}/archive-folder")
+    @waits_outside
+    def archive_folder(act_id: str, body: ActArchiveFolderIn) -> ActResultView:
+        """The folder the person picked for an Archive refused because its mailbox had none to archive to: it is kept
+        as the mailbox's archive folder, and the messages are filed there. The pick is the person's yes on the act
+        they were shown. A folder the mailbox doesn't have now, or a mailbox that can't be asked, is refused and
+        changes nothing."""
+        found = need(act_id)
+        asked = pick_folder(found.data)
+        if asked is None:
+            raise HTTPException(status_code=409, detail=said("routes.no_archive_folder_to_pick"))
+        if acts.current_fingerprint(store.read(), store.plugins, found.data)[0] != body.fingerprint:
+            raise HTTPException(status_code=409, detail=said("routes.this_act_is_different_from_the_one"))
+        settings = mailbox_settings(found.data["account"])
+        try:
+            folder = list_folders(settings).find(body.folder)
+        except ConnectorError as err:
+            raise HTTPException(status_code=409, detail=source_trial.plain_reason(err, settings.host)) from None
+        if folder is None or folder == asked.reading:
+            raise HTTPException(status_code=409, detail=said("routes.choose_a_folder_from_the_list"))
+        guard(lambda: archive_folders.keep(ws, cfg, store, asked.source, folder, os.environ))
+        worker.apply_live()
+        now = acts.current_fingerprint(store.read(), store.plugins, found.data)[0]
+        op = {"op": "act.approve", "id": act_id, "fingerprint": now, "acknowledged": []}
+        cs = guard(lambda: apply_as_person(store, cfg, [op], "Said yes to an act"))
+        sent = guard(lambda: Publisher(store, cfg, now=worker.now).send(act_id))
+        events.wrote()
         return ActResultView(id=act_id, status=sent.status, reason=sent.reason, changeset=cs)
 
     @r.post("/acts/{act_id}/undo")
+    @waits_outside
     def undo(act_id: str) -> ActResultView:
         """Take back a sent act where its channel can (a mailbox act, an event it created): the person's request is
         recorded as theirs, then the channel is asked once. A refusal or no answer leaves the act sent, with the reason
         on it. A sent message, or a change or answer others were told of, is refused."""
-        need(act_id)
+        if need(act_id).data["status"] == "undone":
+            return ActResultView(id=act_id, status="undone")
         cs = guard(lambda: apply_as_person(store, cfg, [{"op": "act.undo", "id": act_id}], "Asked to take an act back"))
         result = guard(lambda: Publisher(store, cfg, now=worker.now).undo(act_id))
-        events.changed()
-        return ActResultView(id=act_id, status=status_of(act_id), reason=result.reason, changeset=cs)
+        events.wrote()
+        return ActResultView(
+            id=act_id, status=status_of(act_id), reason=result.reason, unclear=result.unclear, changeset=cs
+        )
 
     @r.post("/acts/{act_id}/settle")
+    @waits_outside
     def settle(act_id: str, body: ActSettleIn) -> ActResultView:
         """The person's answer for an act the app can't confirm went out (or one they carried out themselves): `sent`
         marks it sent; `again` approves it again as it is and sends it, or, when what the yes covered changed, makes it
@@ -717,10 +925,10 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         need(act_id)
         name = "act.confirm_sent" if body.answer == "sent" else "act.resend"
         cs = guard(lambda: apply_as_person(store, cfg, [{"op": name, "id": act_id}], "Answered about an act"))
-        events.changed()
+        events.wrote()
         if body.answer == "again" and status_of(act_id) == "approved":
             sent = guard(lambda: Publisher(store, cfg, now=worker.now).send(act_id))
-            events.changed()
+            events.wrote()
             return ActResultView(id=act_id, status=sent.status, reason=sent.reason, changeset=cs)
         return ActResultView(id=act_id, status=status_of(act_id), changeset=cs)
 

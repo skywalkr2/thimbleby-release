@@ -1,5 +1,6 @@
 // The header (design 7.1): one row, 56px, at every width. Left to right: the brand (a link to Today), a Demo chip, the search
-// field (its last row asks the assistant), the status chip (with the assistant's alive line beside it from 1440px up), Missed one with its words,
+// field (its last row asks the assistant), "Filter by side" (for a person with a side beside Personal; it gives way only after the
+// search field has, and a side's long name makes the row taller rather than being cut), the status chip (with the assistant's alive line beside it from 1440px up), Missed one with its words,
 // Hand something in, Help and the person's initials, which open the user menu: their name and Settings, their own pages, how the assistant is
 // doing, then theme and density.
 // The brand shows the workspace's own logo when it has one, else the product's mark (day or night by the theme), then the product's name
@@ -7,17 +8,16 @@
 // Below 1440px the assistant's state is in the status chip's popover instead of beside it; below 1024px the search field shrinks; on a phone one row remains, with the logo, the status chip and the user menu. The workspace's name keeps its room
 // before the Ask field gives any up.
 import { useQuery } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Button as AriaButton } from "react-aria-components";
 import { api, type S } from "../lib/api";
 import { useBuildLabel } from "../lib/build-label";
 import type { LiveState } from "../lib/live";
 import { setDensity, setTheme, useAppearance, type Density, type Theme } from "../lib/theme";
-import { viewHref } from "../lib/views";
+import { LIMITS_SECTION, openUserGuide, viewHref } from "../lib/views";
 import { useMediaQuery } from "../lib/media";
 import { useWords } from "../lib/wording";
 import { SearchBox } from "../components/SearchBox";
-import { useAnythingToMiss, useMissedOne } from "../components/MissedOne";
 import markDay from "../assets/brand/mark-day.svg?inline";
 import markNight from "../assets/brand/mark-night.svg?inline";
 import { afterClose } from "../ui/afterClose";
@@ -28,8 +28,8 @@ import { MenuButton, type MenuGroup } from "../ui/MenuButton";
 import { Pill } from "../ui/Pill";
 import { AssistantLine, useAlive } from "./AssistantLine";
 import { usePagesGroup } from "./HeaderLinks";
+import { SideControl } from "./SideControl";
 import { StatusMenu } from "./StatusMenu";
-import { RefreshButton } from "./RefreshButton";
 import { usePageStatus } from "../lib/page-status";
 import { initials } from "./status";
 import styles from "./Header.module.css";
@@ -62,23 +62,22 @@ export function useAppearanceGroups(): MenuGroup[] {
   ];
 }
 
-/** The groups of the Help menu: the shortcuts, the setup guide, feedback, and the version as a line that does nothing. */
-export function useHelpGroups(handlers: { onHelp: () => void; onOpenGuide: () => void; onFeedback: () => void; onReport?: () => void; onAlpha?: () => void }, version: string): MenuGroup[] {
+/** The groups of the Help menu: the user guide, the shortcuts, the setup guide, feedback, and the version as a line that does
+ * nothing. */
+export function useHelpGroups(handlers: { onHelp: () => void; onOpenGuide: () => void; onFeedback: () => void; onAlpha?: () => void }, version: string): MenuGroup[] {
   const { t } = useWords();
-  const missed = useMissedOne();
-  const anythingMissed = useAnythingToMiss();
   // A touch screen has no keyboard to use the shortcuts with, so the list of them is not offered there.
   const touch = useMediaQuery("(pointer: coarse)");
   return [
     {
       id: "help",
       entries: [
+        { id: "user_guide", label: t("help.user_guide"), icon: "note" as const, run: () => afterClose(() => openUserGuide()) },
+        { id: "limits", label: t("help.limits"), icon: "flag" as const, run: () => afterClose(() => openUserGuide(LIMITS_SECTION)) },
         ...(touch ? [] : [{ id: "shortcuts", label: t("help.open"), icon: "keyboard" as const, run: handlers.onHelp }]),
         { id: "guide", label: t("header.help_guide"), icon: "book", run: () => afterClose(handlers.onOpenGuide) },
-        ...(anythingMissed ? [{ id: "missed", label: t("missed.menu"), icon: "flag" as const, run: missed }] : []),
         { id: "feedback", label: t("feedback.open"), icon: "chat", run: handlers.onFeedback },
         ...(handlers.onAlpha ? [{ id: "alpha", label: t("alpha.open"), icon: "grid" as const, run: handlers.onAlpha }] : []),
-        ...(handlers.onReport ? [{ id: "report", label: t("report.open"), icon: "alert" as const, run: handlers.onReport }] : []),
       ],
     },
     { id: "version", entries: [{ id: "version", label: version, disabled: true }] },
@@ -92,7 +91,8 @@ export function useUserMenuGroups(person: string, handlers: { onOpenSettings: ()
   const pages = usePagesGroup();
   const appearance = useAppearanceGroups();
   // The heading names the person and the workspace they are in; a person with no name of their own is shown the workspace's.
-  const heading = workspace && workspace !== person ? t("user.heading", { person, workspace }) : person;
+  // The name a workspace has until it is given one is not a name, so it is never shown beside the person's.
+  const heading = workspace && workspace !== person && workspace !== t("user.workspace_placeholder") ? t("user.heading", { person, workspace }) : person;
   // No row of this menu has an icon, so every label starts on one edge (the theme's sun and moon are said by their words).
   const me: MenuGroup = { id: "me", title: heading, entries: [{ id: "settings", label: t("nav.settings"), run: handlers.onOpenSettings }] };
   const doing: MenuGroup = { id: "doing", label: t("quality.open"), entries: [{ id: "quality", label: t("quality.open"), run: handlers.onOpenQuality }] };
@@ -173,6 +173,36 @@ export function useLineFits(row: RefObject<HTMLElement | null>, enabled: boolean
   return { line: fits, time: timeFits };
 }
 
+/** Keeps the page's `--header-h` (what the side menu, the panes and the sticky parts stand under) at the header's own height. The
+ * header is its one row high, and only grows when a part needs more (a side's long name in "Filter by side" wraps rather than
+ * being cut); the token then follows, and goes back to the row's height when the header does. */
+export function useHeaderHeight(header: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    const el = header.current;
+    if (!el) return;
+    const root = document.documentElement;
+    // The header sits in a grid row of --header-h, so its own box never grows past it: the height it needs is its tallest
+    // part's plus its padding and border, which do not depend on the row.
+    const measure = () => {
+      const style = getComputedStyle(el);
+      const edges = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"].reduce((n, k) => n + (parseFloat(style[k as "paddingTop"]) || 0), 0);
+      const tallest = Math.max(0, ...Array.from(el.children).map((kid) => (kid as HTMLElement).offsetHeight || 0));
+      const row = parseFloat(getComputedStyle(root).getPropertyValue("--header-row-h")) || 0;
+      const need = Math.ceil(tallest + edges);
+      if (row > 0 && need > row) root.style.setProperty("--header-h", `${need}px`);
+      else root.style.removeProperty("--header-h");
+    };
+    measure();
+    const watch = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    watch?.observe(el);
+    for (const kid of Array.from(el.children)) watch?.observe(kid);
+    return () => {
+      watch?.disconnect();
+      root.style.removeProperty("--header-h");
+    };
+  });
+}
+
 export function Header(props: {
   rc: Pick<S["RuntimeConfig"], "workspace_name" | "assistant_name" | "demo" | "logo" | "api_base" | "version" | "build_number" | "build_commit">;
   live: { state: LiveState; lastUpdate: Date | null; refresh: () => void; refreshing?: boolean; failed?: boolean };
@@ -188,8 +218,6 @@ export function Header(props: {
   askFrom?: S["RecordRef"] | null;
   onHelp: () => void;
   onFeedback: () => void;
-  /** Opens Report a problem; absent where no report address is set, so the item is not offered. */
-  onReport?: () => void;
   /** Opens the person's alpha numbers. */
   onAlpha?: () => void;
   onOpenGuide: (step?: string) => void;
@@ -203,7 +231,7 @@ export function Header(props: {
   const buildLabel = useBuildLabel();
   const person = usePersonName(rc.workspace_name);
   const userMenu = useUserMenuGroups(person, { onOpenSettings: props.onOpenSettings, onOpenQuality: props.onOpenQuality }, rc.workspace_name);
-  const helpGroups = useHelpGroups({ onHelp: props.onHelp, onOpenGuide: () => props.onOpenGuide(), onFeedback: props.onFeedback, onReport: props.onReport, onAlpha: props.onAlpha }, buildLabel(rc));
+  const helpGroups = useHelpGroups({ onHelp: props.onHelp, onOpenGuide: () => props.onOpenGuide(), onFeedback: props.onFeedback, onAlpha: props.onAlpha }, buildLabel(rc));
   // Below 1440px the assistant's state is in the status chip's popover, as on a phone.
   const tight = useMediaQuery("(max-width: 1439px)");
   // One status on screen: when the assistant is not fine the status chip says it (its own states, a restart to finish, the network), so
@@ -212,9 +240,17 @@ export function Header(props: {
   const row = useRef<HTMLElement>(null);
   const page = usePageStatus(props.screen ?? "");
   const room = useLineFits(row, !props.narrow, !tight);
+  useHeaderHeight(row);
   const lineShown = !props.narrow && room.line && !(alive && alive.tone !== "ok");
   // On a phone the search field is behind an icon in the header; it opens in a strip under it.
   const [searching, setSearching] = useState(false);
+  // It covers the top of the screen, so it closes with Escape (the cursor goes back to its icon), when the cursor leaves it, and when
+  // another screen opens.
+  useEffect(() => setSearching(false), [props.screen, props.narrow]);
+  const askIcon = () => row.current?.querySelector<HTMLElement>("[data-ask-button]") ?? null;
+  const leftStrip = (to: EventTarget | null) => {
+    if (to instanceof Element && !to.closest("[data-search-strip]") && to !== askIcon()) setSearching(false);
+  };
   return (
     <>
     <header ref={row} className={styles.header}>
@@ -236,10 +272,11 @@ export function Header(props: {
         </span>
       )}
       {!props.narrow && <SearchBox className={styles.ask} headerAsk keyHint={props.shortcuts.ask} onOpenRecord={props.onOpenRecord} onAsk={props.onAsk} from={props.askFrom} />}
+      {/* The side picked, by name, beside the search field (on a phone it is a strip at the top of the page instead). */}
+      {!props.narrow && <SideControl />}
       <span className={styles.spacer} data-header-spacer="" />
       <div className={styles.status} data-header-status="">
         <StatusMenu live={props.live} page={page} demo={rc.demo} onOpenGuide={props.onOpenGuide} narrow={!lineShown} />
-        <RefreshButton live={props.live} showTime={!tight && (!lineShown || room.time)} />
         {/* One polite note, spoken when the screen starts opening and never again for a background refresh. */}
         <span className={styles.srOnly} role="status" aria-live="polite" data-status-note="">
           {page.phase === "opening" ? t(page.today ? "status.chip_opening_today" : "status.chip_opening") : ""}
@@ -267,9 +304,13 @@ export function Header(props: {
       />
     </header>
     {props.narrow && searching && (
-      <div className={styles.searchStrip}>
+      <div className={styles.searchStrip} data-search-strip="" onBlur={(e) => leftStrip(e.relatedTarget)}>
         <SearchBox
           autoFocus
+          onEscape={() => {
+            setSearching(false);
+            askIcon()?.focus();
+          }}
           onOpenRecord={(kind, id) => {
             setSearching(false);
             props.onOpenRecord(kind, id);

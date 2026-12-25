@@ -26,12 +26,13 @@ async function open(view: string, content: Content = WEEK, over = {}, extra: Rou
   await waitFor(() => expect(document.querySelector(`[data-day="${TODAY}"]`)).not.toBeNull());
 }
 
-test("the same all-day entry held by two calendars is one chip, counted", async () => {
+test("the same all-day entry held by two calendars is one chip, counted in words", async () => {
   width(1200);
   await open("day", (date) => (date === TODAY ? { all_day: [allDay("Public holiday", date, { source: "cal-work" }), allDay("Public holiday", date, { source: "cal-home" })] } : {}));
   const strip = document.querySelector("[data-strip]") as HTMLElement;
   expect(within(strip).getAllByRole("button", { name: /Public holiday/ })).toHaveLength(1);
-  expect(strip).toHaveTextContent("×2");
+  expect(strip).toHaveTextContent("Public holiday · in 2 calendars");
+  expect(strip).not.toHaveTextContent("×");
 });
 
 test("a clash of three in a narrow column is headed Clash with its reason, and its tooltip keeps the time whole", async () => {
@@ -40,11 +41,11 @@ test("a clash of three in a narrow column is headed Clash with its reason, and i
   const three = [at("Supplier call", "09:00", "10:00"), at("Venue walk", "09:15", "10:15"), at("Budget check", "09:30", "10:30")].map((make) => make(TODAY));
   await open("week", (date) => (date === TODAY ? { timed: three } : {}), { clashes: [clash(three[0], three[1]), clash(three[1], three[2])] });
   const card = await screen.findByRole("group", { name: /^Clash: / });
-  const head = card.querySelector("p") as HTMLElement;
-  expect(head.querySelector(":scope > span:not([hidden])")?.textContent, "the reason is on the card in words").toBe("Clash · 3 at once, they overlap by 15\u00a0min");
+  const head = card.querySelector("[data-clash-open]") as HTMLElement;
+  expect(head.querySelector(":scope > span:not([hidden])")?.textContent, "the reason is on the card in words").toBe("Clash · 3 entries, they overlap by 15\u00a0min");
   // The short sentence is held for a card with no room for a meeting under the whole one; it is its own whole sentence.
-  expect(head.querySelector("[data-head-brief]")?.textContent).toBe("Clash · 3 at once");
-  expect(head.getAttribute("title")).toMatch(/^3 at once · 9:00\u00a0AM$/);
+  expect(head.querySelector("[data-head-brief]")?.textContent).toBe("Clash · 3 overlap");
+  expect(head.getAttribute("title")).toMatch(/^3 overlap · 9:00\u00a0AM$/);
 });
 
 test("a calendar that needs signing in again is named as the page names it: by its side's mark and name, with no address anywhere", async () => {

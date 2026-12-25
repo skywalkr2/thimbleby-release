@@ -19,15 +19,15 @@ export function useValueLists() {
 export const isProjectList = (list: Pick<ValueList, "used_by">): boolean =>
   list.used_by.length > 0 && list.used_by.every((use) => use.startsWith("project."));
 
-/** Where a list is shown: on the Lists page, or on the business page, which holds the project lists. */
+/** Where a list is shown. The Lists page is its one place; the business page holds none (its `place` is kept so a page that
+ * is given one still draws nothing there). */
 export type ListsPlace = "lists" | "business";
 
-/** The lists a place shows, so each list shows in one place only. With a side, the business page holds the project lists
- * and the Lists page the rest. With no side, the Lists page holds every list, less the project lists while the person has
- * nothing beside Personal (no project field has anything to choose between). */
+/** The lists a place shows. The Lists page holds every list, less the project lists while the person has nothing beside
+ * Personal (no project field has anything to choose between); the business page holds none, so Lists is in one fixed place. */
 export function listsOn(lists: ValueList[], place: ListsPlace, where: { sides: boolean; justMe: boolean }): ValueList[] {
-  if (place === "business") return where.sides ? lists.filter(isProjectList) : [];
-  return where.sides || where.justMe ? lists.filter((list) => !isProjectList(list)) : lists;
+  if (place === "business") return [];
+  return where.justMe && !where.sides ? lists.filter((list) => !isProjectList(list)) : lists;
 }
 
 /** The lists the Lists page shows. Until they have loaded it is empty. */
@@ -55,10 +55,7 @@ export function useListChange() {
         const done = await runWrite(client, run);
         push({
           message,
-          undo: async () => {
-            const report = await runWrite(client, () => api.undo(done.changeset));
-            if (!report.restored.length) throw new Error("not undone");
-          },
+          undo: () => runWrite(client, () => api.undo(done.changeset)),
         });
         return "";
       } catch (err) {

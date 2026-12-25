@@ -72,12 +72,13 @@
 .group:first-child .groupHead { padding-top: var(--space-4); }
 .list { list-style: none; margin: 0; padding: 0; }
 /* A group whose label has buttons at its right: the label takes what is left, the buttons keep their size. */
-.groupHeadRow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-2); min-width: 0; padding-right: var(--row-px, var(--space-4)); }
-.groupHeadRow > :first-child { flex: 1 1 14rem; min-width: 0; }
+.groupHeadRow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-2); min-width: 0; padding-inline: var(--row-px, var(--space-4)); }
+/* The row holds the card's inset, so the label and the buttons start on one edge also where the buttons go under the label. */
+.groupHeadRow > :first-child { flex: 1 1 14rem; min-width: 0; padding-inline: 0; }
 .groupActions { display: flex; align-items: center; gap: var(--space-2); flex: none; }
 /* Where the label's buttons wrap under it (a phone), they start on the label's own edge, not at the row's. */
-@media (max-width: 639.98px) { .groupActions { padding-inline-start: var(--row-px, var(--space-4)); padding-bottom: var(--space-2); } }
-:global([data-narrow]) .groupActions { padding-inline-start: var(--row-px, var(--space-4)); padding-bottom: var(--space-2); }
+@media (max-width: 639.98px) { .groupActions { padding-bottom: var(--space-2); } }
+:global([data-narrow]) .groupActions { padding-bottom: var(--space-2); }
 .groupNote { margin: 0; padding: 0 var(--row-px, var(--space-4)) var(--space-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--text-muted); }
 .heavyEnd { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-3) var(--row-px, var(--space-4)); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--text-muted); }
 .item { min-width: 0; margin: 0; padding: 0; }
@@ -236,3 +237,17 @@
 /* The room "N new" takes, held unseen while nothing new waits, so the count line is the same height before and after. */
 .newHeld { visibility: hidden; }.newHeldWord { font-weight: var(--weight-semibold); }
 
+/* The way to what the assistant did, a link in the line under the heading that never breaks inside its own words. On a phone it is
+   a line of its own, tall enough to press, so the count line keeps its room for "N new". */
+.done a { white-space: nowrap; }
+@media (max-width: 639.98px) {
+  .done { display: block; }
+  .doneDot { display: none; }
+  .done a { display: inline-flex; align-items: center; min-height: var(--target-min); }
+  /* The next event then starts a line too, with its words and no separator. */
+  .done ~ .nextUp .nextDot { display: none; }
+}
+:global([data-narrow]) .done { display: block; }
+:global([data-narrow]) .doneDot { display: none; }
+:global([data-narrow]) .done a { display: inline-flex; align-items: center; min-height: var(--target-min); }
+:global([data-narrow]) .done ~ .nextUp .nextDot { display: none; }

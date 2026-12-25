@@ -11,7 +11,7 @@ export function navName(entry: NavEntry): string {
 export function NavCount(props: { entry: NavEntry; className: string }) {
   if (!props.entry.count) return null;
   return (
-    <span className={props.className} aria-hidden="true">
+    <span className={props.className} data-nav-count="" aria-hidden="true">
       {countText(props.entry.count)}
     </span>
   );

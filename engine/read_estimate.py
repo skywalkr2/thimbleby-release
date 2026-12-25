@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from engine import mail_sorting, sorting_cost, watch
-from engine.dispatcher import run_price_request
+from engine.dispatcher import run_price_ordinary, run_price_request
 from engine.sorting_lessons import set_aside_by_sorting
 
 
@@ -59,17 +59,7 @@ def kept_share(store: Any, cfg: Any, source_id: str) -> float:
             aside += 1
         else:
             snapshots.add(data["key"])
-    if cfg.watch.sorting == "ai":
-        kept = 0
-        for req in view.list("request"):
-            if req.data.get("mail_kind") is None or req.data.get("set_aside") or not req.data.get("source"):
-                continue
-            record = view.get("source", req.data["source"])
-            watched = (record.data.get("watched") if record else None) or {}
-            if watched.get("source") == source_id:
-                kept += 1
-    else:
-        kept = len(snapshots)
+    kept = view.sorted_and_kept(source_id) if cfg.watch.sorting == "ai" else len(snapshots)
     known = kept + aside
     if known < cfg.watch.sorting_batch:
         return cfg.watch.estimate_kept_share
@@ -106,7 +96,7 @@ def read_range(
     `most` of them (at most), from a packet this source's earlier requests built; None when no price is known."""
     view = store.read()
     mine = sorted(
-        (r for r in view.list("request") if r.data.get("intake") == source_id),
+        view.find("request", {"intake": source_id}),
         key=lambda r: str(r.data.get("created_at")),
         reverse=True,
     )
@@ -119,6 +109,26 @@ def read_range(
         average = sum(prices) / len(prices)
         return average * kept, average * most
     return None
+
+
+def most_of_reading(
+    ws: Any, store: Any, cfg: Any, source: Any, count: int, now: datetime | None = None, router: Any = None
+) -> float | None:
+    """The most reading `count` messages of a source could cost, every one read in full at the full price: from what
+    the source's own messages cost, or, while none was read, from an ordinary message's. None when any part of it has
+    no known price: a figure for the rest would look like all of it."""
+    if count <= 0:
+        return 0.0
+    now = now or datetime.now(UTC)
+    router = router_for(cfg, store, router)
+    cost = cost_of_reading(ws, store, cfg, source, count, now, router)
+    if cost.at_most is not None and not cost.unpriced:
+        return cost.at_most
+    price = run_price_ordinary(ws, store, cfg, router, watch.data_level_of(cfg, source))
+    _likely, sorting, unpriced = sorting_range(ws, store, cfg, router, source, count, now)
+    if price is None or unpriced:
+        return None
+    return round(price.runs(count)[1] + sorting, 4)
 
 
 def cost_of_reading(

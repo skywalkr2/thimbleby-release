@@ -111,9 +111,7 @@ def test_entries_match_the_people_the_rebuild_per_call_code_found(lenient, sided
     people = _built()
     if sided:
         people.input_sides = frozenset({"PRJ-1"})
-        people._sides_of_person = {
-            pid: frozenset({"PRJ-1" if pid in ("PER-1", "PER-2") else "PRJ-2"}) for pid in RECORDS
-        }
+        people._sides_of = lambda pid: frozenset({"PRJ-1" if pid in ("PER-1", "PER-2") else "PRJ-2"})
     for entry in ENTRIES:
         assert people.match_entries([entry], lenient) == _old_match_entries(people, [entry], lenient), entry
     assert people.match_entries(ENTRIES, lenient) == _old_match_entries(people, ENTRIES, lenient)

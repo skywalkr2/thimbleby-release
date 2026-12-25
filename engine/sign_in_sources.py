@@ -16,8 +16,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from engine import mailbox_parts, sides
 from engine import settings as config_screens
-from engine import sides
 from engine.config import ConfigError, load_config
 from engine.legacy_names import private_dir
 from engine.state_file import changing, write_whole
@@ -255,28 +255,51 @@ def _start_sources(
                 source["label"] = named_by(source["label"], source["account"])
                 changed = True
 
-    def add(wanted: dict[str, Any], address: str | None, settings: dict[str, Any], **more: Any) -> None:
+    def mailbox_for(wanted: dict[str, Any], address: str | None) -> dict[str, Any] | None:
+        """The source that reads the account's mail itself, which its sent and deleted mail are parts of."""
+        return next(
+            (
+                s
+                for s in sources
+                if s["connector"] == wanted["connector"]
+                and not s.get("role")
+                and not s.get("mailbox")
+                and (address is None or (s.get("account") or only) == address)
+            ),
+            None,
+        )
+
+    def add(wanted: dict[str, Any], address: str | None, settings: dict[str, Any], role: str | None = None) -> None:
         base = re.sub(r"[^a-z0-9]+", "-", wanted["label"].lower()).strip("-")[:40] or "source"
         source_id = (
             base if base not in taken else next(f"{base}-{n}" for n in range(2, 999) if f"{base}-{n}" not in taken)
         )
         taken.add(source_id)
+        label = named_by(wanted["label"], address)
+        added.append(wanted["label"])
+        if role and (box := mailbox_for(wanted, address)):
+            sources.append(
+                mailbox_parts.part_of(
+                    box, source_id=source_id, label=label, settings=settings, role=role, person=person
+                )
+            )
+            return
         own = sides.alone_with_personal(current)
         sources.append(
             {
                 "id": source_id,
                 "connector": wanted["connector"],
-                "label": named_by(wanted["label"], address),
+                "label": label,
                 # The first read is taken in quietly (one total, one go, one list to look over), not item by item.
                 "first_run": "intake",
                 "settings": settings,
                 **({"account": address} if address else {}),
                 # With nothing beside the person's own life, a new connection serves it (and takes its data level).
                 **({"sides": [own]} if own else {}),
-                **more,
+                **({"role": role} if role else {}),
+                **({"author": person} if role == "sent" else {}),
             }
         )
-        added.append(wanted["label"])
 
     for address in pending:
         for wanted in sign_in.sources:
@@ -300,7 +323,13 @@ def _start_sources(
                 or _own_sent(sources, wanted, settings, address, only, person)
             ):
                 continue
-            add(wanted, address, settings, author=person, role="sent")
+            declares_the_mailbox = any(
+                w["connector"] == wanted["connector"] and not w.get("sent") and not w.get("role")
+                for w in sign_in.sources
+            )
+            if not again and declares_the_mailbox and mailbox_for(wanted, address) is None:
+                continue  # the person took the mailbox out: its sent mail isn't read on its own
+            add(wanted, address, settings, role="sent")
     if added or changed:
         config_screens.save(
             ws,

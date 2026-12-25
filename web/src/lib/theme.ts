@@ -4,9 +4,11 @@
 // from this device's choice, or else from the workspace.
 import { useSyncExternalStore } from "react";
 import type { S } from "./api";
+import { ask, inAppWindow } from "./external-links";
 
 export type Theme = "system" | "light" | "dark";
 export type Density = "comfortable" | "compact";
+export type TextSize = "normal" | "larger" | "largest";
 
 type Rgb = [number, number, number];
 type Oklch = { l: number; c: number; h: number };
@@ -144,9 +146,11 @@ export function applyBrand(color: string | null | undefined, root: HTMLElement =
 
 const THEME_KEY = "cockpit:theme";
 const DENSITY_KEY = "cockpit:density";
+const TEXT_SIZE_KEY = "cockpit:text-size";
 
 const isTheme = (v: unknown): v is Theme => v === "system" || v === "light" || v === "dark";
 const isDensity = (v: unknown): v is Density => v === "comfortable" || v === "compact";
+const isTextSize = (v: unknown): v is TextSize => v === "normal" || v === "larger" || v === "largest";
 
 function read(key: string): string | null {
   try {
@@ -176,12 +180,46 @@ export function applyDensity(density: Density, root: HTMLElement = document.docu
   else root.removeAttribute("data-density");
 }
 
+// ---------------------------------------------------------------- Text size
+
+/** The text sizes in order, and how many times its size the installed window draws the page at each: the window's own zoom,
+ * which grows the text, the spacing and the controls together and gives the layout as much less room, as a browser's zoom
+ * does. The largest is twice, the size WCAG 1.4.4 asks text to reach. */
+export const TEXT_SIZES: readonly TextSize[] = ["normal", "larger", "largest"];
+export const TEXT_ZOOM: Record<TextSize, number> = { normal: 1, larger: 1.5, largest: 2 };
+
+
+/** Sets the page's `data-text-size` and asks the installed window to draw the page at it; a browser tab is left to its zoom. */
+export function applyTextSize(size: TextSize, root: HTMLElement = document.documentElement): void {
+  if (size === "normal") root.removeAttribute("data-text-size");
+  else root.setAttribute("data-text-size", size);
+  ask("zoom", TEXT_ZOOM[size]);
+}
+
+/** The next size a step asks for: one bigger, one smaller (each stopping at the end), or the actual size. */
+export function stepTextSize(size: TextSize, step: "bigger" | "smaller" | "actual"): TextSize {
+  if (step === "actual") return "normal";
+  const at = TEXT_SIZES.indexOf(size) + (step === "bigger" ? 1 : -1);
+  return TEXT_SIZES[Math.min(TEXT_SIZES.length - 1, Math.max(0, at))];
+}
+
+/** The step a key asks for with Cmd or Ctrl held (plus, with or without Shift, minus and zero, on the main row or the number
+ * pad), or null for any other key. */
+export function textSizeKey(event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey">): "bigger" | "smaller" | "actual" | null {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) return null;
+  if (event.key === "+" || event.key === "=" || event.code === "NumpadAdd") return "bigger";
+  if (event.key === "-" || event.key === "_" || event.code === "NumpadSubtract") return "smaller";
+  if (event.key === "0" || event.code === "Numpad0") return "actual";
+  return null;
+}
+
 interface Appearance {
   theme: Theme;
   density: Density;
+  textSize: TextSize;
 }
 
-let current: Appearance = { theme: "system", density: "comfortable" };
+let current: Appearance = { theme: "system", density: "comfortable", textSize: "normal" };
 const listeners = new Set<() => void>();
 
 function publish(next: Appearance): void {
@@ -191,16 +229,46 @@ function publish(next: Appearance): void {
 
 /** Applies the brand color and the appearance at start-up: this device's choice first, then the workspace's. Call it
  * before the first render so the page never flashes the wrong theme. */
-export function initAppearance(rc: Pick<S["RuntimeConfig"], "brand_color" | "theme" | "density">): Appearance {
+export function initAppearance(rc: Pick<S["RuntimeConfig"], "brand_color" | "theme" | "density"> & { text_size?: S["RuntimeConfig"]["text_size"] }): Appearance {
   applyBrand(rc.brand_color);
   const savedTheme = read(THEME_KEY);
   const savedDensity = read(DENSITY_KEY);
+  const savedTextSize = read(TEXT_SIZE_KEY);
   const theme = isTheme(savedTheme) ? savedTheme : isTheme(rc.theme) ? rc.theme : "system";
   const density = isDensity(savedDensity) ? savedDensity : isDensity(rc.density) ? rc.density : "comfortable";
+  const textSize = isTextSize(savedTextSize) ? savedTextSize : isTextSize(rc.text_size) ? rc.text_size : "normal";
   applyTheme(theme);
   applyDensity(density);
-  publish({ theme, density });
+  applyTextSize(textSize);
+  publish({ theme, density, textSize });
+  listenForTextSize();
   return current;
+}
+
+let listening = false;
+
+/** In the installed window: Cmd or Ctrl with plus, minus and zero, and the View menu's lines (which the window sends as an
+ * event), step the text size; and the size is drawn again once the window's bridge is ready, since the page may start before
+ * it. In a browser tab the keys stay the browser's, whose own zoom does the same with more steps. Set up once. */
+function listenForTextSize(): void {
+  if (listening || typeof window === "undefined") return;
+  listening = true;
+  window.addEventListener("pywebviewready", () => applyTextSize(current.textSize));
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (!inAppWindow()) return;
+      const step = textSizeKey(event);
+      if (!step) return;
+      event.preventDefault();
+      setTextSize(stepTextSize(current.textSize, step));
+    },
+    true,
+  );
+  window.addEventListener("thimbleby:text-size", (event) => {
+    const step = (event as CustomEvent<unknown>).detail;
+    if (step === "bigger" || step === "smaller" || step === "actual") setTextSize(stepTextSize(current.textSize, step));
+  });
 }
 
 /** Remembers a theme for this device and applies it. */
@@ -217,6 +285,13 @@ export function setDensity(density: Density): void {
   publish({ ...current, density });
 }
 
+/** Remembers a text size for this device and draws the page at it. */
+export function setTextSize(textSize: TextSize): void {
+  write(TEXT_SIZE_KEY, textSize);
+  applyTextSize(textSize);
+  publish({ ...current, textSize });
+}
+
 /** What Settings saved for the theme or the spacing is this device's choice at once, with no reload: the same one setting the
  * user menu changes. Changes to other settings are ignored. Returns whether anything was applied. */
 export function applyAppearanceChanges(changes: ReadonlyArray<{ key: string; after?: unknown }>): boolean {
@@ -228,12 +303,15 @@ export function applyAppearanceChanges(changes: ReadonlyArray<{ key: string; aft
     } else if (key === "ui.density" && isDensity(after)) {
       setDensity(after);
       applied = true;
+    } else if (key === "ui.text_size" && isTextSize(after)) {
+      setTextSize(after);
+      applied = true;
     }
   }
   return applied;
 }
 
-/** The theme and density now showing, updated when either changes. */
+/** The theme, density and text size now showing, updated when any changes. */
 export function useAppearance(): Appearance {
   return useSyncExternalStore(
     (listener) => {

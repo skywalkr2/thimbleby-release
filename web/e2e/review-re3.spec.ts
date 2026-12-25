@@ -2,7 +2,7 @@
 // made as a person makes it, with the mail add-on on and a job beside Personal, beside fake services that play two people, each with a
 // mailing to many that the app sets aside and whose link names its account. Setup is walked from its first screen; Handled for you and
 // Connections are then read on the same workspace.
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "./test";
 import { collectProblems, fakeAddress, leaveOut, pickFolder, pressStart, startOnToday, turnOnAndGoOn, type Info, answerHowFarBack } from "./journey-helpers";
 import { pickSide } from "./side-pick";
@@ -15,6 +15,14 @@ const MAIL = "https" + "://mail.example.com/mail";
 const problems: string[] = [];
 
 const auth = (info: Info) => ({ Authorization: `Bearer ${info.token}` });
+
+/** Opens every sender's row of the set-aside list, so each of its messages shows as a line of its own. */
+async function expandSenders(scope: Locator) {
+  for (const sender of await scope.locator("li[data-sender]").all()) {
+    const opener = sender.locator("[data-expander]").first();
+    if ((await opener.getAttribute("aria-expanded")) === "false") await opener.click();
+  }
+}
 
 test.describe.serial("review RE3: what each account is for, and what Handled for you shows", () => {
   // These steps change their server's state (setup walked, accounts signed in or out, records added), and a re-run would start
@@ -48,7 +56,7 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
     test.setTimeout(300_000);
     collectProblems(page, problems);
     await page.goto(`?token=${info.token}`);
-    await expect(page.getByRole("heading", { level: 2, name: "Welcome", exact: true })).toBeVisible(LOADED);
+    await expect(page.getByRole("heading", { level: 2, name: "You", exact: true })).toBeVisible(LOADED);
     await pressStart(page);
     const main = page.locator("main#main");
     await expect(main.getByRole("heading", { level: 2, name: "You" })).toBeVisible(LOADED);
@@ -62,7 +70,7 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
     await expect(main.getByRole("heading", { level: 2, name: "Your AI account" })).toBeVisible(LOADED);
     await main.getByRole("radio", { name: /Something else/ }).check();
     await main.getByRole("button", { name: /^Another service/ }).click();
-    await main.getByLabel(/^Another service/).check();
+    await main.getByLabel(/^Another service/).click();
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
@@ -184,34 +192,40 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
       window.open = ((...args: unknown[]) => ((window as unknown as { __opened: unknown[][] }).__opened.push(args), null)) as typeof window.open;
     });
     await page.goto(`?token=${info.token}#work/handled`);
-    await expect(page.getByRole("heading", { level: 1, name: "Handled for you" })).toBeVisible(LOADED);
-    // A page loaded straight onto Handled stays on Work taken care of when the count arrives (S-1059), so the set-aside mail is chosen.
+    await expect(page.getByRole("heading", { level: 2, name: "Taken care of" })).toBeVisible(LOADED);
+    // A page loaded straight onto Handled stays on what the assistant did when the count arrives (S-1059), so the set-aside mail is chosen.
     await page.getByRole("group", { name: "Which list" }).getByRole("button", { name: /^Set aside/ }).click();
     const list = page.locator("[data-handled]");
+    // Both mailings are from one sender, so they are one row until it is opened.
+    await expect(list.locator("li[data-sender]")).toBeVisible(LOADED);
+    await expandSenders(list);
     await expect(list.getByText("Offer for account 1")).toBeVisible(LOADED);
     await expect(list.getByText("Offer for account 2")).toBeVisible();
     await pickSide(page, "Not assigned");
     await expect(list.getByText("Offer for account 2")).toBeVisible();
     await expect(list.getByText("Offer for account 1")).toHaveCount(0);
     await pickSide(page, "Personal");
+    await expect(list.locator("li[data-sender]")).toBeVisible(LOADED);
+    await expandSenders(list);
     await expect(list.getByText("Offer for account 1")).toBeVisible();
     await expect(list.getByText("Offer for account 2")).toHaveCount(0);
     await pickSide(page, JOB);
     await expect(list.getByText(/Offer for account/)).toHaveCount(0);
     await pickSide(page, "All");
+    await expect(list.locator("li[data-sender]")).toBeVisible(LOADED);
+    await expandSenders(list);
     await expect(list.getByText("Offer for account 1")).toBeVisible();
     await expect(list.getByText("Offer for account 2")).toBeVisible();
 
-    // A row: two or three lines of the message as text, and Show the message opens it whole.
-    const rowTwo = list.getByRole("listitem").filter({ hasText: "Offer for account 2" });
-    const preview = rowTwo.getByRole("group", { name: "The start of the message" });
-    await expect(preview).toContainText("Half price at the shop this week, sent to account 2.");
-    await expect(preview.locator("p")).toHaveCount(3);
-    await rowTwo.getByRole("button", { name: "Show the message: Offer for account 2" }).click();
-    const whole = rowTwo.getByRole("region", { name: "Offer for account 2" });
-    await expect(whole).toContainText("A third line of the offer.", LOADED);
-    await rowTwo.getByRole("button", { name: "Hide the message: Offer for account 2" }).click();
-    await expect(whole).toHaveCount(0);
+    // A row holds no preview: its subject opens the message whole in the side panel, which closes again.
+    const rowTwo = list.getByRole("listitem").filter({ hasText: "Offer for account 2" }).last();
+    await expect(rowTwo.getByRole("group", { name: "The start of the message" })).toHaveCount(0);
+    await rowTwo.getByRole("button", { name: "Offer for account 2", exact: true }).click();
+    const pane = page.locator("[data-detail-pane]");
+    await expect(pane).toContainText("Half price at the shop this week, sent to account 2.", LOADED);
+    await expect(pane).toContainText("A third line of the offer.");
+    await pane.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(pane).toHaveCount(0);
     // Go to mail opens the link the source gave for the message in the account it names, not the browser's first mail account.
     await rowTwo.getByRole("button", { name: "More actions for Offer for account 2" }).click();
     await page.getByRole("menuitem", { name: "Open the message" }).click();
@@ -225,11 +239,12 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
     // mailing counts under it, and is no longer not assigned.
     await page.goto(`?token=${info.token}#settings/connections`);
     const connections = page.getByRole("list", { name: "Connections", exact: true }).first();
-    const inbox = connections.getByRole("listitem", { name: `Your inbox, ${addresses[1]}` });
+    // Several accounts of one service are named by their address (S-1368); changing its sides is in the account's one menu (S-1661).
+    const inbox = connections.getByRole("listitem").filter({ has: page.getByRole("region", { name: addresses[1], exact: true }) });
     await expect(inbox).toBeVisible(LOADED);
-    await inbox.getByRole("button", { name: `More actions for Your inbox, ${addresses[1]}` }).click();
-    await page.getByRole("menuitem", { name: "Change" }).click();
-    const group = page.getByRole("group", { name: `Your inbox, ${addresses[1]}: who is it for?` });
+    await inbox.getByRole("button", { name: `More actions for ${addresses[1]}` }).click();
+    await page.getByRole("menuitem", { name: "Change which sides it is for" }).click();
+    const group = page.getByRole("group", { name: `Who is mail and calendar at ${addresses[1]} for?` });
     await expect(group).toBeVisible(LOADED);
     await group.getByRole("checkbox", { name: JOB }).check();
     await expect.poll(async () => (await handled(page, job)).rows.map((r) => r.title), { timeout: 30_000 }).toEqual(["Offer for account 2"]);
@@ -247,11 +262,15 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
     await page.goto(`?token=${info.token}#work/handled`);
     await page.getByRole("group", { name: "Which list" }).getByRole("button", { name: /^Set aside/ }).click();
     const shown = page.locator("[data-handled]");
+    await expect(shown.locator("li[data-sender]")).toBeVisible(LOADED);
+    await expandSenders(shown);
     await expect(shown.getByText("Offer for account 2")).toBeVisible(LOADED);
     await pickSide(page, JOB);
     await expect(shown.getByText("Offer for account 2")).toBeVisible();
     await expect(shown.getByText("Offer for account 1")).toHaveCount(0);
     await pickSide(page, "Personal");
+    await expect(shown.locator("li[data-sender]")).toBeVisible(LOADED);
+    await expandSenders(shown);
     await expect(shown.getByText("Offer for account 1")).toBeVisible();
     await expect(shown.getByText("Offer for account 2")).toBeVisible();
   });

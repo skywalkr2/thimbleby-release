@@ -273,6 +273,7 @@ def add(c, api, name, kind, models, **extra):
     return c.post(f"{api}/ai/accounts", json=body)
 
 
+@pytest.mark.usefixtures("services_out_of_reach")
 def test_the_recommended_setup_is_written_with_its_effort_and_deep_escalates_to_the_hardest(
     route, tmp_path, monkeypatch
 ):
@@ -330,6 +331,7 @@ def original_escalation(original: str) -> object:
     return (yaml.safe_load(original).get("tiers") or {}).get("routine", {}).get("escalate_to")
 
 
+@pytest.mark.usefixtures("services_out_of_reach")
 def test_an_unmatched_family_is_named_the_stand_in_is_taken_over_and_the_persons_choice_wins(route):
     kind = preset_kind()
     ws, c, api, original = route

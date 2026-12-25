@@ -44,6 +44,21 @@ def freeze_inputs(root: Path, expected_system: str) -> dict:
     if not (root / "web" / "dist" / "index.html").is_file():
         raise SystemExit("Build the front end first: web/dist/index.html is missing")
     datas.extend(copy_metadata(distribution.metadata["Name"], recursive=True))
+    # The third-party notices, made from the libraries this build freezes (the desktop extra's too, whose metadata
+    # and licence files the recursive copy above leaves out), with the web screens' part and the data licences.
+    from engine import notices
+
+    frozen = notices.shipped_distributions(distribution.metadata["Name"], ("desktop",))
+    for dist in frozen:
+        datas.extend(copy_metadata(dist.metadata["Name"]))
+    if not (root / "web" / "dist" / notices.WEB_NAME).is_file():
+        raise SystemExit(f"Build the front end first: web/dist/{notices.WEB_NAME} is missing")
+    notice_file = root / "build" / "notices" / notices.NAME
+    notice_file.parent.mkdir(parents=True, exist_ok=True)
+    notice_file.write_text(notices.make(display, frozen), encoding="utf-8")
+    datas.append((str(notice_file), "engine/_shipped"))
+    if expected_system == "win32":
+        datas.append((str(icon), "engine/_shipped"))  # the window's icon, so the app never draws it at a start
     # The window library writes its bridge into each page from its own script files; without them in the app the page
     # can't reach the app (outside links, the drawn signal) and no script runs in the window.
     if importlib.util.find_spec("webview") is not None:
@@ -52,7 +67,7 @@ def freeze_inputs(root: Path, expected_system: str) -> dict:
             raise SystemExit("The window library's script files were not found to bundle")
         datas.extend(bridge)
     hiddenimports = collect_submodules("engine")
-    for package in ("api", "plugins.kit", "uvicorn", "pystray", "webview"):
+    for package in ("api", "plugins.kit", "uvicorn", "pystray", "webview", "truststore"):
         if importlib.util.find_spec(package) is not None:
             hiddenimports.extend(collect_submodules(package))
     architecture = platform.machine().lower()
@@ -65,4 +80,5 @@ def freeze_inputs(root: Path, expected_system: str) -> dict:
         "numeric_version": numeric,
         "architecture": architecture,
         "icon": str(icon) if icon else None,
+        "notices": str(notice_file),
     }

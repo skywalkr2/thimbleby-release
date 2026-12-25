@@ -5,7 +5,7 @@
 // naming nothing from it. Both are notes the app shows (`onRevealNote`).
 import { createContext, useContext, useEffect, useRef, type RefObject } from "react";
 
-export type Revealable = "changeset" | "request" | "question" | "person" | "nudge" | "intake" | "line" | "act";
+export type Revealable = "changeset" | "request" | "question" | "person" | "nudge" | "intake" | "line" | "act" | "handled_tab";
 const EVENT = "reveal-row";
 
 /** What a list answers when it has the row but cannot show it as things stand: `hidden` (the side filter hides it; `side` is the
@@ -47,6 +47,8 @@ let waiting: { type: Revealable; id: string } | null = null;
 
 /** How long a request kept for a screen that was still loading waits for its list to hold the row. */
 const KEPT_FOR_MS = 5000;
+/** A hand-in's own row appears only once the assistant has its result, which can take far longer than a list takes to load. */
+const KEPT_FOR_BY_TYPE: Partial<Record<Revealable, number>> = { request: 120_000 };
 
 /** Like `reveal`, for a caller that can take the person to the screen that holds the item: when no list on this screen
  * does, the request is kept for the list that mounts next, which opens the row. True when one did at once. */
@@ -76,7 +78,7 @@ export function useReveal(type: Revealable, handle: (id: string) => RevealResult
     if (waiting?.type === type) {
       const kept = waiting;
       waiting = null;
-      if (!answer(type, kept.id, latest.current(kept.id))) retry.current = { id: kept.id, until: Date.now() + KEPT_FOR_MS };
+      if (!answer(type, kept.id, latest.current(kept.id))) retry.current = { id: kept.id, until: Date.now() + (KEPT_FOR_BY_TYPE[type] ?? KEPT_FOR_MS) };
     }
     return () => window.removeEventListener(EVENT, onReveal);
   }, [type]);

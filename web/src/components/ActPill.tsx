@@ -17,14 +17,15 @@ const MARK: Record<ActState, { icon: IconName; tone: PillTone }> = {
   undone: { icon: "close", tone: "neutral" },
 };
 
-export function ActPill(props: { status: ActState }) {
+export function ActPill(props: { status: ActState; byItself?: boolean }) {
   const { t } = useWords();
-  const mark = MARK[props.status];
+  // One that goes at its time under a yes already given asks for nothing.
+  const mark = props.byItself ? ({ icon: "check", tone: "neutral" } as const) : MARK[props.status];
   return (
     <Pill tone={mark.tone}>
       <span className={styles.mark}>
         <Icon name={mark.icon} size={14} />
-        {t(`outgoing.state.${props.status}`)}
+        {t(props.byItself ? "outgoing.state.by_itself" : `outgoing.state.${props.status}`)}
       </span>
     </Pill>
   );

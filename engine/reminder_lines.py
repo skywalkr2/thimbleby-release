@@ -85,6 +85,23 @@ def _scheduled(due: datetime, r: Rules) -> datetime:
     return plan.fires[0].at if plan.status == "known" and plan.fires else due
 
 
+def arrivals(reader: Any, cfg: Any) -> list[datetime]:
+    """When the reminder of each open action reaches the person, whether that has come or not: after the quiet hours
+    and the routine they kept that it fell in, the same moments `plan` judges by."""
+    r = rules(cfg)
+    slots = routines.kept(reader)
+    return [
+        _arrives(slots, datetime.fromisoformat(str(a.data["remind_at"])).astimezone(r.tz), r)
+        for a in reader.shared_having("action", ("remind_at",))
+        if a.data.get("remind_at") and a.data.get("status") == "open"
+    ]
+
+
+def _arrives(slots: Any, due: datetime, r: Rules) -> datetime:
+    """Nothing reaches the person inside a routine they kept: it arrives where the routine ends."""
+    return routines.clear_of(slots, _scheduled(due, r), r.tz)
+
+
 def plan(reader: Any, cfg: Any, now: datetime, gaps: list[running.Gap] | None = None) -> Plan:
     """The reminders that have reached the person and are still waiting for them: actions that are open and not on
     hold, with a `remind_at` whose time has come. `gaps` are the times the app is known not to have been running."""
@@ -97,8 +114,7 @@ def plan(reader: Any, cfg: Any, now: datetime, gaps: list[running.Gap] | None = 
         if d.get("status") != "open" or standing_hold(reader, d, now=now) or not d.get("remind_at"):
             continue
         due = datetime.fromisoformat(str(d["remind_at"])).astimezone(r.tz)
-        # Nothing reaches the person inside a routine they kept: it arrives where the routine ends.
-        at = routines.clear_of(slots, _scheduled(due, r), r.tz)
+        at = _arrives(slots, due, r)
         if at > now:
             continue
         item = Due(

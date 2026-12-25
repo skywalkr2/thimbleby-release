@@ -22,9 +22,10 @@ from engine.names import People
 from engine.ops import CHANGESET
 from engine.records import REGISTRY
 from engine.storage import Store, WriteContext
-from engine.today_queue import queue, routine_queue
+from engine.today_queue import queue
 from engine.watch import refresh
 from engine.workspace import init_workspace
+from tests.batch_lines import every_batch
 from tests.conftest import DEMO_B, fixture_records
 from tests.test_set_aside import LISTS, mail
 from tests.test_set_aside import make as make_mail
@@ -254,6 +255,30 @@ def test_a_set_aside_mail_is_listed_with_the_rules_reason_and_undo_that_puts_it_
         store.close()
 
 
+def test_since_yesterday_and_the_set_aside_list_count_the_same_set_aside_mail(tmp_path):
+    """A mail the person confirmed, or that left its mailbox, is no longer on Handled for you's Set aside list, so Since
+    yesterday does not count it either: "1 message set aside since yesterday" opens a list that holds it."""
+    from engine import handled
+    from engine import set_aside as folder
+
+    ws, _, store = make_mail(tmp_path, [mail(f"by-rule-{n}", f"a@{LISTS}", bulk=True) for n in range(3)])
+    cfg = ws.config(env=ENV)
+    try:
+        refresh(ws, store, cfg, "m", ASIDE_AT)
+        kept, confirmed, gone = sorted(s.id for s in store.read().list("snapshot"))
+        folder.confirm_items(store, [confirmed], NOW)
+        snap = store.read().get("snapshot", gone)
+        with store.transaction() as tx:
+            tx.update("snapshot", gone, {"gone": True}, _TEST, read_version=snap.version)
+        found = since_yesterday.build(ws, store.read(), cfg, People(store, cfg), NOW)
+        listed = {e.snapshot for e in found.entries if e.act == "set_aside"}
+        on_the_tab = {row["id"] for row in handled.rows(ws, store, cfg, "set_aside", NOW)}
+        assert listed == on_the_tab == {kept}
+        assert {e.snapshot for e in found.unseen if e.act == "set_aside"} == {kept}
+    finally:
+        store.close()
+
+
 def test_mail_set_aside_alone_makes_no_line_on_today_because_it_is_not_a_change_to_the_work(tmp_path):
     ws, _, store = make_mail(tmp_path, [mail(f"by-rule-{n}", f"a@{LISTS}", bulk=True) for n in range(3)])
     cfg = ws.config(env=ENV)
@@ -385,8 +410,9 @@ def test_nothing_unseen_means_no_line_and_a_day_of_changes_is_one_line_with_coun
     assert line_of(env) is None
     a_day(env)
     line = line_of(env)
-    assert (line.group, line.kind, line.count, line.key) == ("review", "since_yesterday", 3, "since_yesterday")
-    assert line.outcome == {"added": 1, "closed": 1, "moved": 1}
+    # The close the assistant read from the person's own sent mail is theirs, so it is listed as seen and not counted.
+    assert (line.group, line.kind, line.count, line.key) == ("review", "since_yesterday", 2, "since_yesterday")
+    assert line.outcome == {"added": 1, "moved": 1}
 
 
 def test_two_unseen_entries_make_the_line_with_a_count_of_two(env):
@@ -415,15 +441,16 @@ def test_a_to_do_the_review_lines_already_hold_is_not_counted_again_and_the_line
     with store.transaction() as tx:
         waiting = tx.get("request", request)
         tx.update("request", request, {"state": "review", "changeset": changeset}, _TEST, read_version=waiting.version)
-    lines = routine_queue(ws, store, cfg, NOW)
+    lines = every_batch(ws, store, cfg, NOW)
     assert any(x.kind == "review" for x in lines)  # the batch Handled lists holds the to-do
     assert line_of(env) is None  # so no second line repeats it
     # With something else done, the line counts only what the review lines don't hold.
+    # A close read from the person's own sent mail is theirs and never counted, so the other change here is a move.
     apply_at(
-        env, [close_op()], CLOSED_AT, quote_in=f"Sent {CLOSE_QUOTE}.", author=ME["full_name"], by_you=True, key="c"
+        env, [move_op()], MOVED_AT, quote_in=f"Moving to {MOVE_QUOTE}.", author=ME["full_name"], by_you=True, key="m"
     )
     line = line_of(env)
-    assert (line.count, line.outcome) == (1, {"closed": 1})
+    assert (line.count, line.outcome) == (1, {"moved": 1})
 
 
 def test_the_line_is_in_the_review_group_with_the_other_things_to_look_over_and_not_under_at_risk(env):
@@ -438,7 +465,8 @@ def test_opening_the_list_marks_it_seen_the_line_goes_and_a_new_change_brings_it
     ws, cfg, store = env
     a_day(env)
     shown = entries(env)
-    assert [e.seen for e in shown.entries] == [False, False, False]
+    # moved, closed (read from the person's own sent mail, so theirs and seen), added
+    assert [e.seen for e in shown.entries] == [False, True, False]
     since_yesterday.mark_seen(store, cfg, shown.until)
     assert line_of(env) is None
     assert since_yesterday.looked_at(store.read(), ME["id"]) == NOW
@@ -494,6 +522,95 @@ def test_undo_from_a_row_restores_the_record_and_the_row_leaves_the_list(env):
     assert closed.changeset == made["closed"]
 
 
+# ---- what the line says is what was done then -----------------------------------------------------------------------
+
+
+def by_hand(store, action_id: str, fields: dict, op: str = "action.edit", actor: str = "pm") -> None:
+    with store.transaction() as tx:
+        cur = tx.get("action", action_id)
+        tx.update(
+            "action", action_id, fields, WriteContext(actor=actor, trust="trusted", op=op), read_version=cur.version
+        )
+
+
+def test_a_move_keeps_the_day_it_gave_and_says_the_person_changed_it_since(env):
+    ws, cfg, store = env
+    cs = apply_at(env, [move_op()], MOVED_AT, quote_in=f"Moving to {MOVE_QUOTE}.", key="moved")
+    (before,) = entries(env).entries
+    assert (before.day, before.changed_since, before.undo) == ("2026-10-30", None, "changeset")
+    by_hand(store, MINE["id"], {"due": "2027-01-20"})
+    (entry,) = entries(env).entries
+    assert (entry.act, entry.day) == ("moved", "2026-10-30"), "the day the assistant gave, not the one it has now"
+    assert (entry.changed_since, entry.undo) == ("you", None)
+    assert entry.record == ("action", MINE["id"]), "Open is still there"
+    report = undo(store, cs, [entry.op])
+    assert not report.restored, "the Undo that isn't offered would have been refused"
+    # Put back to the day the assistant gave, it is what the line says again.
+    by_hand(store, MINE["id"], {"due": "2026-10-30"})
+    (again,) = entries(env).entries
+    assert (again.changed_since, again.undo) == (None, "changeset")
+
+
+def test_a_change_to_something_else_on_the_to_do_leaves_the_line_and_its_undo(env):
+    _, _, store = env
+    apply_at(env, [move_op()], MOVED_AT, quote_in=f"Moving to {MOVE_QUOTE}.", key="moved")
+    by_hand(store, MINE["id"], {"notes": "Bring two copies"})
+    (entry,) = entries(env).entries
+    assert (entry.changed_since, entry.undo) == (None, "changeset")
+
+
+def test_a_change_the_assistant_or_a_rule_made_since_is_not_said_to_be_the_persons(env):
+    _, _, store = env
+    apply_at(env, [move_op()], MOVED_AT, quote_in=f"Moving to {MOVE_QUOTE}.", key="moved")
+    by_hand(store, MINE["id"], {"due": "2026-11-05"}, op="calendar.keep", actor="engine")
+    from engine.closes import changesets_since
+
+    # The rule's own later move is the newest thing done to it, so the older one is found through its change.
+    (cs,) = changesets_since(store.read(), START)
+    written = since_yesterday._written(store.read(), cs, 0, "action", MINE["id"])
+    assert since_yesterday._changed_since(store.read(), store.read().get("action", MINE["id"]), written) == "other"
+
+
+def test_a_close_the_person_took_back_is_no_close_anywhere(env):
+    from engine import closes
+    from engine.open_items import reopen_in, take_back_reopen
+
+    _, cfg, store = env
+    said = {"quote_in": f"Sent {CLOSE_QUOTE}.", "author": ME["full_name"], "by_you": True, "key": "closed"}
+    apply_at(env, [close_op()], CLOSED_AT, **said)
+    assert [e.act for e in entries(env).entries] == ["closed"]
+    with store.transaction() as tx:
+        reopen_in(tx, cfg, tx.get("action", THEIRS["id"]))
+    assert entries(env).entries == [], "an open to-do is not listed as closed"
+    assert closes.collect(store.read()) == []
+    take_back_reopen(store, THEIRS["id"])
+    (entry,) = entries(env).entries
+    assert (entry.act, entry.quote, entry.undo) == ("closed", CLOSE_QUOTE, "changeset"), "and it is one again"
+
+
+def test_a_to_do_reopened_and_then_done_by_the_person_is_not_the_assistants_close(env):
+    from engine import closes
+
+    _, _, store = env
+    said = {"quote_in": f"Sent {CLOSE_QUOTE}.", "author": ME["full_name"], "by_you": True, "key": "closed"}
+    apply_at(env, [close_op()], CLOSED_AT, **said)
+    by_hand(store, THEIRS["id"], {"status": "open"}, op="done.reopen")
+    by_hand(store, THEIRS["id"], {"status": "done"}, op="done")
+    assert entries(env).entries == [] and closes.collect(store.read()) == []
+
+
+def test_a_to_do_that_followed_its_meeting_twice_is_listed_with_the_day_each_rule_gave(env):
+    """The rule that keeps a to-do on its meeting's day writes no change, so its line reads its own ledger entry."""
+    _, _, store = env
+    by_hand(store, MINE["id"], {"due": "2026-10-27"}, op=since_yesterday.CALENDAR_RULE, actor="engine")
+    now = datetime.fromisoformat(store.clock()) + timedelta(minutes=1)
+    (entry,) = entries(env, now).entries
+    assert (entry.act, entry.day, entry.changed_since) == ("moved", "2026-10-27", None)
+    by_hand(store, MINE["id"], {"due": "2027-01-20"})
+    (entry,) = entries(env, now + timedelta(minutes=1)).entries
+    assert (entry.day, entry.changed_since) == ("2026-10-27", "you")
+
+
 # ---- changes made by rules ------------------------------------------------------------------------------------------
 
 
@@ -508,7 +625,9 @@ def test_a_promise_whose_date_followed_its_meeting_is_listed_as_moved_by_a_rule(
                 "end": "2026-10-25T15:00:00+00:00",
                 "trust": "trusted",
             },
-            _TEST,
+            # an entry the assistant made from what came in, so the mail that moves it applies (one the person made
+            # would wait for their Keep)
+            WriteContext(actor="assistant", trust="untrusted", op="test.since-yesterday"),
         ).id
         tx.update(
             "action",
@@ -597,16 +716,16 @@ def test_after_a_day_of_promises_arriving_closing_and_moving_the_line_is_there_a
     env = (api.ws, api.cfg, api.store)
     made = a_day(env)
     line = next(x for x in api.get("/api/today/queue").json() if x["kind"] == "since_yesterday")
-    assert (line["group"], line["count"], line["outcome"]) == ("review", 3, {"added": 1, "closed": 1, "moved": 1})
+    assert (line["group"], line["count"], line["outcome"]) == ("review", 2, {"added": 1, "moved": 1})
     body = api.get("/api/since-yesterday").json()
-    assert body["unseen"] == 3 and [e["act"] for e in body["entries"]] == ["moved", "closed", "added"]
+    assert body["unseen"] == 2 and [e["act"] for e in body["entries"]] == ["moved", "closed", "added"]
     closed = next(e for e in body["entries"] if e["act"] == "closed")
-    assert closed["seen"] is False and closed["quote"] == CLOSE_QUOTE and closed["title"] == THEIRS["text"]
+    # Read from the person's own sent mail, the close is theirs: listed, seen, and never among the silent closes.
+    assert closed["seen"] is True and closed["quote"] == CLOSE_QUOTE and closed["title"] == THEIRS["text"]
     assert (closed["changeset"], closed["op"], closed["undo"]) == (made["closed"], 0, "changeset")
     assert closed["record"] == {"kind": "action", "id": THEIRS["id"]}
     assert closed["said_by_name"] == ME["full_name"] and closed["by_you"] is True
-    # The close is also one of those listed as closed without the person seeing.
-    assert made["closed"] in {c["changeset"] for c in api.get("/api/silent-closes").json()["closes"]}
+    assert made["closed"] not in {c["changeset"] for c in api.get("/api/silent-closes").json()["closes"]}
     # Opening the list marks it seen, as of the moment it was drawn: the line goes.
     assert api.post("/api/since-yesterday/seen", json={"until": body["as_of"]}).status_code == 200
     assert not any(x["kind"] == "since_yesterday" for x in api.get("/api/today/queue").json())
@@ -616,6 +735,33 @@ def test_after_a_day_of_promises_arriving_closing_and_moving_the_line_is_there_a
     done = api.post(f"/api/changesets/{closed['changeset']}/undo", json={"ops": [closed["op"]]})
     assert done.status_code == 200 and done.json()["restored"] == [0]
     assert api.store.read().get("action", THEIRS["id"]).data["status"] == "open"
+
+
+def test_todays_count_is_what_the_list_it_opens_shows_while_a_batch_waits_with_new_to_dos(api):
+    """A batch waits to be looked over with a new to-do, and one more change was made: the line counts the one change,
+    and the list it opens holds that one and not the to-do the batch already shows. With only the batch, neither shows
+    anything. Once the batch is looked over its to-do is listed, as seen."""
+    env = (api.ws, api.cfg, api.store)
+    held = apply_at(env, [add_op()], ADDED_AT, quote_in=f"Hello. {FLOOR_QUOTE}. Thanks.", key="added")
+    request = api.store.read().get("changeset", held).data["request"]
+    with api.store.transaction() as tx:
+        waiting = tx.get("request", request)
+        tx.update("request", request, {"state": "review", "changeset": held}, _TEST, read_version=waiting.version)
+
+    def both():
+        line = next((x for x in api.get("/api/today/queue").json() if x["kind"] == "since_yesterday"), None)
+        rows = api.get("/api/since-yesterday").json()["entries"]
+        return (line["count"] if line else 0), [(e["act"], e["seen"]) for e in rows]
+
+    assert both() == (0, [])
+    apply_at(
+        env, [move_op()], MOVED_AT, quote_in=f"Moving to {MOVE_QUOTE}.", author=ME["full_name"], by_you=True, key="m"
+    )
+    assert both() == (1, [("moved", False)])
+    with api.store.transaction() as tx:
+        change = tx.get("changeset", held)
+        tx.update("changeset", held, {"reviewed": True}, _TEST, read_version=change.version)
+    assert both() == (1, [("moved", False), ("added", True)])
 
 
 def test_an_empty_day_serves_an_empty_list(api):

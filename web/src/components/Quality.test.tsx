@@ -117,12 +117,12 @@ const section = (id: string) => {
 test("the screen has a section for each measure and shows the window's dates", async () => {
   show(FULL);
   // The page is headed as the person's menu entry is, with the assistant's name.
-  expect(screen.getByRole("heading", { level: 1, name: "How Helper is doing" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 1, name: "Helper's accuracy and costs" })).toBeInTheDocument();
   expect(screen.queryByRole("heading", { level: 1, name: "Quality" })).toBeNull();
   expect(await screen.findByText("Counting from Sep 21 to Oct 19.")).toBeInTheDocument();
   const titles = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
   // The four figures at the top are headed at the same level as the sections (the page goes from its title to them with none skipped).
-  expect(titles).toEqual(["Promises found", "Promises closed as done", "False alerts", "Time spent looking over", "Week by week", "Mistakes to look at", "Your own count"]);
+  expect(titles).toEqual(["Promises found", "Promises closed as done", "Flagged, but not promises", "Your time checking Helper's work", "Week by week", "Mistakes to look at", "Your own count"]);
   expect(screen.getAllByText(/Nothing yet\./).length).toBeGreaterThan(0);
 });
 
@@ -131,18 +131,19 @@ test("the four outcome tiles keep the API measures' meanings and compare the lat
   await loaded();
   const tiles = screen.getByRole("region", { name: "Outcome measures" });
   const found = within(tiles).getByRole("article", { name: "Promises found" });
-  expect(within(found).getByText("9")).toBeInTheDocument();
-  expect(within(found).getByText("1 more than the week before")).toBeInTheDocument();
+  expect(within(found).getByText("5")).toBeInTheDocument();
+  expect(within(found).getByText("This week: Oct 19 to now")).toBeInTheDocument();
+  expect(within(found).getByText("1 more than last week")).toBeInTheDocument();
   const kept = within(tiles).getByRole("article", { name: "Promises closed as done" });
-  expect(within(kept).getByText("6")).toBeInTheDocument();
-  expect(within(kept).getByText("2 more than the week before")).toBeInTheDocument();
+  expect(within(kept).getByText("4")).toBeInTheDocument();
+  expect(within(kept).getByText("2 more than last week")).toBeInTheDocument();
   expect(within(tiles).queryByText(/on time/i)).toBeNull();
-  const alerts = within(tiles).getByRole("article", { name: "False alerts" });
-  expect(within(alerts).getByText("3")).toBeInTheDocument();
-  expect(within(alerts).getByText("1 more than the week before")).toBeInTheDocument();
-  const review = within(tiles).getByRole("article", { name: "Time spent looking over" });
-  expect(within(review).getByText("8 min")).toBeInTheDocument();
-  expect(within(review).getByText("5 min more than the week before")).toBeInTheDocument();
+  const alerts = within(tiles).getByRole("article", { name: "Flagged, but not promises" });
+  expect(within(alerts).getByText("2")).toBeInTheDocument();
+  expect(within(alerts).getByText("1 more than last week")).toBeInTheDocument();
+  const review = within(tiles).getByRole("article", { name: "Your time checking Helper's work" });
+  expect(within(review).getByText("15 min")).toBeInTheDocument();
+  expect(within(review).getByText("5 min more than last week")).toBeInTheDocument();
 });
 
 test("promises found and false alerts each say what to do next; the other two figures have nothing to do and no link", async () => {
@@ -151,16 +152,16 @@ test("promises found and false alerts each say what to do next; the other two fi
   const tiles = screen.getByRole("region", { name: "Outcome measures" });
   const next = (name: string) => within(within(tiles).getByRole("article", { name })).queryByRole("link");
   expect(next("Promises found")).toHaveAttribute("href", expect.stringMatching(/#work\/followups$/));
-  expect(next("False alerts")).toHaveAttribute("href", expect.stringMatching(/#work\/changed$/));
+  expect(next("Flagged, but not promises")).toHaveAttribute("href", expect.stringMatching(/#work\/changed$/));
   expect(next("Promises closed as done")).toBeNull();
-  expect(next("Time spent looking over")).toBeNull();
+  expect(next("Your time checking Helper's work")).toBeNull();
 });
 
 test("outcome tiles omit comparisons when the API has fewer than two weeks", async () => {
   show(quality({ outcome: { ...FULL.outcome, weeks: [FULL.outcome.weeks[0]] } }));
   await loaded();
   const tiles = screen.getByRole("region", { name: "Outcome measures" });
-  expect(within(tiles).queryByText(/week before/)).toBeNull();
+  expect(within(tiles).queryByText(/last week/)).toBeNull();
 });
 
 test("the outcome weeks are a table with one row per week and one column per measure", async () => {
@@ -171,8 +172,8 @@ test("the outcome weeks are a table with one row per week and one column per mea
     "Week",
     "Found",
     "Done",
-    "False alerts",
-    "Looking over",
+    "Flagged, but not promises",
+    "Your time checking",
   ]);
   expect(within(table).getAllByRole("row")).toHaveLength(3);
   expect(within(table).getByRole("row", { name: /Oct 19 to now.*5.*4.*2.*15 min/ })).toBeInTheDocument();
@@ -241,12 +242,12 @@ test("each measure is a number out of its denominator in words, never a bare per
   await loaded();
   const outcome = section("quality-outcome");
   expect(within(outcome).getByText("Promises found")).toBeInTheDocument();
-  expect(within(outcome).getByText("9")).toBeInTheDocument();
+  expect(within(outcome).getByText("5")).toBeInTheDocument();
   expect(within(outcome).getByText("Promises closed as done")).toBeInTheDocument();
-  expect(within(outcome).getByText("6")).toBeInTheDocument();
-  expect(within(outcome).getByText("False alerts")).toBeInTheDocument();
-  expect(within(outcome).getByText("3")).toBeInTheDocument();
-  expect(within(outcome).getByText("8 min")).toBeInTheDocument();
+  expect(within(outcome).getByText("4")).toBeInTheDocument();
+  expect(within(outcome).getByText("Flagged, but not promises")).toBeInTheDocument();
+  expect(within(outcome).getByText("2")).toBeInTheDocument();
+  expect(within(outcome).getByText("15 min")).toBeInTheDocument();
   expect(within(section("quality-closes")).getByText("2 of 41 closes weren't seen by you.")).toBeInTheDocument();
   expect(within(section("quality-closes")).getByText("Oct 18: 1 of 30 closes weren't seen by you.")).toBeInTheDocument();
   expect(within(section("quality-endings")).getByText("3 of 12 endings were wrong.")).toBeInTheDocument();
@@ -523,14 +524,14 @@ test("a load that fails says so with Try again, and Back goes back", async () =>
   show(quality(), { "GET quality": () => new Refuse(500, "broken") }, back);
   expect(await screen.findByText("These numbers couldn't be worked out. The rest of the app is fine.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Back to Today" }));
+  await user.click(screen.getByRole("link", { name: "Back to Today" }));
   expect(back).toHaveBeenCalledTimes(1);
 });
 
 test("the heading says your assistant when it has no name", async () => {
   fakeApi({ "GET quality": () => FULL });
   renderApp(<Quality onBack={() => undefined} />, {}, { unnamed: true });
-  expect(screen.getByRole("heading", { level: 1, name: "How your assistant is doing" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 1, name: "Your assistant's accuracy and costs" })).toBeInTheDocument();
 });
 
 // ---- the page to the 4.6 mockups: the one-line so what, the worded deltas, the trend, the weeks as a list, mistakes with an action ----
@@ -539,16 +540,16 @@ test("the page says in one line what the figures mean, then how many false alert
   show(FULL);
   await loaded();
   const line = document.querySelector<HTMLElement>("[data-quality-sowhat]")!;
-  expect(within(line).getByText("6 of 9 promises were closed as done.")).toBeInTheDocument();
-  expect(within(line).getByText("3 false alerts to look at.")).toBeInTheDocument();
+  expect(within(line).getByText("Helper found 9 promises since Sep 21; 6 of them are closed as done.")).toBeInTheDocument();
+  expect(within(line).getByText("It flagged 3 things that weren't promises.")).toBeInTheDocument();
 });
 
 test("with nothing counted the so what says so, and with no false alerts it says none", async () => {
   show(quality());
   await loaded();
   const line = document.querySelector<HTMLElement>("[data-quality-sowhat]")!;
-  expect(within(line).getByText("Nothing was counted in this window yet.")).toBeInTheDocument();
-  expect(within(line).getByText("No false alerts to look at.")).toBeInTheDocument();
+  expect(within(line).getByText("Nothing has been counted since Sep 21 yet.")).toBeInTheDocument();
+  expect(within(line).getByText("It flagged nothing by mistake.")).toBeInTheDocument();
 });
 
 test("each change is said in words with an arrow, and says better or worse where that is clear, so no color carries it alone", async () => {
@@ -557,8 +558,8 @@ test("each change is said in words with an arrow, and says better or worse where
   const tiles = screen.getByRole("region", { name: "Outcome measures" });
   // More closed is better; more false alerts is worse; more promises found is neither.
   expect(within(within(tiles).getByRole("article", { name: "Promises closed as done" })).getByText("better")).toBeInTheDocument();
-  expect(within(within(tiles).getByRole("article", { name: "False alerts" })).getByText("worse")).toBeInTheDocument();
-  expect(within(within(tiles).getByRole("article", { name: "Time spent looking over" })).getByText("worse")).toBeInTheDocument();
+  expect(within(within(tiles).getByRole("article", { name: "Flagged, but not promises" })).getByText("worse")).toBeInTheDocument();
+  expect(within(within(tiles).getByRole("article", { name: "Your time checking Helper's work" })).getByText("worse")).toBeInTheDocument();
   const found = within(tiles).getByRole("article", { name: "Promises found" });
   expect(within(found).queryByText("better")).toBeNull();
   expect(within(found).queryByText("worse")).toBeNull();
@@ -571,7 +572,7 @@ test("a tile has a small trend picture whose text alternative says the numbers, 
   const tiles = screen.getByRole("region", { name: "Outcome measures" });
   const found = within(tiles).getByRole("article", { name: "Promises found" });
   expect(within(found).getByRole("img", { name: "Promises found, week by week: 4, 5." })).toBeInTheDocument();
-  expect(within(within(tiles).getByRole("article", { name: "Time spent looking over" })).getByRole("img", { name: "Time spent looking over, week by week: 10 min, 15 min." })).toBeInTheDocument();
+  expect(within(within(tiles).getByRole("article", { name: "Your time checking Helper's work" })).getByRole("img", { name: "Your time checking Helper's work, week by week: 10 min, 15 min." })).toBeInTheDocument();
   cleanup();
   show(quality({ outcome: { ...FULL.outcome, weeks: [FULL.outcome.weeks[0]] } }));
   await loaded();
@@ -586,7 +587,7 @@ test("the weeks are also a list for a narrow window, each week a block with its 
   expect(items).toHaveLength(2);
   expect(items[1]).toHaveTextContent("Oct 19 to now");
   expect(within(items[1]).getByText("Promises found").nextElementSibling).toHaveTextContent("5");
-  expect(within(items[1]).getByText("Looking over").nextElementSibling).toHaveTextContent("15 min");
+  expect(within(items[1]).getByText("Your time checking").nextElementSibling).toHaveTextContent("15 min");
 });
 
 test("a mistake is a row with its mark and its own action: Review opens the person's page", async () => {
@@ -612,9 +613,9 @@ describe("Too early to tell", () => {
     fakeApi({ "GET quality": () => quality({ min_promises: 5, outcome: { ...quality().outcome, promises_found: 2 } }) });
     renderApp(<Quality onBack={() => undefined} />);
     const card = await screen.findByRole("region", { name: "Too early to tell" });
-    expect(within(card).getByText(/at least 5 promises.*found 2 so far/)).toBeInTheDocument();
-    // It names the assistant the way the page title does, not "The assistant".
-    expect(within(card).getByText(/^Helper needs/)).toBeInTheDocument();
+    expect(within(card).getByText(/A promise is something you or someone else said they would do.*found 2 so far.*once it has found 5/)).toBeInTheDocument();
+    // It names the assistant the way the page title does, and says what a promise is.
+    expect(within(card).getByText(/Helper has found 2 so far/)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: /Week by week/ })).toBeNull();
     expect(screen.queryByText("Promises found")).toBeNull();
   });
@@ -625,7 +626,7 @@ test("their own count is folded closed under one line, and the too-early card ho
   await loaded();
   const fold = document.querySelector<HTMLDetailsElement>("[data-own-count]")!;
   expect(fold.open).toBe(false);
-  expect(within(fold).getByText("Count them yourself")).toBeInTheDocument();
+  expect(within(fold).getByText("Tell Helper how many it missed")).toBeInTheDocument();
 });
 
 test("the week still under way reads to now and is the current row; the measures with nothing in them are one count with a way to show them", async () => {
@@ -637,8 +638,23 @@ test("the week still under way reads to now and is the current row; the measures
   expect(rows[rows.length - 1]).toHaveAttribute("aria-current", "date");
   expect(rows[rows.length - 1]).toHaveTextContent("to now");
   const line = document.querySelector("[data-quality-nothing]") as HTMLElement;
-  expect(line).toHaveTextContent(/^Nothing to report yet on \d+ more measures\./);
-  await user.click(within(line).getByRole("button", { name: "Show them" }));
+  expect(line).toHaveTextContent(/^\d+ other measures have nothing to show yet\./);
+  await user.click(within(line).getByRole("button", { name: "Show them anyway" }));
   expect(document.querySelector("[data-show-empty]")).not.toBeNull();
   expect(within(line).getByRole("button", { name: "Hide them" })).toHaveAttribute("aria-expanded", "true");
+});
+
+test("the first week of the table starts on the day the count starts, so the line and the table give one start date (S-1305)", async () => {
+  show(quality({ since: "2026-10-13", until: "2026-10-19", outcome: { ...FULL.outcome, weeks: FULL.outcome.weeks } }));
+  expect(await screen.findByText("Counting from Oct 13 to Oct 19.")).toBeInTheDocument();
+  const table = screen.getByRole("table", { name: "Week by week" });
+  expect(within(table).getByRole("row", { name: /Oct 13 to Oct 18/ })).toBeInTheDocument();
+  expect(within(table).queryByText(/Oct 12/)).toBeNull();
+});
+
+test("a folded measure says what it is under its name, so no heading stands alone, and the promise is explained where the page is empty (S-1305)", async () => {
+  show(FULL);
+  await loaded();
+  const summary = screen.getByText("Messages you read yourself").closest("summary")!;
+  expect(summary.textContent).toContain("Draw a sample of the messages");
 });

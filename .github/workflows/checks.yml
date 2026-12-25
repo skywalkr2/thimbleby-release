@@ -1,8 +1,10 @@
 name: checks
 
 # Runs on every push: the Python suite twice (on 3.12, and on 3.13 with the date 40 days ahead, so each supported version
-# runs it once), the web unit tests, build and lint, the whole browser suite with its accessibility checks, and the Python
-# suite and the web unit tests on macOS in a time zone behind UTC. A run by hand does the same.
+# runs it once), the web unit tests, build and lint, the whole browser suite with its accessibility checks, the Python
+# suite and the web unit tests on macOS in a time zone behind UTC, and the Python suite on Windows. A push to main also
+# runs the speed check on a year of use. A run by hand does the same. A tag is refused unless its commit's checks on main
+# were green (deploy/commit_checks.py, asked by the release workflow).
 on:
   push:
   workflow_dispatch:
@@ -27,7 +29,7 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: ${{ matrix.python-version }}
-      - run: uv sync --extra desktop
+      - run: uv sync --locked --extra desktop
       - name: Lint
         run: uv run ruff check .
       - name: Format
@@ -48,7 +50,7 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.13"
-      - run: uv sync --extra desktop
+      - run: uv sync --locked --extra desktop
       - name: Tests, 40 days on
         env:
           TEST_CLOCK_DAYS_AHEAD: "40"
@@ -66,7 +68,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: uv sync
+      - run: uv sync --locked
       - run: npm --prefix web ci
       - name: Unit tests
         run: npm --prefix web test
@@ -93,16 +95,45 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: uv sync --extra desktop
+      - run: uv sync --locked --extra desktop
       - name: Python tests
         run: uv run pytest
       - run: npm --prefix web ci
       - name: Web unit tests
         run: npm --prefix web test
+      - run: npm --prefix web run build
+      - name: Copying in WebKit, the engine of the Mac app's window
+        env:
+          # A hosted runner starts with less free space than a long run asks for on a person's computer.
+          GATE_MIN_FREE_GB: "2"
+        run: |
+          npx --prefix web playwright install webkit
+          npm --prefix web run e2e -- --project copy-webkit
 
-  browser:
-    runs-on: ubuntu-24.04
+  # What a tester on Windows runs: the Python suite, where text read or written without its encoding, a path with a
+  # backslash, or a file still open when it is moved fails as it would on a person's computer.
+  windows:
+    runs-on: windows-2022
     timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked --extra desktop
+      - name: Python tests
+        run: uv run pytest
+
+  # Every project has a test server of its own, and all of them at once need more memory than a runner has: each part starts
+  # only the servers its own files need.
+  browser:
+    name: browser (part ${{ matrix.part }} of 6)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -113,7 +144,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: uv sync
+      - run: uv sync --locked
       - run: npm --prefix web ci
       - name: Build the screens the browser tests run
         run: npm --prefix web run build
@@ -133,12 +164,58 @@ jobs:
         # Three lanes on the runner's four cores: with more, the test servers and browsers overload it.
         env:
           PW_WORKERS: "3"
-        run: npm --prefix web run e2e
+          PW_WHOLE: "1"
+          # A hosted runner starts with less free space than a long run asks for on a person's computer.
+          GATE_MIN_FREE_GB: "2"
+          PART: ${{ matrix.part }}
+        # The copy checks in WebKit run on the Mac, whose app window is WebKit.
+        run: |
+          files=$(cd web && ls e2e/*.spec.ts | grep -v copy-webkit | awk -v part="$PART" 'NR % 6 == part - 1')
+          npm --prefix web run e2e -- $files
       - name: Keep the evidence of a failed browser test
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-test-results
+          name: browser-test-results-${{ matrix.part }}
           path: web/test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  # How quick the app is on a year of use: the workspace is made here by the seed tool, a quiet day is run on it in a real
+  # browser, and a path over its bar, with the room a shared runner needs, fails the job and is named. Nothing else runs on
+  # this runner, so the figures are the app's.
+  performance:
+    name: performance
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: uv sync --locked
+      - run: npm --prefix web ci
+      - name: Build the screens the speed check opens
+        run: npm --prefix web run build
+      - name: Install the browser
+        # The runner image already holds the system packages the browser needs.
+        run: npx --prefix web playwright install chromium
+      - name: Speed on a year of use
+        env:
+          # A hosted runner starts with less free space than a long run asks for on a person's computer.
+          GATE_MIN_FREE_GB: "2"
+        run: uv run python -m tools.perf.speed_check --out "$RUNNER_TEMP/speed-check"
+      - name: Keep the run's figures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speed-check
+          path: ${{ runner.temp }}/speed-check
+          if-no-files-found: ignore
+          retention-days: 90

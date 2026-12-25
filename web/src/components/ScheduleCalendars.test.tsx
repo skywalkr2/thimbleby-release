@@ -41,9 +41,9 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-// The calendars are one button that opens their list.
+// The calendars are in the one Showing menu, beside the sides.
 const legend = async () => {
-  await userEvent.setup().click(await screen.findByRole("button", { name: /^Calendars \(\d+\)/ }));
+  await userEvent.setup().click(await screen.findByRole("button", { name: /^Showing: / }));
   return screen.findByRole("list", { name: "Calendars" });
 };
 

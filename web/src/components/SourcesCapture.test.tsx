@@ -53,7 +53,7 @@ test("a mail source's form offers its own capture: a box for everything in it an
   const group = within(form).getByRole("group", { name: "Your own capture" });
   expect(within(group).getByRole("checkbox", { name: "Everything in it is mail I send myself to keep track of" })).not.toBeChecked();
   expect(within(group).getByLabelText("Capture address")).toHaveValue("");
-  expect(within(group).getByText(/Mail from anyone else is read as usual, as outside content\./)).toBeInTheDocument();
+  expect(within(group).getByText(/Any other mail is read as usual, as outside content\./)).toBeInTheDocument();
 });
 
 test("a source that is not mail has no capture to set", async () => {

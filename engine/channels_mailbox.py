@@ -7,8 +7,9 @@ account's folder. An answer to an invitation is a message to the organizer with 
 The Message-ID of an outgoing message is made from the attempt key, so `status` can ask the sent folder whether an
 attempt went out. A server may keep no copy, so a message not found there is `ChannelUnknown`, never `ChannelNotSent`.
 
-Each act makes one connection to each server it needs, waits at most the account's timeout, and never retries: a server
-that says to try later is an `outage` and the person decides. A message is never deleted.
+Each act makes one connection to each server it needs (several carried out together keep the one to a mailbox), waits at
+most the account's timeout, and never retries: a server that says to try later is an `outage` and the person decides. A
+message is never deleted.
 """
 
 from __future__ import annotations
@@ -20,27 +21,44 @@ import re
 import smtplib
 import socket
 import ssl
-from collections.abc import Callable, Mapping
+import threading
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, date, datetime
+from email import policy
 from email.message import EmailMessage
+from email.parser import BytesParser
 from email.utils import format_datetime
 from typing import Any
 
 from pydantic import ValidationError
 
 from engine import act_accounts, itip
-from engine.acts import has_text
+from engine.acts import content_problem, has_text
 from engine.channels import (
     ChannelContext,
     ChannelFailed,
+    ChannelNoFolder,
     ChannelRegistration,
     ChannelSent,
     ChannelUndone,
     ChannelUnknown,
     OutgoingAct,
+    message_id_in,
 )
 from engine.connectors import ConnectorError
-from engine.connectors.mailbox import MailboxSettings, _close, _open, _quoted, parse_folders
+from engine.connectors.folder_names import spelled
+from engine.connectors.mailbox import (
+    MailboxSettings,
+    _close,
+    _open,
+    _quoted,
+    folder_argument,
+    open_folder,
+    parse_folders,
+    raw_headers,
+    sent_folder,
+)
+from engine.tls import trusted, why
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +93,23 @@ def message_id(key: str, address: str) -> str:
     return f"<{key}@{domain}>"
 
 
+def _with_id(server: Any, wanted: str) -> list[str]:
+    """The messages of the open folder whose Message-ID the server matches to `wanted`, by their UIDs."""
+    status, found = server.uid("SEARCH", None, "HEADER", "Message-ID", _quoted(wanted))
+    return [uid.decode("ascii", "replace") for uid in (found[0] or b"").split()] if status == "OK" and found else []
+
+
+def _id_of(server: Any, uid: str) -> str:
+    """The Message-ID a message of the open folder carries; empty when the server doesn't give it."""
+    status, parts = server.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+    raw = next((p[1] for p in parts or [] if isinstance(p, tuple) and len(p) > 1), b"") if status == "OK" else b""
+    return "".join(raw_headers(BytesParser(policy=policy.compat32).parsebytes(raw), "Message-ID")[:1]).strip()
+
+
+#: What an archive act's yes covers as its folder when it goes to the folder the server flags as all mail.
+ALL_MAIL = "\\All"
+
+
 def _refused(reason: str) -> _Stop:
     return _Stop(ChannelFailed("refused", reason))
 
@@ -89,7 +124,18 @@ def _failed_from(err: ConnectorError, settings: MailboxSettings) -> _Stop:
         return _Stop(ChannelFailed("outage", err.detail or "the mail server isn't answering"))
     if err.kind == "offline":
         return _Stop(ChannelFailed("offline", err.detail or "the mail server can't be reached from here"))
+    if err.kind == "certificate":
+        return _refused(_untrusted("the mail server", ""))
     return _refused(err.detail or "the mail server refused it")
+
+
+def _untrusted(server: str, reason: str) -> str:
+    """Why nothing went out when this computer doesn't trust a mail server's certificate, and what to do: the words AI
+    calls use for the same failure."""
+    from engine.ai.task import CERTIFICATE_ADVICE
+
+    said = f" ({reason})" if reason else ""
+    return f"This computer doesn't trust {server}'s security certificate{said}. {CERTIFICATE_ADVICE}."
 
 
 def _by_code(code: int, what: str) -> _Stop:
@@ -100,6 +146,44 @@ def _by_code(code: int, what: str) -> _Stop:
     if 500 <= code < 600:
         return _Stop(ChannelFailed("refused", f"the outgoing mail server refused {what}"))
     return _Stop(ChannelUnknown())
+
+
+_KEEPING = threading.local()
+
+
+@contextlib.contextmanager
+def kept_open() -> Iterator[None]:
+    """While the block runs, this thread keeps each mailbox's signed-in connection for the next act instead of signing
+    in again for every one: many services allow only so many sign-ins at a time."""
+    _KEEPING.servers = {}
+    try:
+        yield
+    finally:
+        servers, _KEEPING.servers = _KEEPING.servers, None
+        for server in servers.values():
+            _close(server)
+
+
+def _signed_in(settings: MailboxSettings) -> Any:
+    """A signed-in connection to the mailbox: the one kept for it, when it still answers, else a new one."""
+    kept = getattr(_KEEPING, "servers", None)
+    if kept is None:
+        return _open(settings)
+    key = settings.model_dump_json()
+    if (server := kept.pop(key, None)) is not None:
+        with contextlib.suppress(imaplib.IMAP4.error, OSError):
+            if server.noop()[0] == "OK":
+                kept[key] = server
+                return server
+        _close(server)
+    kept[key] = _open(settings)
+    return kept[key]
+
+
+def _let_go(server: Any) -> None:
+    """Close a connection, unless it is kept for the next act."""
+    if server not in (getattr(_KEEPING, "servers", None) or {}).values():
+        _close(server)
 
 
 class MailboxChannel:
@@ -158,11 +242,17 @@ class MailboxChannel:
             raise _refused("the message has no subject, and one the person never saw is never added")
         message = self._envelope(act, settings, key, sender, subject)
         body = act.parts.get("body") or ""
-        if act.action in ("reply", "reply_all", "forward") and act.about and act.about[0].service_id:
+        # The last look before the server: what the person approved is all there, and there is something to read.
+        if (problem := content_problem(self.registration(), act.action, act.parts)) is not None:
+            raise _refused(problem)
+        if act.action in ("reply", "reply_all", "forward") and act.about:
             original = act.about[0]
             if act.action != "forward":
-                message["In-Reply-To"] = original.service_id
-                message["References"] = original.service_id
+                # The service's own id of a message read elsewhere isn't a Message-ID, and is never written as one.
+                parent = original.message_id or message_id_in(original.service_id)
+                if parent is not None:
+                    message["In-Reply-To"] = parent
+                    message["References"] = " ".join(dict.fromkeys([*original.references, parent]))
             elif act.parts.get("quoted"):
                 quoted = "\n".join("> " + line for line in act.parts["quoted"].splitlines())
                 body = f"{body}\n\n{quoted}"
@@ -267,7 +357,7 @@ class MailboxChannel:
     def _submit(self, settings: MailboxSettings, password: str, sender: str, recipients: list[str], raw: bytes) -> None:
         """Hand the message to the outgoing server. Raises `_Stop` with the answer unless the server took it."""
         host, port, wait = settings.outgoing_host, settings.smtp_port, settings.timeout_seconds
-        context = ssl.create_default_context()
+        context = trusted()
         server: Any = None
         try:
             try:
@@ -297,6 +387,8 @@ class MailboxChannel:
                 raise _by_code(err.smtp_code, "the sign-in") from None
             except smtplib.SMTPException:  # (these are OSErrors too, so they are named first)
                 raise _Stop(ChannelFailed("outage", "the outgoing mail server stopped answering")) from None
+            except ssl.SSLCertVerificationError as err:  # an OSError too: a certificate, never a lost network
+                raise _refused(_untrusted("the outgoing mail server", why(err))) from None
             except (socket.gaierror, ConnectionError, TimeoutError, OSError):
                 raise _Stop(ChannelFailed("offline", "couldn't reach the outgoing mail server")) from None
             self._transfer(server, sender, recipients, raw)
@@ -333,42 +425,50 @@ class MailboxChannel:
         """Save a copy in the sent folder. The message has gone out, so a copy that can't be saved changes nothing
         about the answer."""
         try:
-            server = _open(settings)
+            server = _signed_in(settings)
         except ConnectorError:
             log.warning("a sent message's copy wasn't saved: the mailbox didn't sign in")
             return
         try:
-            folder = _sent_folder(server, settings)
-            server.append(_quoted(folder), _FLAG_SEEN, imaplib.Time2Internaldate(self.now()), message.as_bytes())
+            folder = sent_folder(server, settings)
+            server.append(
+                folder_argument(server, folder), _FLAG_SEEN, imaplib.Time2Internaldate(self.now()), message.as_bytes()
+            )
         except (imaplib.IMAP4.error, imaplib.IMAP4.abort, OSError):
             log.warning("a sent message's copy wasn't saved: the sent folder didn't take it")
         finally:
-            _close(server)
+            _let_go(server)
 
     # ---- what happened to an attempt ---------------------------------------------------------------------------------
 
     def status(self, attempt_key: str, context: ChannelContext | None = None) -> Any:
-        """Found in the sent folder of a mailbox acting is on for: sent. Anything else: unknown."""
+        """Found in the sent folder of a mailbox acting is on for: sent. Anything else: unknown. The search is for the
+        whole Message-ID the attempt's message was given, as some services don't match part of a header. When nothing
+        has it (the sending address may have changed since), the start of the id, which every address shares, is
+        searched for too, and a copy found by it counts only when its own Message-ID is that attempt's."""
         for account in self.acting_accounts():
             settings = self.settings_of(account)
             if settings is None or not settings.sender:
                 continue
-            wanted = f"<{attempt_key}@"
+            whole = message_id(attempt_key, settings.sender)
             try:
-                server = _open(settings)
+                server = _signed_in(settings)
             except ConnectorError:
                 continue
             try:
-                status, _ = server.select(_quoted(_sent_folder(server, settings)), readonly=True)
+                status, _ = server.select(folder_argument(server, sent_folder(server, settings)), readonly=True)
                 if status != "OK":
                     continue
-                status, found = server.uid("SEARCH", None, "HEADER", "Message-ID", _quoted(wanted))
-                if status == "OK" and (found[0] or b"").split():
-                    return ChannelSent(message_id(attempt_key, settings.sender))
+                if _with_id(server, whole):
+                    return ChannelSent(whole)
+                start = f"<{attempt_key}@"
+                for uid in _with_id(server, start)[:1]:
+                    if (own := _id_of(server, uid)).startswith(start):
+                        return ChannelSent(own)
             except (imaplib.IMAP4.error, imaplib.IMAP4.abort, OSError):
                 continue
             finally:
-                _close(server)
+                _let_go(server)
         return ChannelUnknown()
 
     # ---- what the account resolves to --------------------------------------------------------------------------------
@@ -389,7 +489,7 @@ class MailboxChannel:
         if act.kind == "mailbox":
             found["folder"] = settings.folder
             if act.action == "archive":
-                found["to"] = settings.archive_folder or ""
+                found["to"] = settings.archive_folder or (ALL_MAIL if settings.archive_to_all_mail else "")
         return found
 
     # ---- mailbox acts ------------------------------------------------------------------------------------------------
@@ -399,7 +499,7 @@ class MailboxChannel:
         if act.action not in ACTIONS["mailbox"]:
             raise _refused(f"a mailbox can't {act.action} messages")
         try:
-            server = _open(settings)
+            server = _signed_in(settings)
         except ConnectorError as err:
             raise _failed_from(err, settings) from None
         progress = _Progress(settings, {})
@@ -408,7 +508,7 @@ class MailboxChannel:
                 destination = self._destination(act, settings, server)
                 progress = _Progress(settings, _earlier(act, settings, "to", destination))
                 progress.did["to"] = destination
-                self._relocate(server, ids, settings.folder, destination, progress)
+                self._relocate(server, ids, settings.folder, destination, progress, archive=act.action == "archive")
             else:
                 flag = _keyword(act.label) if act.action == "label" else _FLAG_SEEN
                 progress = _Progress(settings, _earlier(act, settings, "flag", flag))
@@ -422,9 +522,12 @@ class MailboxChannel:
         except (imaplib.IMAP4.error, imaplib.IMAP4.abort, OSError):
             if progress.touched:
                 return ChannelUnknown(progress.said("the mail server stopped answering"), progress.did)
-            return ChannelUnknown()
+            if act.did:  # an earlier attempt changed something, so this one can't say that nothing was
+                return ChannelUnknown()
+            # Every step that changes something is noted before the server is asked for it, so nothing was changed.
+            return ChannelFailed("outage", "the mail server stopped answering before anything was changed")
         finally:
-            _close(server)
+            _let_go(server)
         return ChannelSent(", ".join(ids), progress.did)
 
     def undo(self, act: OutgoingAct, service_id: str, context: ChannelContext | None = None) -> Any:
@@ -447,7 +550,7 @@ class MailboxChannel:
                     "from here"
                 )
             try:
-                server = _open(settings)
+                server = _signed_in(settings)
             except ConnectorError as err:
                 raise _failed_from(err, settings) from None
             try:
@@ -465,7 +568,7 @@ class MailboxChannel:
             except (imaplib.IMAP4.error, imaplib.IMAP4.abort, OSError):
                 raise _Stop(ChannelUnknown()) from None
             finally:
-                _close(server)
+                _let_go(server)
         except _Stop as stop:
             return stop.answer
         return ChannelUndone()
@@ -477,6 +580,9 @@ class MailboxChannel:
         return [str(i) for i in ids]
 
     def _destination(self, act: OutgoingAct, settings: MailboxSettings, server: Any) -> str:
+        """Where an act moves messages: a move's own folder; for an archive, the folder set, else the one the server
+        flags as the archive, else, for a service that keeps all mail in one folder (`archive_to_all_mail`), the one
+        it flags as all mail. Found by the server's flags, never by a folder's name."""
         if act.action == "move":
             if not act.folder:
                 raise _refused("no folder was named to move the messages to")
@@ -484,19 +590,25 @@ class MailboxChannel:
         if settings.archive_folder:
             return settings.archive_folder
         status, data = server.list()
-        found = parse_folders(list(data or [])).archive if status == "OK" else None
+        listed = parse_folders(list(data or [])) if status == "OK" else None
+        found = listed.archive if listed is not None else None
+        if found is None and listed is not None and settings.archive_to_all_mail:
+            found = listed.all_mail
         if found is None:
-            raise _refused("this mailbox has no archive folder; pick one in its settings")
+            raise _Stop(ChannelNoFolder(reason="this mailbox has no archive folder yet"))
         return found
 
     def _find(
         self, server: Any, folder: str, ids: list[str], *, readonly: bool = False
     ) -> dict[str, str | None] | None:
         """The UID of each message in the folder, found by Message-ID (None for one that isn't there). None when there
-        is no such folder."""
-        status, _ = server.select(_quoted(folder), readonly=readonly)
-        if status != "OK":
-            return None
+        is no such folder. A folder the server can't open just now is an outage, never a missing folder."""
+        try:
+            open_folder(server, folder, readonly=readonly)
+        except ConnectorError as err:
+            if err.kind == "not_found":
+                return None
+            raise _Stop(ChannelFailed("outage", err.detail or "the mail server isn't answering")) from None
         found: dict[str, str | None] = {}
         for wanted in ids:
             status, hits_of = server.uid("SEARCH", None, "HEADER", "Message-ID", _quoted(wanted))
@@ -508,22 +620,28 @@ class MailboxChannel:
         """The UID of each message in the folder, by Message-ID; every one must be there before anything changes."""
         found = self._find(server, folder, ids)
         if found is None:
-            raise _refused(f"there is no folder {folder}")
+            raise _refused(f"there is no folder {spelled(folder)}")
         if any(uid is None for uid in found.values()):
-            raise _refused(f"a message isn't in {folder} any more: it was moved or deleted")
+            raise _refused(f"a message isn't in {spelled(folder)} any more: it was moved or deleted")
         return {wanted: str(uid) for wanted, uid in found.items()}
 
-    def _relocate(self, server: Any, ids: list[str], source: str, destination: str, progress: _Progress) -> None:
+    def _relocate(
+        self, server: Any, ids: list[str], source: str, destination: str, progress: _Progress, *, archive: bool = False
+    ) -> None:
         """Move each message from one folder to another, looking in the destination first: a message an earlier attempt
         of this act already put there is not copied again, and one copied there but still in the folder it left is only
-        removed from that folder. Every message is accounted for before anything changes."""
-        there = self._find(server, destination, ids, readonly=True) or {}
+        removed from that folder. Every message and both folders are accounted for before anything changes; `archive`
+        says the destination is the archive folder, which the person can pick again when it is gone."""
+        there = self._find(server, destination, ids, readonly=True)
+        if there is None:
+            gone = f"there is no folder {spelled(destination)} in this mailbox"
+            raise _Stop(ChannelNoFolder(reason=gone)) if archive else _refused(gone)
         here = self._find(server, source, ids)
         if here is None:
-            raise _refused(f"there is no folder {source}")
+            raise _refused(f"there is no folder {spelled(source)}")
         for wanted in ids:
             if here[wanted] is None and not (there.get(wanted) and wanted in progress.ours):
-                raise _refused(f"a message isn't in {source} any more: it was moved or deleted")
+                raise _refused(f"a message isn't in {spelled(source)} any more: it was moved or deleted")
         for wanted in ids:
             uid = here[wanted]
             if uid is None:
@@ -536,13 +654,13 @@ class MailboxChannel:
         only it; a server with neither way is refused rather than risking another message. `copied`: it is in the
         destination already, so it is only removed from the folder it is leaving."""
         capabilities = {str(c).upper() for c in getattr(server, "capabilities", ())}
-        target = _quoted(destination)
+        target = folder_argument(server, destination)
         if "MOVE" in capabilities and not (copied and "UIDPLUS" in capabilities):
             progress.begin(wanted, "moving")
             status, _ = server.uid("MOVE", uid, target)
             if status != "OK":
                 progress.untouched()
-                raise _refused(f"the mail server wouldn't move the message to {destination}")
+                raise _refused(f"the mail server wouldn't move the message to {spelled(destination)}")
             progress.moved(wanted)
             return
         if "UIDPLUS" not in capabilities:
@@ -552,7 +670,7 @@ class MailboxChannel:
             status, _ = server.uid("COPY", uid, target)
             if status != "OK":
                 progress.untouched()
-                raise _refused(f"the mail server wouldn't copy the message to {destination}")
+                raise _refused(f"the mail server wouldn't copy the message to {spelled(destination)}")
         # From here the message is in both folders: anything short of the end is part done, never a failure.
         progress.begin(wanted, "copied")
         status, _ = server.uid("STORE", uid, "+FLAGS", f"({_FLAG_DELETED})")
@@ -605,9 +723,18 @@ def _earlier(act: OutgoingAct, settings: MailboxSettings, name: str, value: str)
     (`name`: the folder a move goes to, or the mark put on); nothing otherwise, so what was done somewhere else is
     never taken for done here."""
     did = dict(act.did or {})
-    if did.get("mailbox") != _identity(settings) or did.get("from") != settings.folder or did.get(name) != value:
+    if (
+        did.get("mailbox") != _identity(settings)
+        or did.get("from") != settings.folder
+        or not _same(did.get(name), value)
+    ):
         return {}
     return did
+
+
+def _same(earlier: Any, now: str) -> bool:
+    """The same folder or mark, whichever spelling of a folder's name an earlier attempt kept."""
+    return isinstance(earlier, str) and spelled(earlier) == spelled(now)
 
 
 class _Progress:
@@ -655,20 +782,11 @@ class _Progress:
         to = self.did.get("to")
         if unsure.get("step") in ("copied", "marked") and to:
             return (
-                f"a message was copied to {to} but is still in {self.did['from']}: {why}. "
+                f"a message was copied to {spelled(str(to))} but is still in {spelled(self.did['from'])}: {why}. "
                 "Send it again to finish; nothing is copied twice"
             )
         done = len(self.did["moved"]) + len(self.did["flagged"])
         return f"it stopped part way, with {done} done: {why}. Send it again to finish the rest"
-
-
-def _sent_folder(server: Any, settings: MailboxSettings) -> str:
-    """The folder sent copies are saved in and read from: the one set, else the server's own, else Sent."""
-    if settings.sent_folder:
-        return settings.sent_folder
-    status, data = server.list()
-    found = parse_folders(list(data or [])).sent if status == "OK" else None
-    return found or "Sent"
 
 
 def _keyword(label: str | None) -> str:

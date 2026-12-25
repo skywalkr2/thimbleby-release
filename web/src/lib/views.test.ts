@@ -1,4 +1,5 @@
-import { EVENT_PAGE, canonical, eventPageView, fromHash, movedTo, panelView, parseView, recordView, settingsSectionOf, settingsView, toHash, viewHref } from "./views";
+import { EVENT_PAGE, briefingView, canonical, eventPageView, fromHash, movedTo, panelView, parseView, recordView, settingsSectionOf, settingsView, guideView, toHash, viewHref } from "./views";
+import { viewNameKey } from "./view-names";
 
 const routes = [
   "today",
@@ -129,4 +130,27 @@ test("the page of a connected calendar's event survives the address, with the da
   const view = eventPageView("SNAP-1", "2026-10-26T09:00:00+00:00");
   const parsed = parseView(fromHash(`#${toHash(view)}`));
   expect(parsed).toEqual({ type: "record", kind: EVENT_PAGE, id: "SNAP-1@2026-10-26T09:00:00+00:00" });
+});
+
+test("each form of the briefing has its own address, and a form nobody knows is the Not here page", () => {
+  for (const form of ["morning", "evening", "monday"] as const) {
+    const view = briefingView(form);
+    expect(fromHash(`#${toHash(view)}`)).toBe(view);
+    expect(parseView(view)).toEqual({ type: "core", view: "briefing", briefingForm: form });
+    expect(viewNameKey(view)).toBe("briefing.title");
+  }
+  expect(parseView(fromHash("#briefing"))).toEqual({ type: "core", view: "briefing" });
+  expect(fromHash("#briefing/noon")).toBe("not-here");
+});
+
+test("the user guide's fragment opens it, at its top or at a section, and a guide fragment with no section is the guide itself (S-1851)", () => {
+  expect(fromHash("#guide")).toBe("guide");
+  expect(parseView("guide")).toEqual({ type: "core", view: "guide" });
+  expect(fromHash("#guide/when-something-goes-wrong")).toBe("guide/when-something-goes-wrong");
+  expect(parseView(fromHash("#guide/when-something-goes-wrong"))).toEqual({ type: "core", view: "guide", guideSection: "when-something-goes-wrong" });
+  expect(toHash(guideView("a b/c"))).toBe("guide/a%20b%2Fc");
+  expect(parseView(guideView("a b/c"))).toEqual({ type: "core", view: "guide", guideSection: "a b/c" });
+  // A fragment that names no section, or one that can't be read, is not a page.
+  expect(fromHash("#guide/")).toBe("not-here");
+  expect(fromHash("#guide/%E0%A4%A")).toBe("not-here");
 });

@@ -39,6 +39,6 @@ test("with a side beside Personal the fields keep their ordinary words", async (
     "GET projects": () => [personal, project("PRJ-shop", "Shop")],
   });
   renderApp(<Labels />);
-  await screen.findByText("Project");
+  await screen.findByText("Side or project");
   expect(["projects", "owners", "owner", "work"].map(text)).toEqual(["Projects", "Owners", "Owner", "Draft"]);
 });

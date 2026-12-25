@@ -1,4 +1,5 @@
 # Build a windowed executable and a folder containing its dependencies.
+import shutil
 import sys
 from pathlib import Path
 
@@ -34,3 +35,5 @@ exe = EXE(
     icon=inputs["icon"],
 )
 collection = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Thimbleby")
+# The third-party notices also sit beside the program, where someone checking the installed folder looks first.
+shutil.copy(inputs["notices"], Path(DISTPATH) / "Thimbleby" / Path(inputs["notices"]).name)

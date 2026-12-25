@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.ai.adapters import ADAPTERS, make_adapter
-from engine.ai.task import NO_WORK_KINDS, AiError
+from engine.ai.task import CERTIFICATE_ADVICE, CERTIFICATE_PLAIN, NO_WORK_KINDS, AiError
 from engine.config import Config
 from engine.legacy_names import private_dir
 from engine.secrets import SecretError, resolve_secret
@@ -47,6 +47,7 @@ PROBLEMS: dict[str, str] = {
     "provider_down": "The service didn't answer. It is tried again at the next time.",
     "timeout": "The service took too long to answer. It is tried again at the next time.",
     "offline": "This computer couldn't reach the service. It is tried again at the next time.",
+    "certificate": f"{CERTIFICATE_PLAIN}. {CERTIFICATE_ADVICE}.",
     "invalid_output": "The service's report came back in a form this app doesn't read. Tell the maintainers.",
     "other": "The report can't be read for this account.",
 }

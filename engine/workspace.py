@@ -6,6 +6,8 @@ Real workspaces live outside this repository, each in its own git repository. Th
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
 import secrets
 import shutil
@@ -17,21 +19,25 @@ from engine.config import FILES, Config, load_config, render_default_file
 from engine.legacy_names import (
     DB_NAME,
     ENV_WORKSPACE,
+    HELD_FILES,
     PRIVATE_DIR,
     addon_entry_points,
     db_file,
+    holds_work,
     private_dir,
     workspace_from_env,
 )
 from engine.rules import seed_rules
 from engine.state_file import changing, write_whole
 from engine.storage import Store
-from engine.storage.export import commit_export, export_data, import_data
+from engine.storage.export import GIT_TIMEOUT_SECONDS, commit_export, export_data, import_data
 
 #: The folder of a template that holds its history: a full export (`data/`, ledger included) and the texts of the
 #: inputs in it (`sources/`).
 HISTORY = "history"
 WORKSPACE_GITIGNORE = f"{DB_NAME}\n{DB_NAME}-*\n{PRIVATE_DIR}/\nsources/\ntexts/\n"
+
+log = logging.getLogger(__name__)
 
 
 class WorkspaceError(Exception):
@@ -120,9 +126,48 @@ def init_workspace(
     if template is not None and (you or name or assistant):
         raise WorkspaceError("Your name and the workspace's names come from the template; leave them out with --from.")
     root = path.expanduser().resolve()
-    if root.exists() and any(root.iterdir()):
+    if root.exists() and holds_work(root):
         raise WorkspaceError(f"{root} isn't empty. Choose a new folder for the workspace.")
+    made = not root.exists()
     root.mkdir(parents=True, exist_ok=True)
+    try:
+        return _make(root, template, history, git, personal, you, name, assistant, addons, leave_out_unloaded)
+    except BaseException:
+        # A workspace is made whole or not at all: what this call put in the folder (empty before it) is removed, so
+        # a later try never mistakes a half-made one for a finished workspace. The lock of the app that is making it
+        # stays: without it a second copy could start in the same folder.
+        private = private_dir(root)
+        for child in list(root.iterdir()):
+            if child == private and child.is_dir():
+                for inner in [p for p in child.iterdir() if p.name not in HELD_FILES]:
+                    if inner.is_dir() and not inner.is_symlink():
+                        shutil.rmtree(inner, ignore_errors=True)
+                    else:
+                        inner.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    child.rmdir()
+            elif child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+        if made:
+            with contextlib.suppress(OSError):
+                root.rmdir()
+        raise
+
+
+def _make(
+    root: Path,
+    template: Path | None,
+    history: bool,
+    git: bool,
+    personal: bool,
+    you: str | None,
+    name: str | None,
+    assistant: str | None,
+    addons: tuple[str, ...],
+    leave_out_unloaded: bool,
+) -> Workspace:
     ws = Workspace(root)
     if template is not None:
         for folder in ("config", "data", "prompts", "docs", "plugins", "evals", "inbox"):
@@ -145,13 +190,24 @@ def init_workspace(
     ws.sources_dir.mkdir(exist_ok=True)
     write_whole(root / ".gitignore", WORKSPACE_GITIGNORE)
     if git and shutil.which("git"):
-        subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+        try:
+            subprocess.run(
+                ["git", "init", "-q", str(root)], check=True, capture_output=True, timeout=GIT_TIMEOUT_SECONDS
+            )
+        except (OSError, subprocess.SubprocessError):
+            # A git that can't run (a system stub that offers to install developer tools, say) means no history.
+            log.warning("history is off for %s: git couldn't make a repository there", root)
+            shutil.rmtree(root / ".git", ignore_errors=True)
 
     store = Store(ws.db_path)
     try:
         imported = any(ws.data_dir.glob("*.json"))
         if imported:
             import_data(store, ws.data_dir, leave_out_unloaded=leave_out_unloaded)
+            if template is not None and history:
+                from engine import held_lapse
+
+                held_lapse.count_from(store)  # its questions are new to whoever opens it
         if seed_rules(store) or imported:
             export_data(store, ws.data_dir)
         if template is None and (personal or you or name or assistant):
@@ -161,7 +217,10 @@ def init_workspace(
             start_addons(ws, extra=addons)
     finally:
         store.close()
-    commit_export(root, "Create workspace")
+    try:
+        commit_export(root, "Create workspace")
+    except (OSError, subprocess.SubprocessError):
+        log.warning("the workspace at %s was made, but its first history entry couldn't be written", root)
     return ws
 
 

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { rememberReturn, useSignInReturn } from "../lib/sign-in-return";
 import { announceSignIn } from "../lib/sign-in-window";
-import { Refuse, fakeApi, renderApp } from "../test-utils";
+import { Refuse, fakeApi, renderApp, wholeText } from "../test-utils";
 import { SignIns } from "./SignIns";
 
 function signIn(name: string, extra: Partial<S["SignInView"]> = {}): S["SignInView"] {
@@ -153,6 +153,30 @@ test("a permission that wasn't allowed is named, with Sign in again as a seconda
   expect(calls.filter((c) => c.route === "POST sign-ins/demo/one/start")).toHaveLength(1);
 });
 
+const pat = (extra: Partial<S["SignInAccount"]> = {}): S["SignInAccount"] => ({
+  key: "k-pat",
+  address: "pat@example.com",
+  status: "signed_in",
+  missing: [],
+  acting: true,
+  acting_missing: [],
+  ...extra,
+});
+
+test("Sign in again on a sign-in with one account names that account, from the note and from the menu", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    ...settings,
+    "GET sign-ins": () => [signIn("demo/one", { status: "signed_in", missing: ["Mail.Read"], accounts: [pat()] })],
+    "POST sign-ins/demo/one/start": () => ({ url: "http://localhost:9090/login?again=1" }),
+  });
+  open();
+  const one = await screen.findByText("Service demo/one").then((el) => el.closest("li") as HTMLElement);
+  await user.click(within(one).getByRole("button", { name: "Sign in again to Service demo/one" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST sign-ins/demo/one/start?account=pat%40example.com")).toBe(true));
+  expect(calls.filter((c) => c.route === "POST sign-ins/demo/one/start")).toHaveLength(0);
+});
+
 test("no note about permissions when none are missing", async () => {
   fakeApi({ ...settings, "GET sign-ins": () => [signIn("demo/one", { status: "signed_in", missing: [] })] });
   open();
@@ -268,6 +292,21 @@ test("Sign out signs out once confirmed and says so, with no undo", async () => 
   expect(calls.filter((c) => c.route === "DELETE sign-ins/demo/one")).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   expect(await screen.findByText("Not signed in")).toBeInTheDocument();
+});
+
+test("a sign-out that fails says which sign-out failed and that the person is still signed in, in place of That didn't work", async () => {
+  const user = userEvent.setup();
+  fakeApi({
+    ...settings,
+    "GET sign-ins": () => [signIn("demo/one", { status: "signed_in" })],
+    "DELETE sign-ins/demo/one": () => new Refuse(500, ""),
+  });
+  open();
+  await user.click(await screen.findByRole("button", { name: "More actions for Service demo/one" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+  await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign out" }));
+  expect(await screen.findByText("Couldn't sign out of Service demo/one. You are still signed in.")).toBeInTheDocument();
+  expect(screen.queryByText(/That didn't work/)).toBeNull();
 });
 
 test("Choose what to read opens the form that adds a source, on the kinds of that sign-in's add-on", async () => {
@@ -718,7 +757,7 @@ test("a service that names its accounts lists each by its address with Sign out 
   // Signing one account out forgets only that one; the other stays listed.
   await user.click(within(list).getByRole("button", { name: "Sign out pat@example.com" }));
   await user.click(within(await screen.findByRole("dialog", { name: "Sign out of pat@example.com?" })).getByRole("button", { name: "Sign out" }));
-  expect(await screen.findByText("Signed out pat@example.com of Service demo/one.")).toBeInTheDocument();
+  expect(await screen.findByText(wholeText("Signed out pat@example.com of Service demo/one."))).toBeInTheDocument();
   expect(calls.filter((c) => c.route === "DELETE sign-ins/demo/one?account=k1")).toHaveLength(1);
   await waitFor(() => expect(within(one).queryByText("pat@example.com")).toBeNull());
   // With one account left the row says whose it is in a sentence.
@@ -751,7 +790,8 @@ test("an account that needs signing in again says so beside its address and can 
   expect(within(one).getAllByText(/Sign-in expired/)).toHaveLength(1);
   await user.click(within(one).getByRole("button", { name: "Sign in again as pat@example.com" }));
   await waitFor(() => expect(assign).toHaveBeenCalledWith("http://localhost:9090/login?again=1"));
-  expect(calls.filter((c) => c.route === "POST sign-ins/demo/one/start")).toHaveLength(1);
+  // It signs that account in again, by its address: never another account, and what it had (sending) is asked again.
+  expect(calls.filter((c) => c.route === "POST sign-ins/demo/one/start?account=pat%40example.com")).toHaveLength(1);
 });
 
 test("a service that doesn't name its accounts keeps the one row and its menu's Sign out", async () => {
@@ -771,4 +811,25 @@ test("the question starts with the cursor on Keep signed in, the safe answer, an
   await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
   const dialog = await screen.findByRole("dialog", { name: "Sign out of Service demo/one?" });
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Keep signed in" })).toHaveFocus());
+});
+
+test("a sign-in row waiting for the browser shows Cancel and re-enables Sign in after it (S-1454)", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("pywebview", { api: { open_external: () => undefined } });
+  fakeApi({
+    ...settings,
+    "GET sign-ins": () => LIST,
+    "POST sign-ins/demo/three/start": () => ({ url: "http://localhost:9090/login", ticket: "tk-1" }),
+    "GET sign-ins/outcome/tk-1": () => ({ outcome: "waiting", name: "demo/three", error: "", detail: "" }),
+  });
+  open();
+  await screen.findByText("Service demo/three");
+  const three = row("Service demo/three");
+  const button = () => within(three).getByRole("button", { name: "Sign in to Service demo/three" });
+  await user.click(button());
+  expect(await within(three).findByText("Waiting for you to sign in on the page that opened. Come back here when you're done.")).toBeInTheDocument();
+  expect(button()).toBeDisabled();
+  await user.click(within(three).getByRole("button", { name: "Cancel signing in to Service demo/three" }));
+  expect(button()).toBeEnabled();
+  expect(three.querySelector("[data-sign-in-waiting]")).toBeNull();
 });

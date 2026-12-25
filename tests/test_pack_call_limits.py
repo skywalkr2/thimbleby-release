@@ -14,6 +14,7 @@ from engine.applier import apply_changeset, check, release
 from engine.dispatcher import parse
 from engine.pack_calls import PackCalls, PackExit, PackTimeout
 from engine.storage import Store, StoreError, WriteContext
+from tests.conftest import apart
 from tests.test_plugins import EXAMPLE, KIND, OP, TASK, changeset, context
 
 QUICK = 0.05
@@ -90,6 +91,7 @@ def test_a_handler_that_hangs_is_noted_then_turns_the_pack_off_after_the_configu
     stop = threading.Event()
     try:
         quick(store)
+        apart(store.plugins)
         store.plugins.registrars[EXAMPLE.name].handlers["record.changed"] = lambda event, context: stop.wait()
         with store.transaction() as tx:
             made = tx.create("note", {"text": "Committed before the handler"}, WRITE)
@@ -129,7 +131,9 @@ def test_a_validator_that_hangs_refuses_the_op_it_was_checking_and_turns_the_pac
         store.close()
 
 
-def test_today_lines_that_hang_are_skipped_noted_and_then_turn_the_pack_off(workspace):
+def test_today_lines_that_hang_are_skipped_noted_and_then_turned_off_while_the_pack_runs_on(workspace):
+    """Today lines only show: when they keep hanging, they are turned off on their own, and the rest of the pack (its
+    connectors, channels and handlers) keeps running."""
     store = Store(workspace.db_path)
     stop = threading.Event()
     registrar = store.plugins.registrars[EXAMPLE.name]
@@ -141,12 +145,15 @@ def test_today_lines_that_hang_are_skipped_noted_and_then_turn_the_pack_off(work
                 stop.wait()
 
         registrar.today_lines = {"example/hangs": Hangs()}
+        apart(store.plugins)
         assert store.plugins.today() == []
         assert store.plugins.active(EXAMPLE.name)
         assert "Today lines example/hangs failed: took longer than" in store.plugins.status[EXAMPLE.name].notes[-1]
         for _ in range(store.plugins.cfg.workspace.plugins.failures_before_off - 1):
             store.plugins.today()
-        assert not store.plugins.active(EXAMPLE.name)
+        assert store.plugins.active(EXAMPLE.name)
+        assert not store.plugins.feature_on(EXAMPLE.name, "Today lines example/hangs")
+        assert "Today lines example/hangs failed" in store.plugins.turned_off()[EXAMPLE.name]
     finally:
         stop.set()
         store.close()

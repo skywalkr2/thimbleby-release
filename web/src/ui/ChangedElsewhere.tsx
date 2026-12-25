@@ -22,6 +22,8 @@ export function ChangedElsewhere(props: {
   changes: ElsewhereChange[];
   /** When the other change was made, as a time of day; left out when it is not known. */
   time?: string;
+  /** The change that came first was the person's own earlier save, so nothing says "somewhere else". */
+  own?: boolean;
   /** Keep what the person typed: the next Save replaces the new value. */
   onKeep: () => void;
   /** Take the new values in place of what the person typed. */
@@ -31,8 +33,8 @@ export function ChangedElsewhere(props: {
   if (props.changes.length === 0) return null;
   return (
     <div className={styles.box} role="alert" data-changed-elsewhere="">
-      <StateMark tone="warn">{t("state.changed.title")}</StateMark>
-      <p className={styles.text}>{props.time ? t("state.changed.text_at", { time: props.time }) : t("state.changed.text")}</p>
+      <StateMark tone="warn">{t(props.own ? "state.changed.title_own" : "state.changed.title")}</StateMark>
+      <p className={styles.text}>{props.own ? t("state.changed.text_own") : props.time ? t("state.changed.text_at", { time: props.time }) : t("state.changed.text")}</p>
       <ul className={styles.list}>
         {props.changes.map((c) => (
           <li key={c.label}>

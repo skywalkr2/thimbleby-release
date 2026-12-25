@@ -42,7 +42,7 @@ async function openPerson(page: Page, id: string, name: string) {
 
 async function openQuality(page: Page) {
   await page.goto("?token=e2e-token#quality");
-  await expect(page.getByRole("heading", { level: 1, name: /^How .+ is doing$/ })).toBeVisible(LOADED);
+  await expect(page.getByRole("heading", { level: 1, name: /^.+ accuracy and costs$/ })).toBeVisible(LOADED);
   await expect(page.locator("main [data-skeleton]")).toHaveCount(0, LOADED);
 }
 
@@ -72,12 +72,13 @@ test.describe("A person's page, Quality and setup to the 4.6 mockups", () => {
     id = await addPerson(request, NAME);
   });
 
-  test("the one filled button on a person's page adds a to-do for them: the form opens with them as the owner and the cursor in its words", async ({ page }) => {
+  test("Add a to-do on a person's page opens the form with them as the owner and the cursor in its words", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await openPerson(page, id, NAME);
-    const primary = page.getByRole("button", { name: "Add a to-do" }).first();
-    await expect(primary).toHaveAttribute("data-weight", "filled");
-    await primary.click();
+    // The page's one filled button is writing to them (S-1356); adding a to-do for them is a plain button beside it.
+    const add = page.getByRole("button", { name: "Add a to-do" }).first();
+    await expect(add).toBeVisible(LOADED);
+    await add.click();
     const dialog = page.getByRole("dialog", { name: "Add a to-do" });
     await expect(dialog.getByRole("textbox", { name: "What to do" })).toBeFocused(LOADED);
     // Who does it is under the form's own More options.
@@ -128,8 +129,7 @@ test.describe("A person's page, Quality and setup to the 4.6 mockups", () => {
     const tiles = page.getByRole("region", { name: "Outcome measures" }).getByRole("article");
     await expect(tiles).toHaveCount(4);
     for (let i = 0; i < 4; i++) {
-      const change = tiles.nth(i).locator("p").nth(1);
-      await expect(change).toHaveText(/(No change from the week before|(more|fewer) than the week before)/);
+      await expect(tiles.nth(i).getByText(/^(No change from last week|.*(more|fewer) than last week)$/)).toBeVisible();
     }
     // One line says what the figures mean, before the window's dates.
     await expect(page.locator("[data-quality-sowhat]")).toBeVisible();
@@ -156,7 +156,7 @@ test.describe("A person's page, Quality and setup to the 4.6 mockups", () => {
     const label = ((await card.locator("strong").first().innerText()) ?? "").trim();
     const reason = `${label} didn't accept this key. Check it was copied whole, or make a new one.`;
     // The app lists the service's models first, with the key; a service that refuses the key says why there.
-    await page.route("**/ai/models", (route) => route.fulfill({ json: { models: [], problem: reason } }));
+    await page.route("**/ai/models", (route) => route.fulfill({ json: { models: [], problem: reason, problem_kind: "auth" } }));
     await card.click();
     const key = main.getByLabel("Access key");
     if ((await key.count()) === 0) test.skip(true, "this service has no key to paste");
@@ -171,6 +171,34 @@ test.describe("A person's page, Quality and setup to the 4.6 mockups", () => {
     await expect(rejected.locator("svg")).toHaveCount(1);
     await expect(key).toHaveAttribute("aria-invalid", "true");
   });
+
+  // At the larger text sizes the installed window lays setup out in one column with the list of steps above the form (S-1852):
+  // the list scrolls away with the page, so every control of the step can be pressed once it is scrolled to.
+  for (const room of [{ width: 640, height: 430 }, { width: 853, height: 573 }, { width: 960, height: 540 }]) {
+    test(`every control of a setup step can be pressed at ${room.width} by ${room.height}, with the steps above it`, async ({ page }) => {
+      await page.setViewportSize(room);
+      await openAiStep(page);
+      const covered: string[] = [];
+      for (const [screen, title] of [["ai", "Your AI account"], ["mail", "Mail and calendar"], ["people", "People"], ["backup", "Backups"]]) {
+        await page.getByRole("navigation", { name: /steps/i }).locator(`button[data-screen="${screen}"]`).click();
+        await expect(page.getByRole("heading", { level: 2, name: title, exact: true })).toBeVisible(LOADED);
+        const found = await page.evaluate(() =>
+          Array.from(document.querySelectorAll<HTMLElement>("main#main button, main#main input, main#main select, main#main a[href]"))
+            .filter((el) => el.checkVisibility() && !el.closest("[data-step-footer]"))
+            .map((el) => {
+              el.scrollIntoView({ block: "center" });
+              const box = el.getBoundingClientRect();
+              const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+              const rail = document.querySelector("nav button[data-screen]")!.closest("nav")!;
+              return top && rail.contains(top) ? (el.textContent || el.getAttribute("aria-label") || el.tagName).trim() : "";
+            })
+            .filter(Boolean),
+        );
+        covered.push(...found.map((name) => `${title}: ${name}`));
+      }
+      expect(covered).toEqual([]);
+    });
+  }
 
   test("the setup's footer buttons stand on the edges of the step's column", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -203,6 +231,22 @@ test.describe("A person's page, Quality and setup to the 4.6 mockups", () => {
     const list = page.locator(".else-list");
     await expect(list).toBeVisible(LOADED);
     expect(await list.evaluate((el) => getComputedStyle(el).borderLeftWidth)).toBe("0px");
+  });
+
+  test("choosing a service is step two: its key box is on the first screen, no other service's card shows, and the way back is one button (S-1333)", async ({ page }) => {
+    for (const [width, height] of [[1440, 900], [1024, 768]]) {
+      await page.setViewportSize({ width, height });
+      await openAiStepWithNoAccount(page);
+      const main = page.locator("main#main");
+      await main.locator("[data-radio-card]").first().click();
+      const key = main.getByLabel(/Access key|key/i).first();
+      await expect(key).toBeVisible(LOADED);
+      const box = (await key.boundingBox())!;
+      expect(box.y + box.height, `the key box is above the fold at ${width}`).toBeLessThanOrEqual(height);
+      await expect(main.locator('input[name="ai-kind"]')).toHaveCount(0);
+      await main.getByRole("button", { name: "Choose a different service" }).click();
+      await expect(main.locator("[data-radio-card]").first()).toBeVisible(LOADED);
+    }
   });
 
   test("on a phone the last choice under Something else is clear of the footer bar, and the bar is two rows (G5c)", async ({ page }) => {

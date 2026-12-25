@@ -22,6 +22,10 @@ class Adapter(Protocol):
     such method doesn't offer it (the app's own count stands). `adds_overhead = True` says the adapter's program adds
     its own text to every request, so the account check measures that fixed overhead from its small call.
 
+    `may_cut = True` says a service it talks to may drop part of a request that is too long and answer the rest, so
+    each run's count of what it read is compared with what was sent (`engine/ai/read_size.py`), and the account check
+    asks `context_size(model)`, the size the model runs with now, or None when nothing says.
+
     A third capability serves the account's real cost (design 6.16, "What a provider actually charged"):
     `cost_report(day_from, day_to, ...)` returns a `CostReadout` of what the provider charged per UTC day, read with a
     billing key the account holds apart from its own (`billing_secret`, given to `make_adapter`), and `billing_keys()`

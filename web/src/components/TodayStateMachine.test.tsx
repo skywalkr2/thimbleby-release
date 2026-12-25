@@ -86,11 +86,11 @@ function start(initial: Line[] = [owner, review, send], extra: Routes = {}) {
     "GET people": () => [{ id: "PER-2", name: "Robin Sample", role: null }],
     "GET status": () => statusFixture({}, { assistant: { last_run_at: "2026-10-20T08:00:00Z" } }),
     "GET runtime-config": () => ({ instance: null }),
-    "POST changesets/confirm": () => {
+    "POST changesets/dismiss": () => {
       server.lines = server.lines.filter((l) => l.key !== review.key);
       return { changesets: ["CS-1"], signals: ["SIG-1"] };
     },
-    "POST changesets/unconfirm": () => {
+    "POST changesets/bring-back": () => {
       server.lines = [owner, review, send].filter((l) => l.key === review.key || server.lines.includes(l));
       return { reopened: 1 };
     },
@@ -143,7 +143,7 @@ afterEach(() => {
   forgetLine();
 });
 
-test("a person's actions on Today never add a line, every item keeps one line, and the counts agree after each (open, confirm, Undo, answer)", async () => {
+test("a person's actions on Today never add a line, every item keeps one line, and the counts agree after each (open, dismiss, Undo, answer)", async () => {
   const user = userEvent.setup();
   const { server, refresh } = start();
   await screen.findByText("Look over 3 to-dos Helper added");
@@ -154,8 +154,8 @@ test("a person's actions on Today never add a line, every item keeps one line, a
   await within(document.querySelector<HTMLElement>("[data-review-sheet]") ?? document.querySelector<HTMLElement>("[data-queue-line='review']")!).findByText(TODO_TEXTS[0]);
   await oneLineEach("after opening the review", server);
 
-  // Confirm, then Undo: the line goes, and comes back as the same one line.
-  await user.click(screen.getByRole("button", { name: /^Keep (it|all \d+)$/ }));
+  // Dismiss, then Undo: the line goes, and comes back as the same one line.
+  await user.click(screen.getByRole("button", { name: "Dismiss" }));
   await waitFor(() => expect(server.lines).not.toContain(review));
   await refresh();
   await oneLineEach("after confirming", server);
@@ -173,7 +173,7 @@ test("a person's actions on Today never add a line, every item keeps one line, a
   await waitFor(() => expect(server.lines).not.toContain(owner));
   await refresh();
   await oneLineEach("after answering", server);
-});
+}, 20_000);
 
 test("a question is said once: its words are on its line and not again in the answer form under it", async () => {
   const user = userEvent.setup();

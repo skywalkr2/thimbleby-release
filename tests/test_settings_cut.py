@@ -7,10 +7,14 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from engine import settings
 from engine.config import levels, load_config
 from engine.config.schema import FILES
+from engine.config.yaml_edit import set_key
 from engine.own_accounts import own_names
+from engine.workspace import init_workspace
 from tests.test_setup import client, make
 
 WORDING = json.loads((Path(__file__).resolve().parents[1] / "web" / "src" / "wording" / "en.json").read_text("utf-8"))
@@ -22,6 +26,24 @@ CODE_ID = re.compile(r"\b[A-Za-z_]+:(?!//)")
 #: Words a "Just me" person never sees on a screen, in any case and in compounds such as the one for the data's home.
 JUST_ME_WORDS = re.compile(r"\b(work|project|stage|organization|owner|template)s?\b", re.I)
 PAGES = {"you", "ai", "today", "backups", "appearance", "business"}
+
+
+@pytest.fixture
+def chosen(tmp_path):
+    """The settings of a workspace as `init_workspace` makes it, once these values are chosen in its files."""
+    ws = init_workspace(tmp_path / "ws", git=False)
+    fresh = {path: path.read_text("utf-8") for path in ws.config_dir.glob("*.yaml")}
+
+    def read(**values):
+        for path, text in fresh.items():
+            path.write_text(text, "utf-8")
+        for key, value in values.items():
+            name, *path = key.split("__")
+            file = ws.config_dir / f"{name}.yaml"
+            file.write_text(set_key(file.read_text("utf-8"), path, value), "utf-8")
+        return load_config(ws.config_dir, env={})
+
+    return read
 
 
 def _shown():
@@ -321,43 +343,32 @@ def test_a_setting_kept_in_files_is_still_set_by_a_flag_and_read_back():
 # ---- merged settings follow the one the screen shows ---------------------------------------------
 
 
-def test_quiet_hours_are_asked_once_and_the_notices_follow_them_unless_a_file_sets_them():
+def test_quiet_hours_are_asked_once_and_the_notices_follow_them_unless_a_file_sets_them(chosen):
     shown = {s.key for s in _shown()}
     assert "steward.reminders.quiet_start" in shown and "ui.notifications.quiet_hours.start" not in shown
-    cfg = load_config(
-        None,
-        env={"COCKPIT__STEWARD__REMINDERS__QUIET_START": "22:30", "COCKPIT__STEWARD__REMINDERS__QUIET_END": "06:15"},
-    )
+    cfg = chosen(steward__reminders__quiet_start="22:30", steward__reminders__quiet_end="06:15")
     assert (cfg.ui.notifications.quiet_hours.start, cfg.ui.notifications.quiet_hours.end) == ("22:30", "06:15")
     # A notice's own quiet hours, set by a file or a flag, are left as set.
-    own = load_config(
-        None,
-        env={
-            "COCKPIT__STEWARD__REMINDERS__QUIET_START": "22:30",
-            "COCKPIT__UI__NOTIFICATIONS__QUIET_HOURS__START": "23:45",
-        },
-    )
+    own = chosen(steward__reminders__quiet_start="22:30", ui__notifications__quiet_hours__start="23:45")
     assert own.ui.notifications.quiet_hours.start == "23:45" and own.steward.reminders.quiet_start == "22:30"
     # Until the one on screen is set, each keeps its own default.
-    plain = load_config(None, env={})
+    plain = chosen()
     assert plain.ui.notifications.quiet_hours.start == FILES["ui"]().notifications.quiet_hours.start
 
 
-def test_one_snooze_list_is_shown_and_the_snooze_of_a_suggestion_follows_it():
+def test_one_snooze_list_is_shown_and_the_snooze_of_a_suggestion_follows_it(chosen):
     shown = {s.key for s in _shown()}
     assert "steward.people.snooze_days" in shown and "steward.patterns.snooze_days" not in shown
-    cfg = load_config(None, env={"COCKPIT__STEWARD__PEOPLE__SNOOZE_DAYS": "[2, 5, 30]"})
+    cfg = chosen(steward__people__snooze_days=[2, 5, 30])
     assert cfg.steward.patterns.snooze_days == 5
-    short = load_config(None, env={"COCKPIT__STEWARD__PEOPLE__SNOOZE_DAYS": "[10, 20]"})
+    short = chosen(steward__people__snooze_days=[10, 20])
     assert short.steward.patterns.snooze_days == 10
-    own = load_config(
-        None, env={"COCKPIT__STEWARD__PEOPLE__SNOOZE_DAYS": "[2, 5]", "COCKPIT__STEWARD__PATTERNS__SNOOZE_DAYS": "3"}
-    )
+    own = chosen(steward__people__snooze_days=[2, 5], steward__patterns__snooze_days=3)
     assert own.steward.patterns.snooze_days == 3
-    assert load_config(None, env={}).steward.patterns.snooze_days == FILES["steward"]().patterns.snooze_days
+    assert chosen().steward.patterns.snooze_days == FILES["steward"]().patterns.snooze_days
 
 
-def test_one_chase_after_n_days_is_shown_and_the_other_three_follow_it_unless_a_file_sets_them():
+def test_one_chase_after_n_days_is_shown_and_the_other_waits_with_no_answer_follow_it_unless_a_file_sets_them(chosen):
     shown = {s.key for s in _shown()}
     assert "ui.followups.question_after_days" in shown
     for follower in (
@@ -366,49 +377,42 @@ def test_one_chase_after_n_days_is_shown_and_the_other_three_follow_it_unless_a_
         "steward.people.quiet_promise_days",
     ):
         assert follower not in shown
-    cfg = load_config(None, env={"COCKPIT__UI__FOLLOWUPS__QUESTION_AFTER_DAYS": "3"})
-    assert cfg.ui.followups.action_due_within_days == 3
+    cfg = chosen(ui__followups__question_after_days=3)
     assert cfg.ui.followups.undated_after_days == 3
     assert cfg.steward.people.quiet_promise_days == 3
-    own = load_config(
-        None,
-        env={"COCKPIT__UI__FOLLOWUPS__QUESTION_AFTER_DAYS": "3", "COCKPIT__UI__FOLLOWUPS__UNDATED_AFTER_DAYS": "21"},
-    )
-    assert own.ui.followups.undated_after_days == 21 and own.ui.followups.action_due_within_days == 3
+    # How near its due date something is chased counts days before a day, not days with no answer: it stays as it is.
+    assert cfg.ui.followups.action_due_within_days == FILES["ui"]().followups.action_due_within_days
+    own = chosen(ui__followups__question_after_days=3, ui__followups__undated_after_days=21)
+    assert own.ui.followups.undated_after_days == 21 and own.steward.people.quiet_promise_days == 3
     # Until the one on screen is set, each chase keeps its own default.
-    plain = load_config(None, env={})
+    plain = chosen()
     assert plain.ui.followups.undated_after_days == FILES["ui"]().followups.undated_after_days
 
 
 # ---- what the app works out ----------------------------------------------------------------------
 
 
-def test_dates_are_written_the_way_the_language_writes_them_unless_a_file_says_otherwise():
-    us = load_config(None, env={})
+def test_dates_are_written_the_way_the_language_writes_them_unless_a_file_says_otherwise(chosen):
+    us = chosen()
     assert us.language.messages.date_format == FILES["language"]().messages.date_format
-    gb = load_config(None, env={"COCKPIT__WORKSPACE__LANGUAGE": "en-GB"})
+    gb = chosen(workspace__language="en-GB")
     assert gb.language.messages.date_format == "%a, %d %b"
     assert gb.language.messages.date_time_format == "%a, %d %b %Y, %H:%M"
-    own = load_config(
-        None, env={"COCKPIT__WORKSPACE__LANGUAGE": "en-GB", "COCKPIT__LANGUAGE__MESSAGES__DATE_FORMAT": "'%d.%m.%y'"}
-    )
+    own = chosen(workspace__language="en-GB", language__messages__date_format="%d.%m.%y")
     assert own.language.messages.date_format == "%d.%m.%y"
 
 
-def test_the_holiday_calendar_follows_the_time_zone_unless_a_file_names_one():
-    london = load_config(None, env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "Europe/London"})
+def test_the_holiday_calendar_follows_the_time_zone_unless_a_file_names_one(chosen):
+    london = chosen(workspace__user__timezone="Europe/London")
     assert london.language.holiday_calendar == "en-GB"
-    chicago = load_config(None, env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "America/Chicago"})
+    chicago = chosen(workspace__user__timezone="America/Chicago")
     assert chicago.language.holiday_calendar == "en-US"
-    indiana = load_config(None, env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "America/Indiana/Knox"})
+    indiana = chosen(workspace__user__timezone="America/Indiana/Knox")
     assert indiana.language.holiday_calendar == "en-US"
     # A zone the shipped calendars don't cover leaves the language's own calendar.
-    other = load_config(None, env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "Asia/Tokyo"})
+    other = chosen(workspace__user__timezone="Asia/Tokyo")
     assert other.language.holiday_calendar is None
-    own = load_config(
-        None,
-        env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "Europe/London", "COCKPIT__LANGUAGE__HOLIDAY_CALENDAR": "en-US"},
-    )
+    own = chosen(workspace__user__timezone="Europe/London", language__holiday_calendar="en-US")
     assert own.language.holiday_calendar == "en-US"
 
 

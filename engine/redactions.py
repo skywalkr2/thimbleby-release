@@ -59,20 +59,36 @@ def undo_problem(tx: Any, entries: list[dict[str, Any]]) -> str | None:
     from engine.forget_reach import REACH_FIELD, reached_in
 
     ops = redacting_ops()
-    listed = reached_in(
-        {"kind": "person", "field": REACH_FIELD, "after": json.loads(row["after"])}
-        for row in tx.sql(
-            "SELECT after FROM ledger WHERE kind='person' AND field=? AND after IS NOT NULL", (REACH_FIELD,)
-        )
-    )
+    # What each forget listed, with where it stands in the history: an entry made after the forget changed words that
+    # were already clean, so only earlier entries of the listed fields are refused.
+    listed: dict[tuple[str, str], list[tuple[int, set[str], bool]]] = {}
+    for row in tx.sql(
+        "SELECT seq, after FROM ledger WHERE kind='person' AND field=? AND after IS NOT NULL", (REACH_FIELD,)
+    ):
+        fields, evidence, _ = reached_in([{"kind": "person", "field": REACH_FIELD, "after": json.loads(row["after"])}])
+        for key in {*fields, *evidence}:
+            listed.setdefault(key, []).append((int(row["seq"]), fields.get(key, set()), key in evidence))
     for kind, record_id in sorted({(e["kind"], e["record_id"]) for e in entries}):
         for row in tx.sql("SELECT DISTINCT op FROM ledger WHERE kind=? AND record_id=?", (kind, record_id)):
-            fields = ops.get(str(row["op"]).split("#", 1)[0], {}).get(kind)
-            if fields is not None:
-                return f"{kind} {record_id} was forgotten ({', '.join(fields)}: forgotten, not restored)"
-        gone = sorted(
-            set(listed[0].get((kind, record_id), ())) | ({"evidence"} if (kind, record_id) in listed[1] else set())
-        )
+            name = str(row["op"]).split("#", 1)[0]
+            fields = ops.get(name, {}).get(kind)
+            if fields is None:
+                continue
+            if name == "person.forget":
+                # A forget writes on other people's records too; only the forgotten person's own record is closed.
+                held = tx.get(kind, record_id, include_deleted=True)
+                if held is None or not held.data.get("forgotten_on"):
+                    continue
+            return f"{kind} {record_id} was forgotten ({', '.join(fields)}: forgotten, not restored)"
+        gone: set[str] = set()
+        for entry in (e for e in entries if (e["kind"], e["record_id"]) == (kind, record_id)):
+            for seq, fields_listed, quotes in listed.get((kind, record_id), []):
+                if int(entry.get("seq") or 0) >= seq:
+                    continue
+                if entry.get("field") in fields_listed:
+                    gone.add(str(entry["field"]))
+                elif quotes:
+                    gone.add("evidence")
         if gone:
-            return f"{kind} {record_id} was forgotten ({', '.join(gone)}: forgotten, not restored)"
+            return f"{kind} {record_id} was forgotten ({', '.join(sorted(gone))}: forgotten, not restored)"
     return None

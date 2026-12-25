@@ -13,12 +13,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from engine import redo
+from engine.origin import from_outside, written_from_outside
 from engine.storage import Store, WriteContext
 
 #: The routes whose note is the person's answer or correction to a question.
 ROUTES = ("answered", "answered_for", "change_requested")
 #: Questions whose answer is itself the change (who an item belongs to, a held op's release): no note adds one.
-SELF_ACTING = ("owner", "held-op", "away")
+SELF_ACTING = ("owner", "held-op", "away", "document_author")
 #: What the assistant is told when its run on the person's words changed nothing.
 RETURN_LINE = (
     "The person's answer to {title} changed nothing: make the change it asks for (a record, a setting or a "
@@ -157,27 +159,19 @@ def after_run(store: Store, request: Any, changeset_id: str, now: datetime) -> b
                 read_version=cur.version,
             )
             return True
+        # The line stands among the person's own words, so a title from outside is never quoted in it: the question is
+        # in the packet with its words marked, and its id says which one.
         title = " ".join(str(question.data["title"]).split())
-        redone = tx.create(
-            "request",
-            {
-                "task": request.data["task"],
-                "note": RETURN_LINE.format(title=f"“{title}”"),
-                "source": request.data["source"],
-                "about": request.data["about"],
-                "origin": "pm",
-                "state": "queued",
-                "waiting": "With the assistant, next in line",
-                "created_at": now.isoformat(),
-                "returned_from": request.id,
-                **{k: request.data[k] for k in ("project", "use", "sensitivity") if request.data.get(k)},
-            },
-            _ENGINE,
-        )
+        strange = from_outside(tx, question) or written_from_outside(tx, question, "title")
+        line = RETURN_LINE.format(title=f"question {question.id}" if strange else f"“{title}”")
+        # What the person typed beside pasted text is the request's note, so it goes with the line. The person asked for
+        # nothing new, so the account they picked for it stays.
+        picked = {"use": request.data["use"]} if request.data.get("use") else {}
+        redone = redo.again_in(tx, cur, line, _ENGINE, now, returned_from=request.id, **picked)
         tx.update(
             "request",
             request.id,
-            {"state": "done", "waiting": None, "superseded_by": redone.id},
+            {"state": "done", "waiting": None, "superseded_by": redone},
             _ENGINE,
             read_version=cur.version,
         )

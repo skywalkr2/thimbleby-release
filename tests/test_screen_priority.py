@@ -318,6 +318,8 @@ def test_each_scheduled_check_waits_for_a_screen_being_answered(tmp_path):
         w.screen_priority.wait_for_screens, old = spy, real
         try:
             worker._jobs_pass()  # every check still runs, each after its wait
+            worker.act_run.stop()  # its thread reads the store, which is closed below
+            worker.act_run.wait(10)
         finally:
             w.screen_priority.wait_for_screens = old
         assert [n for n in seen if n != "wait"] == list(checks)

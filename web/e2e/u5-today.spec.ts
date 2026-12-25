@@ -13,7 +13,9 @@ const week = { first: "2026-11-23", last: "2026-11-27", state: "empty", sentence
 
 test.describe("Today's rail and queue, batch U5", () => {
   test("the week's goals are in the rail on an ordinary day, from the real routes", async ({ page, request }) => {
-    const kept = await request.put("api/brief/goals", { data: { goals: GOALS } });
+    // A save names the confirmed goals it replaces, so what the week holds now is read first.
+    const before = (await (await request.get("api/brief?form=monday")).json()).goals;
+    const kept = await request.put("api/brief/goals", { data: { goals: GOALS, seen: before?.confirmed ? before.goals : [] } });
     expect(kept.ok()).toBe(true);
     try {
       // An ordinary day whatever today is: on the weekly briefing's day the Monday form takes the week card's place, so the
@@ -21,11 +23,12 @@ test.describe("Today's rail and queue, batch U5", () => {
       await page.route(/\/api\/brief$/, (route) => route.continue({ url: `${route.request().url()}?form=morning` }));
       await page.setViewportSize({ width: 1440, height: 900 });
       await openScreen(page, "today");
-      const card = page.getByRole("region", { name: "This week", exact: true });
+      // On a weekend the week the brief plans is the one ahead, and the card says so ("Next week").
+      const card = page.getByRole("region", { name: /^(This|Next) week$/ });
       await expect(card).toBeVisible();
       for (const goal of GOALS) await expect(card.getByText(goal)).toBeVisible();
     } finally {
-      await request.put("api/brief/goals", { data: { goals: [] } });
+      await request.put("api/brief/goals", { data: { goals: [], seen: GOALS } });
     }
   });
 

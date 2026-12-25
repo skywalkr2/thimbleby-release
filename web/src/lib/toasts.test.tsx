@@ -2,9 +2,11 @@ import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
+import { wholeText } from "../test-utils";
 import { ToastProvider, useToasts } from "./toasts";
+import { type Undone } from "./undo-outcome";
 
-function Pusher(props: { undo?: () => void }) {
+function Pusher(props: { undo?: () => Promise<Undone> }) {
   const { push, undoLast } = useToasts();
   return (
     <>
@@ -23,6 +25,26 @@ function Pusher(props: { undo?: () => void }) {
     </>
   );
 }
+
+test("an address in a message is one piece, so it goes to the next line whole and is never cut inside a word (S-2124)", async () => {
+  const words = "Couldn't sign out of alex.studio@example.com. You are still signed in.";
+  function Says() {
+    const { push } = useToasts();
+    return (
+      <button type="button" onClick={() => push({ message: words, tone: "warn" })}>
+        say
+      </button>
+    );
+  }
+  render(
+    <ToastProvider seconds={0}>
+      <Says />
+    </ToastProvider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "say" }));
+  const message = await within(region()).findByText(wholeText(words));
+  expect(message.querySelector("[data-address]")?.textContent).toBe("alex.studio@example.com.");
+});
 
 const region = () => screen.getByRole("region", { name: "Notifications" });
 
@@ -55,7 +77,7 @@ test("one toast shows at a time: the newest replaces the one before it, and it h
 
 test("Undo runs the undo and says so, and the last undo is reachable by keyboard", async () => {
   const user = userEvent.setup();
-  const undo = vi.fn();
+  const undo = vi.fn(async (): Promise<Undone> => ({ undo: "done" }));
   render(
     <ToastProvider seconds={0}>
       <Pusher undo={undo} />
@@ -79,6 +101,7 @@ test("an Undo says Undone. when the undo reports it is done, not after the reads
   const undo = vi.fn(async (confirmed: () => void) => {
     confirmed();
     await reads;
+    return { undo: "done" as const };
   });
   function Slow() {
     const { push } = useToasts();
@@ -168,7 +191,7 @@ test("dismissAll takes every toast off the screen, and the page is told how many
   expect(document.documentElement.style.getPropertyValue("--toasts")).toBe("");
 });
 
-function Same(props: { undo?: () => void; many?: (n: number) => string }) {
+function Same(props: { undo?: () => Promise<Undone>; many?: (n: number) => string }) {
   const { push } = useToasts();
   return (
     <button type="button" onClick={() => push({ message: "Reviewed and filed.", undo: props.undo, many: props.many })}>
@@ -179,7 +202,7 @@ function Same(props: { undo?: () => void; many?: (n: number) => string }) {
 
 test("the same message pushed again is one toast with a count, and its Undo takes back the newest one", async () => {
   const user = userEvent.setup();
-  const undo = vi.fn();
+  const undo = vi.fn(async (): Promise<Undone> => ({ undo: "done" }));
   render(
     <ToastProvider seconds={0}>
       <Same undo={undo} many={(n) => `Filed ${n} reviews`} />
@@ -235,7 +258,7 @@ function undoToast(undoSeconds: number) {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
   render(
     <ToastProvider seconds={2} undoSeconds={undoSeconds}>
-      <Pusher undo={() => undefined} />
+      <Pusher undo={async () => ({ undo: "done" })} />
     </ToastProvider>,
   );
   act(() => screen.getByRole("button", { name: "push" }).click());
@@ -300,7 +323,7 @@ test("toasts that stay do not pile up: a newer one replaces the one showing", as
   vi.useFakeTimers();
   render(
     <ToastProvider seconds={2}>
-      <Pusher undo={() => undefined} />
+      <Pusher undo={async () => ({ undo: "done" })} />
     </ToastProvider>,
   );
   for (let i = 0; i < 5; i++) act(() => screen.getByRole("button", { name: "push" }).click());
@@ -372,8 +395,8 @@ test("F6 moves the cursor to the newest toast, and Escape puts it away and gives
 });
 
 test("a newer toast with the same key replaces the one showing, and that one's Undo goes with it", async () => {
-  const first = vi.fn();
-  const second = vi.fn();
+  const first = vi.fn(async (): Promise<Undone> => ({ undo: "done" }));
+  const second = vi.fn(async (): Promise<Undone> => ({ undo: "done" }));
   function Push() {
     const { push, undoLast } = useToasts();
     return (
@@ -403,7 +426,7 @@ test("an Undo that says what it did itself is not followed by the general word, 
   function Says() {
     const { push } = useToasts();
     return (
-      <button type="button" onClick={() => push({ message: "Sent", undo: () => push({ message: "Took back the change to your mail." }) })}>
+      <button type="button" onClick={() => push({ message: "Sent", undo: async () => (push({ message: "Took back the change to your mail." }), { undo: "done" }) })}>
         say
       </button>
     );
@@ -443,7 +466,7 @@ function Notice() {
   const { push } = useToasts();
   return (
     <>
-      <button type="button" onClick={() => push({ message: "Saved the name.", undo: () => undefined })}>
+      <button type="button" onClick={() => push({ message: "Saved the name.", undo: async () => ({ undo: "done" }) })}>
         save
       </button>
       <button type="button" onClick={() => push({ message: "A notice of the app's own.", action: { label: "Act", run: () => undefined }, yields: true })}>
@@ -474,7 +497,7 @@ function NoticeDuringUndo() {
   const { push } = useToasts();
   const notice = () => push({ message: "A notice of the app's own.", action: { label: "Act", run: () => undefined }, yields: true });
   return (
-    <button type="button" onClick={() => push({ message: "Saved the name.", undo: notice })}>
+    <button type="button" onClick={() => push({ message: "Saved the name.", undo: async () => (notice(), { undo: "done" }) })}>
       save
     </button>
   );
@@ -496,7 +519,7 @@ test("moving to another screen clears a note that offers nothing to do or only U
   const user = userEvent.setup();
   const start = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
-  const undo = vi.fn();
+  const undo = vi.fn(async (): Promise<Undone> => ({ undo: "done" }));
   render(
     <ToastProvider seconds={0}>
       <Pusher undo={undo} />
@@ -525,6 +548,31 @@ test("moving to another screen clears a note that offers nothing to do or only U
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
   expect(within(region()).getByText("Plain")).toBeInTheDocument();
+  clock.mockRestore();
+});
+
+test("a note whose own act opens another page stays through that move, however late the page opens, and goes with the next", async () => {
+  const start = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  function Joins() {
+    const { push } = useToasts();
+    return <button onClick={() => push({ message: "One entry now", opens: true, undo: async () => ({ undo: "done" }) })}>join</button>;
+  }
+  render(
+    <ToastProvider seconds={0}>
+      <Joins />
+    </ToastProvider>,
+  );
+  await userEvent.setup().click(screen.getByRole("button", { name: "join" }));
+  const move = (later: number) => {
+    clock.mockReturnValue(start + later);
+    act(() => void window.dispatchEvent(new HashChangeEvent("hashchange")));
+  };
+  move(4000);
+  expect(within(region()).getByText("One entry now")).toBeInTheDocument();
+  expect(within(region()).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  move(5000);
+  expect(within(region()).queryByText("One entry now")).toBeNull();
   clock.mockRestore();
 });
 

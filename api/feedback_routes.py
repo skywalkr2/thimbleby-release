@@ -1,4 +1,5 @@
-"""API route for Send feedback (design 7, Help): the last failures the person may add to a message, masked."""
+"""API routes for Send feedback (design 7, Help): the last failures the person may add, masked; what a problem report,
+an idea or the alpha's numbers would carry; and the send."""
 
 from __future__ import annotations
 
@@ -11,13 +12,23 @@ from api.schemas import (
     AlphaNumbers,
     FeedbackProblem,
     FeedbackProblems,
+    Ok,
     ReportFacts,
     ReportSend,
     ReportSent,
     SlowIncident,
 )
-from api.scoped import read_scoped
-from engine import __version__, alpha_measures, app_log, content_log, problems, report_send, slow_screens
+from api.scoped import read_scoped, waits_outside
+from engine import (
+    alpha_measures,
+    app_log,
+    content_log,
+    failing_steps,
+    problems,
+    report_send,
+    run_record,
+    slow_screens,
+)
 from engine.config import Config, ConfigError, load_config
 from engine.reminder_content import own_address
 from engine.route_words import said
@@ -67,9 +78,10 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
     def feedback_problems() -> FeedbackProblems:
         """The failures of the last `ui.feedback_problem_days` days, newest first and at most `ui.feedback_problem_max`:
         failed AI calls, account checks and source reads, and errors in the app. Each has when, what was being done,
-        the account's service, adapter and program version, the request's settings, the status, the error kind and the
-        service's own error text. Secrets, addresses, paths and the names of the workspace's own people, projects and
-        files are masked; nothing the person wrote or read is in it. The app sends nothing: the person sends it."""
+        the account's service, adapter and program version, the request's settings, the status and the error kind;
+        never the service's own words. A failure that happened again is one line with how many times and when first and
+        last. Secrets, addresses, paths and the names of the workspace's own people, projects and files are masked;
+        nothing the person wrote or read is in it. The app sends nothing: the person sends it."""
         live = current()
         here = zone(live)
         found = problems.recent(ws, store, live, worker.now())
@@ -86,6 +98,8 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
                     status=p.status,
                     error_kind=p.error_kind,
                     text=p.text,
+                    count=p.count,
+                    first=p.first.astimezone(here) if p.first is not None and p.count > 1 else None,
                 )
                 for p in found
             ]
@@ -95,7 +109,7 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
     def alpha_numbers() -> AlphaNumbers:
         """The alpha's five numbers for this person, from the records on this computer: days used in the first week,
         cost per day, corrections per day, drafts sent as written and edited, and minutes from install to a first
-        result. Nothing is sent: sharing them is the person's own Send in Report a problem."""
+        result. Nothing is sent: sharing them is the person's own Send in the form that shows them."""
         here = zone(current())
         with store.read_scope():
             found = alpha_measures.alpha_measures(store.read(), worker.now(), here)
@@ -113,13 +127,24 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
         )
 
     @r.get("/report/facts")
-    def report_facts() -> ReportFacts:
-        """What a problem report states besides the person's words and the problem lines: the app's version, the
-        operating system, the person's own address when their record holds one, to offer as the reply address, and
-        the technical details a report would carry.
-        Whether a report address is set says whether Report a problem is offered. Nothing is sent."""
+    def report_facts(kind: report_send.Kind = "problem") -> ReportFacts:
+        """What goes to the makers besides the person's words and the problem lines: the app's version, the operating
+        system, the person's own address when their record holds one, to offer as the reply address, and, for a
+        problem only, the technical details a report would carry, the assistant's last answer and the slow screens it
+        may offer. For the other kinds nothing of those is read. Whether a report address is set says whether the
+        form is offered. Nothing is sent."""
         with store.read_scope():
             mine = own_address(store.read(), cfg.workspace.user.person)
+        plain = ReportFacts(
+            enabled=report_send.address(cfg.ui.report_to) is not None,
+            version=run_record.build_text(),
+            system=report_send.system_text(),
+            words_max=report_send.LIMITS["words"],
+            reply_to=mine,
+        )
+        if kind != "problem":
+            return plain
+        with store.read_scope():
             kept = problems.last_stopped_answer(store, current(), worker.now())
             details = report_send.details_for(ws, store, cfg, answer_offered=kept is not None)
         details, removed_lines = _without_private()(details)
@@ -136,25 +161,31 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
                 for o in slow_screens.offers(ws, cfg, store)
             ]
         answer = report_send.answer_block(kept[1], kept[0].date().isoformat()) if kept is not None else ""
-        return ReportFacts(
-            enabled=report_send.address(cfg.ui.report_to) is not None,
-            version=__version__,
-            system=report_send.system_text(),
-            reply_to=mine,
-            details=details,
-            answer=answer,
-            removed_lines=removed_lines,
-            slow_screens=slow,
+        return plain.model_copy(
+            update={"details": details, "answer": answer, "removed_lines": removed_lines, "slow_screens": slow}
         )
 
     @r.post("/report/send")
+    @waits_outside
     def report_send_now(body: ReportSend) -> ReportSent:
-        """Send the report the person approved, once: their words, the reply address, the version and system, and the
-        problem lines as shown, to the configured address. It never raises for a service that did not take it; the
-        answer says why, and the screen offers Try again and Copy the report."""
+        """Send what the person approved, once, to the configured address, named as the kind it is: their words, the
+        reply address, the version and system, and, for a problem only, the problem lines as shown. It never raises for
+        a service that did not take it; the answer says why, and the screen offers Try again and a copy."""
         to = report_send.address(cfg.ui.report_to)
         if to is None:
             raise HTTPException(status_code=404, detail=said("routes.report_a_problem_isnt_set_up_here"))
+        if body.kind != "problem":
+            # An idea or the numbers carry only the words, whatever else was posted, and are no report of a fault, so
+            # what Today offers to report stays.
+            done = report_send.send(
+                to,
+                kind=body.kind,
+                words=body.words.strip(),
+                reply_to=body.reply_to.strip(),
+                version=run_record.build_text(),
+                problems="",
+            )
+            return ReportSent(ok=done.ok, why=done.why)
         answer = ""
         if body.include_answer:
             # Only the preview this server made goes: a block it didn't make, or one older than the newest, is refused.
@@ -179,7 +210,7 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
             to,
             words=body.words.strip(),
             reply_to=body.reply_to.strip(),
-            version=__version__,
+            version=run_record.build_text(),
             problems=problems_out,
             details=report_send.with_answer(
                 _scrubbed_details(details_out, room=room) if body.include_details else "", answer
@@ -187,6 +218,23 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
         )
         if done.ok and taken:
             slow_screens.mark_reported(ws, [o.fingerprint for o in taken])
+        if done.ok:
+            # A report went: Today stops offering one for the last run's end and for what keeps failing now.
+            run_record.set_aside_ended(ws)
+            failing_steps.set_aside(ws)
         return ReportSent(ok=done.ok, why=done.why, removed_lines=from_problems + from_details)
+
+    @r.post("/report/ended/seen")
+    def ended_seen() -> Ok:
+        """The person set aside Today's line about the last run ending without quitting: it is no longer offered."""
+        run_record.set_aside_ended(ws)
+        return Ok(ok="seen")
+
+    @r.post("/report/failing/seen")
+    def failing_seen() -> Ok:
+        """The person set aside Today's line about background work that keeps failing: it is offered again only once
+        that work has gone well and fails again."""
+        failing_steps.set_aside(ws)
+        return Ok(ok="seen")
 
     return r

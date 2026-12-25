@@ -8,14 +8,15 @@ import { Handover } from "./Handover";
 
 const view = (over: Partial<S["HandoverView"]> = {}): S["HandoverView"] => ({
   state: "diverged",
-  here: { computer: "Desk", changes: 7, latest: "2026-10-12T16:10:00-05:00" },
-  folder: { computer: "Laptop", changes: 1, latest: "2026-10-11T09:05:00-05:00" },
+  here: { computer: "Desk", changes: 7, latest: "2026-10-12T16:10:00-05:00", newer: true, recent: ["Added 'Harbor visit'", "Changed the to-do"] },
+  folder: { computer: "Laptop", changes: 1, latest: "2026-10-11T09:05:00-05:00", newer: false, recent: ["Added 'Boat insurance'"] },
   computer: "",
   last_seen: null,
   minutes_left: 0,
   chosen: null,
   folder_set: false,
   last_checked: null,
+  problem: "",
   ...over,
 });
 
@@ -49,14 +50,19 @@ test("both sides are said in plain words, each with its count, its computer and 
   expect(sides[1]).toHaveTextContent("The synced folder");
   expect(sides[1]).toHaveTextContent("1 change the other copy doesn't have");
   expect(document.body.textContent).not.toMatch(/cockpit|keep --|--here|--folder/);
+  // Each card lists its newest changes in words, and the newer copy is marked.
+  expect(within(sides[0]).getByRole("list", { name: "Latest changes on This computer" })).toHaveTextContent("Added 'Harbor visit'");
+  expect(within(sides[0]).getByText("and 5 more")).toBeInTheDocument();
+  expect(within(sides[0]).getByText("Newer")).toBeInTheDocument();
+  expect(within(sides[1]).queryByText("Newer")).toBeNull();
 });
 
 test("each choice says what it does, and the cursor starts on the first", async () => {
   show(view());
-  const here = await screen.findByRole("button", { name: "Keep this computer's copy" });
+  const here = await screen.findByRole("button", { name: /^Keep this computer's 7 changes; set the other 1 change aside$/ });
   expect(here).toHaveFocus();
-  expect(screen.getByText(/The synced folder's copy is backed up, then replaced with this computer's copy/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Keep the synced folder's copy" })).toBeInTheDocument();
+  expect(screen.getByText(/that copy is backed up first, then replaced with this computer's/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Keep the folder's 1 change; set this computer's 7 changes aside$/ })).toBeInTheDocument();
   expect(screen.getByText(/This computer's copy is backed up, then replaced with the folder's/)).toBeInTheDocument();
 });
 
@@ -66,11 +72,11 @@ test("choosing notes the choice and then asks for the restart, which only the cl
     "POST sync/handover": () => set(view({ state: "chosen", chosen: "folder" })),
     "POST restart": () => ({ restarting: true }),
   }));
-  await user.click(await screen.findByRole("button", { name: "Keep the synced folder's copy" }));
+  await user.click(await screen.findByRole("button", { name: /^Keep the folder's 1 change; set this computer's 7 changes aside$/ }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST sync/handover")!.body).toEqual({ which: "folder" }));
   expect(await screen.findByText("You chose to keep the synced folder's copy.")).toBeInTheDocument();
   expect(screen.getByText(/You can change it until then/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Keep this computer's copy" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Keep this computer's 7 changes; set the other 1 change aside$/ })).toBeNull();
   expect(calls.some((c) => c.route === "POST restart")).toBe(false);
   await user.click(await screen.findByRole("button", { name: "Restart now" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST restart")).toHaveLength(1));
@@ -82,7 +88,7 @@ test("a choice already noted shows as chosen, and Change my mind takes it back",
   expect(await screen.findByText("You chose to keep this computer's copy.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Change my mind" }));
   await waitFor(() => expect(calls.some((c) => c.route === "DELETE sync/handover")).toBe(true));
-  expect(await screen.findByRole("button", { name: "Keep this computer's copy" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /^Keep this computer's 7 changes; set the other 1 change aside$/ })).toBeInTheDocument();
 });
 
 test("when the app can't restart itself the page says to close and start it, with no restart button", async () => {
@@ -96,9 +102,9 @@ test("a refusal, such as the other computer being open, is shown in the server's
   show(view(), () => ({
     "POST sync/handover": () => new Refuse(409, "The workspace is open on the other computer. Close it there first."),
   }));
-  await user.click(await screen.findByRole("button", { name: "Keep this computer's copy" }));
+  await user.click(await screen.findByRole("button", { name: /^Keep this computer's 7 changes; set the other 1 change aside$/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent("The workspace is open on the other computer. Close it there first.");
-  expect(screen.getByRole("button", { name: "Keep this computer's copy" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Keep this computer's 7 changes; set the other 1 change aside$/ })).toBeInTheDocument();
 });
 
 test("a workspace open on another computer shows who, since when and the wait, and offers no choice", async () => {
@@ -123,23 +129,24 @@ test("a page that doesn't load can be tried again", async () => {
   const retry = await screen.findByRole("button", { name: "Try again" });
   ok = true;
   await user.click(retry);
-  expect(await within(document.body).findByRole("button", { name: "Keep this computer's copy" })).toBeInTheDocument();
+  expect(await within(document.body).findByRole("button", { name: /^Keep this computer's 7 changes; set the other 1 change aside$/ })).toBeInTheDocument();
 });
 
 test("a side with no changes of its own says nothing about a count, never \"0 changes\"", async () => {
-  show(view({ folder: { computer: "Laptop", changes: 0, latest: null } }));
+  show(view({ folder: { computer: "Laptop", changes: 0, latest: null, newer: false, recent: [] } }));
   expect(await screen.findByRole("heading", { name: "Which copy to keep" })).toBeInTheDocument();
   expect(await screen.findByText(/7 changes the other copy doesn't have/)).toBeInTheDocument();
   expect(document.body).not.toHaveTextContent(/\b0 changes?\b/);
 });
 
-test("the page says in one line what it is for, and has a way back, also when both copies match", async () => {
+test("when both copies match the card says it once, and the page has a way back", async () => {
   const user = userEvent.setup();
   const back = vi.fn();
   show(view({ state: "clear", here: null, folder: null, folder_set: true }), () => ({}), true, back);
   expect(await screen.findByText("Both copies match")).toBeInTheDocument();
-  expect(screen.getByText(/Your work is kept on this computer and in the folder it syncs to/)).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Back to Today" }));
+  // With nothing to settle the card says it once; there is no second line under the title.
+  expect(screen.queryByText(/Your work is kept on this computer and in the folder it syncs to/)).toBeNull();
+  await user.click(screen.getByRole("link", { name: "Back to Today" }));
   expect(back).toHaveBeenCalledTimes(1);
 });
 
@@ -164,6 +171,33 @@ test("with no folder it says the work is saved on this computer only, with no pi
 
 test("with no synced folder chosen the page speaks only of this computer, and says nothing of a folder it syncs to", async () => {
   show(view({ state: "clear", here: null, folder: null, folder_set: false }));
-  expect(await screen.findByText("Your work is kept on this computer.")).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Your work is saved on this computer only" })).toBeInTheDocument();
   expect(screen.queryByText(/the folder it syncs to/)).toBeNull();
+  // The folder is chosen right here, with no trip to Settings.
+  expect(screen.getByText(/like Dropbox or OneDrive/)).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /Settings/ })).toBeNull();
+});
+
+test("a folder whose history can't be read says why in the refusal's words, what to do, and links to the folder's settings", async () => {
+  const user = userEvent.setup();
+  const words = "The synced folder's history can't be read: entry 3 isn't whole. Nothing was loaded.";
+  const calls = show(view({ state: "unreadable", here: null, folder: null, folder_set: true, problem: words }), () => ({ "POST restart": () => ({ restarting: true }) }));
+  expect(await screen.findByRole("heading", { name: "Where your work is kept" })).toBeInTheDocument();
+  expect(await screen.findByText(/the app opened on this computer's own copy/)).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(`What the app found: ${words}`);
+  expect(screen.getByText(/Put a good copy of the folder back/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Keep / })).toBeNull();
+  const link = screen.getByRole("link", { name: "Open the synced folder's settings" });
+  expect(link.getAttribute("href")).toMatch(/#settings\/backups$/);
+  await user.click(await screen.findByRole("button", { name: "Restart now" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST restart")).toHaveLength(1));
+});
+
+test("before the choice, a Restart now button is promised only where the app can restart itself (S-2123)", async () => {
+  show(view());
+  expect(await screen.findByText(/a Restart now button appears/)).toBeInTheDocument();
+  document.body.innerHTML = "";
+  show(view(), () => ({}), false);
+  expect(await screen.findByText("Choosing changes nothing yet. Your choice takes effect when you close and reopen the app, and you can change your mind until then.")).toBeInTheDocument();
+  expect(screen.queryByText(/Restart now/)).toBeNull();
 });

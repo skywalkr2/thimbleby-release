@@ -44,11 +44,50 @@ def address_patterns(language: Any) -> list[str]:
     return found
 
 
+LINE_CAP = 2000  # the most characters of one line a pattern is matched against
+
+
+def squeeze(text: str) -> tuple[str, list[int]]:
+    """The text a pattern is matched against, and where each of its characters stands in the original: every run of
+    spaces or tabs is one space and a line is cut at `LINE_CAP` characters, so no pattern can be made to backtrack
+    over a long run. The line breaks stay, so a pattern that spans two lines still does."""
+    out: list[str] = []
+    where: list[int] = []
+    position = 0
+    for line in text.split("\n"):
+        kept = 0
+        previous_blank = False
+        for i, ch in enumerate(line):
+            if kept >= LINE_CAP:
+                break
+            blank_char = ch in " \t"
+            if blank_char and previous_blank:
+                continue
+            previous_blank = blank_char
+            out.append(" " if blank_char else ch)
+            where.append(position + i)
+            kept += 1
+        position += len(line) + 1
+        out.append("\n")
+        where.append(position - 1)
+    if out:
+        out.pop()
+        where.pop()
+    return "".join(out), where
+
+
 def spans(text: str, patterns: list[str]) -> list[tuple[int, int]]:
     """Where each address in the text starts and ends, in the order they begin."""
+    squeezed, where = squeeze(text)
     found: list[tuple[int, int]] = []
     for pattern in patterns:
-        found.extend((m.start(), m.end()) for m in re.finditer(pattern, text))
+        for m in re.finditer(pattern, squeezed):
+            if m.end() > m.start():
+                end = where[m.end() - 1] + 1
+                # A run squeezed to one space ends the match where the run ends.
+                while end < len(text) and text[end] in " \t" and text[end - 1] in " \t":
+                    end += 1
+                found.append((where[m.start()], end))
     return sorted(found)
 
 

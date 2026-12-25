@@ -9,10 +9,10 @@ import sysconfig
 from pathlib import Path
 
 from engine import addons, pack_install
-from tests.test_pack_install import wheel
+from tests.test_pack_install import PACK_MANIFEST, wheel
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = {"pack_demo/plugin.yaml": "name: packdemo\n"}
+MANIFEST = {"pack_demo/plugin.yaml": PACK_MANIFEST}
 
 
 def purelib() -> Path:
@@ -156,3 +156,103 @@ def test_starting_while_another_thread_imports_a_module_never_fails():
     finally:
         sys.modules.pop("tests._importing_meanwhile", None)
         sys.modules.pop("tests._imported_meanwhile", None)
+
+
+# ---- a store opened beside the running app leaves the running add-ons alone ---------------------------------------
+
+RUNNING_INIT = (
+    "import sys\n"
+    "from engine.plugin_api import Settings\n\n\n"
+    "class Config(Settings):\n"
+    "    pass\n\n\n"
+    "def register(registrar):\n"
+    "    sys.modules['addon_register_count'].calls.append(1)\n\n\n"
+    "def later():\n"
+    "    from .part import WHO\n\n"
+    "    return WHO\n"
+)
+RUNNING_MANIFEST = (
+    "name: packdemo\nversion: 0.1.0\nplugin_api: '>=0.3,<0.4'\ndescription: A made-up add-on.\n"
+    "config_schema: pack_demo:Config\nentry: pack_demo:register\n"
+)
+
+
+def running_add_on(tmp_path, monkeypatch):
+    """An installed add-on, turned on, running in the app's store: its register counts its calls, and it imports a
+    part of itself only when asked."""
+    import types
+    import weakref
+
+    from engine.storage import Store
+    from engine.workspace import init_workspace
+
+    # Only the stores this test opens count as running, whatever an earlier test in this process left open.
+    monkeypatch.setattr("engine.plugin_host._LIVE_HOSTS", weakref.WeakSet())
+    counter = types.ModuleType("addon_register_count")
+    counter.calls = []  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "addon_register_count", counter)
+    place = addons.activate()
+    extra = {"pack_demo/plugin.yaml": RUNNING_MANIFEST, "pack_demo/part.py": "WHO = 'the add-on'\n"}
+    pack_install.install(wheel(extra=extra), place)
+    (place / "pack_demo" / "__init__.py").write_text(RUNNING_INIT, encoding="utf-8")
+    ws = init_workspace(tmp_path / "ws", git=False)
+    cfg = ws.config(env={})
+    cfg.workspace.plugins.enabled = [*cfg.workspace.plugins.enabled, "packdemo"]
+    store = Store(ws.db_path, cfg=cfg)
+    assert store.plugins.active("packdemo"), store.plugins.status.get("packdemo")
+    loaded = [n for n in store.plugins._modules if n in sys.modules and hasattr(sys.modules[n], "later")]
+    assert len(loaded) == 1
+    return ws, cfg, store, sys.modules[loaded[0]], counter.calls
+
+
+def test_opening_a_kept_file_from_the_window_leaves_the_running_add_on_whole(tmp_path, monkeypatch):
+    """The person opens an attachment in the desktop window while an installed add-on runs: the window reads through
+    the app's own store, so the add-on is not loaded again, its modules stay, and its next relative import works."""
+    from engine import kept_files
+    from engine.desktop import kept_opener
+
+    ws, cfg, store, module, calls = running_add_on(tmp_path, monkeypatch)
+    try:
+        before = {n for n in sys.modules if n == module.__name__ or n.startswith(module.__name__ + ".")}
+        monkeypatch.setattr(kept_files, "open_kept", lambda *a, **k: kept_files.OPENED)
+        assert kept_opener(ws, cfg, lambda: store)("FILE-1") == kept_files.OPENED
+        assert calls == [1], "the add-on was registered again"
+        assert before <= set(sys.modules)
+        assert module.later() == "the add-on"
+    finally:
+        store.close()
+
+
+def test_another_store_opened_and_closed_beside_the_app_leaves_its_add_ons_modules(tmp_path, monkeypatch):
+    """A store opened to stage a restore or read one file, beside the running app: the running add-on's modules stay
+    and it can still import the parts of itself it had not needed yet."""
+    from engine.storage import Store
+
+    ws, cfg, store, module, _ = running_add_on(tmp_path, monkeypatch)
+    try:
+        other = Store(ws.db_path, cfg=cfg)
+        other.close()
+        assert module.__name__ in sys.modules
+        assert module.later() == "the add-on"
+    finally:
+        store.close()
+
+
+def test_an_app_built_again_after_the_last_one_closed_loads_the_add_ons_afresh(tmp_path, monkeypatch):
+    """Once every store in the process has closed (the app replaced after an update), the next one drops what was
+    loaded from the add-ons folder, so the updated files are the ones imported."""
+    import types
+
+    from engine.storage import Store
+
+    ws, cfg, store, _, calls = running_add_on(tmp_path, monkeypatch)
+    store.close()
+    stale = types.ModuleType("stale_addon_library")
+    stale.__file__ = str(addons.site_folder() / "stale_addon_library" / "__init__.py")
+    monkeypatch.setitem(sys.modules, "stale_addon_library", stale)
+    again = Store(ws.db_path, cfg=cfg)
+    try:
+        assert "stale_addon_library" not in sys.modules
+        assert again.plugins.active("packdemo") and calls == [1, 1]
+    finally:
+        again.close()

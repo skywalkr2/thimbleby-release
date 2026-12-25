@@ -23,8 +23,8 @@ const change = (n: number, title: string, ops: unknown[], over: Record<string, u
   id: `REQ-${n}`,
   version: 1,
   state: "done",
-  views: ["unchecked"],
-  review: "unchecked",
+  views: ["new"],
+  review: "new",
   created_at: `2026-10-0${n}T09:00:00Z`,
   dismissed: false,
   first_go: false,
@@ -164,12 +164,12 @@ test.describe("B5b.2: the view and the chosen change are kept across another scr
     const rows = [
       change(3, "Third", [op(0)]),
       change(2, "Second", [op(0)]),
-      change(1, "First", [op(0)], { views: ["checked"], review: "checked" }),
+      change(1, "First", [op(0)], { views: [], review: "seen" }),
     ];
     await serve(page, { rows, asked: 0 });
     await page.setViewportSize({ width: 1440, height: 900 });
     await openScreen(page, "work/changed");
-    await page.getByRole("button", { name: "Unchecked" }).click();
+    await page.getByRole("button", { name: "New", exact: true }).click();
     await expect(page.getByRole("listitem", { name: "First" })).toHaveCount(0);
     await page.getByRole("listitem", { name: "Second" }).click();
     await expect(page.locator("[aria-current][data-choice]")).toHaveAttribute("data-choice", "REQ-2");
@@ -180,8 +180,8 @@ test.describe("B5b.2: the view and the chosen change are kept across another scr
     await page.evaluate(() => {
       window.location.hash = "work/changed";
     });
-    await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Unchecked" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "New", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator("[aria-current][data-choice]")).toHaveAttribute("data-choice", "REQ-2");
   });
 });

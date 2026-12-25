@@ -5,15 +5,16 @@ import { useQuery } from "@tanstack/react-query";
 import { Fragment, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
-import { addDays, clockDay, clockTime, todayOn, time } from "../lib/dates";
+import { addDays, clockDay, clockTime, onTheClock, todayOn, time } from "../lib/dates";
 import { deliveryDetails, deliveryRange, deliveryStatusWord, isOnItsWay } from "../lib/deliveries";
 import { useSideFilter } from "../lib/sides";
 import { useCalendarColor } from "../lib/marks";
 import { useIsNarrow } from "../lib/media";
 import { useQueue, useRailRows } from "../lib/today";
 import { layOutDay } from "../lib/agenda-day";
+import { USUAL_MINUTES, useEventMinutes } from "../lib/event-minutes";
 import { Icon } from "../ui/Icon";
-import { SideMark } from "../ui/SideMark";
+import { DotLine } from "../ui/DotLine";
 import { useWords } from "../lib/wording";
 import { AgendaItems } from "./AgendaList";
 import { ownWords } from "./ScheduleEntry";
@@ -93,6 +94,7 @@ export function useScheduleCard(onAddSource?: () => void, connectHref?: string):
   const now = useNow();
   const today = todayOn(now);
   const tomorrow = addDays(today, 1);
+  const usual = useEventMinutes();
   const filter = useSideFilter();
   const [showEarlier, setShowEarlier] = useState(false);
   const events = (agenda.data ?? []).filter((e) => filter.shows(e.side, e.views));
@@ -120,7 +122,7 @@ export function useScheduleCard(onAddSource?: () => void, connectHref?: string):
     <div data-col="schedule">
       <section className={styles.scheduleLine} aria-label={t("today.schedule.title")} data-schedule-quiet="">
         <span>{t("today.agenda.none_both")}</span>
-        <AddMeeting today={today} compact />
+        <AddMeeting today={today} minutes={usual} compact />
       </section>
     </div>
   ) : (
@@ -141,7 +143,7 @@ export function useScheduleCard(onAddSource?: () => void, connectHref?: string):
         agenda.data ? (
           <div className={styles.tomorrowFooter}>
             <span>{tomorrowCount > 0 ? tn("today.agenda.tomorrow_count", tomorrowCount) : t("today.agenda.none_tomorrow")}</span>
-            <AddMeeting today={today} compact />
+            <AddMeeting today={today} minutes={usual} compact />
           </div>
         ) : undefined
       }
@@ -163,7 +165,7 @@ export function useScheduleCard(onAddSource?: () => void, connectHref?: string):
           {todayGroups.map((group) => {
             const headId = `agenda-day-${group.date}`;
             // On today's list, entries are in time order, what has ended is folded into one line, and a line marks where the day has got to.
-            const day = layOutDay(group.events, now);
+            const day = layOutDay(group.events, now, usual);
             const isToday = group.date === today;
             const earlier = isToday ? day.past : [];
             const timed = isToday ? [...day.upcoming] : [...day.past, ...day.upcoming];
@@ -271,9 +273,6 @@ export function AddMeeting(props: { today: string; compact?: boolean; primary?: 
   );
 }
 
-/** How long a new entry lasts when nothing says: the setting's value is passed in where the screen knows it. */
-const DEFAULT_MINUTES = 60;
-
 /** A time "HH:MM" some minutes later, or none when that passes midnight. */
 function later(start: string, minutes: number): string {
   const [h, m] = start.split(":").map(Number);
@@ -281,26 +280,44 @@ function later(start: string, minutes: number): string {
   return total >= 24 * 60 ? "" : `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }
 
-export function MeetingDrawer(props: { today: string; minutes?: number; onClose: () => void }) {
+/** The start a new entry begins with when the person gives none: the next round hour today, 9:00 on another day; none (all day) when
+ * today has no round hour left. */
+export function firstStart(day: string, today: string, now: Date): string {
+  if (day !== today) return "09:00";
+  const next = (Math.floor(onTheClock(now).minutes / 60) + 1) * 60;
+  return next >= 24 * 60 ? "" : `${String(Math.floor(next / 60)).padStart(2, "0")}:00`;
+}
+
+/** `initial`: the day and the start of the place on the calendar that was pressed, so the entry begins there. */
+export function MeetingDrawer(props: { today: string; minutes?: number; initial?: { day?: string; time?: string }; onClose: () => void }) {
   const { t } = useWords();
   const act = useAct();
   const base = useId();
+  const now = useNow();
+  const minutes = props.minutes ?? USUAL_MINUTES;
   const [what, setWhat] = useState("");
-  const [on, setOn] = useState("");
-  const [at, setAt] = useState("");
-  const [until, setUntil] = useState("");
+  const [on, setOn] = useState(props.initial?.day ?? "");
+  const day_ = on || props.today;
+  // A timed entry is the usual one: it starts at the place pressed or the next round hour, ends an hour later and follows the start; "All day" is a tick.
+  const firstAt = props.initial?.time ?? firstStart(day_, props.today, now);
+  const [at, setAt] = useState(firstAt);
+  const [allDay, setAllDay] = useState(firstAt === "");
+  const [until, setUntil] = useState(firstAt ? later(firstAt, minutes) : "");
   const [untilChosen, setUntilChosen] = useState(false);
   const [where, setWhere] = useState("");
   const [repeat, setRepeat] = useState<"" | "day" | "week" | "two_weeks" | "month">("");
   const [stops, setStops] = useState("");
   // No part is chosen until the person picks one: an entry with nobody else on it and no part has no preparation.
   const [role, setRole] = useState<"" | "attend" | "run" | "brief_only">("");
+  // What is less often wanted (the repeat, the part, the side) is behind "More".
+  const [more, setMore] = useState(false);
+  // Pressed once with something wrong: the message stands beside the field that needs fixing.
+  const [tried, setTried] = useState(false);
   // The side is asked only when there is a choice: Personal and each business, starting at the one the screen shows.
   const filter = useSideFilter();
   const [side, setSide] = useState<string | null>(null);
-  const day_ = on || props.today;
   const sideNow = side ?? (filter.offered ? (filter.options.find((o) => o.id === filter.choice) ?? filter.options[0])?.id : undefined) ?? "";
-  const endBad = until !== "" && at !== "" && until <= at;
+  const endBad = !allDay && until !== "" && at !== "" && until <= at;
   const stopsBad = repeat !== "" && stops !== "" && stops < day_;
   const whatField = useRef<HTMLTextAreaElement>(null);
   // The title field grows with what is typed, so the whole title can be read (never one line that scrolls its start out of sight).
@@ -310,26 +327,37 @@ export function MeetingDrawer(props: { today: string; minutes?: number; onClose:
     field.style.height = "auto";
     field.style.height = `${field.scrollHeight}px`;
   }, [what]);
-  // A second Enter, or a second press of Add, while a save is still answering makes nothing: one meeting for one go.
+  // A second Enter, or a second press of Add, while a save is still answering makes nothing: one entry for one go.
   const saving = useRef(false);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
     if (saving.current) return;
     const title = what.trim();
-    // Asked to add with something wrong, the cursor goes to the field that needs fixing.
-    if (!title) return void whatField.current?.focus();
-    if (endBad) return void document.getElementById(`${base}-until`)?.focus();
-    if (stopsBad) return void document.getElementById(`${base}-stops`)?.focus();
+    // Asked to add with something wrong, the cursor goes to the field that needs fixing, and its message stands beside it.
+    if (!title) {
+      setTried(true);
+      return void whatField.current?.focus();
+    }
+    if (endBad) {
+      setTried(true);
+      return void document.getElementById(`${base}-until`)?.focus();
+    }
+    if (stopsBad) {
+      setTried(true);
+      setMore(true);
+      return void window.setTimeout(() => document.getElementById(`${base}-stops`)?.focus(), 0);
+    }
     if (!day_) return;
     saving.current = true;
     setBusy(true);
+    const timed = !allDay && at !== "";
     const done = await act(
       () =>
         api.addMeeting({
           what: title,
           day: day_,
-          time: at || null,
-          until: at && until ? until : null,
+          time: timed ? at : null,
+          until: timed && until ? until : null,
           side: sideNow || null,
           where: where.trim() || null,
           repeat: repeat || null,
@@ -349,13 +377,14 @@ export function MeetingDrawer(props: { today: string; minutes?: number; onClose:
   return (
     <Drawer
       open
+      clear
       title={t("meeting.title")}
       onClose={props.onClose}
       dirty={what.trim() !== "" || where.trim() !== ""}
       footer={
         <>
           <Button onClick={props.onClose}>{t("action.cancel")}</Button>
-          <Button type="submit" form={`${base}-form`} variant="primary" disabled={!what.trim() || !day_ || endBad || stopsBad || busy} reason={busy ? undefined : !what.trim() ? t("meeting.add_why_name") : !day_ ? t("meeting.add_why_day") : t("meeting.add_why_times")}>
+          <Button type="submit" form={`${base}-form`} variant="primary" disabled={busy}>
             {t("meeting.add")}
           </Button>
         </>
@@ -376,6 +405,8 @@ export function MeetingDrawer(props: { today: string; minutes?: number; onClose:
             rows={1}
             className="grows"
             value={what}
+            aria-invalid={(tried && !what.trim()) || undefined}
+            aria-describedby={tried && !what.trim() ? `${base}-what-bad` : undefined}
             onChange={(e) => setWhat(e.target.value.replace(/\s*\n\s*/g, " "))}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -385,34 +416,67 @@ export function MeetingDrawer(props: { today: string; minutes?: number; onClose:
             }}
           />
         </FormField>
+        {tried && !what.trim() && (
+          <p className="problem-note" role="alert" id={`${base}-what-bad`}>
+            <Icon name="alert" size={16} />
+            {t("meeting.add_why_name")}
+          </p>
+        )}
         <div className="meeting-times">
         <FormField id={`${base}-day`} label={t("meeting.day")}>
-          <DateField id={`${base}-day`} value={day_} onChange={(e) => setOn(e.target.value)} />
-        </FormField>
-        <FormField id={`${base}-time`} label={t("meeting.time")}>
           <DateField
-            id={`${base}-time`}
-            kind="time"
-            value={at}
-            placeholder={t("meeting.time_placeholder")}
-            aria-describedby={`${base}-times-hint`}
+            id={`${base}-day`}
+            value={day_}
             onChange={(e) => {
-              setAt(e.target.value);
-              // The end follows the start, unless the person chose one.
-              if (!untilChosen) setUntil(e.target.value ? later(e.target.value, props.minutes ?? DEFAULT_MINUTES) : "");
+              setOn(e.target.value);
+              // A start that was only the next round hour of today is the next one of the day now picked.
+              if (!untilChosen && !props.initial?.time && at === firstAt && e.target.value) {
+                const next = firstStart(e.target.value, props.today, now);
+                setAt(next);
+                setUntil(next ? later(next, minutes) : "");
+              }
             }}
           />
         </FormField>
-        <FormField id={`${base}-until`} label={t("meeting.until")}>
-          <DateField id={`${base}-until`} kind="time" value={until} disabled={at === ""} placeholder={at === "" ? t("meeting.time_placeholder") : t("meeting.until_placeholder")} aria-invalid={endBad || undefined} aria-describedby={endBad ? `${base}-until-bad` : `${base}-times-hint`} onChange={(e) => {
-            setUntilChosen(true);
-            setUntil(e.target.value);
-          }} />
-        </FormField>
-        <p className="hint" id={`${base}-times-hint`}>
-          {t("meeting.times_hint")}
-        </p>
+        {!allDay && (
+          <>
+            <FormField id={`${base}-time`} label={t("meeting.time")}>
+              <DateField
+                id={`${base}-time`}
+                kind="time"
+                value={at}
+                onChange={(e) => {
+                  setAt(e.target.value);
+                  // The end follows the start, unless the person chose one.
+                  if (!untilChosen) setUntil(e.target.value ? later(e.target.value, minutes) : "");
+                }}
+              />
+            </FormField>
+            <FormField id={`${base}-until`} label={t("meeting.until")}>
+              <DateField id={`${base}-until`} kind="time" value={until} aria-invalid={endBad || undefined} aria-describedby={endBad ? `${base}-until-bad` : undefined} onChange={(e) => {
+                setUntilChosen(true);
+                setUntil(e.target.value);
+              }} />
+            </FormField>
+          </>
+        )}
         </div>
+        <label className="meeting-allday" data-all-day="">
+          <input
+            type="checkbox"
+            checked={allDay}
+            onChange={(e) => {
+              setAllDay(e.target.checked);
+              // Unticked with no start, the next round hour of the day is the start.
+              if (!e.target.checked && at === "") {
+                const next = firstStart(day_, props.today, now) || "09:00";
+                setAt(next);
+                if (!untilChosen) setUntil(later(next, minutes));
+              }
+            }}
+          />
+          {t("meeting.all_day")}
+        </label>
         {endBad && (
           <p className="problem-note" role="alert" id={`${base}-until-bad`}>
             <Icon name="alert" size={16} />
@@ -422,52 +486,59 @@ export function MeetingDrawer(props: { today: string; minutes?: number; onClose:
         <FormField id={`${base}-where`} label={t("meeting.where")}>
           <input id={`${base}-where`} type="text" value={where} autoComplete="off" onChange={(e) => setWhere(e.target.value)} />
         </FormField>
-        <FormField id={`${base}-repeat`} label={t("meeting.repeat")}>
-          <Select id={`${base}-repeat`} value={repeat} onChange={(e) => setRepeat(e.target.value as typeof repeat)}>
-            <option value="">{t("meeting.repeat.none")}</option>
-            {(["day", "week", "two_weeks", "month"] as const).map((every) => (
-              <option key={every} value={every}>
-                {t(`meeting.repeat.${every}`)}
-              </option>
-            ))}
-          </Select>
-        </FormField>
-        {repeat !== "" && (
-          <FormField id={`${base}-stops`} label={t("meeting.repeat_until")}>
-            <DateField id={`${base}-stops`} value={stops} onChange={(e) => setStops(e.target.value)} />
-          </FormField>
-        )}
-        {stopsBad && (
-          <p className="problem-note" role="alert">
-            <Icon name="alert" size={16} />
-            {t("meeting.repeat_until_bad")}
-          </p>
-        )}
-        <FormField id={`${base}-role`} label={t("meeting.role")}>
-          <Select id={`${base}-role`} value={role} onChange={(e) => setRole(e.target.value as typeof role)}>
-            <option value="">{t("meeting.role.none")}</option>
-            {(["attend", "run", "brief_only"] as const).map((r) => (
-              <option key={r} value={r}>
-                {t(`meeting.role.${r}`)}
-              </option>
-            ))}
-          </Select>
-        </FormField>
-        {filter.offered && (
-          <FormField id={`${base}-side`} label={t("meeting.side")}>
-            <Select id={`${base}-side`} value={sideNow} onChange={(e) => setSide(e.target.value)}>
-              {filter.options.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
-                </option>
-              ))}
-            </Select>
-          </FormField>
+        <button type="button" className="link-button meeting-more" aria-expanded={more} aria-controls={`${base}-more`} onClick={() => setMore(!more)} data-more-options="">
+          {t(more ? "meeting.fewer" : "meeting.more")}
+        </button>
+        {more && (
+          <div id={`${base}-more`} className="meeting-line meeting-more-fields" data-more-fields="">
+            <FormField id={`${base}-repeat`} label={t("meeting.repeat")}>
+              <Select id={`${base}-repeat`} value={repeat} onChange={(e) => setRepeat(e.target.value as typeof repeat)}>
+                <option value="">{t("meeting.repeat.none")}</option>
+                {(["day", "week", "two_weeks", "month"] as const).map((every) => (
+                  <option key={every} value={every}>
+                    {t(`meeting.repeat.${every}`)}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+            {repeat !== "" && (
+              <FormField id={`${base}-stops`} label={t("meeting.repeat_until")}>
+                <DateField id={`${base}-stops`} value={stops} aria-invalid={stopsBad || undefined} onChange={(e) => setStops(e.target.value)} />
+              </FormField>
+            )}
+            {stopsBad && (
+              <p className="problem-note" role="alert">
+                <Icon name="alert" size={16} />
+                {t("meeting.repeat_until_bad")}
+              </p>
+            )}
+            <FormField id={`${base}-role`} label={t("meeting.role")} hint={t("meeting.role_hint")}>
+              <Select id={`${base}-role`} value={role} onChange={(e) => setRole(e.target.value as typeof role)} aria-describedby={`${base}-role-hint`}>
+                <option value="">{t("meeting.role.none")}</option>
+                {(["attend", "run", "brief_only"] as const).map((r) => (
+                  <option key={r} value={r}>
+                    {t(`meeting.role.${r}`)}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+            {filter.offered && (
+              <FormField id={`${base}-side`} label={t("meeting.side")}>
+                <Select id={`${base}-side`} value={sideNow} onChange={(e) => setSide(e.target.value)}>
+                  {filter.options.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.name}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+            )}
+          </div>
         )}
         <p className="hint" data-calendar-note="">
           {t("meeting.calendar_note")}
         </p>
-        {/* The drawer's Add button is outside the form; this one lets Enter in a field add the meeting. */}
+        {/* The drawer's Add button is outside the form; this one lets Enter in a field add the entry. */}
         <button type="submit" hidden tabIndex={-1} aria-hidden="true" />
       </form>
     </Drawer>
@@ -494,7 +565,7 @@ function AgendaRow(props: { event: Event; when: string; past: boolean; source: s
   // Where the meeting is on is its side, never the address of the account it was read from (that is the tooltip, and Connections').
   const sideOptions = useSideFilter().options;
   const sideShown = !event.own && !!event.side && sideOptions.some((o) => o.id === event.side);
-  const meta = [event.where, ...deliveryDetails(event), event.own ? ownWords(event, t) : null].filter(Boolean).join(" · ");
+  const meta = [event.where, ...deliveryDetails(event), event.own ? ownWords(event, t) : null].filter(Boolean);
   const status = deliveryStatusWord(event, t);
   // The carrier's own page for a parcel, with its real domain; never the tracking number as text.
   const track = event.delivery?.track ?? null;
@@ -532,28 +603,21 @@ function AgendaRow(props: { event: Event; when: string; past: boolean; source: s
             {t("today.agenda.called_off_why", { why: event.called_off_why })}
           </div>
         )}
-        {(meta || track || props.clash || sideShown) && (
+        {(meta.length > 0 || track || props.clash || sideShown) && (
           <div className="tb-meta" title={props.source || undefined}>
-            {props.clash && (
-              <span className={styles.clashMark} data-clash="">
-                <Icon name="alert" size={16} />
-                {t("today.agenda.clash")}
-              </span>
-            )}
-            {props.clash && (meta || track) ? " · " : null}
-            {meta}
-            {track && (
-              <>
-                {meta && " · "}
-                <SafeLink label={t("today.agenda.delivery.track")} url={track} />
-              </>
-            )}
-            {sideShown && (
-              <>
-                {(meta || track || props.clash) && " · "}
-                <SideMark side={event.side} />
-              </>
-            )}
+            <DotLine
+              parts={[
+                props.clash && (
+                  <span className={styles.clashMark} data-clash="">
+                    <Icon name="alert" size={16} />
+                    {t("today.agenda.clash")}
+                  </span>
+                ),
+                ...meta,
+                track && <SafeLink label={t("today.agenda.delivery.track")} url={track} />,
+              ]}
+              side={sideShown ? event.side : null}
+            />
           </div>
         )}
         <AgendaItems items={event.agenda ?? []} />

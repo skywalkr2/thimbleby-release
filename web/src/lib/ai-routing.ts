@@ -1,6 +1,7 @@
 // Which model does what (design 7.9): the plain functions behind the part of Settings that chooses the tier each kind of
 // work uses, the tier each tier tries once more on, and the routing rules; and the one hook that saves them. A change is
 // saved as it is made, on the fingerprint the screen last knew, and read back with Undo like every other setting.
+import { mergeLists } from "./settings";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
 import { api, ApiError, type S } from "./api";
@@ -78,12 +79,7 @@ export function moved(rows: RuleRow[], index: number, step: -1 | 1): RuleRow[] {
 /** The rules after a refusal because they changed elsewhere meanwhile: the rules saved now, except those the person took
  * out, then the rows they added or changed. `old` is what the screen showed, `mine` what it held when they saved. */
 export function mergeRules(old: RuleRow[], mine: RuleRow[], now: RuleRow[]): RuleRow[] {
-  const key = (r: RuleRow) => JSON.stringify(r);
-  const was = new Set(old.map(key));
-  const kept = new Set(mine.map(key));
-  const taken = new Set(old.filter((r) => !kept.has(key(r))).map(key));
-  const here = new Set(now.map(key));
-  return [...now.filter((r) => !taken.has(key(r))), ...mine.filter((r) => !was.has(key(r)) && !here.has(key(r)))];
+  return mergeLists(old, mine, now);
 }
 
 type T = (key: string, vars?: Record<string, string | number>) => string;

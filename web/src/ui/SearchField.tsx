@@ -17,7 +17,7 @@ export interface SearchFieldProps extends Omit<ComponentPropsWithRef<"input">, "
 export function SearchField(props: SearchFieldProps) {
   const { id, label, value, onChange, className, placeholder, keyHint, ...rest } = props;
   return (
-    <div className={[styles.search, className ?? ""].filter(Boolean).join(" ")} data-field="" data-search="">
+    <div className={[styles.search, keyHint && !value ? styles.withHint : "", className ?? ""].filter(Boolean).join(" ")} data-field="" data-search="">
       <label htmlFor={id} className="sr">
         {label}
       </label>

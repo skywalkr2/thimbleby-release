@@ -15,7 +15,7 @@ import yaml
 
 from engine import language_words as lw
 from engine.config import load_config
-from engine.config.schema import LanguageFile, ReportedSpeech
+from engine.config.schema import LanguageFile, ReportedSpeech, SecretWords
 from engine.intake import repeats_someone
 from engine.language_words import language_words, shipped
 from engine.worker import is_live
@@ -25,6 +25,9 @@ OLD_DEFAULTS = json.loads((Path(__file__).parent / "fixtures" / "language" / "ol
 OWN_ONLY = {"known_terms", "never_shown"}
 #: Lists shipped since the move, which have no old default to compare with.
 ADDED = {
+    "title_day_keep_words",
+    "title_day_stop_words",
+    "title_day_hint_words",
     "settings_search_words",
     "plan_joiner_words",
     "take_away_phrases",
@@ -32,8 +35,12 @@ ADDED = {
     "recurring_day_patterns",
     "unnamed_item_phrases",
     "away_words",
+    "own_document_phrases",
+    "others_document_words",
     "due_span_words",
     "answer_later_words",
+    "answer_later_fill_words",
+    "not_known_words",
     "message_request_verbs",
     "message_request_nouns",
     "message_request_alone",
@@ -44,6 +51,7 @@ ADDED = {
     "hold_condition_words",
     "undecided_words",
     "undecided_not_followed_by",
+    "reading_remark_words",
     "promise_pronouns",
     "promise_plural_pronouns",
     "short_form_object_leads",
@@ -51,6 +59,23 @@ ADDED = {
     "project_name_leads",
     "message_recipient_followers",
     "first_person_words",
+    "limiting_words",
+    "limiting_word_exceptions",
+    "move_words",
+    "clearing_words",
+    "asked_field_words",
+    "question_words",
+    "unsure_words",
+    "not_yet_words",
+    "part_words",
+    "project_over_words",
+    "quote_skip_words",
+    "name_title_words",
+    "name_lead_words",
+    "name_end_words",
+    "project_stop_words",
+    "project_restart_words",
+    *(f"secrets.{name}" for name in SecretWords.model_fields),
 }
 
 
@@ -78,7 +103,7 @@ def list_settings() -> set[str]:
             if re.match(r"(list|dict)\[", str(info.annotation))
         }
 
-    return lists(LanguageFile, "") | lists(ReportedSpeech, "reported_speech.")
+    return lists(LanguageFile, "") | lists(ReportedSpeech, "reported_speech.") | lists(SecretWords, "secrets.")
 
 
 def test_every_list_setting_has_a_shipped_list_and_the_shipped_file_has_nothing_else():

@@ -424,13 +424,7 @@ def _sort_batch(
         return _Try(why="its price isn't known and you haven't started it", stop=True)
     if estimate is not None and estimate > budgets.per_run_usd:
         return _Try(why=f"it would cost about {usd(estimate)}, above the most one run may cost", stop=True)
-    if (
-        setup.first_go_holds(ws, cfg)
-        and not go
-        and (estimate is None or estimate > 0)
-        and not store.read().has("run")
-        and has_account(cfg, KIND, level, tier, None, frozenset(), None)
-    ):
+    if setup.first_go_holds(ws, cfg) and not go and has_account(cfg, KIND, level, tier, None, frozenset(), None):
         return _Try(why="you haven't started the assistant yet", stop=True)
     if estimate is not None and estimate > budgets.confirm_above_usd and not go:
         return _Try(why=f"it would cost about {usd(estimate)} and you haven't started it", stop=True)

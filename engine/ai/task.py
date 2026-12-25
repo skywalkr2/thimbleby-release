@@ -23,6 +23,8 @@ ErrorKind = Literal[
     "no_output",  # the program finished without error but gave no answer
     "provider_down",
     "offline",  # no connection could be made at all; any answer from the service, even a failure, is not this
+    "certificate",  # the service's certificate isn't one this computer trusts: no connection, and no loss of network
+    "too_long",  # the model can't hold the request: the service cut it (it counted far less than was sent) or said so
     "no_work",  # the run did no work: cut off by the computer sleeping, or a program that only printed a banner
     "refused",
     "other",
@@ -33,6 +35,15 @@ ErrorKind = Literal[
 #: what to do about it. It is never a sign-in hint, because signing in again does not help.
 UNSUPPORTED_PLAIN = "The service no longer lets this program run with your kind of account"
 UNSUPPORTED_ADVICE = "Pick another account, or use a key instead"
+
+
+#: What the person reads when a service's certificate isn't one this computer trusts (a company that inspects secure
+#: connections, or an antivirus that scans them, puts its own in between): what happened, and what to do about it.
+CERTIFICATE_PLAIN = "This computer doesn't trust the service's security certificate"
+CERTIFICATE_ADVICE = (
+    "If your company or your antivirus checks secure connections, add its certificate to this computer's trusted "
+    "certificates, or ask whoever looks after the computer to, then try again"
+)
 
 
 #: What the person reads when the service no longer offers the model an account was set to use.
@@ -59,6 +70,15 @@ RETIRED_MARKERS = (
 )
 
 
+#: A model the service doesn't let this account use, in plain words, and what to do about it. The service's own words
+#: may name the model, which the person is never shown.
+NO_ALLOWED_MODEL_PLAIN = (
+    "The service doesn't let this account use this model: the account's plan, or its privacy or guardrail settings "
+    "there, may not allow it"
+)
+NO_ALLOWED_MODEL_ADVICE = "Change that at the service, or pick another model"
+
+
 def says_retired(message: str, markers: Any = None) -> bool:
     """Whether a service's error words say the model is retired. Only a classifier calls this."""
     text = " ".join(str(message).lower().split())
@@ -75,6 +95,44 @@ def says_no_allowed_model(message: str, markers: Any = None) -> bool:
     calls this."""
     text = " ".join(str(message).lower().split())
     return any(m.lower() in text for m in (markers or NO_ALLOWED_MODEL_MARKERS))
+
+
+def refuses_the_model(message: str, *, code: str = "", param: str = "", model: str = "") -> bool:
+    """Whether a service that refused a call (403) says it is about the model asked for rather than the key: its
+    error's own code or parameter names a model, its words name the one asked for, or they say the account's settings
+    there leave none. Only a classifier calls this."""
+    if param.strip().lower() == "model" or any(c.startswith("model_") for c in code.lower().split()):
+        return True
+    text = " ".join(str(message).lower().split())
+    named = model.strip().lower()
+    if named and "model" in text and re.search(rf"(?<![\w-]){re.escape(named)}(?!\.?[\w-])", text):
+        return True
+    return says_no_allowed_model(text)
+
+
+#: What the person reads when a request was longer than the model holds. An answer made from part of it is never used.
+TOO_LONG_PLAIN = "The model can't hold all of what it was sent, so no answer was taken from it"
+
+
+#: Error codes and words a service uses for a request longer than the model's context. Only a classifier reads them.
+TOO_LONG_CODES = ("context_length_exceeded", "exceed_context_size_error")
+TOO_LONG_MARKERS = (
+    "longer than the context length",
+    "greater than the context length",
+    "exceeds the context length",
+    "exceeds the available context size",
+    "larger than the max context size",
+    "maximum context length is",
+)
+
+
+def says_too_long(message: str, code: str = "") -> bool:
+    """Whether a service's error says the request is longer than the model holds: its own code, or its words. Only a
+    classifier calls this."""
+    if any(c in TOO_LONG_CODES for c in code.lower().split()):
+        return True
+    text = " ".join(str(message).lower().split())
+    return any(m in text for m in TOO_LONG_MARKERS)
 
 
 #: Words a service's error uses when the account has no credit left. Only a classifier reads them.
@@ -161,6 +219,15 @@ class AiTask:
     # The characters of the packet's named parts (`PACKET_PARTS` but "rest"), measured where it was built; None when
     # the packet doesn't say, which counts the whole packet as the rest.
     parts: dict[str, int] | None = None
+    # When the answer must have ended, on the awake clock (`time.monotonic()`): the AI step's time allowance, the
+    # overall cap on an answer that keeps coming. None: only the account's own wait applies.
+    deadline: float | None = None
+    # When the answer must have started, on the same clock: earlier than the deadline while another account is in line
+    # behind this one, so a silent account leaves it a turn. None: the deadline.
+    first_part_by: float | None = None
+    # The account has already shown that it takes the optional fields an adapter sends (`engine/ai/sent_fields.py`),
+    # so a refused request is about something else and is not sent again without them.
+    fields_settled: bool = False
 
     @property
     def size(self) -> int:
@@ -194,6 +261,8 @@ class AiResult:
     refused: bool = False
     refusal: str | None = None  # the provider's own reason, if it gave one
     cost_usd: float | None = None  # what the provider itself reports the call cost, when it does
+    # The optional request fields the service refused, so the answer came without them (`engine/ai/sent_fields.py`).
+    left_out: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -235,6 +304,9 @@ class ModelInfo:
     """What a provider's catalog says about one model; any field may be unknown."""
 
     context_tokens: int | None = None
+    # Whether the model runs in a program where the person sets its size, so `context_tokens` (the size it runs with
+    # now, None while that isn't known) is asked for again soon, not trusted for as long as a service's listing.
+    context_running: bool = False
     max_output_tokens: int | None = None
     input_per_million: float | None = None
     output_per_million: float | None = None
@@ -272,8 +344,19 @@ class AiError(Exception):
         retry_after: float | None = None,
         hint: str | None = None,
         sent: bool = True,
+        backoff: bool = False,
+        longer_helps: bool = True,
+        without_fields: bool = False,
     ):
         self.kind = kind
+        # For a timeout: whether a longer wait for the account could have let it answer (not when no connection was
+        # taken).
+        self.longer_helps = longer_helps
+        # The request was refused with every optional field left out too, so none of them is what is wrong.
+        self.without_fields = without_fields
+        # A limit read only from the words of an answer, with no error signal from the program: a short timed pause
+        # that grows while it keeps coming, never a pause with no reset.
+        self.backoff = backoff
         self.sent = sent  # False when the failure came before anything could be sent (a program that didn't start)
         self.detail = detail[:2000]
         self.retry_after = retry_after

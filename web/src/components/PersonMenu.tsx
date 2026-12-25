@@ -1,10 +1,11 @@
 // What can be done to a person from a list or from their page: change their details, mark them as having left (only for
-// someone from a side of work: a friend or a relative doesn't "leave"), and remove them. Each acts at once with Undo.
+// someone from a side of work: a friend or a relative doesn't "leave"), make two entries for them one, and remove them. Each acts at once with Undo.
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useSides } from "../lib/sides";
 import { useWords } from "../lib/wording";
 import type { MenuAction } from "./RowMenu";
+import { undone } from "../lib/undo-outcome";
 
 /** Whether someone is part of a side of the person's work, so "left" means something for them. */
 export function onWorkSide(p: S["PersonView"], personal: string | null, sides: S["SideView"][]): boolean {
@@ -13,8 +14,9 @@ export function onWorkSide(p: S["PersonView"], personal: string | null, sides: S
   return (p.sides ?? []).length === 0 && (p.side === "business" || p.side === "both");
 }
 
-/** `onForget` is given only where forgetting is offered (a person's own page); someone already forgotten can only be removed. */
-export function usePersonMenu(onEdit: (p: S["PersonView"]) => void, onForget?: (p: S["PersonView"]) => void): (p: S["PersonView"]) => MenuAction[] {
+/** `onForget` is given only where forgetting is offered (a person's own page); someone already forgotten can only be removed.
+ *  `onSame` opens "Same person as …"; the person's own entry has none, since it never becomes part of someone else's. */
+export function usePersonMenu(onEdit: (p: S["PersonView"]) => void, onForget?: (p: S["PersonView"]) => void, onSame?: (p: S["PersonView"]) => void): (p: S["PersonView"]) => MenuAction[] {
   const { t } = useWords();
   const act = useAct();
   const { justMe, personal, sides } = useSides();
@@ -31,11 +33,12 @@ export function usePersonMenu(onEdit: (p: S["PersonView"]) => void, onForget?: (
             () => api.editPerson(p.id, { status: left ? "active" : "left" }),
             () => ({
               message: t(left ? "toast.marked_active" : "toast.marked_left", { name: p.name }),
-              undo: () => api.editPerson(p.id, { status: p.status }),
+              undo: () => undone(api.editPerson(p.id, { status: p.status })),
             }),
           ),
       });
     }
+    if (onSame && !p.forgotten_on) entries.push({ id: "same", label: t("person.same.menu"), run: () => onSame(p) });
     entries.push({
       id: "remove",
       danger: true,
@@ -43,7 +46,7 @@ export function usePersonMenu(onEdit: (p: S["PersonView"]) => void, onForget?: (
       run: () =>
         void act(
           () => api.removePerson(p.id),
-          () => ({ message: t("toast.removed", { name: p.name }), undo: () => api.restorePerson(p.id) }),
+          () => ({ message: t("toast.removed", { name: p.name }), undo: () => undone(api.restorePerson(p.id)) }),
         ),
     });
     if (onForget && !p.forgotten_on) entries.push({ id: "forget", danger: true, label: t("person.forget"), run: () => onForget(p) });

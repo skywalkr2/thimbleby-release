@@ -13,6 +13,34 @@ export type AccountSource = Pick<Source, "id" | "label" | "connector" | "connect
   last?: Pick<NonNullable<Source["last"]>, "outcome" | "error_kind"> | null;
 };
 
+/** Which account a source belongs to: the one it reads as, or, with no account, itself. Never its name: two calendars added by link can
+ * have the same one. Everything that groups sources by account does it with this key. */
+export const accountKey = (source: Pick<AccountSource, "id" | "account">): string => source.account || `source:${source.id}`;
+
+/** Two names that read the same, told apart: the second is "<name> (2)". */
+export type Numbered = (name: string, n: number) => string;
+
+/** The names in order, each one that was said before with a number after it that no other of them has. */
+export function toldApart(names: readonly string[], numbered: Numbered): string[] {
+  const held = new Set(names);
+  const said = new Set<string>();
+  return names.map((name) => {
+    let words = name;
+    for (let n = 2; said.has(words) || (words !== name && held.has(words)); n += 1) words = numbered(name, n);
+    said.add(words);
+    return words;
+  });
+}
+
+/** What each account is called, by its key: its address, or the name of the connection that has none. Told apart over every source given,
+ * on or off, so the header and the cards call each the same. */
+export function accountTitles(sources: readonly AccountSource[], numbered?: Numbered): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const s of sources) if (!names.has(accountKey(s))) names.set(accountKey(s), s.account || s.label);
+  const said = numbered ? toldApart([...names.values()], numbered) : [...names.values()];
+  return new Map([...names.keys()].map((key, i) => [key, said[i]]));
+}
+
 /** What a source says about itself: off, read at its last try, not read yet, waiting (the service asked to wait),
  * offline, failed, or needing the person to sign in (its account is signed out, can't be renewed or was refused). */
 export type SourceState = "off" | "read" | "never" | "waiting" | "offline" | "failed" | "sign_in";
@@ -74,8 +102,9 @@ export function signInGroups(sources: Source[]): SignInGroup[] {
 /** How one account stands, told once for the whole account however many connections it holds (design 7.1, 7.9): the header's
  * status and the Connections screen both read this, so they never say different things. */
 export interface AccountState<T extends AccountSource = Source> {
-  /** The account's address, or the label of a connection that signs in with no named account. */
+  /** `accountKey` of its connections. */
   key: string;
+  /** The account's address, or the name of a connection that signs in with no named account. */
   name: string;
   /** The connector of its first connection (to find the sign-in that renews it). */
   connector: string;
@@ -94,12 +123,13 @@ export interface AccountState<T extends AccountSource = Source> {
   tone: "ok" | "warn" | "danger" | "neutral";
 }
 
-/** Every account that has a connection switched on, in the order its connections are listed. */
-export function accountStates<T extends AccountSource = Source>(sources: T[]): AccountState<T>[] {
+/** Every account that has a connection switched on, in the order its connections are listed. `numbered` tells two of the same name apart. */
+export function accountStates<T extends AccountSource = Source>(sources: T[], numbered?: Numbered): AccountState<T>[] {
+  const titles = accountTitles(sources, numbered);
   const held = new Map<string, T[]>();
   for (const source of sources) {
     if (!source.enabled) continue;
-    const key = source.account ?? source.label;
+    const key = accountKey(source);
     held.set(key, [...(held.get(key) ?? []), source]);
   }
   return [...held.entries()].map(([key, mine]) => {
@@ -112,7 +142,7 @@ export function accountStates<T extends AccountSource = Source>(sources: T[]): A
     const stoppedReads = stopped.flatMap((s) => (s.read_at ? [s.read_at] : []));
     const since = stopped.length > 0 && stoppedReads.length === stopped.length ? [...stoppedReads].sort()[0] : null;
     const tone = need === "again" || fare === "failed" ? "danger" : need === "signed_out" || fare === "offline" ? "warn" : fare === "never" ? "neutral" : "ok";
-    return { key, name: key, connector: mine[0].connector, sources: mine, need, fare, waiting: states.includes("waiting"), since, latest: reads.length > 0 ? [...reads].sort().at(-1)! : null, tone };
+    return { key, name: titles.get(key) ?? key, connector: mine[0].connector, sources: mine, need, fare, waiting: states.includes("waiting"), since, latest: reads.length > 0 ? [...reads].sort().at(-1)! : null, tone };
   });
 }
 

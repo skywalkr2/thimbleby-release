@@ -63,7 +63,10 @@ test.describe("guess and AI defaults", () => {
     const harder = panel.getByLabel("AI model for harder work (optional)");
     let found = false;
     for (const radio of apps) {
-      await radio.check();
+      // Choosing a service shows it alone; the list comes back with the way back.
+      const back = panel.getByRole("button", { name: "Choose a different service" });
+      if (await back.isVisible()) await back.click();
+      await radio.click();
       if (await harder.count()) {
         found = true;
         break;

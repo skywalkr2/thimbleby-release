@@ -23,10 +23,7 @@ export function SourceLimit(props: { source: string; limit: S["SourceLimit"] }) 
       () => api.widenSource(props.source, body),
       (done) => ({
         message,
-        undo: async () => {
-          const report = await api.undo(done.changeset);
-          if (!report.restored.length) throw new Error("not undone");
-        },
+        undo: () => api.undo(done.changeset),
       }),
     ).then((done) => {
       if (!done) return;

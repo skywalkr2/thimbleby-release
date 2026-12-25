@@ -48,7 +48,7 @@ def test_a_hand_in_names_its_project_for_the_reading_and_the_candidates(tmp_path
         handed = hand_in(ws, store, note="Add a goal for the map", project=project.id)
         packet = build(ws, store, cfg, handed.request, date(2030, 3, 4))
         assert f"This is about the project {project.data['name']} ({project.id})." in packet.task.request
-        asked = next(m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "ASKED")).ASKED
+        asked = [m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "ASKED")][-1].ASKED
         assert asked[-1] == project.id
         with pytest.raises(IntakeError, match="no project"):
             hand_in(ws, store, note="x", project="PRJ-404")

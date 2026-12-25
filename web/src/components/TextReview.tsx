@@ -13,6 +13,7 @@ import { ModalPanel, restoreFocus, DialogFooter } from "./ModalPanel";
 import { RefreshedLines } from "./RefreshedLines";
 import { RowMenu } from "./RowMenu";
 import { SafeText } from "./SafeText";
+import { LeftOutNote } from "./DraftNotes";
 import { Icon } from "../ui/Icon";
 import { Pill } from "../ui/Pill";
 import { Button } from "../ui/Button";
@@ -70,10 +71,7 @@ export function TextReview(props: { version: string; onClose: () => void }) {
   const done = async (result: S["Applied"], message: string) => {
     push({
       message,
-      undo: async () => {
-        const report = await write(() => api.undo(result.changeset));
-        if (!report.restored.length) throw new Error("not undone");
-      },
+      undo: () => write(() => api.undo(result.changeset)),
     });
     props.onClose();
   };
@@ -159,6 +157,7 @@ export function TextReview(props: { version: string; onClose: () => void }) {
               <SafeText text={data.version.note} />
             </div>
           )}
+          <LeftOutNote show={data.version.secret_left_out} again />
           {questions.length > 0 && (
             <section aria-labelledby={`${base}-questions`}>
               <h3 id={`${base}-questions`} className="what">
@@ -219,7 +218,7 @@ export function TextReview(props: { version: string; onClose: () => void }) {
               <ul className="plain-list">
                 {kept.map((region, i) => (
                   <li key={i}>
-                    <SafeText text={region.current || region.pending || t("text_review.nothing")} />
+                    <SafeText asWritten text={region.current || region.pending || t("text_review.nothing")} />
                   </li>
                 ))}
               </ul>
@@ -250,7 +249,7 @@ function Passage(props: { label: string; text: string }) {
   return (
     <div className="passage">
       <span className="what">{props.label}</span>
-      {props.text.trim() ? <SafeText text={props.text} /> : <p className="hint">{t("text_review.nothing")}</p>}
+      {props.text.trim() ? <SafeText asWritten text={props.text} /> : <p className="hint">{t("text_review.nothing")}</p>}
     </div>
   );
 }

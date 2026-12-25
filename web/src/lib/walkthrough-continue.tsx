@@ -13,6 +13,9 @@ export interface ContinueSpec {
   disabled?: boolean;
   /** What is missing, said under the button while it is disabled. */
   why?: string;
+  /** Nothing was chosen or typed on the screen's form since it was last saved or let go: a step left out before then goes on
+   * as it is while `disabled`. Once something is filled in, Continue is held with `why`, as on a first run, and never drops it. */
+  untouched?: boolean;
   /** The screen has a primary button of its own (Start, Hand something in, Copy), so Continue is drawn plain: two primary
    * buttons would leave the person unsure which one to press, and Continue would let them skip what the screen offers. */
   quiet?: boolean;
@@ -20,6 +23,8 @@ export interface ContinueSpec {
   note?: string;
   /** Continue asks first, as a skip does: the key of the confirmation's words (`walkthrough.skip.<key>.*`), shown before it goes on. */
   confirmFirst?: string;
+  /** Continue has something to save here, on a screen it otherwise passes by in one press (the people ticked on People). */
+  saves?: boolean;
   /** The screen draws its own Continue higher up, so the walkthrough's own at the foot is left out (there is always one). */
   inline?: boolean;
 }

@@ -102,7 +102,8 @@ def test_two_references_to_one_file_are_the_same_credential():
     assert same_credential("env:A") != same_credential("env:B") and same_credential(None) is None
 
 
-def test_the_expiry_the_person_enters_reaches_the_line_through_the_account_routes(tmp_path):
+def test_the_expiry_the_person_enters_reaches_the_line_through_the_account_routes(tmp_path, monkeypatch):
+    monkeypatch.setenv(SHARED.removeprefix("env:"), "a-made-up-key")
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     cfg = ws.config(env={}, flags={"storage.backups.automatic": False})
     application = create_app(ws, cfg, "screen-token", ui_dist=tmp_path / "no-ui", start_worker=False)
@@ -186,6 +187,21 @@ def test_a_sign_in_whose_credential_ends_soon_is_a_line_naming_the_sign_in_and_w
     assert [x for x in queue(ws, store, cfg, now) if x.kind == "credential"] == []
 
 
+def test_a_sign_in_credential_line_names_the_account_its_button_signs_in_again(signing):  # noqa: F811
+    """S-1807: Today's credential line starts the sign-in for the account whose credential ends, so what the account had
+    (sending, while acting is on for it) is asked again, and another account answering is refused."""
+    ws, cfg, store, _ = signing
+    sign_in = store.plugins.sign_ins()["p18/service"]
+    keys = ws.root / ".thimbleby" / "keys" / "p18"
+    now = datetime.now(UTC)
+    cfg.ai.credential_warn_days = 7
+    ends = (now + timedelta(days=2)).timestamp()
+    tokens = {"access_token": "t", "expires_at": time.time() + 3600, "refresh_token": "r", "refresh_expires_at": ends}
+    flow.keep(keys, sign_in, tokens, "pat@example.com")
+    [line] = [x for x in queue(ws, store, cfg, now) if x.kind == "credential"]
+    assert (line.credential_name, line.credential_account) == ("p18/service", "pat@example.com")
+
+
 def test_work_with_no_account_is_a_line_until_one_does_it(env):
     ws, cfg, store = env
     assert [x for x in queue(ws, store, cfg, NOW) if x.kind == "no_account"] == []
@@ -261,3 +277,48 @@ def test_a_seven_day_sign_in_made_today_warns_a_day_before_its_end_and_not_on_da
         assert credentials.expiring(ws, cfg, store, began + timedelta(days=days_in)) == [], days_in
     [found] = credentials.expiring(ws, cfg, store, began + timedelta(days=6))
     assert found.name == "p18/service"
+
+
+def test_the_ending_warning_is_one_line_per_account_naming_its_address_and_only_its_sources(signing):  # noqa: F811
+    ws, cfg, store, _ = signing
+    sign_in = store.plugins.sign_ins()["p18/service"]
+    keys = ws.root / ".thimbleby" / "keys" / "p18"
+    now = datetime.now(UTC)
+    cfg.ai.credential_warn_days = 7
+    first, second = "first@example.com", "second@example.com"
+    lasting = {"access_token": "t", "expires_at": time.time() + 3600, "refresh_token": "r"}
+    flow.keep(keys, sign_in, {**lasting, "signed_in_at": time.time() - 20 * 86400}, first)  # no end known
+    flow.keep(
+        keys,
+        sign_in,
+        {
+            **lasting,
+            "refresh_expires_at": (now + timedelta(days=2)).timestamp(),
+            "signed_in_at": time.time() - 20 * 86400,
+        },
+        second,
+    )
+    cfg.watch.sources.append(WatchSource(id="one", connector="p18/service-reader", label="First inbox", account=first))
+    cfg.watch.sources.append(
+        WatchSource(id="two", connector="p18/service-reader", label="Second inbox", account=second)
+    )
+    [found] = [x for x in queue(ws, store, cfg, now) if x.kind == "credential"]
+    assert found.places == [f"the {sign_in.label} sign-in ({second})", "Second inbox"]
+    assert found.key.endswith(f":{second}")
+    # Both ending: two lines, each with its own address and sources.
+    flow.keep(
+        keys,
+        sign_in,
+        {
+            **lasting,
+            "refresh_expires_at": (now + timedelta(days=3)).timestamp(),
+            "signed_in_at": time.time() - 20 * 86400,
+        },
+        first,
+    )
+    lines_now = sorted((x for x in queue(ws, store, cfg, now) if x.kind == "credential"), key=lambda x: x.waiting_days)
+    assert [x.places for x in lines_now] == [
+        [f"the {sign_in.label} sign-in ({second})", "Second inbox"],
+        [f"the {sign_in.label} sign-in ({first})", "First inbox"],
+    ]
+    assert len({x.key for x in lines_now}) == 2

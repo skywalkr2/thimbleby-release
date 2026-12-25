@@ -152,6 +152,8 @@ class AccountState:
     check_failed_for: list[str] = field(default_factory=list)
     checked_at: datetime | None = None
     paused_until: datetime | None = None
+    #: Why it is held when it isn't a usage limit (`HOLD_KINDS` in engine.ai.pauses); None for a limit or no pause.
+    hold_cause: str | None = None
     identity: Shown = field(default_factory=Shown)
     readiness: Readiness = field(default_factory=Readiness)
 
@@ -246,7 +248,7 @@ def _present_history(view: Any, ws: Any, cfg: Config, name: str, now: datetime) 
 def account_states(ws: Any, store: Any, cfg: Config, now: datetime | None = None) -> dict[str, AccountState]:
     """The state of every account in the settings, by its name there. Times are on the person's own clock."""
     from engine.ai.checked import check_failed, check_outdated, checked_at, is_checked
-    from engine.ai.pauses import Pauses, pauses_path
+    from engine.ai.pauses import Pauses, hold_cause, pauses_path, refused_hold
 
     now = now or datetime.now(UTC)
     here = zone(cfg)
@@ -283,6 +285,7 @@ def account_states(ws: Any, store: Any, cfg: Config, now: datetime | None = None
         stamps = [s for s in (checked_at(ws, cfg, ref) for ref in refs) if s is not None]
         last = answered.get(name)
         until = paused.get(name)
+        refused = refused_hold(ws.private_dir, name) if until else None
         found[name] = AccountState(
             answered_at=last.astimezone(here) if last else None,
             spent_today_usd=spent.get(name, 0.0),
@@ -291,13 +294,15 @@ def account_states(ws: Any, store: Any, cfg: Config, now: datetime | None = None
             check_failed_for=failed,
             checked_at=max(stamps).astimezone(here) if stamps else None,
             paused_until=until.astimezone(here) if until else None,
+            hold_cause=hold_cause(ws.private_dir, name) if until else None,
             identity=shown(ws, name),
             readiness=readiness_of(
                 runs_of.get(name, []),
                 checked=bool(passed) and not failed,
                 check_outdated=not stamps and any(check_outdated(ws, cfg, ref) for ref in refs),
                 checked_at=max(stamps) if stamps else None,
-                paused=until is not None,
+                # An account held for a refused key or sign-in is failing, not waiting for a limit: its runs say why.
+                paused=until is not None and refused is None,
                 now=now,
             ),
         )

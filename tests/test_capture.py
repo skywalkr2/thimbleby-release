@@ -228,6 +228,38 @@ def test_a_note_with_no_words_in_it_stops_with_a_plain_line(tmp_path):
         store.close()
 
 
+def test_a_voice_note_with_no_network_says_since_when_and_each_further_look_writes_nothing(tmp_path):
+    from datetime import timedelta
+
+    from engine.ai.task import AiError
+
+    ws, cfg, store = workspace(tmp_path)
+    try:
+        request = transcribe.hand_in(store, cfg, SOUND, name="memo.m4a", media_type="audio/mp4")
+        set_responder(lambda task: (_ for _ in ()).throw(AiError("offline", "name resolution failed")))
+        began = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
+
+        def look(minutes: int) -> str | None:
+            now = began + timedelta(minutes=minutes)
+            return transcribe.process(
+                ws, store, cfg, Router(cfg, store, env={}, sleep=lambda s: None), request, now=now
+            )
+
+        look(0)
+        waiting, entries = store.read().get("request", request).data, len(store.read().ledger())
+        assert datetime.fromisoformat(waiting["cause"]["since"]) == began
+        look(1)
+        look(3)
+        assert store.read().get("request", request).data == waiting and len(store.read().ledger()) == entries
+        set_responder(None)
+        assert look(8)
+        done = store.read().get("request", request).data
+        assert done["state"] == "done" and done["cause"] is None
+    finally:
+        set_responder(None)
+        store.close()
+
+
 def test_a_file_that_is_not_sound_or_is_too_large_is_refused_in_plain_words(tmp_path):
     ws, cfg, store = workspace(tmp_path)
     try:
@@ -467,11 +499,20 @@ def test_what_lands_in_a_capture_folder_is_handed_in_as_the_persons_own_words_on
         assert (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text() == (
             "Remember to renew the parking permit."
         )
-        # Nothing new, nothing handed in; a change to the file is handed in again.
+        # Nothing new, nothing handed in; a change to the file hands in what changed, as an update of the note.
         assert refresh(ws, store, cfg, "inbox", NOW).new == []
+        set_responder(lambda task: '{"summary": "Nothing to do.", "ops": []}')
+        run(ws, cfg, store, request.id)
+        assert store.read().get("request", request.id).data["state"] in ("done", "review")
         (folder / "ideas.txt").write_text("Remember to renew the parking permit and the library card.")
         again = refresh(ws, store, cfg, "inbox", NOW)
         assert again.new == [] and len(again.changed) == 1
+        changed = store.read().get("source", store.read().get("request", again.changed[0]).data["source"])
+        text = (ws.sources_dir / f"{changed.data['content_hash']}.txt").read_text()
+        assert "updates an earlier version of the same note" in text
+        _, _, added = text.partition("\nAdded or changed [")
+        assert added.splitlines()[1] == "Remember to renew the parking permit and the library card."
+        assert "\n- Remember to renew the parking permit.\n" in added, "with the wording it replaces"
     finally:
         store.close()
 

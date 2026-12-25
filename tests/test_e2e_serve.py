@@ -84,3 +84,22 @@ def test_offering_people_leaves_waiting_offers_a_look_would_leave(tmp_path):
         assert sorted(o.data["name"] for o in person_look.waiting_offers_in(store.read())) == names
     finally:
         store.close()
+
+
+def test_the_clock_route_moves_the_apps_clock_on_and_never_back(monkeypatch):
+    from tests import e2e_serve
+
+    woken, moved = [], []
+    inner = Starlette()
+    server = SimpleNamespace(mode="local", public_url=None, port=8000)
+    inner.state.worker = SimpleNamespace(poke=lambda: woken.append(True), cfg=SimpleNamespace(server=server))
+    inner.state.store = inner.state.events = object()
+    inner.state.sessions = SimpleNamespace(pin=lambda _token: None)
+    client = TestClient(with_routes(lambda *_a, **_k: inner)("workspace", None, "t"))
+    assert client.post("/__e2e/move-clock", json={"minutes": 60}).status_code == 409, "it follows the computer's"
+    monkeypatch.setattr(e2e_serve, "_clock", SimpleNamespace(shift=moved.append))
+    for wrong in (0, -5, True, "60", None):
+        assert client.post("/__e2e/move-clock", json={"minutes": wrong}).status_code == 400
+    assert moved == woken == []
+    assert client.post("/__e2e/move-clock", json={"minutes": 1440}).status_code == 200
+    assert (moved, woken) == ([timedelta(days=1)], [True])

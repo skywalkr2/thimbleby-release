@@ -92,6 +92,24 @@ test("amber: a subscription with its allowance used up says so in the line and t
   expect(dialog.textContent).not.toMatch(/out of credit|9999/);
 });
 
+test("amber: an account its lock-down check holds says so in the line and the popover, never out of credit (S-1791)", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { assistant: { ...ran, paused: [{ account: "main-account", until: "9999-01-01T00:00:00+00:00", hold_cause: "unsafe" }] } }));
+  await waitFor(() => expect(lineNow()).toHaveAttribute("data-alive", "paused"));
+  const dialog = await open(user);
+  expect(dialog.textContent).toMatch(/Change its command so its tools are off, or choose another account/);
+  expect(dialog.textContent).not.toMatch(/out of credit|allowance|9999/);
+});
+
+test("amber: an account held for a refused key says so in the line and the popover, never out of credit (S-1739)", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { assistant: { ...ran, paused: [{ account: "main-account", until: "9999-01-01T00:00:00+00:00", hold_cause: "auth" }] } }));
+  await waitFor(() => expect(lineNow()).toHaveAttribute("data-alive", "paused"));
+  const dialog = await open(user);
+  expect(dialog.textContent).toMatch(/main-account refused its key\. Pending work is saved\. Give it a new key under AI accounts/);
+  expect(dialog.textContent).not.toMatch(/out of credit|allowance|9999/);
+});
+
 test("amber: a restart waiting to be done shows as waiting for a restart, in the popover", async () => {
   const user = userEvent.setup();
   show(statusFixture({ restart_needed: "A change needs the app to restart." }, { assistant: ran }));
@@ -108,7 +126,11 @@ test("red: a failed last run has a different icon, and the popover says so with 
   expect(lineNow()).toHaveAccessibleName("Helper: Not working");
   expect(lineNow().querySelector("[data-icon='close']")).not.toBeNull();
   const dialog = await open(user);
-  expect(within(dialog.querySelector("[data-section='problem']") as HTMLElement).getByText(/Last task failed 9:42/)).toBeInTheDocument();
+  const problem = dialog.querySelector("[data-section='problem']") as HTMLElement;
+  expect(within(problem).getByText(/Last task failed 9:42/)).toBeInTheDocument();
+  // What to do about it, with its link (S-1480).
+  expect(within(problem).getByText(/The next task tries again\./)).toBeInTheDocument();
+  expect(within(problem).getByRole("link", { name: "Open AI accounts" })).toBeInTheDocument();
 });
 
 test("red: an account that can't be used beats the amber states, and the popover offers the AI step", async () => {
@@ -152,11 +174,33 @@ test("the popover shows today's runs by account with failures, what waits and si
   expect(runs).toHaveTextContent("main-account: 5 tasks, 1 failed");
   expect(runs).toHaveTextContent("backup-account: 1 task");
   expect(runs).not.toHaveTextContent("backup-account: 1 task, ");
-  const queue = within(dialog).getByText("Waiting for the assistant").closest("li")!;
+  const queue = within(dialog).getByText(/^Waiting for (the assistant|your assistant|\w+)$/).closest("li")!;
   expect(queue).toHaveTextContent(/3 requests, the oldest waiting since 8:15/);
   const chains = within(dialog).getByText(/^If an account can't respond/).closest("li")!;
   expect(chains).toHaveTextContent("Everyday work: main-account then backup-account");
-  expect(chains).toHaveTextContent("custom-tier: backup-account");
+  // A tier whose chain holds only the account already in use has no backup, and says so rather than naming it twice.
+  expect(chains).toHaveTextContent("custom-tier: No backup account set up");
+  expect(chains).not.toHaveTextContent("custom-tier: backup-account");
+});
+
+// S-1274
+test("with one account every tier says there is no backup, and Add a backup opens the accounts settings", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { assistant: { ...ran, chains: [{ tier: "routine", accounts: ["main-account"] }, { tier: "hard", accounts: ["main-account"] }] } }));
+  const dialog = await open(user);
+  const chains = within(dialog).getByText(/^If an account can't respond/).closest("li")!;
+  expect(chains).toHaveTextContent("Everyday work: No backup account set up");
+  expect(chains).not.toHaveTextContent("main-account");
+  expect(within(chains).getByRole("link", { name: "Add a backup" })).toHaveAttribute("href", expect.stringContaining("settings"));
+});
+
+test("with a real backup the chain lists it and offers no Add a backup", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { assistant: { ...ran, chains: [{ tier: "routine", accounts: ["main-account", "backup-account"] }] } }));
+  const dialog = await open(user);
+  const chains = within(dialog).getByText(/^If an account can't respond/).closest("li")!;
+  expect(chains).toHaveTextContent("Everyday work: main-account then backup-account");
+  expect(within(chains).queryByRole("link", { name: "Add a backup" })).toBeNull();
 });
 
 test("the popover with nothing to show says so in words, and has no problem row when all is fine", async () => {

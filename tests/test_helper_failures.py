@@ -249,7 +249,7 @@ def _worker_with_turns(env, helpers):
     cfg.steward.packet_helpers = helpers
     worker = worker_of(env)
     events: list[str] = []
-    worker._screens_first = lambda: events.append("turn")
+    worker._screens_first = lambda asked=False: events.append("turn")
     return worker, events
 
 

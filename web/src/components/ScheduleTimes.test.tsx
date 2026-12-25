@@ -46,7 +46,7 @@ const minutesOfLabel = (label: string): number => {
   return ((Number(m[1]) % 12) + (m[3] === "PM" ? 12 : 0)) * 60 + Number(m[2] ?? 0);
 };
 
-async function drawn(view: "Day" | "Work week" | "Week", width: number) {
+async function drawn(view: "Day" | "Week", width: number) {
   Object.defineProperty(Element.prototype, "clientWidth", { configurable: true, get: () => width });
   const user = userEvent.setup();
   fakeApi(scheduleRoutes(content, { clashes: pairs() }));
@@ -62,7 +62,6 @@ async function drawn(view: "Day" | "Work week" | "Week", width: number) {
 describe("every entry of a day is drawn at its true time", () => {
   for (const [view, width] of [
     ["Day", 1200],
-    ["Work week", 1440],
     ["Week", 1440],
   ] as const) {
     test(`${view} at ${width}px: all ${MEETINGS.length} meetings, each at its start, for its length, naming its own start`, async () => {
@@ -154,10 +153,10 @@ describe("a group card that is too short for its rows", () => {
     expect(rows.map((r) => r.hidden)).toEqual([false, true, true, true]);
     expect(rows[0].textContent).toContain(titles[0]);
     const more = card.querySelector("[data-group-more]") as HTMLElement;
-    expect(more).toHaveAccessibleName("3 more meetings at " + startOf(640));
+    expect(more).toHaveAccessibleName("3 more entries at " + startOf(640));
     spy.mockRestore();
     await user.click(more);
-    const list = await screen.findByRole("dialog", { name: /The 4 meetings at/ });
+    const list = await screen.findByRole("dialog", { name: /The 4 entries at/ });
     for (const title of titles) expect(within(list).getByRole("button", { name: new RegExp(title) })).toBeInTheDocument();
     expect(list.querySelector("[data-group-pane]")).not.toBeNull();
   });

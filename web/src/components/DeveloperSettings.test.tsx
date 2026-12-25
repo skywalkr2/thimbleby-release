@@ -30,11 +30,11 @@ test("the catalog settings are a closed section named More settings", async () =
   renderApp(<DeveloperSettings />);
   const fold = (await screen.findByText("More settings")).closest("details") as HTMLDetailsElement;
   expect(fold.open).toBe(false);
-  expect(screen.queryByLabelText("List add-ons from catalogs")).not.toBeVisible();
+  expect(screen.queryByLabelText("List add-ons you can get")).not.toBeVisible();
   await open();
-  expect(screen.getByLabelText("List add-ons from catalogs")).toBeVisible();
-  expect(screen.getByLabelText("Read the app's own catalog")).toBeVisible();
-  expect(screen.getByLabelText("More catalogs to read")).toBeVisible();
+  expect(screen.getByLabelText("List add-ons you can get")).toBeVisible();
+  expect(screen.getByLabelText("Read the app's own list of add-ons")).toBeVisible();
+  expect(screen.getByLabelText("More lists of add-ons to read")).toBeVisible();
   expect(screen.getByRole("group", { name: "Access keys for private downloads" })).toBeVisible();
 });
 
@@ -42,18 +42,18 @@ test("a switch is saved as it is changed, with its key, and the ones that depend
   const calls = fakeSettings(items());
   renderApp(<DeveloperSettings />);
   const user = await open();
-  await user.click(screen.getByLabelText("List add-ons from catalogs"));
+  await user.click(screen.getByLabelText("List add-ons you can get"));
   await waitFor(() => expect(posted(calls)).toHaveLength(1));
   expect(posted(calls)[0].changes).toEqual({ [ENABLED]: false });
-  await waitFor(() => expect(screen.getByLabelText("Read the app's own catalog")).toBeDisabled());
-  expect(screen.getByLabelText("More catalogs to read")).toBeDisabled();
+  await waitFor(() => expect(screen.getByLabelText("Read the app's own list of add-ons")).toBeDisabled());
+  expect(screen.getByLabelText("More lists of add-ons to read")).toBeDisabled();
 });
 
 test("more catalogs are an address a line, saved when the cursor leaves the box", async () => {
   const calls = fakeSettings(items());
   renderApp(<DeveloperSettings />);
   const user = await open();
-  const box = screen.getByLabelText("More catalogs to read");
+  const box = screen.getByLabelText("More lists of add-ons to read");
   await user.type(box, ADDRESS);
   await user.tab();
   await waitFor(() => expect(posted(calls)).toHaveLength(1));
@@ -92,4 +92,39 @@ test("an access key is removed from its own button, saved at once", async () => 
   await user.click(screen.getByRole("button", { name: "Remove the access key for old.example.com" }));
   await waitFor(() => expect(posted(calls)).toHaveLength(1));
   expect(posted(calls)[0].changes).toEqual({ [TOKENS]: { "new.example.com": "env:NEW" } });
+});
+
+describe("lists here are changed, never sent whole from what was drawn (S-2459)", () => {
+  const other = "https://" + "other.example.com/packs.yaml";
+
+  test("an access key added in another window stays when one is added or removed here, and two removed quickly are both gone", async () => {
+    const calls = fakeSettings(items({ "a.example.com": "env:A", "b.example.com": "env:B" }));
+    renderApp(<DeveloperSettings />);
+    const user = await open();
+    calls.elsewhere(TOKENS, { "a.example.com": "env:A", "b.example.com": "env:B", "c.example.com": "env:C" });
+    await Promise.all([user.click(screen.getByRole("button", { name: "Remove the access key for a.example.com" })), user.click(screen.getByRole("button", { name: "Remove the access key for b.example.com" }))]);
+    await waitFor(() => expect(calls.value(TOKENS)).toEqual({ "c.example.com": "env:C" }));
+  });
+
+  test("a list typed a line at a time adds and removes its own lines, and leaves one that came from another window", async () => {
+    const calls = fakeSettings(items().map((i) => (i.key === FEEDS ? { ...i, value: [ADDRESS] } : i)));
+    renderApp(<DeveloperSettings />);
+    const user = await open();
+    const box = screen.getByLabelText("More lists of add-ons to read");
+    await user.type(box, `{enter}${other}`);
+    const third = "https://" + "third.example.com/packs.yaml";
+    calls.elsewhere(FEEDS, [ADDRESS, third]);
+    await user.tab();
+    await waitFor(() => expect(calls.value(FEEDS)).toEqual([ADDRESS, third, other]));
+  });
+
+  test("a switch is saved when another setting was changed in another window meanwhile: that is no clash", async () => {
+    const calls = fakeSettings(items());
+    renderApp(<DeveloperSettings />);
+    const user = await open();
+    calls.elsewhere(FEEDS, [ADDRESS]);
+    await user.click(screen.getByLabelText("Read the app's own list of add-ons"));
+    await waitFor(() => expect(calls.value(SHIPPED)).toBe(false));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

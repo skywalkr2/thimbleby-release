@@ -135,7 +135,8 @@ def test_a_read_token_typed_on_the_screen_is_kept_privately_and_the_install_then
     assert tokens[-1] == TOKEN
 
 
-def test_a_read_token_can_be_given_as_where_it_is_kept_instead(screen):
+def test_a_read_token_can_be_given_as_where_it_is_kept_instead(screen, monkeypatch):
+    monkeypatch.setenv("RELEASE_TOKEN", TOKEN)
     ws, cfg, _ = screen
     c, api = start(ws, cfg)
     c.post(f"{api}/packs/catalogs", json={"address": CATALOG, "fingerprint": fingerprint(c, api)})
@@ -146,12 +147,14 @@ def test_a_read_token_can_be_given_as_where_it_is_kept_instead(screen):
     held = load_config(ws.config_dir, env={}).workspace.plugins.catalog.release_tokens
     assert held == {"releases.example.com": "env:RELEASE_TOKEN"}
     assert not (ws.private_dir / "keys").exists()
-    # A token whose variable isn't set says a token is needed.
+    # A token whose variable isn't set any more says a token is needed.
+    monkeypatch.delenv("RELEASE_TOKEN")
     missing = c.post(f"{api}/packs/packdemo/install")
     assert missing.status_code == 409 and missing.headers["X-Cockpit-Needs"] == "read-token"
 
 
-def test_a_hosted_app_refuses_a_typed_token_but_takes_where_it_is_kept(screen):
+def test_a_hosted_app_refuses_a_typed_token_but_takes_where_it_is_kept(screen, monkeypatch):
+    monkeypatch.setenv("RELEASE_TOKEN", TOKEN)
     ws, cfg, _ = screen
     c, api = start(ws, hosted(cfg))
     c.post(f"{api}/packs/catalogs", json={"address": CATALOG, "fingerprint": fingerprint(c, api)})

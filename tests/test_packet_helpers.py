@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from engine import packet
+from engine import packet, person_look
 from engine.config.schema import StewardFile
 from engine.packet import PacketRefused
 from engine.packet_helpers import PacketPool, build_packet, settings_stamp
@@ -54,6 +54,7 @@ def pool(tmp_path):
 def env(tmp_path):
     ws, cfg, store = _env(tmp_path, DEMO_B)
     yield ws, cfg, store
+    person_look.use_lines(None)  # `_requests` sets lines that stand in for the read ones, for the whole process
     store.close()
 
 

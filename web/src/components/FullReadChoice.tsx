@@ -3,7 +3,7 @@
 // choices, and nothing is read before they do. The read goes through the look further back, which holds the work for
 // the person's go. One compact line inside each account's row, answered for every one of its sources that still has it open.
 import { useQueries, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { alreadyOut } from "../lib/write";
@@ -25,7 +25,8 @@ const NOT_NOW = 0;
 const FROM_NOW = -1;
 
 /** One reach summed over the sources that offer it. `partial` is true when some source's count is unknown or still being
- * asked, so the count is only what the others hold. */
+ * asked, so the count is only what the others hold; `most_items` and `most_usd` are then the most all of them could take in
+ * and cost together (no cost when any of them has no known price). */
 type Reach = Omit<Option, "reaches"> & { partial: boolean };
 
 /** A reach in the person's words: whole weeks under four, whole months where they divide, else days. */
@@ -53,9 +54,18 @@ export function summed(views: S["FullReadView"][], counting = false): Reach[] {
       capped: same.some((x) => x.capped),
       estimate: same.some((x) => x.estimate),
       unknown: same.some((x) => x.unknown),
+      most_items: same.reduce((n, x) => n + (x.unknown ? x.most_items : x.count), 0),
+      most_usd: same.some((x) => mostOf(x) === null) ? null : same.reduce((n, x) => n + (mostOf(x) ?? 0), 0),
       partial: counting || same.some((x) => x.unknown),
     };
   });
+}
+
+/** The most one source's part of a reach could cost: null when it has work with no known price. */
+function mostOf(o: Option): number | null {
+  if (o.unknown) return o.most_usd ?? null;
+  if (o.count === 0) return 0;
+  return o.unpriced > 0 ? null : (o.estimate_max_usd ?? o.estimate_usd ?? null);
 }
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
@@ -73,6 +83,15 @@ export function reachCost(o: Reach, estimate: (usd: number | null | undefined) =
   return costWords({ ...o, capped: o.capped || o.partial }, estimate, t, money);
 }
 
+/** The most a reach with no full count could cost, in words: what the person agrees to by choosing it. */
+export function ceilingCost(o: Reach, t: T, money: (usd: number) => string, dayStop: number): string {
+  if (o.most_usd == null) return t("walkthrough.mail.full_read.cost.unknown");
+  const most = money(o.most_usd);
+  return dayStop > 0 && o.most_usd > dayStop
+    ? t("walkthrough.mail.full_read.cost.ceiling_day", { most, stop: money(dayStop) })
+    : t("walkthrough.mail.full_read.cost.ceiling", { most });
+}
+
 export function FullReadChoice(props: { sources: Source[]; account: string }) {
   const { t, tn } = useWords();
   const act = useAct();
@@ -83,6 +102,7 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
   const open = props.sources.filter((s) => s.full_read_open);
   const [picked, setPicked] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const saidId = useId();
   // The counts are the mail service's to give and cost it requests: asked once for a source's state (its full read answered, started
   // or finished changes the key), never again on window focus or on a change to something else.
   const views = useQueries({
@@ -102,6 +122,9 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
   const answered = views.map((v) => v.data).filter((d): d is S["FullReadView"] => d !== undefined);
   const ready = answered.length > 0;
   const counting = answered.length < views.length;
+  // A reach is agreed to only with its count or the most it could take in on screen for every source: until the last of them has
+  // answered, only the picks that read nothing older can be confirmed.
+  const asking = views.some((v) => v.isPending);
   const dayStop = ready ? Math.max(...answered.map((d) => d.day_stop_usd ?? 0)) : 0;
   const options = ready ? summed(answered, counting) : [];
   const fromNow = answered.some((d) => d.can_start_from_now);
@@ -123,6 +146,8 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
     const said: string[] = [];
     // A source that fails does not stop the others: each is answered, the failure is shown by its own toast, and what the others did is said.
     for (const [i, s] of open.entries()) {
+      // A source whose count failed to load showed nothing to agree to: its question stays open rather than being answered here.
+      if (picked > 0 && views[i]?.data === undefined) continue;
       // From now on is for a source not read yet; one already read has nothing older to skip, so it is answered Not now.
       const now = picked === FROM_NOW;
       const startNow = now && views[i]?.data?.can_start_from_now === true;
@@ -136,6 +161,18 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
     await client.invalidateQueries({ queryKey: ["watch"] });
   };
   const label = t("walkthrough.mail.full_read.label");
+  // What a reach would take in and cost: the words of its line in the list, and of the line under the list once it is picked.
+  const foundWords = (o: Reach): string => {
+    const cost = o.unknown ? ceilingCost(o, t, money, dayStop) : o.count === 0 ? "" : reachCost(o, estimate, t, money, dayStop);
+    if (o.count === 0) {
+      if (o.unknown) return tn("walkthrough.mail.full_read.found_ceiling", o.most_items, { cost });
+      return t(o.partial ? "walkthrough.mail.full_read.counting" : "walkthrough.mail.full_read.covered");
+    }
+    if (o.partial) return tn("walkthrough.mail.full_read.found_some", o.count, { cost });
+    return tn(o.capped ? "walkthrough.mail.full_read.found_capped" : o.estimate ? "walkthrough.mail.full_read.found_about" : "walkthrough.mail.full_read.found", o.count, { cost });
+  };
+  // The closed list has room for the start of its line only, so what the person is agreeing to is said whole under it.
+  const chosen = options.find((o) => o.days === picked);
   return (
     <div className={styles.line} data-full-read="" data-account={props.account}>
       <span className={styles.label}>
@@ -147,30 +184,24 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
         </span>
       ) : (
         <>
-          <Select className={styles.pick} aria-label={t("walkthrough.mail.full_read.name", { account: props.account })} value={picked === null ? "" : String(picked)} disabled={busy} onChange={(e) => setPicked(e.target.value === "" ? null : Number(e.target.value))}>
+          <Select className={styles.pick} aria-label={t("walkthrough.mail.full_read.name", { account: props.account })} value={picked === null ? "" : String(picked)} aria-describedby={chosen ? saidId : undefined} disabled={busy} onChange={(e) => setPicked(e.target.value === "" ? null : Number(e.target.value))}>
             <option value="">{t("walkthrough.mail.full_read.choose")}</option>
-            {options.map((o) => {
-              const cost = o.count === 0 ? "" : reachCost(o, estimate, t, money, dayStop);
-              const found =
-                o.count === 0
-                  ? o.partial
-                    ? t("walkthrough.mail.full_read.found_unknown")
-                    : t("walkthrough.mail.full_read.covered")
-                  : o.partial
-                    ? tn("walkthrough.mail.full_read.found_some", o.count, { cost })
-                    : tn(o.capped ? "walkthrough.mail.full_read.found_capped" : o.estimate ? "walkthrough.mail.full_read.found_about" : "walkthrough.mail.full_read.found", o.count, { cost });
-              return (
-                <option key={o.days} value={String(o.days)}>
-                  {reachWords(o.days, tn)}: {found}
-                </option>
-              );
-            })}
+            {options.map((o) => (
+              <option key={o.days} value={String(o.days)}>
+                {reachWords(o.days, tn)}: {foundWords(o)}
+              </option>
+            ))}
             {fromNow && <option value={String(FROM_NOW)}>{t("walkthrough.mail.full_read.from_now")}</option>}
             <option value={String(NOT_NOW)}>{t("walkthrough.mail.full_read.not_now")}</option>
           </Select>
-          <Button variant="primary" size="sm" disabled={picked === null} loading={busy} onClick={() => void confirm()}>
+          <Button variant="primary" size="sm" disabled={picked === null || (picked > 0 && asking)} loading={busy} onClick={() => void confirm()}>
             {t(picked === NOT_NOW ? "walkthrough.mail.full_read.skip" : picked === FROM_NOW ? "walkthrough.mail.full_read.from_now_go" : "walkthrough.mail.full_read.go")}
           </Button>
+          {chosen && (
+            <p id={saidId} className={styles.chosen} data-full-read-chosen="">
+              {foundWords(chosen)}
+            </p>
+          )}
           {counting && (
             <span className="hint" role="status">
               {t("walkthrough.mail.full_read.counting")}

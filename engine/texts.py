@@ -435,9 +435,12 @@ def new_version(
     paragraph_map: list[dict[str, Any]] | None = None,
     unmapped: list[str] | None = None,
     questions: list[str] | None = None,
+    occurrence: str | None = None,
 ) -> Any:
     """Write a version of a long text field: stored by hash, with authorship derived from its base (unchanged units
-    keep theirs). An accepted version becomes the field's text; anything else waits for review."""
+    keep theirs). An accepted version becomes the field's text; anything else waits for review. `occurrence` is the
+    date of a repeating calendar entry the text is for, when the page it was written on named one: its base is then the
+    note kept for that date, or none."""
     from engine.storage import StoreError
 
     owner = tx.get(kind, record_id)
@@ -450,7 +453,13 @@ def new_version(
     every = versions(tx, kind, record_id, field, include_deleted=True)
     live = {v.data["number"]: v for v in every if not v.deleted}
     now = current(tx, kind, record_id, field)
-    base = base if base is not None else (now.data["number"] if now else None)
+    was = now
+    if occurrence is not None:
+        from engine.meeting_prep import kept_note
+        from engine.today import zone
+
+        was = kept_note(tx, owner, occurrence, zone(store.plugins.cfg))
+    base = base if base is not None else (was.data["number"] if was else None)
     if base is not None and base not in live:
         raise StoreError(f"{kind}.{field} has no version {base}")
     units = units_of(store, fmt, text)
@@ -495,6 +504,7 @@ def new_version(
             "questions": list(questions or []),
             "note": note,
             "run": run,
+            "occurrence": occurrence,
             "created_at": store.clock(),
         },
         context,

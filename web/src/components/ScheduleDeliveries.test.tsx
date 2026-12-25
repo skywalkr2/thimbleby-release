@@ -61,7 +61,7 @@ afterEach(() => vi.useRealTimers());
 
 test("a dated delivery for tomorrow is summarized in the Tomorrow footer, not listed as a future row", async () => {
   const col = await open([parcel("Parcel from the corner shop", {})]);
-  expect(await within(col).findByText("Tomorrow: 1 entry")).toBeInTheDocument();
+  expect(await within(col).findByText("1 thing tomorrow")).toBeInTheDocument();
   expect(within(col).queryByText("Parcel from the corner shop")).toBeNull();
 });
 

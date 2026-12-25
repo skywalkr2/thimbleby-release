@@ -21,6 +21,7 @@ import { ProjectTag } from "./ProjectTag";
 import { OriginLink } from "./Origin";
 import { usePlaceText } from "../lib/place";
 import styles from "./OpenItems.module.css";
+import { undone } from "../lib/undo-outcome";
 
 export type DoneAction = S["DoneActionView"];
 
@@ -118,7 +119,7 @@ function DoneRow(props: { action: DoneAction; choice?: ListChoice }) {
   const reopen = () =>
     void act(
       () => api.actionStatus(a.id, "open"),
-      () => ({ message: t("toast.action_reopened_named", { text: plainTitle(a.text) }), undo: () => api.actionStatus(a.id, "done") }),
+      () => ({ message: t("toast.action_reopened_named", { text: plainTitle(a.text) }), undo: () => undone(api.reopenUndo(a.id)) }),
       undefined,
       { fail: { id: a.id, what: plainTitle(a.text) } },
     );

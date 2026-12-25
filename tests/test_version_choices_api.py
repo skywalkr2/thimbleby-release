@@ -63,8 +63,8 @@ def test_a_saved_copy_that_is_not_a_watched_file_offers_nothing(folder):
 
 
 def test_not_the_same_document_on_an_older_version_row_hands_it_in_and_undo_closes_it_again(folder):
-    root, ws, cfg, store = start(folder, "Agenda 2030-03-01.md", "Agenda 2030-03-08.md")
-    save(root, "Agenda 2030-03-01.md", "edited", 10)
+    root, ws, cfg, store = start(folder, "Agenda v1.md", "Agenda v2.md")
+    save(root, "Agenda v1.md", "edited", 10)
     got = read(root, ws, cfg, store, 1)
     row = store.read().get("request", got.changed[0])
     assert row.data["auto_closed"]["rule"] == VERSION_RULE
@@ -75,7 +75,7 @@ def test_not_the_same_document_on_an_older_version_row_hands_it_in_and_undo_clos
     after = store.read().get("request", row.id).data
     assert after["state"] == "queued" and after["auto_closed"] is None
     assert signals(store, "pulled_back") and current(ws).watch.versions.not_same == {
-        "s": [digest(store, "Agenda 2030-03-01.md")]
+        "s": [digest(store, "Agenda v1.md")]
     }
     undone = client.post(f"{api}/versions/undo", json={"changes": made.json()["changes"], "request": row.id})
     assert undone.status_code == 200

@@ -55,8 +55,19 @@ def test_the_message_says_what_arrived_and_what_to_do():
 def test_an_answer_that_sets_an_actions_text_to_a_mapping_is_refused_and_the_text_is_left_alone(env):
     ws, cfg, store = env
     action = an_action()
-    answer_with({"op": "record.set", "kind": "action", "id": action["id"], "field": "text", "value": MAPPING})
-    handed = hand_in(ws, store, note="", pasted="The wording of one action changes.", now=NOW)
+    said = "The wording of one action changes."
+    # A mail's change to a to-do's words quotes the mail's own words, so the text's shape is all that is wrong.
+    answer_with(
+        {
+            "op": "record.set",
+            "kind": "action",
+            "id": action["id"],
+            "field": "text",
+            "value": MAPPING,
+            "evidence": {"quote": said},
+        }
+    )
+    handed = hand_in(ws, store, note="", pasted=said, now=NOW)
     cs_id = process(ws, store, cfg, Router(cfg, store, env={}), handed.request, now=NOW)
     op = store.read().get("changeset", cs_id).data["ops"][0]
     assert op["status"] == "refused"

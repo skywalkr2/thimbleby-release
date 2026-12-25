@@ -110,7 +110,7 @@ test("beside the pane only the priority columns stay, and the column picker brin
   const pane = await screen.findByRole("complementary", { name: "Harbor" });
   expect(pane).toBeInTheDocument();
   expect(document.querySelector("[data-split]")).toHaveAttribute("data-pane", "beside");
-  expect(headers().filter(Boolean)).toEqual(["Project", "Status", "Target", "Owner", "To-dos", "Options"]);
+  expect(headers().filter(Boolean)).toEqual(["Side or project", "Status", "Target", "Owner", "To-dos", "Options"]);
   // The picker lists the others, checked or not, and choosing one shows it.
   await user.click(screen.getByRole("button", { name: "Choose columns" }));
   const stage = await screen.findByRole("menuitemcheckbox", { name: "Stage" });
@@ -177,9 +177,10 @@ test("the organizations are table rows: name, how many people work there, whethe
   expect(one).toHaveTextContent("2");
   expect(one).toHaveTextContent("Your business");
   expect(one).toHaveTextContent("Org 1");
-  // A person count of zero says nothing, and the row's menu offers Rename.
+  // A person count of zero says 0, and the row has no other number; the row's menu offers Re…
   const two = within(section).getByText("Org two").closest("tr")!;
-  expect(two).not.toHaveTextContent(/\d/);
+  expect(two).toHaveTextContent("0");
+  expect(two).not.toHaveTextContent(/[1-9]/);
   expect(two).not.toHaveTextContent("Your");
   await user.click(within(two).getByRole("button", { name: "More actions for Org two" }));
   expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeInTheDocument();

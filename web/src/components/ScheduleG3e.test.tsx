@@ -71,31 +71,30 @@ describe("a timeline of one lane with many items", () => {
 });
 
 describe("the Add form", () => {
-  test("an all-day meeting needs no start: Ends at says All day, no hint contradicts it, and Add says what is missing", async () => {
+  test("an entry starts timed with an All day tick: ticking it hides the times, Add is never disabled, and pressing it with no name says what is missing", async () => {
     window.localStorage.clear();
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
     const user = userEvent.setup();
     fakeApi(scheduleRoutes());
     renderApp(<Schedule />);
     await user.click(await screen.findByRole("button", { name: "Add to schedule" }));
-    const drawer = await screen.findByRole("dialog", { name: "Add a meeting" });
-    expect(within(drawer).getByLabelText("Ends at")).toBeDisabled();
-    expect(within(drawer).getByLabelText("Ends at")).toHaveAttribute("placeholder", "All day");
-    expect(within(drawer).queryByText("Give a start time first.")).toBeNull();
-    const allDay = "Leave both times blank for an all-day event.";
-    const times = drawer.querySelector(".meeting-times") as HTMLElement;
-    expect(within(times).getByText(allDay)).toBeInTheDocument();
-    expect(within(drawer).getByLabelText("Starts at")).toHaveAccessibleDescription(allDay);
-    expect(within(drawer).getByLabelText("Ends at")).toHaveAccessibleDescription(allDay);
-    // Nothing is said yet: Add is held, with its reason.
-    expect(within(drawer).getByRole("button", { name: /^Add$/ })).toBeDisabled();
-    await user.type(within(drawer).getByRole("textbox", { name: "What" }), "Site walk");
-    // With a title and no start (all day) Add is ready.
-    expect(within(drawer).getByRole("button", { name: /^Add$/ })).toBeEnabled();
-    await user.type(within(drawer).getByLabelText("Starts at"), "15:00");
-    await user.tab();
+    const drawer = await screen.findByRole("dialog", { name: "Add entry" });
+    const allDay = within(drawer).getByRole("checkbox", { name: "All day" }) as HTMLInputElement;
+    // The usual entry is timed: a start and an end are there. Late in the day no round hour is left and it is all day.
+    if (allDay.checked) await user.click(allDay);
+    expect((within(drawer).getByLabelText("Starts at") as HTMLInputElement).value).toMatch(/^\d{1,2}:00/);
     expect(within(drawer).getByLabelText("Ends at")).toBeEnabled();
-    expect(within(drawer).getByLabelText("Ends at")).toHaveAttribute("placeholder", "No end time");
+    expect(within(drawer).queryByText("Leave both times blank for an all-day event.")).toBeNull();
+    await user.click(allDay);
+    expect(within(drawer).queryByLabelText("Starts at")).toBeNull();
+    expect(within(drawer).queryByLabelText("Ends at")).toBeNull();
+    const add = within(drawer).getByRole("button", { name: "Add entry" });
+    expect(add).toBeEnabled();
+    await user.click(add);
+    expect(within(drawer).getByRole("alert")).toHaveTextContent("Say what it is first.");
+    expect(within(drawer).getByRole("textbox", { name: "What" })).toHaveFocus();
+    await user.click(allDay);
+    expect(within(drawer).getByLabelText("Starts at")).toBeInTheDocument();
   });
 });
 
@@ -128,7 +127,7 @@ describe("the cue for meetings out of sight", () => {
     await screen.findByRole("heading", { level: 2, name: /–|2026/ });
     await screen.findAllByRole("button", { name: wait });
   }
-  const cue = (which: "above" | "below") => screen.queryByRole("button", { name: new RegExp(`more meetings? ${which}$`) });
+  const cue = (which: "above" | "below") => screen.queryByRole("button", { name: new RegExp(`more (entry|entries) ${which}$`) });
   // The fixture's Standup is 9:00 to 9:30, the Dentist at 12:00 (a short block), the Design review at 15:00; the grid starts at 7 AM.
 
   test("with every meeting in the frame there is no cue", async () => {
@@ -141,14 +140,14 @@ describe("the cue for meetings out of sight", () => {
   test("a meeting that starts under the frame's bottom is counted below, once", async () => {
     const spy = frame(100);
     await render();
-    expect(await screen.findByRole("button", { name: /^1 more meeting below$/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^1 more entry below$/ })).toBeInTheDocument();
     expect(cue("above")).toBeNull();
     spy.mockRestore();
   });
   test("meetings that end over the frame's top are counted above; none is counted by its box", async () => {
     const spy = frame(-300);
     await render();
-    expect(await screen.findByRole("button", { name: /^2 more meetings above$/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^2 more entries above$/ })).toBeInTheDocument();
     expect(cue("below")).toBeNull();
     spy.mockRestore();
   });
@@ -157,17 +156,18 @@ describe("the cue for meetings out of sight", () => {
     const titles = ["Quarterly planning review", "Supplier negotiation", "Venue walk-through", "Budget check-in"];
     const day = (date: string) => ({ timed: titles.map((title, n) => entry({ title, begins: `${date}T10:${40 + n * 5}:00+00:00`, ends: `${date}T11:${String(n * 5).padStart(2, "0")}:00+00:00`, start: `${date}T10:${40 + n * 5}:00+00:00` }, date)) });
     await render(scheduleRoutes((date) => (date === TODAY ? day(date) : {})), "week", /Quarterly planning/);
-    expect(await screen.findByRole("button", { name: /^4 more meetings below$/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^4 more entries below$/ })).toBeInTheDocument();
     spy.mockRestore();
   });
-  test("the Week and the Work week over the same days and the same frame count the same", async () => {
+  test("the Week with and without its weekend, over the same frame, counts the same", async () => {
     const spy = frame(100);
     const content = scheduleRoutes((date) => (date === TODAY ? { timed: WEEK(date).timed } : {}));
     await render(content, "week");
-    const text = async () => (await screen.findByRole("button", { name: /more meetings? below$/ })).textContent;
+    const text = async () => (await screen.findByRole("button", { name: /more (entry|entries) below$/ })).textContent;
     const week = await text();
-    await userEvent.setup().click(screen.getByRole("tab", { name: "Work week" }));
-    await waitFor(async () => expect(await text()).toBe(week));
+    await userEvent.setup().click(screen.getByRole("switch", { name: "Show weekends" }));
+    await waitFor(() => expect(document.querySelectorAll("ul[data-day]")).toHaveLength(7));
+    expect(await text()).toBe(week);
     spy.mockRestore();
   });
 });

@@ -57,7 +57,6 @@ test.describe("Late evening", () => {
     // Choosing the person shows the message, Copy puts it on the clipboard, and Mark sent records it.
     await card.getByRole("button", { name: new RegExp(`^${name}`) }).click();
     await expect(page.locator("aside[data-detail-pane]").getByRole("textbox").first()).toBeVisible();
-    await page.locator("aside[data-detail-pane]").getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await page.locator("aside[data-detail-pane]").getByRole("button", { name: "Copy message" }).first().click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(sent[0].text);
     await page.locator("aside[data-detail-pane]").getByRole("button", { name: "I've sent it" }).first().click();
@@ -65,7 +64,7 @@ test.describe("Late evening", () => {
     await expectNoNegativeDays(page);
 
     // Under Waiting on them it was sent today, and no wait shows yet.
-    await page.getByRole("button", { name: "Waiting on them" }).click();
+    await page.getByRole("button", { name: /^Waiting on them/ }).click();
     await page.getByRole("listitem", { name, exact: true }).getByRole("button", { name: new RegExp(`^${name}`) }).click();
     const waiting = page.locator("aside[data-detail-pane]", { has: page.getByRole("heading", { name }) });
     const item = waiting.locator("li[data-item]", { hasText: sent[0].text });
@@ -101,7 +100,6 @@ test.describe("Late evening", () => {
     await openView(page, "Follow-ups");
     const pane = page.locator("aside[data-detail-pane]");
     await page.getByRole("listitem", { name, exact: true }).getByRole("button", { name: new RegExp(`^${name}`) }).click();
-    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await pane.getByRole("button", { name: "Copy message" }).first().click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(item.text);
 
@@ -114,16 +112,11 @@ test.describe("Late evening", () => {
     const moved = await page.request.post("api/records/edit", { data: { kind: "action", id: item.id, fields: { due }, read_version: item.version } });
     expect(moved.ok(), await moved.text()).toBe(true);
     expect((await still())?.version, "the edit changed the item").toBeGreaterThan(item.version);
-    // The panel redraws with the edited day, which takes the check back. The check is given only on the message as it is now: a
-    // tick given before the redraw would be taken back after it.
+    // The panel redraws with the edited day.
     await expect(pane.getByRole("textbox", { name: /^Message to / })).toHaveValue(shown, PAGE_LOAD);
 
-    // The refreshed message after the edit takes the check back; it is given again until the button holds it.
     const sentButton = pane.getByRole("button", { name: "I've sent it" }).first();
-    await expect(async () => {
-      await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
-      await expect(sentButton).toBeEnabled({ timeout: 1000 });
-    }).toPass();
+    await expect(sentButton).toBeEnabled();
     await sentButton.click();
     const asked = page.locator("[data-changed-since-copy]");
     await expect(asked).toBeVisible();
@@ -163,16 +156,13 @@ test.describe("Late evening", () => {
     await openView(page, "Follow-ups");
     const pane = page.locator("aside[data-detail-pane]");
     await page.getByRole("listitem", { name, exact: true }).getByRole("button", { name: new RegExp(`^${name}`) }).click();
-    // Copy waits for the check (S-0956): blocked at first, then it copies.
-    await expect(pane.getByRole("button", { name: "Copy message" }).first()).toBeDisabled();
-    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
+    // Copy needs no tick (S-1380): it is enabled at once and copies.
+    await expect(pane.getByRole("checkbox", { name: "I checked every recipient and address" })).toHaveCount(0);
+    await expect(pane.getByRole("button", { name: "Copy message" }).first()).toBeEnabled();
     await pane.getByRole("button", { name: "Copy message" }).first().click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).not.toBe("");
-    // Copy alone: the line is still on Today after a refresh, and Mark sent waits for the check, which is taken back to show it.
+    // Copy alone: the line is still on Today after a refresh.
     expect((await mine()).length).toBeGreaterThan(0);
-    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).uncheck();
-    await expect(pane.getByRole("button", { name: "I've sent it" }).first()).toBeDisabled();
-    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await pane.getByRole("button", { name: "I've sent it" }).first().click();
     await expect(page.getByText(`Marked as sent to ${name}`)).toBeVisible();
     await expect.poll(mine).toEqual([]);

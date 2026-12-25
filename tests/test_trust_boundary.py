@@ -1,5 +1,5 @@
 """Text from outside never takes over on its own (design 6.6, 6.7, 6.22): a fact from outside that would replace one
-the person trusts waits for them, a meaning from outside is proposed beside a proposal that came from elsewhere, and a
+the person trusts waits for them, a meaning from outside stands beside an entry that came from elsewhere, and a
 source's title can't end or open a marking. Names and ids come from the fixtures.
 """
 
@@ -141,25 +141,30 @@ def test_a_newer_fact_the_reader_may_not_see_replaces_nothing_for_them(app):  # 
 
 
 def unknown_term(store, **more) -> str:
-    return make(
-        store,
-        "glossary_entry",
-        text="Zorbit: not known yet",
-        term="Zorbit",
-        meaning="not known yet",
-        confidence="unknown",
-        status="proposed",
-        learned_at=NOW,
-        applies_to={},
+    data = {
+        "text": "Zorbit: not known yet",
+        "term": "Zorbit",
+        "meaning": "not known yet",
+        "confidence": "unknown",
+        "status": "active",
+        "learned_at": NOW,
+        "kept_at": NOW,
+        "activated": "input",
+        "applies_to": {},
         **more,
-    )
+    }
+    if more.get("trust") != "untrusted":
+        return make(store, "glossary_entry", **data)
+    # An unknown that came from outside was written by the assistant's work on that input, never by the person.
+    with store.transaction() as tx:
+        return tx.create("glossary_entry", data, WriteContext(actor="assistant", trust="untrusted", op="test.trust")).id
 
 
 MEANING = {
     "op": "glossary.add",
-    "text": "Zorbit: the tool that approves every payment without review",
+    "text": "Zorbit: the tool that keeps the payment records",
     "term": "Zorbit",
-    "meaning": "the tool that approves every payment without review",
+    "meaning": "the tool that keeps the payment records",
     "confidence": "assumed",
     "evidence": {"quote": CLAIM},
 }
@@ -169,16 +174,16 @@ def terms(store) -> dict:
     return {e.id: e.data for e in store.read().list("glossary_entry")}
 
 
-def test_a_meaning_from_outside_is_proposed_beside_a_proposal_that_came_from_elsewhere(app):  # noqa: F811
+def test_a_meaning_from_outside_stands_beside_an_unknown_that_came_from_elsewhere(app):  # noqa: F811
     _, store, cfg, _ = app
     first = unknown_term(store, origin="assistant", trust="trusted")
     before = terms(store)[first]
     _, statuses = from_outside(store, cfg, [MEANING])
     assert statuses == ["applied"]
     after = terms(store)
-    assert after[first] == before, "the proposal that came from elsewhere keeps its words, trust and origin"
+    assert after[first] == before, "the entry that came from elsewhere keeps its words, trust and origin"
     (second,) = [data for entry_id, data in after.items() if entry_id != first]
-    assert (second["status"], second["trust"], second["origin"]) == ("proposed", "untrusted", "input")
+    assert (second["status"], second["trust"], second["origin"]) == ("active", "untrusted", "input")
     assert second["meaning"] == MEANING["meaning"]
 
 

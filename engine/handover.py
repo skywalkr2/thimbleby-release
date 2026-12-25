@@ -36,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from engine import sync_lock
 from engine.legacy_names import DB_NAME, OLD_TEMP_SUFFIX
 from engine.state_file import changing, write_whole
 from engine.sync import INDEX, MACHINE, MANIFEST, TEMP_SUFFIX, _write_atomic, folder_problem, placement_problem
@@ -43,8 +44,15 @@ from engine.sync import INDEX, MACHINE, MANIFEST, TEMP_SUFFIX, _write_atomic, fo
 LEASE = f"{MACHINE}/lease.json"
 #: The person's choice between diverged histories, kept on this computer until the next start carries it out.
 CHOICE = "handover-choice"
-#: Config files that describe one computer, never copied between them.
-PER_COMPUTER = {"storage.yaml", "server.yaml"}
+#: Config files that describe one computer, never copied between them: where it keeps its copies, how it serves, and
+#: where its updates come from and which keys sign them.
+PER_COMPUTER = {"storage.yaml", "server.yaml", "updates.yaml"}
+
+
+def per_computer(name: str) -> bool:
+    """Whether a config file named by a folder is one of `PER_COMPUTER` on any system: some take a name in other
+    letters, or with dots and spaces after it, for the same file."""
+    return name.casefold().rstrip(". ") in PER_COMPUTER
 
 
 class Refused(Exception):
@@ -53,6 +61,11 @@ class Refused(Exception):
 
 class Diverged(Refused):
     """Both computers changed the workspace apart; the person keeps one history."""
+
+
+class Unreadable(Refused):
+    """The folder's history can't be read now (a file that doesn't match its hash, won't unseal, isn't text or holds a
+    line that isn't a whole entry); the message says why."""
 
 
 @dataclass
@@ -68,6 +81,8 @@ class FolderLease:
 class Opened:
     action: str  # off, unavailable, same, loaded, newer_here, first, held
     message: str = ""
+    held: str = ""  # why a start is held: diverged, or unreadable (the folder's history can't be read)
+    problem: str = ""  # for unreadable: the refusal's own words
     conflict_copies: list[str] = field(default_factory=list)
     backup: str | None = None
     kept: tuple[str, str] | None = None  # a start that carried out a choice: (which side, where the other was saved)
@@ -128,7 +143,7 @@ def conflict_copies(folder: Path) -> list[str]:
     """Files a sync service seems to have made on a conflict: in the machine copy, anything the manifest doesn't list;
     elsewhere, an unlisted file named like a listed one with something added ("name (1).md", "name-PC.md")."""
     manifest = _manifest(folder)
-    listed = set(manifest) | {MANIFEST, LEASE, INDEX, f"{MACHINE}/outside.json"}
+    listed = set(manifest) | {MANIFEST, LEASE, INDEX, f"{MACHINE}/outside.json", sync_lock.ENCRYPTION}
     stems: dict[str, set[str]] = {}
     for rel in manifest:
         head, _, name = rel.rpartition("/")
@@ -165,6 +180,15 @@ def _verified(folder: Path, prefix: str) -> dict[str, Path]:
     for rel, digest in _manifest(folder).items():
         if not rel.startswith(prefix):
             continue
+        try:
+            sync_lock.confined(folder, rel)
+            name = rel[len(prefix) :]
+            if prefix == f"{MACHINE}/sources/":
+                sync_lock.check_source_name(name)
+            elif prefix == f"{MACHINE}/files/":
+                sync_lock.check_file_name(name)
+        except sync_lock.UnsafeName as err:
+            raise Refused(f"{err}. Nothing was loaded.") from None
         path = folder / rel
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise Refused(
@@ -174,11 +198,31 @@ def _verified(folder: Path, prefix: str) -> dict[str, Path]:
     return files
 
 
-def _folder_ledger(folder: Path) -> list[str] | None:
+def _folder_ledger(folder: Path, cfg: Any) -> list[str] | None:
     files = _verified(folder, f"{MACHINE}/export/")
     if "ledger.jsonl" not in files:
         return None
-    return [line for line in files["ledger.jsonl"].read_text(encoding="utf-8").splitlines() if line.strip()]
+    raw = files["ledger.jsonl"].read_bytes()
+    try:
+        sealer = sync_lock.sealer_for(folder, cfg)
+        if sealer is not None:
+            raw = sealer.open_bytes(raw, f"{MACHINE}/export/ledger.jsonl")
+    except (sync_lock.LockError, sync_lock.BackupDamaged) as err:
+        raise Refused(f"The synced folder's history can't be opened: {err}. Nothing was loaded.") from None
+    from engine.storage.store import json_lines
+
+    try:
+        lines = json_lines(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise Refused("The synced folder's history can't be read: it isn't text. Nothing was loaded.") from None
+    for number, line in enumerate(lines, 1):
+        try:
+            json.loads(line)
+        except ValueError:
+            raise Refused(
+                f"The synced folder's history can't be read: entry {number} isn't whole. Nothing was loaded."
+            ) from None
+    return lines
 
 
 def _local_ledger(ws: Any) -> list[str]:
@@ -351,7 +395,10 @@ def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
             f"computer is off or asleep, it can be opened here {minutes} minutes after it was last seen."
         )
     copies = conflict_copies(folder)
-    theirs = _folder_ledger(folder)
+    try:
+        theirs = _folder_ledger(folder, cfg)
+    except Refused as err:
+        raise Unreadable(str(err)) from None
     mine = _local_ledger(ws)
     if theirs is None:
         take(ws, cfg, ledger=len(mine), now=now)
@@ -389,7 +436,8 @@ def backup_local(ws: Any, label: str) -> Path | None:
 
 
 def load_from_folder(ws: Any, cfg: Any) -> str | None:
-    """Replace this computer's database, config (storage and server settings aside) and plugin data with the folder's.
+    """Replace this computer's database, config (this computer's own settings, `PER_COMPUTER`, aside) and plugin data
+    with the folder's.
     The database is backed up first and the new one is built beside it, so a failure leaves everything as it was.
     Returns where the backup went."""
     from engine.config import load_config
@@ -402,20 +450,49 @@ def load_from_folder(ws: Any, cfg: Any) -> str | None:
     plugin_data = _verified(folder, f"{MACHINE}/plugin-data/")
     blobs = _verified(folder, f"{MACHINE}/files/")
     texts = _verified(folder, f"{MACHINE}/sources/")
+    try:
+        sealer = sync_lock.sealer_for(folder, cfg)
+    except sync_lock.LockError as err:
+        raise Refused(f"{err}. Nothing was loaded.") from None
+    try:  # every name is checked before anything is written
+        plugin_targets = {rel: sync_lock.confined(ws.root / "plugin-data", rel) for rel in plugin_data}
+        for rel in config:
+            sync_lock.confined(ws.config_dir, rel)
+    except sync_lock.UnsafeName as err:
+        raise Refused(f"{err}. Nothing was loaded.") from None
     # Replacing this computer's copy is hard to take back, so a backup comes first; without one nothing is replaced.
     from engine import backup
 
     backup.backup_before(ws, backup.live(ws, cfg))
-    with tempfile.TemporaryDirectory(prefix="thimbleby-load-") as tmp:
+    ws.private_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="thimbleby-load-", dir=ws.private_dir) as tmp:
+        # A locked folder's files are opened first, here and nowhere else; one that doesn't open stops the load.
+        try:
+            opened = {
+                part: sync_lock.open_all(sealer, f"{MACHINE}/{part}/", files, Path(tmp) / f"opened-{part}")
+                for part, files in (
+                    ("export", export),
+                    ("config", config),
+                    ("plugin-data", plugin_data),
+                    ("files", blobs),
+                    ("sources", texts),
+                )
+            }
+        except (sync_lock.LockError, sync_lock.UnsafeName) as err:
+            raise Refused(f"{err}.") from None
+        export, config, plugin_data = opened["export"], opened["config"], opened["plugin-data"]
+        blobs, texts = opened["files"], opened["sources"]
         data_dir, config_dir = Path(tmp) / "export", Path(tmp) / "config"
         shutil.copytree(ws.config_dir, config_dir)
         for rel, path in config.items():
-            if rel not in PER_COMPUTER:
-                (config_dir / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, config_dir / rel)
+            if not per_computer(rel):
+                target = sync_lock.confined(config_dir, rel)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
         for rel, path in export.items():
-            (data_dir / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, data_dir / rel)
+            target = sync_lock.confined(data_dir, rel)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
         loading = ws.root / f"{DB_NAME}-loading"
         for stale in (loading, Path(f"{loading}-wal"), Path(f"{loading}-shm")):
             stale.unlink(missing_ok=True)
@@ -433,11 +510,12 @@ def load_from_folder(ws: Any, cfg: Any) -> str | None:
         restore_bytes(ws.root, blobs, texts)
         backup = backup_local(ws, "before-loading-the-synced-folder")
         for rel in config:
-            if rel not in PER_COMPUTER:
-                (ws.config_dir / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(config_dir / rel, ws.config_dir / rel)
+            if not per_computer(rel):
+                target = sync_lock.confined(ws.config_dir, rel)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(config_dir / rel, target)
     for rel, path in plugin_data.items():
-        target = ws.root / "plugin-data" / rel
+        target = plugin_targets[rel]
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target)
     for old in (Path(f"{ws.db_path}-wal"), Path(f"{ws.db_path}-shm")):
@@ -465,7 +543,7 @@ def keep(ws: Any, cfg: Any, which: str, *, now: datetime | None = None) -> str:
     folder = _folder(cfg)
     if which == "folder":
         backup = load_from_folder(ws, cfg)
-        take(ws, cfg, ledger=len(_folder_ledger(folder) or []), released=True, now=now)
+        take(ws, cfg, ledger=len(_folder_ledger(folder, cfg) or []), released=True, now=now)
         return backup or ""
     if which != "here":
         raise ValueError('keep "here" or "folder"')
@@ -498,6 +576,7 @@ class Side:
     computer: str
     changes: int
     latest: str | None
+    recent: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -514,13 +593,46 @@ class Situation:
     minutes_left: int = 0
 
 
+#: How many of a side's changes are described in words.
+RECENT = 5
+#: Records the app keeps for its own bookkeeping: a change to one is never a change the person made.
+BOOKKEEPING = ("request", "changeset")
+
+
+def _words_of(rows: list[dict[str, Any]]) -> str:
+    """The changes to one record in a few plain words ("Added 'Harbor visit'"), never an id."""
+    from engine.id_words import TITLE_FIELDS, kind_words
+
+    kind = str(rows[0].get("kind") or "")
+    ops = {str(r.get("op") or "") for r in rows}
+    verb = (
+        "Added"
+        if any(o.endswith(".add") for o in ops)
+        else "Removed"
+        if any(o.endswith((".delete", ".remove")) for o in ops)
+        else "Changed"
+    )
+    titles = [r["after"] for r in rows if r.get("field") == TITLE_FIELDS.get(kind) and isinstance(r.get("after"), str)]
+    title = " ".join(titles[-1].split()) if titles else ""
+    if title:
+        return f"{verb} '{title[:60]}'"
+    return f"{verb} {kind_words(kind)}"
+
+
 def _side(entries: list[str], computer: str) -> Side:
     latest = None
-    for line in entries:
-        stamp = json.loads(line).get("at")
+    rows = [json.loads(line) for line in entries]
+    for row in rows:
+        stamp = row.get("at")
         if stamp and (latest is None or stamp > latest):
             latest = stamp
-    return Side(computer, len(entries), latest)
+    # The newest records touched first, one line for each.
+    by_record: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
+    for row in rows:
+        if row.get("kind") not in BOOKKEEPING:
+            by_record.setdefault((row.get("kind"), row.get("record_id")), []).append(row)
+    newest = sorted(by_record.values(), key=lambda group: max(r.get("seq") or 0 for r in group), reverse=True)
+    return Side(computer, len(entries), latest, [_words_of(group) for group in newest[:RECENT]])
 
 
 def other_computer(cfg: Any) -> str:
@@ -542,7 +654,7 @@ def situation(ws: Any, cfg: Any, now: datetime | None = None) -> Situation | Non
         left = max(1, math.ceil((stale - (when - beat)).total_seconds() / 60))
         return Situation("elsewhere", computer=other.computer, last_seen=other.heartbeat, minutes_left=left)
     try:
-        theirs = _folder_ledger(folder)
+        theirs = _folder_ledger(folder, cfg)
     except Refused:
         return None
     if theirs is None:
@@ -604,20 +716,31 @@ HELD_NOTE = (
 )
 
 
+UNREADABLE_NOTE = (
+    "The app opens on this computer's own copy, loads nothing from the synced folder and writes nothing to it. Put a "
+    "good copy of the folder back, or turn the synced folder off in Settings; the next start reads the folder again."
+)
+
+
 def open_or_hold(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
-    """`open_workspace` for starting the app: histories that diverged don't stop it. A choice noted from the screen is
-    carried out first (through `keep`, so every check holds); with none, nothing loads and nothing is written to the
-    folder, the lease isn't taken, and the app opens on this computer's copy (action "held"). Every other refusal
-    still raises, and drops any choice noted from the screen."""
+    """`open_workspace` for starting the app: histories that diverged, and a folder history that can't be read, don't
+    stop it. For diverged histories a choice noted from the screen is carried out first (through `keep`, so every check
+    holds). With none, or with a history that can't be read, nothing loads and nothing is written to the folder, the
+    lease isn't taken, and the app opens on this computer's copy (action "held", with why in `held`). Every other
+    refusal still raises. A start that doesn't carry a choice out for diverged histories drops it."""
     try:
         return open_workspace(ws, cfg, now=now)
     except Diverged:
         settled = settle_chosen(ws, cfg, now=now)
         if settled is None:
-            return Opened("held", HELD_NOTE)
+            return Opened("held", HELD_NOTE, held="diverged")
         opened = open_workspace(ws, cfg, now=now)
         opened.kept = settled
         return opened
+    except Unreadable as err:
+        # What a noted choice was made against can't be read now; it is dropped as on any refusal.
+        clear_choice(ws)
+        return Opened("held", f"{err} {UNREADABLE_NOTE}", held="unreadable", problem=str(err))
     except Refused:
         # A start that is refused drops the noted choice: what it was chosen against may have changed.
         clear_choice(ws)

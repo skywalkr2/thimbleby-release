@@ -6,10 +6,14 @@ inexact.
 Early next week means its first three configured working days. Part-of-day
 phrases identify a date but leave the time unset. Explicit times are local wall
 times. A leading lead word ("on", "due", "due by") is read past, and an ordinal day ("the 25th") is the next day of the
-month with that number. Unknown phrases stay unresolved. The words of the language (lead words, ordinal endings, the
-words that make a due a condition, which of those wait for something to happen, which name an entry, the words of the
-day-and-time phrases, number words, time zone abbreviations and holiday names) are arguments, with English defaults
-here that the language settings override. Holidays come from a dated data file, one calendar per language tag.
+month with that number. A clock time is read on a 12- or a 24-hour clock ("5pm", "14:00"), and a bare hour only after
+a day ("tomorrow at 5"). A clock time with no day that had already passed when the words came is the next day, inexact.
+A day with a time that can't be read keeps its day, and says so. Unknown phrases stay unresolved.
+
+The words of the language (lead words, ordinal endings, the words that make a due a condition, which of those wait for
+something to happen, which name an entry, the words of the day-and-time phrases, number words, time zone abbreviations
+and holiday names) are arguments, with English defaults here that the language settings override. Holidays come from a
+dated data file, one calendar per language tag.
 """
 
 from __future__ import annotations
@@ -17,8 +21,8 @@ from __future__ import annotations
 import calendar
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from dataclasses import dataclass, replace
+from datetime import date, datetime, time, timedelta, tzinfo
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -26,6 +30,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
+from engine.clock import clock_time
 from engine.language_words import shipped
 from engine.local_day import maybe_day
 
@@ -52,7 +57,7 @@ DEFAULT_NUMBER_WORDS: dict[str, int] = shipped("due_number_words")
 #: Time zone abbreviations and plain names to the zone they name, for a time like "5pm ET" or "5pm Central".
 DEFAULT_TIME_ZONES: dict[str, str] = shipped("time_zone_abbreviations")
 HOLIDAYS_FILE = Path(__file__).parent / "defaults" / "holidays.yaml"
-#: The written months a date can name, whole and in their three-letter and "sept" short forms.
+#: The written months a date can name, whole and in their three-letter ("jun", "jul") and "sept" short forms.
 MONTH_NUMBERS: dict[str, int] = {
     **{
         name: number
@@ -76,7 +81,7 @@ MONTH_NUMBERS: dict[str, int] = {
     },
     "sept": 9,
 }
-MONTH_NUMBERS.update({name[:3]: number for name, number in list(MONTH_NUMBERS.items()) if len(name) > 4})
+MONTH_NUMBERS.update({name[:3]: number for name, number in list(MONTH_NUMBERS.items()) if len(name) > 3})
 _MONTH_WORD = re.compile(r"\b(?:" + "|".join(sorted(MONTH_NUMBERS, key=len, reverse=True)) + r")\b")
 
 
@@ -149,10 +154,15 @@ def holiday_date(holiday: Holiday, year: int) -> date:
 
 _WEEKDAY_WORDS = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|tues|thurs|thur"
 _MONTHS = "|".join(sorted(MONTH_NUMBERS, key=len, reverse=True))
+#: The last day of a month by name ("the end of January", "end of Jan 2027").
+_END_OF_MONTH = re.compile(rf"(?:the )?end of ({_MONTHS})\.?(?:,? (\d{{4}}))?")
+_WEEK_WORDS = "|".join(
+    re.escape(w) for concept in ("this_week", "next_week") for w in sorted(DEFAULT_PHRASE_WORDS[concept], key=len)
+)
 _PHRASE_FINDERS = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
-        rf"\b(?:(?:next|this)\s+)?(?:{_WEEKDAY_WORDS})\b",
+        rf"\b(?:(?:next|this)\s+)?(?:{_WEEKDAY_WORDS})\b(?:\s+(?:{_WEEK_WORDS})\b)?",
         r"\btomorrow\b",
         rf"\b(?:{_MONTHS})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b(?:,?\s+\d{{4}}\b)?",
         rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{_MONTHS})\b\.?(?:,?\s+\d{{4}}\b)?",
@@ -196,7 +206,7 @@ def names_title(phrase: str, title: str) -> bool:
 
 
 def named_entry(
-    entries: Iterable[Any], phrase: str, today: str, here: Any = None, keep: Callable[[Any], bool] | None = None
+    entries: Iterable[Any], phrase: str, today: str, here: Any, keep: Callable[[Any], bool] | None = None
 ) -> Any | None:
     """The one calendar entry still ahead that the phrase names, or None when it names none or several. An entry is
     named when its title's words appear in the phrase whole and in order; a title that is part of a longer matching one
@@ -209,7 +219,7 @@ def named_entry(
         data = entry.data
         if keep is not None and not keep(entry):
             continue
-        started = maybe_day(data.get("start"), here or UTC)
+        started = maybe_day(data.get("start"), here)
         if data.get("cancelled") or (started.isoformat() if started else "") < today:
             continue
         if names_title(phrase, str(data["title"])):
@@ -236,6 +246,9 @@ class Due:
     time: time | None
     exact: bool
     note: str
+    #: The words also say a time that can't be read ("Friday around teatime"): the day is read and the time is not, so a
+    #: reader that takes the words away or shows what they mean must not count them as read.
+    time_unread: bool = False
 
 
 def resolve(
@@ -255,6 +268,7 @@ def resolve(
     time_zones: Mapping[str, str] | None = None,
     sender_zone: str | tzinfo | None = None,
     holidays: Sequence[Holiday] | None = None,
+    clock_12: bool = True,
 ) -> Due:
     """Resolve against the received instant converted to tz, never the clock.
 
@@ -267,6 +281,8 @@ def resolve(
     plain name to zone name) and holidays default to the English words, and to the shipped calendar of the locale.
     sender_zone is the zone the message's sender is known to be in: a short zone word the time_zones setting doesn't
     name is read in it when it goes by that word on the date, and otherwise the words are left to check.
+    clock_12 says whether times are on a 12-hour clock, where a bare hour from 1 to 6 is the afternoon
+    (engine/clock.py).
     Invalid configuration raises ValueError; unsupported phrases return Due
     with no dates. exact is true only for one definite date, optionally a time.
     """
@@ -297,12 +313,12 @@ def resolve(
     calendar_days = load_holidays(locale) if holidays is None else tuple(holidays)
     named_days = {name: day for day in calendar_days for name in day.names}
 
-    def sub(text: str) -> Due:
-        """The same reading of other words."""
+    def sub(text: str, where: tzinfo = zone) -> Due:
+        """The same reading of other words, on the clock of `where`."""
         return resolve(
             text,
             received,
-            zone,
+            where,
             workweek,
             locale=locale,
             end_of_day=end_of_day,
@@ -315,6 +331,7 @@ def resolve(
             time_zones=time_zones,
             sender_zone=sender_zone,
             holidays=holidays,
+            clock_12=clock_12,
         )
 
     def named(concept: str, text: str) -> bool:
@@ -337,6 +354,11 @@ def resolve(
             "sun": "sunday",
         }[found[1]],
         value,
+    )
+
+    # "The end of Friday" is that day's end, as "end of day Friday" is.
+    value = re.sub(
+        r"\b(?:the )?end of (today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", r"end of day \1", value
     )
 
     # A lead word or two ("on", "due", "due by") says only that a date follows.
@@ -378,7 +400,9 @@ def resolve(
     markers = sorted({_plain(w) for w in before_words if w.strip()}, key=len, reverse=True)
     lead_before = next((w for w in markers if value.startswith(w + " ")), None)
     named_date = value[len(lead_before) :].lstrip() if lead_before else ""
-    if lead_before and _MONTH_WORD.search(named_date):
+    if lead_before and _MONTH_WORD.search(named_date) and _END_OF_MONTH.fullmatch(named_date):
+        value = named_date  # "before the end of January" is January's last day, as "by the end of January" is
+    elif lead_before and _MONTH_WORD.search(named_date):
         if match := re.fullmatch(r"(?:the )?([a-z]+)\.?(?: (\d{4}))?", named_date):
             month = MONTH_NUMBERS.get(match[1])
             if month is not None:
@@ -411,7 +435,11 @@ def resolve(
 
     noon = "|".join(re.escape(w) for w in sorted(words["noon"], key=len, reverse=True)) or "(?!)"
     midnight = "|".join(re.escape(w) for w in sorted(words["midnight"], key=len, reverse=True)) or "(?!)"
-    clock_text = rf"{noon}|{midnight}|\d{{1,2}}(?::\d{{2}})?\s*(?:a\.?m\.?|p\.?m\.?)"
+    clock_text = rf"{noon}|{midnight}|\d{{1,2}}(?::\d{{2}})?\s*(?:a\.?m\.?|p\.?m\.?)|\d{{1,2}}:\d{{2}}(?!\s*[ap]\.?m)"
+    at_words = "|".join(re.escape(w) for w in sorted(words["time_leads"], key=len, reverse=True)) or "(?!)"
+    # An hour alone is a time only after a word that leads to one ("Monday at 5"); "before 5" leads to it too.
+    before_hour = "|".join([at_words, *(re.escape(w) for w in markers)])
+    timed_text = rf"(?:{clock_text}|(?:{before_hour}) \d{{1,2}})"
     base = value.removeprefix("by ").replace("the end of the day", "end of day")
 
     # A time with a zone name ("5pm ET", "5pm Central time") is read in that zone and given in the person's own. A
@@ -435,7 +463,8 @@ def resolve(
     )
     label = zone_key or unnamed or ""
     text_before = " ".join(words_in_base[: len(words_in_base) - len(label.split())]) if label else ""
-    if label and re.search(rf"(?:{clock_text})$", text_before):
+    if label and re.search(rf"(?:^|\s){timed_text}$", text_before):
+        alone = re.fullmatch(rf"(?:at )?(?:{clock_text})", text_before) is not None
         inner = sub(text_before)
         if zone_key is not None:
             try:
@@ -452,6 +481,8 @@ def resolve(
             if (datetime.combine(inner.start, inner.time, tzinfo=theirs).tzname() or "").lower() != label:
                 return unknown("The time zone abbreviation names no known zone; no date was guessed.")
             stated = theirs
+        if alone:
+            inner = sub(text_before, stated)  # with no day said, whether it has passed is told on the clock it names
         if inner.start is None or inner.start != inner.end or inner.time is None:
             return unknown("A time zone needs a single understood date and clock time; no date was guessed.")
         there = datetime.combine(inner.start, inner.time, tzinfo=stated).astimezone(zone)
@@ -468,20 +499,38 @@ def resolve(
     clock_first = re.fullmatch(rf"(?:at )?({clock_text}) (?:on )?(.+)", base)
     if clock_first and not re.search(rf"(?:{clock_text})$", clock_first[2]):
         return sub(f"{clock_first[2]} {clock_first[1]}")
+    if (hour_first := re.fullmatch(r"at (\d{1,2}) (?:on )?(.+)", base)) and not re.search(
+        rf"(?:^|\s){timed_text}$", hour_first[2]
+    ):
+        return sub(f"{hour_first[2]} at {hour_first[1]}")
     # A bare hour with "tonight" is that evening ("8 tonight", "tonight at 8").
     tonight = "|".join(re.escape(w) for w in sorted(words["tonight"], key=len, reverse=True)) or "(?!)"
     if match := re.fullmatch(
         rf"(?:at )?(\d{{1,2}})(?::(\d{{2}}))? ({tonight})|({tonight}) (?:at )?(\d{{1,2}})(?::(\d{{2}}))?", base
     ):
         hour, minute = (match[1], match[2]) if match[1] else (match[5], match[6])
+        if minute and 17 <= int(hour) <= 23 and int(minute) <= 59:
+            return sub(f"today {hour}:{minute}")
         if not 5 <= int(hour) <= 11 or int(minute or 0) > 59:
             return unknown("A bare hour is not read as an evening time here; no time was guessed.")
         return sub(f"today {hour}{':' + minute if minute else ''}pm")
 
+    def day_alone(note: str) -> Due:
+        """The day of words whose time can't be read, marked so; nothing when they name no one day of their own, or the
+        words of the time name a day, a week or a month themselves."""
+        parts = re.fullmatch(rf"(.+?),? (?:{at_words}) (.+)", base)
+        if parts is None or date_phrases(parts[2]) or _MONTH_WORD.search(parts[2]) or sub(parts[2]).start is not None:
+            return unknown(note)
+        found = sub(parts[1])
+        if found.start is None or found.start != found.end or found.time is not None or found.time_unread:
+            return unknown(note)
+        return replace(found, note=found.note + " The time could not be read, only the day.", time_unread=True)
+
     # Resolve time and part-of-day suffixes only when their date is understood.
     suffix = re.fullmatch(
-        rf"(?:(.*?) (?:at |by )?)?({clock_text}|end of day|close of business)", base.removeprefix("at ")
-    )
+        rf"(?:(.*?),? (?:(?:{before_hour}) ){{0,2}})?({clock_text}|end of day|close of business)",
+        base.removeprefix("at "),
+    ) or re.fullmatch(rf"(.+?),? (?:{at_words} )?(?:{before_hour}) (\d{{1,2}})", base)
     if suffix:
         day_text, clock = suffix.groups()
         if clock in words["noon"]:
@@ -491,11 +540,9 @@ def resolve(
         elif clock in {"end of day", "close of business"}:
             at = end_of_day
         else:
-            clock_match = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?", clock)
-            hour, minute, period = clock_match.groups()
-            if not 1 <= int(hour) <= 12 or int(minute or 0) > 59:
-                return unknown("Invalid clock time; no time was guessed.")
-            at = time(int(hour) % 12 + 12 * int(period == "p"), int(minute or 0))
+            at = clock_time(clock.replace(".", ""), clock_12)
+            if at is None:
+                return day_alone("Invalid clock time; no time was guessed.")
         if day_text in words["tonight"]:
             # A clock time settles which part of the day "tonight" means; midnight tonight is the start or the end.
             if clock in words["midnight"]:
@@ -505,6 +552,20 @@ def resolve(
         if resolved.start is None or resolved.start != resolved.end or resolved.time is not None:
             return unknown("The clock time needs a single understood date; no date was guessed.")
         note = resolved.note + " Explicit local clock time."
+        if (
+            not day_text
+            and clock not in words["midnight"]
+            and clock not in {"end of day", "close of business"}
+            and at < received.astimezone(zone).time().replace(second=0, microsecond=0)
+        ):
+            tomorrow = resolved.start + timedelta(days=1)
+            return Due(
+                tomorrow,
+                tomorrow,
+                at,
+                False,
+                "That time had passed when the words came, so it is read as the next day's.",
+            )
         if clock in words["midnight"]:
             return Due(
                 resolved.start, resolved.end, at, False, note + " Midnight may mean the start or the end of the day."
@@ -517,7 +578,23 @@ def resolve(
         if resolved.start is None or resolved.start != resolved.end or resolved.time is not None:
             return unknown("Part of day needs a single understood date; no date was guessed.")
         return Due(resolved.start, resolved.end, None, False, resolved.note + " Part of day has no exact clock time.")
+    if (read := day_alone("")).start is not None:
+        return read
     value = base
+    weekday_name = "monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+    this_week, next_week = (
+        "|".join(re.escape(w) for w in sorted(words[concept], key=len, reverse=True)) or "(?!)"
+        for concept in ("this_week", "next_week")
+    )
+    # "Monday next week" is that week's Monday, said without doubt; "Monday this week" is read as "this Monday" is.
+    of_week = re.fullmatch(rf"({weekday_name}),? (?:(?:of|in) )?(?:({next_week})|{this_week})", value)
+    if of_week is None and (turned := re.fullmatch(rf"({next_week}|{this_week}),? (?:on )?({weekday_name})", value)):
+        of_week = re.fullmatch(rf"({weekday_name}) (?:({next_week})|{this_week})", f"{turned[2]} {turned[1]}")
+    if of_week:
+        if of_week[2] is None:
+            return sub(f"this {of_week[1]}")
+        weekday = weekday_name.split("|").index(of_week[1])
+        return single(monday + timedelta(days=7 + weekday), "The weekday of the following Monday–Sunday week.")
     if match := re.fullmatch(r"(monday|tuesday|wednesday|thursday|friday|saturday|sunday),? (.+)", value):
         dated = sub(match[2])
         weekday_names = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -623,6 +700,15 @@ def resolve(
             date(year, month, calendar.monthrange(year, month)[1]),
             "Last calendar day of the stated month; no clock time inferred.",
         )
+    if match := _END_OF_MONTH.fullmatch(value):
+        month = MONTH_NUMBERS[match[1]]
+        year = int(match[2]) if match[2] else today.year + int(month < today.month)
+        last = date(year, month, calendar.monthrange(year, month)[1])
+        far = not match[2] and (last - today).days > 180
+        note = "Last calendar day of the month named; no clock time inferred."
+        return single(last, note + " It is far ahead, so it may mean a date already past." * far, exact=not far)
+    if named("end_of_year", value):
+        return single(date(today.year, 12, 31), "Last calendar day of the current year; no clock time inferred.")
     if named("this_weekend", value):
         return Due(
             monday + timedelta(days=5),
@@ -640,13 +726,13 @@ def resolve(
         return Due(
             first, following - timedelta(days=1), None, False, "Whole next calendar month, not one month from now."
         )
-    if value in {"in two weeks", "in 2 weeks"}:
-        return single(today + timedelta(days=14), "Fourteen calendar days after the local received date.")
     within = "|".join(re.escape(w) for w in sorted(words["within"], key=len, reverse=True)) or "(?!)"
+    # "In a week" is one week, as "in one week" is.
+    numbers = {**{w: 1 for w in words["one"]}, **numbers}
     count = "|".join(re.escape(w) for w in sorted(numbers, key=len, reverse=True))
     units = {
         unit: "|".join(re.escape(w) for w in sorted(words[unit], key=len, reverse=True)) or "(?!)"
-        for unit in ("hours", "days", "working_days")
+        for unit in ("hours", "days", "working_days", "weeks")
     }
     unit_text = "|".join(f"(?P<{unit}>{text})" for unit, text in units.items())
     spans = "|".join(re.escape(_plain(w)) for w in sorted(span_words, key=len, reverse=True) if w.strip()) or "(?!)"
@@ -657,6 +743,8 @@ def resolve(
         amount = int(match[1]) if match[1].isdigit() else numbers[match[1]]
         if not 1 <= amount <= 1000:
             return unknown("That span is not read; no date was guessed.")
+        if match["weeks"]:
+            return single(today + timedelta(days=7 * amount), f"{7 * amount} days after the local received date.")
         deadline = today
         if match["working_days"]:
             remaining = amount
@@ -692,6 +780,7 @@ def resolve(
             return Due(
                 today, deadline, None, False, f"From the received time to {amount} hours later, as a range of days."
             )
+        amount *= 7 if match["weeks"] else 1
         return Due(
             today,
             today + timedelta(days=amount),

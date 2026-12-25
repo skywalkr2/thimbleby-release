@@ -65,13 +65,13 @@ def test_a_lesson_with_one_sides_words_does_not_fold_into_another_sides_lesson(f
     view = f.store.read()
     assert proposals.duplicate_of(view, "lesson", from_job, cfg=f.cfg) is None
     assert proposals.duplicate_of(view, "lesson", from_biza, cfg=f.cfg).id == held
-    # a general proposal is no twin of a tied one either
+    # a general lesson is no twin of a tied one either
     assert (
         proposals.duplicate_of(view, "lesson", {"text": text, "applies_to": {"scope": "workspace"}}, cfg=f.cfg) is None
     )
 
 
-def test_a_discard_on_one_side_does_not_hide_a_close_proposal_on_another(four):
+def test_what_was_taken_out_on_one_side_does_not_keep_out_the_same_words_on_another(four):
     f = four
     text = "Always send the Launch recap on Friday"
     gone = make(
@@ -91,8 +91,8 @@ def test_a_discard_on_one_side_does_not_hide_a_close_proposal_on_another(four):
     view = f.store.read()
     job = {**new, "evidence": {"source": f.held["job"].source, "quote": "x"}}
     biza = {**new, "evidence": {"source": f.held["biza"].source, "quote": "x"}}
-    assert proposals.near_discard(view, "lesson", job, now, 90, 0.8, f.cfg) is None
-    assert proposals.near_discard(view, "lesson", biza, now, 90, 0.8, f.cfg).id == gone
+    assert proposals.taken_out(view, "lesson", job, now, 90, 0.8, f.cfg) is None
+    assert proposals.taken_out(view, "lesson", biza, now, 90, 0.8, f.cfg).id == gone
 
 
 def test_two_waiting_proposals_of_one_wording_on_two_sides_are_both_shown(four):
@@ -171,9 +171,9 @@ def propose_lesson(f, side: str, text: str) -> str:
         return knowledge.apply(tx, op, w, standing)[0]["id"]
 
 
-def test_the_same_lesson_taught_by_two_sides_makes_two_proposals_and_one_side_makes_one(four):
+def test_the_same_lesson_taught_by_two_sides_makes_two_entries_and_one_side_makes_one(four):
     f = four
-    text = "Copy the account lead on every Launch mail"
+    text = "The account lead reads every Launch mail"
     first = propose_lesson(f, "biza", text)
     other = propose_lesson(f, "job", text)
     again = propose_lesson(f, "biza", text)
@@ -203,7 +203,7 @@ def test_a_fact_of_the_job_is_no_answer_for_a_business_question_and_still_is_for
     f = four
     fact = job_fact(f)
     ask = dict(similarity=0.5, level="restricted")
-    assert search.known_answer(f.store, "When is the Launch date?", **ask).id == fact  # across every side
+    assert search.known_answer(f.store, "When is the Launch date?", sides=None, **ask).id == fact  # across every side
     assert search.known_answer(f.store, "When is the Launch date?", sides=frozenset([f.ids["biza"]]), **ask) is None
     assert search.known_answer(f.store, "When is the Launch date?", sides=frozenset([f.ids["job"]]), **ask).id == fact
 
@@ -223,7 +223,7 @@ def test_a_search_from_a_job_note_returns_no_business_record_and_no_business_les
     )
     query = search.Query(words=f"{BIZA_TOKEN} Launch lesson action")
     job = frozenset([f.ids["job"]])
-    every = {h.id for h in search.search(f.ws, f.store, query, limit=50)}
+    every = {h.id for h in search.search(f.ws, f.store, query, limit=50, sides=None)}
     own = {h.id for h in search.search(f.ws, f.store, query, limit=50, sides=job)}
     assert f.held["biza"].action in every and f.held["biza"].lesson in every
     assert not own & {f.held["biza"].action, f.held["biza"].lesson}
@@ -324,8 +324,8 @@ def test_a_term_the_job_defined_is_asked_again_on_a_business_input_and_the_answe
 PROPOSED = "A job lesson about Launch recaps that the assistant proposed from a job message"
 
 
-def proposed_from(f, side: str, text: str = PROPOSED) -> str:
-    """What the assistant restated from a correction of an item on `side`, waiting for the person's Keep."""
+def learned_from(f, side: str | None, text: str = PROPOSED) -> str:
+    """What the assistant restated from a correction of an item on `side` (None for one on no side), in use at once."""
     request = make(
         f.store,
         "request",
@@ -333,38 +333,42 @@ def proposed_from(f, side: str, text: str = PROPOSED) -> str:
         origin="schedule",
         state="done",
         created_at="2026-10-19T09:00:00+00:00",
-        project=f.ids[side],
+        **({"project": f.ids[side]} if side else {}),
     )
+    now = datetime.now(UTC).isoformat()
     return make(
         f.store,
         "lesson",
         text=text,
-        status="proposed",
+        status="active",
+        activated="correction",
         origin="assistant",
         trust="trusted",
-        learned_at=datetime.now(UTC).isoformat(),
+        learned_at=now,
+        kept_at=now,
         applies_to={"scope": "workspace"},
         evidence={"request": request, "quote": "x"},
     )
 
 
-def kept_through_the_route(f, entry: str, **body):
-    """Keep an entry as the Knowledge screen does, then reopen the store to read what was kept."""
+def seen_on_knowledge(f, entry: str, **body):
+    """The entry as the Knowledge screen lists it, its reach changed there when `body` says so, then the store reopened
+    to read what is stored."""
     from fastapi.testclient import TestClient
 
     from api.app import create_app
     from engine.storage import Store
 
-    version = f.store.read().get("lesson", entry).version
     f.store.close()
     client = TestClient(create_app(f.ws, f.cfg, "t", start_worker=False))
     client.headers["Authorization"] = "Bearer t"
     api = f.cfg.server.base_path.rstrip("/") + "/api"
-    shown = client.get(f"{api}/knowledge/proposals").json()["proposals"]
-    done = client.post(f"{api}/knowledge/{entry}/keep", json={"read_version": version, **body})
-    assert done.status_code == 200, done.text
-    store = Store(f.ws.db_path, cfg=f.cfg)
-    return shown, store
+    listed = client.get(f"{api}/knowledge").json()
+    shown = next(e for e in listed if e["id"] == entry)
+    if body:
+        done = client.post(f"{api}/knowledge/{entry}/narrow", json={"read_version": shown["version"], **body})
+        assert done.status_code == 200, done.text
+    return shown, Store(f.ws.db_path, cfg=f.cfg)
 
 
 def packet_text(f, store, side: str) -> str:
@@ -374,21 +378,17 @@ def packet_text(f, store, side: str) -> str:
     return text_of(build(f, notes(f, side)))
 
 
-def test_a_lesson_from_a_job_message_shows_its_reach_and_kept_without_a_choice_stays_job_only(four):
+def test_a_lesson_from_a_job_message_shows_its_reach_and_reaches_the_job_only(four):
     from engine.provenance import Scope
 
     f = four
-    entry = proposed_from(f, "job")
-    shown, store = kept_through_the_route(f, entry)
+    entry = learned_from(f, "job")
+    shown, store = seen_on_knowledge(f, entry)
     try:
-        card = next(p for p in shown if p["id"] == entry)
-        assert card["reach_side"] == f.ids["job"] and card["reach_side_name"]
-        kept_entry = store.read().get("lesson", entry)
-        assert kept_entry.data["status"] == "active" and not kept_entry.data.get("every_side")
-        assert kept_entry.data["applies_to"]["scope"] == "projects"
-        assert kept_entry.data["applies_to"]["projects"] == [f.ids["job"]]
-        assert Scope(store, f.cfg, frozenset([f.ids["biza"]])).hides_knowledge(kept_entry)
-        assert not Scope(store, f.cfg, frozenset([f.ids["job"]])).hides_knowledge(kept_entry)
+        assert shown["reach_side"] == f.ids["job"] and shown["reach_side_name"]
+        stored = store.read().get("lesson", entry)
+        assert Scope(store, f.cfg, frozenset([f.ids["biza"]])).hides_knowledge(stored)
+        assert not Scope(store, f.cfg, frozenset([f.ids["job"]])).hides_knowledge(stored)
     finally:
         store.close()
 
@@ -397,46 +397,26 @@ def test_every_side_is_the_persons_explicit_choice_and_then_reaches_both(four):
     from engine.provenance import Scope
 
     f = four
-    entry = proposed_from(f, "job")
-    _, store = kept_through_the_route(f, entry, every_side=True)
+    entry = learned_from(f, "job")
+    _, store = seen_on_knowledge(f, entry, applies_to={"scope": "workspace"}, every_side=True)
     try:
-        kept_entry = store.read().get("lesson", entry)
-        assert kept_entry.data["every_side"] is True and kept_entry.data["applies_to"]["scope"] == "workspace"
-        assert provenance.knowledge_sides(store.read(), f.cfg, kept_entry) is None
+        stored = store.read().get("lesson", entry)
+        assert stored.data["every_side"] is True and stored.data["applies_to"]["scope"] == "workspace"
+        assert provenance.knowledge_sides(store.read(), f.cfg, stored) is None
         for side in ("job", "biza"):
-            assert not Scope(store, f.cfg, frozenset([f.ids[side]])).hides_knowledge(kept_entry)
+            assert not Scope(store, f.cfg, frozenset([f.ids[side]])).hides_knowledge(stored)
     finally:
         store.close()
 
 
-def test_a_general_proposal_or_one_the_person_scoped_is_kept_as_before(four):
+def test_a_lesson_from_no_side_names_no_side_it_is_tied_to(four):
     f = four
-    request = make(
-        f.store,
-        "request",
-        task="learn-correction",
-        origin="schedule",
-        state="done",
-        created_at="2026-10-19T09:00:00+00:00",
-    )
-    general = make(
-        f.store,
-        "lesson",
-        text="A lesson from no side at all",
-        status="proposed",
-        origin="assistant",
-        trust="trusted",
-        learned_at=datetime.now(UTC).isoformat(),
-        applies_to={"scope": "workspace"},
-        evidence={"request": request, "quote": "x"},
-    )
-    shown, store = kept_through_the_route(f, general)
+    entry = learned_from(f, None, "A lesson from no side at all")
+    shown, store = seen_on_knowledge(f, entry)
     try:
-        assert next(p for p in shown if p["id"] == general)["reach_side"] is None
-        assert store.read().get("lesson", general).data["applies_to"] == {"scope": "workspace"} or (
-            store.read().get("lesson", general).data["applies_to"]["scope"] == "workspace"
-        )
-        assert not store.read().get("lesson", general).data.get("every_side")
+        assert shown["reach_side"] is None
+        stored = store.read().get("lesson", entry)
+        assert stored.data["applies_to"]["scope"] == "workspace" and not stored.data.get("every_side")
     finally:
         store.close()
 

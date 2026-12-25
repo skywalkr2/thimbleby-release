@@ -9,7 +9,10 @@
 #                         adds it and shows the page with its real domain).
 #   calendar_steps:       optional lines on finding the private address of the service's calendar, offered once the
 #                         mailbox is connected.
-#   sent_folder:          optional, the usual name of the service's sent folder.
+#   sent_folder:          optional, the usual name of the service's sent folder, only for a service that keeps that
+#                         name in every language; without it, the folder the server marks as sent mail is used.
+#   archive_to_all_mail:  optional, true for a service that keeps all mail in one folder and marks none as the
+#                         archive: Archive then moves messages to the folder the server marks as all mail.
 # The core's code and wording never name a service: they read this file, and a workspace adds entries of its own
 # (`watch.mail_services_extra`; an entry with a shipped id replaces it). Only services whose server and app-password
 # steps are documented by the service itself are listed; "Another mailbox" (typing the server by hand) is always offered.
@@ -31,7 +34,7 @@ services:
       - Open its menu and choose Settings and sharing.
       - Scroll to Integrate calendar and copy the Secret address in iCal format.
       - Paste it here. Anyone with that address can read the calendar, so keep it to yourself.
-    sent_folder: "[Gmail]/Sent Mail"
+    archive_to_all_mail: true
   - id: yahoo
     name: Yahoo Mail
     imap_host: imap.mail.yahoo.com
@@ -64,9 +67,9 @@ services:
     imap_port: 993
     user_hint: Your full Fastmail address.
     app_password_steps:
-      - Open your Fastmail settings (the link below) and go to Privacy and Security, then Integrations.
-      - Choose New app password and type any name for it, such as Assistant.
-      - Allow it to read mail, and choose Generate password.
+      - Open your Fastmail settings (the link below) and go to Privacy & Security.
+      - Under Connected apps & API tokens, choose Manage app passwords and access, then New app password.
+      - Type any name for it, such as Assistant, keep the access Mail, Contacts & Calendars, and choose Generate password.
       - Copy the password Fastmail shows you.
       - Paste it in the app password box here.
     app_password_page: app.fastmail.com/settings/

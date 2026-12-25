@@ -23,7 +23,7 @@ async function skipPeopleAndSettleTheRest(page: Page, request: APIRequestContext
   await showSteps(page);
   await page.getByRole("navigation", { name: /steps/i }).locator('button[data-screen="people"]').click();
   await expect(page.getByRole("heading", { level: 2, name: "People" })).toBeVisible(LOADED);
-  await page.getByRole("button", { name: "I'll do this later" }).click();
+  await page.getByRole("button", { name: "Skip for now" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   for (const step of OTHER_STEPS) {
     const done = await request.post(`api/setup/${step}/skip`, { headers: AUTH });
@@ -73,7 +73,7 @@ test("a later look's people arrive on Today the same way, and taking three is on
   await page.evaluate(() => {
     window.location.hash = "work/changed";
   });
-  await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible(LOADED);
+  await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible(LOADED);
   // One row says what the person did; opening it lists the three, each named for the person, and nothing says "Reginald did".
   const row = page.getByRole("button", { name: "You added 3 people", exact: true });
   await expect(row).toHaveCount(1, LOADED);

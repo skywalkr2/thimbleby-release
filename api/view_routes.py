@@ -12,7 +12,7 @@ from api.scoped import read_scoped
 from engine import sides
 from engine.applier import apply_as_person
 from engine.config import Config
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.views import live_projects, view_records
 from engine.worker import Events, Worker
@@ -42,8 +42,8 @@ def build_view_router(ws: Workspace, cfg: Config, store: Store, events: Events, 
         try:
             cs_id = apply_as_person(store, cfg, [op], summary)
         except (StoreError, ValueError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         return cs_id
 
     def need(view_id: str) -> None:

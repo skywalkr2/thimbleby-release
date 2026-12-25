@@ -1,0 +1,8 @@
+/* A fact changed where it is said: the value with a quiet Change beside it, and while changing, its control with Save and Cancel
+   under it. The control takes the row's width; it never makes the row wider than its column. */
+.field { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0; }
+.shown { min-width: 0; overflow-wrap: anywhere; }
+.change { flex: none; }
+.editing { display: grid; gap: var(--space-2); min-width: 0; }
+.box { width: 100%; max-width: 32rem; min-width: 0; font: inherit; }
+.acts { display: flex; flex-wrap: wrap; gap: var(--space-2); }

@@ -28,3 +28,20 @@ test("two accounts of one add-on are still numbered", () => {
   expect(same).toHaveLength(2);
   expect(accountName(b, "Example Mail", same, words)).toBe("Your Example Mail account (2)");
 });
+
+test("several accounts of one service are named by their address, then their label, and numbered only when neither tells them apart (S-1368)", () => {
+  const mk = (key: string, address: string, label: string) => ({ key, name: key, connector: "mail/inbox", sources: [{ label, account: address }] }) as never;
+  const a = mk("a", "avery.lane@example.com", "Your inbox");
+  const b = mk("b", "robin.hart@example.com", "Your inbox");
+  expect(accountName(a, "Example Mail", [a, b], words)).toBe("avery.lane@example.com");
+  const same = [mk("c", "", "Your inbox"), mk("d", "", "Your inbox")];
+  expect(accountName(same[1], "Example Mail", same, words)).toBe("Your Example Mail account (2)");
+});
+
+test("connections with no account are named by the names the person gave them, and numbered only when those are the same (S-2432)", () => {
+  const mk = (key: string, label: string) => ({ key, name: label, connector: "calendar", sources: [{ label, account: null }] }) as never;
+  const two = [mk("source:a", "Races"), mk("source:b", "Holidays")];
+  expect(two.map((a) => accountName(a, "calendar link", two, words))).toEqual(["Races", "Holidays"]);
+  const same = [mk("source:a", "Calendar at x.example.com"), mk("source:b", "Calendar at x.example.com")];
+  expect(same.map((a) => accountName(a, "calendar link", same, words))).toEqual(["Your calendar link account (1)", "Your calendar link account (2)"]);
+});

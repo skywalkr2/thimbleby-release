@@ -1,18 +1,20 @@
 // The rules review (design 6.22, 7.18): the standing rules the assistant was given and never showed applying, with how often
-// each was given, how large what every run is sent is against its budget, and Keep, Narrow or Retire on each.
+// each was given, how large what every run is sent is against its budget, and Stop using or Narrow on each. A rule left alone stays
+// in use, and opening the list is enough: its line leaves Today until the next review.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api, type S } from "../lib/api";
 import { useKnowledgeActs } from "../lib/knowledge-acts";
 import { reachWords } from "../lib/knowledge";
 import { useReachNames } from "../lib/reach";
+import { viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { LoadFailed } from "../ui/LoadFailed";
 import { useLoadFailure } from "../lib/load-failure";
 import { Row } from "../ui/Row";
 import { Skeleton } from "../ui/Skeleton";
-import { NarrowForm } from "./NarrowForm";
+import { LimitForm } from "./NarrowForm";
 import { RowMenu } from "./RowMenu";
 import styles from "./Knowledge.module.css";
 
@@ -36,6 +38,11 @@ export function RuleReview(props: { onBack: () => void }) {
     (list.current?.querySelector<HTMLElement>("[data-row]") ?? heading.current)?.focus();
   }, [acted]);
   const found = review.data;
+  // The list was opened, so it was looked over: nothing here has to be decided for its line to leave Today.
+  const due = found?.due === true && found.flagged.length > 0;
+  useEffect(() => {
+    if (due) void api.ruleReviewNotNow().catch(() => undefined);
+  }, [due]);
   return (
     <section className="panel-section" aria-labelledby="rules-review-title">
       <PageHeader
@@ -43,7 +50,7 @@ export function RuleReview(props: { onBack: () => void }) {
         headingRef={heading}
         focusable
         title={t("rules_review.title")}
-        back={{ label: t("rules_review.back"), onClick: props.onBack }}
+        back={{ label: t("rules_review.back"), href: viewHref("records/knowledge"), onClick: props.onBack }}
       />
       {failure.failed ? (
         <LoadFailed message={t("rules_review.load_failed")} onRetry={() => void review.refetch()} />
@@ -51,7 +58,9 @@ export function RuleReview(props: { onBack: () => void }) {
         <Skeleton />
       ) : (
         <div className={styles.review}>
-          {found.flagged.length > 0 && <p className={styles.intro}>{t("rules_review.intro", { days: found.days })}</p>}
+          {found.flagged.length > 0 && (
+            <p className={styles.intro}>{t("rules_review.intro", { days: found.days })}</p>
+          )}
           {/* The size of what every task is sent is a number to act on only when it is near its limit. */}
           {(found.stable_chars >= found.stable_budget * SIZE_SHOWN_FROM || found.moved > 0) && (
             <div className={styles.sizes}>
@@ -101,30 +110,22 @@ function ReviewRow(props: {
     <Row
       title={text}
       meta={[rule.present > 0 ? tn("rules_review.counts", rule.present) : "", props.reach].filter(Boolean).join(" · ")}
-      oneLine
       primary={
-        <Button variant="primary" size="sm" data-key="primary" aria-label={t("knowledge.keep_named", { text })} onClick={() => void done(acts.keepRule(rule))}>
-          {t("knowledge.keep")}
+        <Button size="sm" data-key="primary" aria-label={t("knowledge.stop_named", { text })} onClick={() => void done(acts.retire(rule))}>
+          {t("knowledge.retire")}
         </Button>
       }
-      menu={
-        <RowMenu
-          label={text}
-          actions={[
-            { id: "narrow", label: t("knowledge.narrow"), run: () => setNarrowing(true) },
-            { id: "retire", label: t("knowledge.retire"), run: () => void done(acts.retire(rule)) },
-          ]}
-        />
-      }
+      menu={<RowMenu label={text} actions={[{ id: "narrow", label: t("knowledge.narrow"), run: () => setNarrowing(true) }]} />}
     >
       {narrowing && (
-        <NarrowForm
+        <LimitForm
+          item={{ ...rule, kind: "rule" }}
           scope={rule.applies_to}
           projects={props.projects}
           onCancel={() => setNarrowing(false)}
-          onSave={(scope) => {
+          onSaved={() => {
             setNarrowing(false);
-            void done(acts.narrow(rule, scope));
+            props.onActed();
           }}
         />
       )}

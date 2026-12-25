@@ -84,7 +84,7 @@ test("a person's details say names, words and a label for a choice, in the order
   expect(value("Organization")).toBe("Quarry House");
   expect(value("Team")).toBe("Quarry Editorial");
   expect(value("Email")).toContain("robin@example.org");
-  expect(value("Contact")).toBe("Add contact details");
+  expect(value("Contact")).toBe("Add…");
   // The name is the heading's and a flag that is off says nothing: neither is a row.
   expect(within(details).queryByText("Full name")).toBeNull();
   expect(within(details).queryByText("Name verified")).toBeNull();
@@ -262,7 +262,7 @@ test("a fact's page keeps where its words came from under More details, never be
   const inFold = within(fold as HTMLElement).getAllByRole("term").map((x) => x.textContent);
   expect(inFold).toEqual(expect.arrayContaining(["Evidence", "How it was said", "Where the words come from"]));
   const outside = within(details).getAllByRole("term").filter((x) => !fold.contains(x)).map((x) => x.textContent);
-  expect(outside).toEqual(["As of", "Project"]);
+  expect(outside).toEqual(["As of", "Side or project"]);
   // The fact's own words are the heading, not a row.
   expect(within(details).queryByText("Wording")).toBeNull();
 });
@@ -331,4 +331,35 @@ test("a question's Edit details offers its words and who it is for, never the id
   expect(within(form).getByRole("textbox", { name: "Title" })).toBeInTheDocument();
   for (const gone of ["Batch", "Source", "Projects", "Status", "Asked by"]) expect(within(form).queryByLabelText(new RegExp(gone, "i"))).toBeNull();
   expect(form.textContent).not.toMatch(/PRJ-1|REQ-1|B-1|SRC-1/);
+});
+
+test("an organization with no one in it offers Add a person, and the form that opens starts with that organization", async () => {
+  const user = userEvent.setup();
+  serve("organization", "ORG-2", { name: "Elsewhere" }, [field("name", "text", { required: true })], page("organization", "ORG-2", "Elsewhere", []), {
+    "GET setup/business": ownSides,
+  });
+  renderApp(<RecordPage kind="organization" id="ORG-2" onBack={() => {}} />);
+  await screen.findByRole("heading", { level: 1, name: "Elsewhere" });
+  await user.click(await screen.findByRole("button", { name: "Add a person" }));
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+});
+
+test("an organization's page goes back the way a person's does: the one back link, named People", async () => {
+  serve("organization", "ORG-2", { name: "Elsewhere" }, [field("name", "text", { required: true })], page("organization", "ORG-2", "Elsewhere", []), {
+    "GET setup/business": ownSides,
+  });
+  renderApp(<RecordPage kind="organization" id="ORG-2" onBack={() => {}} />);
+  await screen.findByRole("heading", { level: 1, name: "Elsewhere" });
+  expect(screen.getByRole("link", { name: "Back to People" }).getAttribute("href")).toMatch(/#records\/people$/);
+  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+});
+
+test("a note the person wrote is its page as they wrote it, its codes and its date too (S-2455)", async () => {
+  const first = "Invoice INV-2041 due 2026-11-12, see scan-2024-11-02.pdf";
+  const rest = "- 5 kg flour\nOrder NL-2025-03-04 came 2026-11-09";
+  serve("note", "N-1", { text: `${first}\n${rest}`, trust: "trusted" }, [field("text", "text")], page("note", "N-1", first, []));
+  const { container } = renderApp(<RecordPage kind="note" id="N-1" onBack={() => undefined} />);
+  await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(first));
+  await waitFor(() => expect(container.textContent).toContain("Order NL-2025-03-04 came 2026-11-09"));
+  expect(container.textContent).toContain("- 5 kg flour");
 });

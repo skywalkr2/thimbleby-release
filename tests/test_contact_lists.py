@@ -191,3 +191,64 @@ def test_lists_survive_export_and_import_and_an_old_export_loads_as_lists(served
     import_data(loaded, tmp_path / "old")
     assert _held(loaded, who) == {"email": [WORK], "phone": [PHONE]}
     loaded.close()
+
+
+def test_an_edit_that_leaves_out_the_contact_details_and_other_names_keeps_them(served):
+    """A form opened before an address was added on the page saves only what it changed, and the address stays."""
+    client, store, cfg, ws = served
+    who = _person(client, "Dana Lark", aliases=["Dee"])
+    added = client.post(f"/api/people/{who}", json={"full_name": "Dana Lark", "how_to_reach": {"email": [WORK]}})
+    assert added.status_code == 200, added.text
+    renamed = client.post(f"/api/people/{who}", json={"full_name": "Dana Larkin", "relation": "my cousin"})
+    assert renamed.status_code == 200, renamed.text
+    held = store.read().get("person", who).data
+    assert held["how_to_reach"] == {"email": [WORK]} and held["aliases"] == ["Dee"]
+    assert _view(client, who)["name"] == "Dana Larkin"
+
+
+def test_one_value_added_or_taken_away_keeps_the_others_even_ones_the_page_had_not_seen(served):
+    """An email added on the page, then a phone added from a copy that had not caught up, keeps the email; taking one
+    value away leaves the rest, and putting it back adds it again."""
+    client, store, cfg, ws = served
+    who = _person(client, "Dana Lark")
+    assert client.post(f"/api/people/{who}", json={"reach_add": {"email": [WORK]}}).status_code == 200
+    assert client.post(f"/api/people/{who}", json={"reach_add": {"phone": [PHONE]}}).status_code == 200
+    assert store.read().get("person", who).data["how_to_reach"] == {"email": [WORK], "phone": [PHONE]}
+    assert client.post(f"/api/people/{who}", json={"reach_remove": {"email": [WORK]}}).status_code == 200
+    assert store.read().get("person", who).data["how_to_reach"] == {"phone": [PHONE]}
+    assert client.post(f"/api/people/{who}", json={"reach_add": {"email": [WORK]}}).status_code == 200
+    assert store.read().get("person", who).data["how_to_reach"] == {"phone": [PHONE], "email": [WORK]}
+
+
+def test_a_value_added_while_another_save_lands_keeps_what_that_save_added(served, monkeypatch):
+    """A phone added in the moment an email's save is landing: the phone's save had read the person before the email was
+    there, and still keeps it."""
+    from api import routes
+
+    client, store, cfg, ws = served
+    who = _person(client, "Dana Lark")
+    edit, meanwhile = routes._edit_on_screen, [{"email": [WORK]}]
+
+    def lands_between(*args, **kwargs):
+        if meanwhile:
+            edit(store, cfg, "person", who, {"how_to_reach": meanwhile.pop()})
+        return edit(*args, **kwargs)
+
+    monkeypatch.setattr(routes, "_edit_on_screen", lands_between)
+    added = client.post(f"/api/people/{who}", json={"reach_add": {"phone": [PHONE]}})
+    assert added.status_code == 200, added.text
+    assert _held(store, who) == {"email": [WORK], "phone": [PHONE]}
+
+
+def test_two_values_added_at_the_same_moment_are_both_kept(served):
+    """Two presses whose saves overlap: each value is there afterwards, whichever lands first."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    client, store, cfg, ws = served
+    who = _person(client, "Dana Lark")
+    values = [{"email": [WORK]}, {"phone": [PHONE]}, {"email": [HOME]}, {"phone": [PHONE_TWO]}]
+    with ThreadPoolExecutor(len(values)) as presses:
+        sent = list(presses.map(lambda v: client.post(f"/api/people/{who}", json={"reach_add": v}), values))
+    assert [r.status_code for r in sent] == [200] * len(values)
+    held = _held(store, who)
+    assert sorted(held["email"]) == sorted([WORK, HOME]) and sorted(held["phone"]) == sorted([PHONE, PHONE_TWO])

@@ -8,7 +8,7 @@ import styles from "./GroupLabel.module.css";
 
 export interface GroupLabelProps extends HTMLAttributes<HTMLElement> {
   children: ReactNode;
-  /** How many rows the group holds, drawn in a pill after the words ("99+" above 99). Left out when it is 0 or not given. */
+  /** How many rows the group holds, drawn in a pill after the words ("999+" above 999). Left out when it is 0 or not given. */
   count?: number;
   tone?: "plain" | "danger";
   /** Words after the label that are not part of its name, written as they are (not in capitals): "2 of 6 done". */

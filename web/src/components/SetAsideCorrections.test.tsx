@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
-import { fakeApi, Refuse, renderApp, type Routes } from "../test-utils";
+import { fakeApi, Refuse, renderApp, type Routes, wholeText } from "../test-utils";
 import { BannerSlot } from "../ui/BannerSlot";
 import { TodayRail } from "./TodayRail";
 import { WhatChanged } from "./WhatChanged";
@@ -77,7 +77,7 @@ test("a Came in row's menu sets the message aside as sales, never as personal, w
   await waitFor(() =>
     expect(body(calls, "POST watch/sorting")).toEqual({ fingerprint: "fp-1", choice: "sales", senders: [SENDER], domains: [] }),
   );
-  expect(await screen.findByText(`From now on, mail from ${SENDER} is set aside as sales mail.`)).toBeInTheDocument();
+  expect(await screen.findByText(wholeText(`From now on, mail from ${SENDER} is set aside as sales mail.`))).toBeInTheDocument();
 });
 
 test("the rule's message is said when the server answers, while the screen's own reads are still under way", async () => {
@@ -99,7 +99,7 @@ test("the rule's message is said when the server answers, while the screen's own
   await user.click(screen.getByRole("menuitem", { name: "Set aside: sales" }));
   await user.click(await screen.findByRole("button", { name: "Always set aside mail from this sender" }));
   await waitFor(() => expect(body(calls, "POST watch/sorting")).toBeTruthy());
-  expect(await screen.findByText(`From now on, mail from ${SENDER} is set aside as sales mail.`)).toBeInTheDocument();
+  expect(await screen.findByText(wholeText(`From now on, mail from ${SENDER} is set aside as sales mail.`))).toBeInTheDocument();
 });
 
 test("Undo of a set-aside puts the message back with the version it was left at", async () => {

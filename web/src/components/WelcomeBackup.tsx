@@ -11,6 +11,7 @@ import { inOrder, useAfterSave, useFreshFingerprint } from "../lib/settings-save
 import { useWords } from "../lib/wording";
 import { ConfirmRemove } from "./ConfirmRemove";
 import { MadeKey } from "./MadeKey";
+import { OtherCopies } from "./OtherCopies";
 import { FolderPicker } from "./FolderPicker";
 import { restoreFocus } from "./ModalPanel";
 import { useContinue, useHasContinueSlot } from "../lib/walkthrough-continue";
@@ -94,25 +95,28 @@ export function WelcomeBackup(props: {
   const recommended = found.find((d) => d.recommended);
   // In the setup guide the first drive found is the one chosen, so Continue makes the folder. In Settings (a person who left
   // backups out and came back) a drive found is only offered: nothing is chosen until the person picks it.
+  const byButton = !!props.settings && props.local;
   const picked =
-    choice ?? (existing.length > 0 || looking ? null : props.settings ? (found.length > 0 ? null : OTHER) : recommended ? keyOf(recommended) : found.length > 0 ? null : OTHER);
+    choice ?? (existing.length > 0 || looking || byButton ? null : props.settings ? (found.length > 0 ? null : OTHER) : recommended ? keyOf(recommended) : found.length > 0 ? null : OTHER);
   const ownFolder = picked === OTHER;
 
   /** Makes the choice real: the drive's folder is made and saved, or the typed folder is. True when it went through. */
-  const save = async (): Promise<boolean> => {
+  const save = async (chosen?: string, sameDisk = false): Promise<boolean> => {
     if (made) return acknowledge();
-    if (!settings.data || picked === null) return true;
+    if (!settings.data || (picked === null && chosen === undefined)) return true;
     setBusy(true);
     setProblem("");
     let kept: boolean;
     try {
-      if (ownFolder) {
+      if (ownFolder || chosen !== undefined) {
+        const at = (chosen ?? path).trim();
         // Read as the save starts: accounts signed in meanwhile have changed the settings since this screen loaded them.
-        const saved = await inOrder(async () => api.saveBackupFolder({ path: path.trim(), label: "", fingerprint: await freshFingerprint() }));
+        const saved = await inOrder(async () => api.saveBackupFolder({ path: at, label: "", fingerprint: await freshFingerprint() }));
         setPath("");
         setChecked(null);
         setMade(saved.made ?? null);
-        void afterSave(saved, { message: t("welcome.backup.saved", { path: folderName(path.trim()) }) });
+        const onSameDisk = sameDisk || (chosen === undefined && !!checked?.ok && !!checked.same_disk);
+        void afterSave(saved, { message: t(onSameDisk ? "welcome.backup.saved_same_disk" : "welcome.backup.saved", { path: folderName(at) }) });
         kept = !saved.made;
       } else {
         const drive = found.find((d) => keyOf(d) === picked);
@@ -212,12 +216,12 @@ export function WelcomeBackup(props: {
         ? t("welcome.backup.why_refused")
         : !settings.data ? t("welcome.backup.getting_ready") : "";
   useContinue(
-    hasSlot ? { run: save, label: made ? t("welcome.backup.key_saved") : t("welcome.backup.go"), disabled: !!missing || acking, why: missing } : null,
+    hasSlot ? { run: () => save(), label: made ? t("welcome.backup.key_saved") : t("welcome.backup.go"), disabled: !!missing || acking, why: missing === t("welcome.backup.why_path") ? undefined : missing, untouched: !made && !path.trim() && (choice === null || choice === OTHER) } : null,
   );
 
   return (
     <div className="guide-body" data-in-settings={props.settings ? "" : undefined}>
-      {existing.length === 0 && settings.data && (
+      {existing.length === 0 && settings.data && !props.settings && (
         <p className="hint" data-local-only="">
           {t("welcome.backup.local_only")}
         </p>
@@ -275,17 +279,17 @@ export function WelcomeBackup(props: {
           e.preventDefault();
         }}
       >
-        {found.length > 0 || existing.length > 0 ? (
+        {found.length > 0 || (existing.length > 0 && !byButton) ? (
           <CheckboxGroup legend={t("welcome.backup.where")}>
             <RadioCards>
             {found.map((drive) => (
-              <RadioCard key={keyOf(drive)} name="backup-where" checked={picked === keyOf(drive)} onChange={() => setChoice(keyOf(drive))} title={driveName(drive)} description={drives.data?.shown} tag={drive.recommended && <Pill>{t("welcome.ai.recommended")}</Pill>} />
+              <RadioCard key={keyOf(drive)} name="backup-where" checked={picked === keyOf(drive)} onChange={() => setChoice(keyOf(drive))} title={driveName(drive)} description={drives.data?.shown} tag={drive.recommended && <Pill>{t("welcome.backup.recommended")}</Pill>} />
             ))}
-            <RadioCard name="backup-where" checked={ownFolder} onChange={() => setChoice(OTHER)} title={t("welcome.backup.other")} description={t("welcome.backup.other_note")} />
+            {!byButton && <RadioCard name="backup-where" checked={ownFolder} onChange={() => setChoice(OTHER)} title={t("welcome.backup.other")} description={t("welcome.backup.other_note")} />}
             </RadioCards>
           </CheckboxGroup>
         ) : (
-          props.local && !looking && <p className="hint">{t("welcome.backup.none_found")}</p>
+          props.local && !looking && !byButton && <p className="hint">{t("welcome.backup.none_found")}</p>
         )}
         {ownFolder && (
           <>
@@ -337,6 +341,8 @@ export function WelcomeBackup(props: {
                       ? t("welcome.backup.ok")
                       : t("welcome.backup.ok_free", { size: size(checked.free_mb, t) })
                     : t("welcome.backup.not_ok", { problem: checked.problem ?? "" })}
+                  {/* A folder on the same disk as the work is allowed, and said plainly: a copy there is lost with the disk. */}
+                  {checked.ok && checked.same_disk && <> {t("welcome.backup.same_disk")}</>}
                 </p>
               )}
             </div>
@@ -352,6 +358,13 @@ export function WelcomeBackup(props: {
             {t("welcome.backup.work_note")}
           </p>
         )}
+        {byButton && (
+          <Actions align="start">
+            <Button ref={chooser} variant="primary" onClick={() => setPicking(true)} data-choose-folder="">
+              {t("welcome.backup.choose")}
+            </Button>
+          </Actions>
+        )}
         {/* In Settings the button appears once there is something to save: never a disabled one before a choice. */}
         {!hasSlot && !(props.settings && (!!missing || picked === null)) && (
           <Actions align={props.settings ? "start" : "end"}>
@@ -361,6 +374,8 @@ export function WelcomeBackup(props: {
           </Actions>
         )}
       </form>
+      {/* A new or reinstalled computer: copies another workspace left in the chosen folder can be restored from here. */}
+      {!props.settings && existing.length > 0 && <OtherCopies />}
       {removing && (
         <ConfirmRemove
           title={t("backups.remove_title", { where: removing.where })}
@@ -381,9 +396,22 @@ export function WelcomeBackup(props: {
           }}
           onPick={(picked) => {
             setPicking(false);
+            restoreFocus(() => chooser.current);
+            if (byButton) {
+              // The folder is checked, and kept when it passes: one press chooses and saves.
+              void (async () => {
+                try {
+                  const result = await api.folderCheck(picked);
+                  if (result.ok) void save(picked, !!result.same_disk);
+                  else setProblem(t("welcome.backup.not_ok", { problem: result.problem ?? "" }));
+                } catch (err) {
+                  setProblem(problemText(err, t));
+                }
+              })();
+              return;
+            }
             setPath(picked);
             void check(picked);
-            restoreFocus(() => chooser.current);
           }}
         />
       )}

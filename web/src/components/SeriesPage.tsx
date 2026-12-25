@@ -5,7 +5,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type S } from "../lib/api";
 import { day, monthDay } from "../lib/dates";
-import { recordView, viewHref } from "../lib/views";
+import { recordView, viewHref, type View } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { AgendaSection } from "./AgendaList";
 import { RecordConversation } from "./RecordConversation";
@@ -21,7 +21,7 @@ import { LoadFailed } from "../ui/LoadFailed";
 import { useLoadFailure } from "../lib/load-failure";
 type Page = S["SeriesPageView"];
 
-export function SeriesPage(props: { id: string; onBack: () => void }) {
+export function SeriesPage(props: { id: string; onBack: () => void; backView?: View; backLabel?: string }) {
   const { t } = useWords();
   const page = useQuery({ queryKey: ["series-page", props.id], queryFn: () => api.seriesPage(props.id) });
   const data = page.data;
@@ -29,7 +29,7 @@ export function SeriesPage(props: { id: string; onBack: () => void }) {
   return (
     <section className="panel-section record-page" aria-labelledby="series-title">
       <div>
-        <BackLink label={t("record.back")} onClick={props.onBack} />
+        <BackLink label={(props.backLabel ?? t("nav.home"))} name={t("record.back_named", { where: (props.backLabel ?? t("nav.home")) })} href={viewHref(props.backView ?? "today")} onClick={props.onBack} />
       </div>
       {page.isPending && !failure.failed && <Skeleton />}
       {failure.failed && (

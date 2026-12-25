@@ -5,14 +5,14 @@ Names and ids come from the fixtures; the date is moved by the store's own clock
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
 from engine import repeats
-from engine.applier import Context, Inputs, apply_as_person, apply_changeset, check, release
+from engine.applier import Context, Inputs, apply_as_person, apply_changeset, check, release, undo
 from engine.dispatcher import undo_changeset
 from engine.followups import they_finished
 from engine.names import People
@@ -23,6 +23,7 @@ from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
 from tests.test_corrections import other_of, pm_of
 from tests.test_knowledge_records import NOW, apply, source
+from tests.test_project_ending import PROJECT, ending, set_status
 
 TOKEN = "repeating-todos-token"
 _TEST = WriteContext(actor="pm", trust="trusted", op="test.repeat")
@@ -260,9 +261,24 @@ def test_the_at_sign_counts_ops_from_zero_and_names_only_the_one_it_says(env):
     assert data(store, made_action(store, cs_id, 2))["repeat"]["phrase"] == WEEKLY
 
 
-def test_a_repeat_read_from_an_input_is_held_with_its_words_and_the_to_do_still_applies(env):
+def test_a_repeat_an_input_says_is_set_at_once_with_its_words_and_undo_takes_it_off(env):
     cfg, store, _ = env
     cs_id, statuses = run(store, cfg, [added(due=FRIDAY), repeat_of()], mine=False)
+    assert statuses == ["applied", "applied"]
+    action_id = made_action(store, cs_id)
+    assert data(store, action_id)["repeat"]["phrase"] == WEEKLY
+    undo(store, cs_id, [1])
+    assert data(store, action_id)["repeat"] is None
+
+
+#: The same to-do when the message isn't sure how often it comes round.
+UNSURE = f"I will {TEXT.lower()} {WEEKLY}, maybe."
+MAYBE = {"evidence": {"quote": f"{WEEKLY}, maybe"}}
+
+
+def test_a_repeat_an_input_is_not_sure_of_is_asked_with_its_words_and_the_to_do_still_applies(env):
+    cfg, store, _ = env
+    cs_id, statuses = run(store, cfg, [added(due=FRIDAY), repeat_of(**MAYBE)], mine=False, raw=UNSURE)
     assert statuses == ["applied", "held"]
     action_id = made_action(store, cs_id)
     assert data(store, action_id)["repeat"] is None
@@ -273,7 +289,7 @@ def test_a_repeat_read_from_an_input_is_held_with_its_words_and_the_to_do_still_
 
 def test_a_held_repeat_released_later_resolves_from_what_the_changeset_made(env):
     cfg, store, _ = env
-    cs_id, _ = run(store, cfg, [added(due=FRIDAY), repeat_of()], mine=False)
+    cs_id, _ = run(store, cfg, [added(due=FRIDAY), repeat_of(**MAYBE)], mine=False, raw=UNSURE)
     action_id = made_action(store, cs_id)
     release(store, cfg, cs_id, 1)
     assert data(store, action_id)["repeat"] == {
@@ -286,14 +302,14 @@ def test_a_held_repeat_released_later_resolves_from_what_the_changeset_made(env)
 
 def test_a_held_repeat_released_after_its_to_do_is_gone_or_ended_is_refused_plainly(env):
     cfg, store, _ = env
-    cs_id, _ = run(store, cfg, [added(due=FRIDAY), repeat_of()], mine=False)
+    cs_id, _ = run(store, cfg, [added(due=FRIDAY), repeat_of(**MAYBE)], mine=False, raw=UNSURE)
     action_id = made_action(store, cs_id)
     with store.transaction() as tx:
         tx.delete("action", action_id, _TEST, read_version=tx.get("action", action_id).version)
     with pytest.raises(StoreError, match=f"there is no action {action_id}"):
         release(store, cfg, cs_id, 1)
     assert store.read().get("changeset", cs_id).data["ops"][1]["status"] == "held"
-    ended, _ = run(store, cfg, [added(due=FRIDAY), repeat_of()], mine=False)
+    ended, _ = run(store, cfg, [added(due=FRIDAY), repeat_of(**MAYBE)], mine=False, raw=UNSURE)
     finish(store, cfg, made_action(store, ended))
     with pytest.raises(StoreError, match="can't be made to repeat"):
         release(store, cfg, ended, 1)
@@ -431,6 +447,129 @@ def test_done_early_makes_the_next_after_the_day_it_was_due(env):
     assert open_ones(store, first)[0]["due"] == "2026-11-13"
 
 
+def move(store, cfg, action_id, **fields) -> str:
+    """The person's own edit of a to-do's day or reminder, on its row."""
+    op = {
+        "op": "record.edit",
+        "record": {"kind": "action", "id": action_id},
+        "fields": fields,
+        "read_version": store.read().get("action", action_id).version,
+    }
+    return apply_as_person(store, cfg, [op], "Changed on screen")
+
+
+@pytest.mark.parametrize("nth", [1, 2], ids=["the first", "a later one"])
+def test_one_moved_earlier_and_done_never_comes_back_for_the_day_it_stood_for(env, nth):
+    cfg, store, clock = env
+    monday = date(2026, 11, 9)
+    clock.on(date(2026, 11, 2))
+    first = current = repeating(store, cfg, "every Monday", monday)
+    if nth == 2:
+        clock.on(monday)
+        finish(store, cfg, first)
+        current, monday = open_ones(store, first)[0]["id"], date(2026, 11, 16)
+    thursday = monday - timedelta(days=4)
+    move(store, cfg, current, due=thursday.isoformat())
+    clock.on(thursday)
+    done = finish(store, cfg, current)
+    (later,) = open_ones(store, first)
+    assert later["due"] == (monday + timedelta(days=7)).isoformat()  # not the same Monday again
+    # Undo of the ending still takes the one it made back, and finishing again makes the same one.
+    undo_changeset(store, done)
+    assert [a["id"] for a in open_ones(store, first)] == [current]
+    finish(store, cfg, current)
+    assert [a["due"] for a in open_ones(store, first)] == [(monday + timedelta(days=7)).isoformat()]
+
+
+def test_one_moved_later_counts_from_the_day_it_was_moved_to(env):
+    cfg, store, clock = env
+    first = repeating(store, cfg)  # Friday the 6th
+    move(store, cfg, first, due="2026-11-14")  # past the next Friday
+    clock.on(date(2026, 11, 14))
+    finish(store, cfg, first)
+    assert open_ones(store, first)[0]["due"] == "2026-11-20"
+
+
+def test_a_new_repeat_on_a_later_one_starts_from_its_own_day(env):
+    cfg, store, clock = env
+    first = repeating(store, cfg)
+    finish(store, cfg, first)
+    second = open_ones(store, first)[0]["id"]  # stands for Friday the 13th
+    move(store, cfg, second, due="2026-11-10")
+    make_repeat(store, cfg, second, "every day", date(2026, 11, 10))
+    clock.on(date(2026, 11, 10))
+    finish(store, cfg, second)
+    assert open_ones(store, first)[0]["due"] == "2026-11-11"  # the old Friday no longer counts
+
+
+def ended_by_edit(store, cfg, action_id):
+    finish(store, cfg, action_id)
+
+
+def ended_by_them(store, cfg, action_id):
+    they_finished(store, cfg, action_id, data(store, action_id)["owners"][0]["person"])
+
+
+@pytest.mark.parametrize("end", [ended_by_edit, ended_by_them])
+def test_the_next_keeps_its_promise_its_lead_days_and_its_reminder_at_the_same_time_of_day(env, end):
+    cfg, store, clock = env
+    here, other = zone(cfg), other_of(cfg)
+    clock.on(date(2026, 10, 20))
+    friday = date(2026, 10, 30)
+    first = repeating(store, cfg, start=friday, promised_to=[other], basis="said", said_by=pm_of(cfg), lead_days=3)
+    # The evening before, on the person's own clock: that clock goes back an hour between the two.
+    move(store, cfg, first, remind_at=datetime(2026, 10, 29, 18, 30, tzinfo=here).isoformat())
+    clock.on(friday)
+    end(store, cfg, first)
+    (later,) = open_ones(store, first)
+    assert {k: later[k] for k in ("promised_to", "basis", "said_by", "lead_days")} == {
+        "promised_to": [other],
+        "basis": "said",
+        "said_by": pm_of(cfg),
+        "lead_days": 3,
+    }
+    rings = datetime.fromisoformat(later["remind_at"])
+    assert rings == datetime(2026, 11, 5, 18, 30, tzinfo=here)
+    assert rings.utcoffset() == timedelta(hours=-5)  # half past six on their clock, not half past five
+
+
+def test_a_reminder_put_off_when_it_came_is_next_at_the_time_it_was_set_for(env):
+    cfg, store, clock = env
+    here = zone(cfg)
+    first = repeating(store, cfg)
+    clock.on(date(2026, 11, 2))
+    move(store, cfg, first, remind_at=datetime(2026, 11, 6, 9, 0, tzinfo=here).isoformat())
+    clock.on(FRIDAY)  # noon: it has come
+    move(store, cfg, first, remind_at=datetime(2026, 11, 6, 15, 0, tzinfo=here).isoformat())
+    finish(store, cfg, first)
+    assert datetime.fromisoformat(open_ones(store, first)[0]["remind_at"]) == datetime(2026, 11, 13, 9, 0, tzinfo=here)
+
+
+def test_a_reminder_left_where_it_was_when_the_day_moved_keeps_its_place_before_the_day(env):
+    cfg, store, clock = env
+    here = zone(cfg)
+    clock.on(date(2026, 11, 2))
+    first = repeating(store, cfg)
+    move(store, cfg, first, remind_at=datetime(2026, 11, 5, 9, 0, tzinfo=here).isoformat())  # the day before
+    move(store, cfg, first, due="2026-11-04")
+    clock.on(date(2026, 11, 4))
+    finish(store, cfg, first)
+    (later,) = open_ones(store, first)
+    assert later["due"] == "2026-11-13"
+    assert datetime.fromisoformat(later["remind_at"]) == datetime(2026, 11, 12, 9, 0, tzinfo=here)
+
+
+def test_a_repeat_with_no_reminder_or_promise_gets_none(env):
+    cfg, store, clock = env
+    first = repeating(store, cfg)
+    clock.on(date(2026, 11, 2))
+    move(store, cfg, first, remind_at=datetime(2026, 11, 6, 9, 0, tzinfo=zone(cfg)).isoformat())
+    move(store, cfg, first, remind_at=None)
+    finish(store, cfg, first)
+    (later,) = open_ones(store, first)
+    assert (later["remind_at"], later["promised_to"], later["basis"], later["lead_days"]) == (None, [], None, None)
+
+
 def test_dropped_makes_the_next_too(env):
     cfg, store, _ = env
     first = repeating(store, cfg)
@@ -439,6 +578,19 @@ def test_dropped_makes_the_next_too(env):
     assert data(store, first)["status"] == "dropped"
     (later,) = open_ones(store, first)
     assert later["due"] == "2026-11-13" and later["text"] == TEXT
+
+
+def test_a_to_do_dropped_because_its_project_ended_makes_no_next_and_undo_brings_it_back_repeating(env):
+    cfg, store, _ = env
+    first = repeating(store, cfg, project=PROJECT["id"])
+    before = {a.id for a in store.read().list("action")}
+    done = apply_as_person(store, cfg, [set_status(ending(cfg, store))], "Ended the project")
+    assert data(store, first)["status"] == "dropped"
+    assert {a.id for a in store.read().list("action")} == before, "a finished project hands over no new to-do"
+    undo_changeset(store, done)
+    assert data(store, first)["status"] == "open" and data(store, first)["repeat"]["phrase"] == WEEKLY
+    finish(store, cfg, first)
+    assert open_ones(store, first), "the project is open again, so it goes on repeating"
 
 
 def test_done_by_someone_else_makes_the_next_owned_by_the_same_people(env):
@@ -581,3 +733,64 @@ def test_mark_done_makes_the_next_and_reopening_takes_it_back_and_the_page_lists
     assert client.post(f"/api/actions/{action_id}/status", json={"status": "open"}).status_code == 200
     assert data(store, action_id)["status"] == "open"
     assert open_ones(store, action_id) == [{"id": action_id, **data(store, action_id)}]
+
+
+def edit(client, store, action_id, fields, repeat):
+    version = store.read().get("action", action_id).version
+    body = {"kind": "action", "id": action_id, "fields": fields, "read_version": version, "repeat": repeat}
+    return client.post("/api/records/edit", json=body)
+
+
+def test_a_save_that_changes_a_field_and_the_repeat_is_one_change_and_one_undo_puts_both_back(api):
+    client, store, cfg = api
+    action_id = todo(store, cfg, due=date(2026, 11, 9))
+    before = data(store, action_id)
+    done = edit(client, store, action_id, {"due": "2026-11-10"}, {"phrase": "every Tuesday"})
+    assert done.status_code == 200, done.text
+    after = data(store, action_id)
+    assert after["due"] == "2026-11-10" and after["repeat"]["rule"] == "FREQ=WEEKLY;BYDAY=TU"
+    assert client.post(f"/api/changesets/{done.json()['changeset']}/undo", json={}).status_code == 200
+    back = data(store, action_id)
+    assert (back["due"], back["repeat"]) == (before["due"], before["repeat"])
+
+
+def test_a_save_whose_repeat_cant_be_kept_changes_nothing(api):
+    client, store, cfg = api
+    action_id = todo(store, cfg, due=date(2026, 11, 9))
+    before = data(store, action_id)
+    unclear = edit(client, store, action_id, {"effort_minutes": 30}, {"phrase": "quarterly"})
+    assert unclear.status_code == 409 and "isn't clear" in unclear.json()["detail"]
+    off = edit(client, store, action_id, {"due": "2026-11-11"}, {"phrase": "every Tuesday"})
+    assert off.status_code == 409 and "2026-11-17" in off.json()["detail"]
+    assert data(store, action_id) == before
+
+
+def test_a_repeat_saved_against_an_older_version_is_refused_and_an_empty_one_stops_it(api):
+    client, store, cfg = api
+    action_id = todo(store, cfg, due=date(2026, 11, 9))
+    assert edit(client, store, action_id, {}, {"phrase": "every Monday"}).status_code == 200
+    old = store.read().get("action", action_id).version - 1
+    body = {"kind": "action", "id": action_id, "fields": {}, "read_version": old, "repeat": {"phrase": ""}}
+    stale = client.post("/api/records/edit", json=body)
+    assert stale.status_code == 409 and stale.headers["X-Cockpit-Needs"] == "look-again"
+    assert data(store, action_id)["repeat"] is not None
+    assert edit(client, store, action_id, {}, {"phrase": ""}).status_code == 200
+    assert data(store, action_id)["repeat"] is None
+
+
+def test_marked_done_on_the_screen_the_next_keeps_its_reminder_and_undo_takes_it_back(api):
+    client, store, cfg = api
+    here = zone(cfg)
+    today = repeats.local_today(store, cfg)
+    monday = today + timedelta(days=7 - today.weekday())
+    first = repeating(store, cfg, "every Monday", monday, promised_to=[other_of(cfg)], basis="said")
+    rings = datetime(monday.year, monday.month, monday.day, 8, 15, tzinfo=here)
+    move(store, cfg, first, remind_at=rings.isoformat())
+    move(store, cfg, first, due=(monday - timedelta(days=1)).isoformat())
+    assert client.post(f"/api/actions/{first}/status", json={"status": "done"}).status_code == 200
+    (later,) = open_ones(store, first)
+    assert later["due"] == (monday + timedelta(days=7)).isoformat() and later["promised_to"] == [other_of(cfg)]
+    again = datetime.fromisoformat(later["remind_at"]).astimezone(here)
+    assert (again.date(), again.time()) == (monday + timedelta(days=7), rings.time())
+    client.post(f"/api/actions/{first}/status", json={"status": "open"})
+    assert [a["id"] for a in open_ones(store, first)] == [first]

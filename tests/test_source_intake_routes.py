@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from api.app import create_app
 from engine import reading_lane, source_intake
+from tests.batch_lines import listed
 from tests.test_source_intake import (  # noqa: F401  (the fixture is used by every test here)
     item,
     mail,
@@ -47,7 +48,7 @@ def read(client):
 
 def kinds(client, *wanted):
     # The batches that need no decision are Handled's, beside what Today holds.
-    lines = [*client.get("/api/today/queue").json(), *client.get("/api/handled/batches").json()]
+    lines = listed(client, "/api")
     return [x for x in lines if x["kind"] in wanted]
 
 

@@ -31,6 +31,7 @@ const account = (name: string, extra: Partial<S["AiAccountView"]> = {}): S["AiAc
   key_state: extra.has_key === false ? "none" : "saved",
   key_where: null,
   key_ending: false,
+  wait_seconds: 90,
   answered_at: null,
   spent_today_usd: 0, equivalent_today_usd: 0,
   checked_for: [],
@@ -277,7 +278,7 @@ test("a row says what the account may see and whether its price is known (S-0918
   });
   open();
   const every = await row("Every");
-  expect(every).toHaveTextContent("Takes every kind of item");
+  expect(every).toHaveTextContent("Takes every kind of item, and an area only when you tick it there");
   expect(every).toHaveTextContent("Price: $1.00 to read and $5.00 to write, per million text units");
   const some = await row("Some");
   expect(some).toHaveTextContent("Takes only private, open items");
@@ -333,6 +334,33 @@ test("an account with nothing left and no reset reads out of credit when pay-per
   expect((await row("Plan")).textContent).not.toMatch(/credit|9999/);
 });
 
+test("an account held for a refused key reads so in its row, never out of credit (S-1739)", async () => {
+  api({
+    "GET ai/accounts": () => [account("metered", { label: "Metered", paused_until: "9999-01-01T00:00:00+00:00", hold_cause: "auth" })],
+  });
+  open();
+  expect(await row("Metered")).toHaveTextContent("Metered refused its key. Pending work is saved.");
+  expect((await row("Metered")).textContent).not.toMatch(/credit|9999/);
+});
+
+test("an account its lock-down check holds reads so in its row, never out of credit (S-1791)", async () => {
+  api({
+    "GET ai/accounts": () => [account("agent", { label: "Agent", paused_until: "9999-01-01T00:00:00+00:00", hold_cause: "unsafe" })],
+  });
+  open();
+  expect(await row("Agent")).toHaveTextContent("Agent can't be used safely yet. No check has shown that it can't read your files or open web pages.");
+  expect((await row("Agent")).textContent).not.toMatch(/credit|allowance|9999/);
+});
+
+test("an account whose model holds too little for a message reads so in its row, never out of credit (S-2538)", async () => {
+  api({
+    "GET ai/accounts": () => [account("local", { label: "Local", paused_until: "9999-01-01T00:00:00+00:00", hold_cause: "too_long" })],
+  });
+  open();
+  expect(await row("Local")).toHaveTextContent("Local's model can't hold a whole message. Pending work is saved. Give the model a longer context length");
+  expect((await row("Local")).textContent).not.toMatch(/credit|allowance|9999/);
+});
+
 test("a key that ends soon says so in the state line; a far end date is a quiet part of the line above", async () => {
   api({
     "GET ai/accounts": () => [
@@ -356,10 +384,26 @@ test("the menu holds the rest: test, make main, use as backup or stop, models, k
     await user.keyboard("{Escape}");
     return found;
   };
-  expect(await items("Main account")).toEqual(["Test", "Change AI models", "Replace access key", "Set the access key's expiry date", "Rename", "Remove"]);
-  expect(await items("Second account")).toEqual(["Test", "Make this the main account", "Stop using as backup", "Change AI models", "Replace access key", "Set the access key's expiry date", "Rename", "Remove"]);
+  expect(await items("Main account")).toEqual(["Test", "Change AI models", "Replace access key", "Set the access key's expiry date", "Set how long it has to answer", "Rename", "Remove"]);
+  expect(await items("Second account")).toEqual(["Test", "Make this the main account", "Stop using as backup", "Change AI models", "Replace access key", "Set the access key's expiry date", "Set how long it has to answer", "Rename", "Remove"]);
   // Its key is missing, so it can't be made the main account or a backup until one is added.
-  expect(await items("Trial account")).toEqual(["Test", "Change AI models", "Replace access key", "Set the access key's expiry date", "Rename", "Remove"]);
+  expect(await items("Trial account")).toEqual(["Test", "Change AI models", "Replace access key", "Set the access key's expiry date", "Set how long it has to answer", "Rename", "Remove"]);
+});
+
+test("a check that costs less than a cent says its amount, never just under a cent (S-1652)", async () => {
+  const user = userEvent.setup();
+  api({
+    "GET ai/accounts": () => [
+      account("main", { label: "Main account", used_for: ["routine", "deep"], answered_at: hoursAgo(1) }),
+      account("trial", { label: "Trial account", answered_at: hoursAgo(5) }),
+    ],
+    "POST ai/accounts/trial/switch-estimate": () => ({ offered: true, usd: 0.0021, cases: 1, runs: 1 }),
+  });
+  open();
+  await user.click(within(await row("Trial account")).getByRole("button", { name: "More actions for Trial account" }));
+  const make = await screen.findByRole("menuitem", { name: /Make this the main account/ });
+  await waitFor(() => expect(make).toHaveTextContent("Switch and check (about $0.0021)"));
+  expect(make).not.toHaveTextContent(/cent/);
 });
 
 test("Make this the main account shows its check and cost under it, switches, and keeps the one it replaces as the backup when that passes its check", async () => {
@@ -369,7 +413,7 @@ test("Make this the main account shows its check and cost under it, switches, an
       account("main", { label: "Main account", used_for: ["routine", "deep"], answered_at: hoursAgo(1) }),
       account("trial", { label: "Trial account", answered_at: hoursAgo(5) }),
     ],
-    "POST ai/accounts/trial/switch-estimate": () => ({ offered: true, usd: 0.8, cases: 4, runs: 3 }),
+    "POST ai/accounts/trial/switch-estimate": () => ({ offered: true, usd: 0.8, needs_go: true, confirm_above_usd: 0.1, left_today_usd: 5, cases: 4, runs: 1 }),
     "POST ai/accounts/trial/switch-check": () => ({ saved: SAVED, checking: true }),
     "POST ai/accounts/main/test?tier=routine&model=everyday": answered("main"),
     "POST ai/accounts/main/test?tier=deep&model=everyday": answered("main"),
@@ -385,12 +429,61 @@ test("Make this the main account shows its check and cost under it, switches, an
   expect(calls.some((c) => c.route === "POST ai/accounts/trial/switch-check")).toBe(false);
   await user.click(screen.getByRole("button", { name: "Go ahead" }));
   await waitFor(() =>
-    expect(calls.find((c) => c.route === "POST ai/accounts/trial/switch-check")?.body).toEqual({ fingerprint: "fp-1", use: { routine: "everyday", deep: "everyday" } }),
+    expect(calls.find((c) => c.route === "POST ai/accounts/trial/switch-check")?.body).toEqual({ fingerprint: "fp-1", use: { routine: "everyday", deep: "everyday" }, confirmed: true }),
   );
   await waitFor(() =>
     expect(calls.find((c) => c.route === "POST ai/accounts/main")?.body).toEqual({ fingerprint: "fp-1", backup: { routine: "everyday", deep: "everyday" } }),
   );
   expect(await screen.findByText("Helper now works with Trial account. Main account is the backup if it can't answer.")).toBeInTheDocument();
+});
+
+test("a switch whose check nobody can price, or that costs more than is left today, says so and waits for the go", async () => {
+  const user = userEvent.setup();
+  let offer: Record<string, unknown> = { offered: true, usd: null, needs_go: true, confirm_above_usd: 0.1, left_today_usd: 2, cases: 4, runs: 1 };
+  const calls = api({ "POST ai/accounts/main/switch-estimate": () => offer, "POST ai/accounts/main/switch-check": () => ({ saved: SAVED, checking: true }) });
+  open();
+  await menu(user, "Main account", "Change AI models");
+  await pick(user, EVERYDAY, "model-z");
+  await user.click(await screen.findByRole("button", { name: "Switch and check" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("What the check would cost isn't known: this account doesn't say what it costs.");
+  offer = { ...offer, usd: 3 };
+  await pick(user, EVERYDAY, "model-y");
+  await user.click(await screen.findByRole("button", { name: "Switch and check (about $3.00)" }));
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("This would cost about $3.00, more than the $2.00 left of your daily limit."));
+  expect(calls.some((c) => c.route === "POST ai/accounts/main/switch-check")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Go ahead" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST ai/accounts/main/switch-check")?.body).toMatchObject({ confirmed: true }));
+});
+
+test("the check of a switch says how far it is and what it cost, and Stop stops it; one that stopped says why", async () => {
+  const user = userEvent.setup();
+  let checks: S["AiSwitchProgress"][] = [{ tier: "routine", account: "main", model: "everyday", checking: true, why: null, done: 6, total: 15, spent_usd: 0.18, cost_unknown: false }];
+  const calls = api({
+    "GET ai/switches": () => checks,
+    "POST ai/switch/routine/stop": () => {
+      checks = [{ ...checks[0], checking: false, why: "You stopped it." }];
+      return { ok: true };
+    },
+  });
+  open();
+  expect(await screen.findByText("Checking everyday work on Main account. 6 of 15 done. $0.18 spent.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Stop checking everyday work on Main account" }));
+  expect(await screen.findByText("The check of everyday work on Main account didn't finish. You stopped it. 6 of 15 done. $0.18 spent.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Stop checking/ })).toBeNull();
+  expect(calls.filter((c) => c.route === "POST ai/switch/routine/stop")).toHaveLength(1);
+});
+
+test("the check of a switch to a model with no known price says the cost isn't known, never that nothing was spent", async () => {
+  api({
+    "GET ai/switches": () => [
+      { tier: "routine", account: "main", model: "everyday", checking: true, why: null, done: 6, total: 15, spent_usd: 0, cost_unknown: true },
+      { tier: "deep", account: "main", model: "harder", checking: false, why: "You stopped it.", done: 2, total: 15, spent_usd: 0, cost_unknown: true },
+    ],
+  });
+  open();
+  expect(await screen.findByText("Checking everyday work on Main account. 6 of 15 done. The cost isn't known.")).toBeInTheDocument();
+  expect(screen.getByText(/You stopped it\. 2 of 15 done\. The cost isn't known\./)).toBeInTheDocument();
+  expect(screen.queryByText(/\$0\.00/)).toBeNull();
 });
 
 test("when the account it replaces fails its check it is not made a backup, and the switch still happens", async () => {
@@ -620,6 +713,29 @@ test("Set the access key's expiry date sends the day, and clearing it sends the 
   await waitFor(() => expect(calls.find((c) => c.route === "POST ai/accounts/dated")?.body).toEqual({ fingerprint: "fp-1", clear_credential_expires: true }));
 });
 
+test("Set how long it has to answer starts on the wait it has, takes only a number in range, and sends it (S-1866)", async () => {
+  const user = userEvent.setup();
+  const calls = api({ "GET ai/accounts": () => [account("slow", { label: "Slow" }), account("agent", { label: "Program", adapter: "cli-agent" })], "POST ai/accounts/slow": () => SAVED });
+  open();
+  await menu(user, "Slow", "Set how long it has to answer");
+  const field = await screen.findByRole("spinbutton", { name: "Seconds to wait for it" });
+  await waitFor(() => expect(field).toHaveFocus());
+  expect(field).toHaveValue(90);
+  const saves = screen.getByRole("button", { name: "Save" });
+  expect(saves).toBeDisabled();
+  for (const wrong of ["4", "3601", "1.5"]) {
+    await user.clear(field);
+    await user.type(field, wrong);
+    expect(saves).toBeDisabled();
+  }
+  await user.clear(field);
+  await user.type(field, "600{Enter}");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST ai/accounts/slow")?.body).toEqual({ fingerprint: "fp-1", wait_seconds: 600 }));
+  expect(await screen.findByText("Slow now has 600 seconds to answer.")).toBeInTheDocument();
+  await menu(user, "Program", "Set how long it has to answer");
+  expect(await screen.findByText(/Its whole answer has to be ready in this time/)).toBeInTheDocument();
+});
+
 test("replacing the key takes the date typed with it, and drops the old key's date when none is typed", async () => {
   const user = userEvent.setup();
   const calls = api({
@@ -637,6 +753,48 @@ test("replacing the key takes the date typed with it, and drops the old key's da
   await user.type(await screen.findByLabelText("New access key"), "newer");
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST ai/accounts/dated")?.body).toEqual({ fingerprint: "fp-1", key: "newer", clear_credential_expires: true }));
+});
+
+test("a replaced key that doesn't work is said on its row, with what was typed kept, until one that works is saved (S-1435)", async () => {
+  const user = userEvent.setup();
+  let refuse = true;
+  const calls = api({
+    "POST ai/accounts/main": () => {
+      if (refuse) return new Refuse(400, "That key wasn't recognized. The account keeps the key it had.");
+      return SAVED;
+    },
+  });
+  open();
+  await menu(user, "Main account", "Replace access key");
+  const field = await screen.findByLabelText("New access key");
+  await user.type(field, "mistyped");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await within(await row("Main account")).findByRole("alert")).toHaveTextContent("The account keeps the key it had.");
+  expect(field).toHaveValue("mistyped");
+  expect(screen.queryByText(/Replaced the access key/)).toBeNull();
+  refuse = false;
+  await user.clear(field);
+  await user.type(field, "right");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Replaced the access key for Main account.")).toBeInTheDocument();
+  expect(calls.filter((c) => c.route === "POST ai/accounts/main").map((c) => (c.body as { key: string }).key)).toEqual(["mistyped", "right"]);
+  // The row reads its account again, so its state is the new key's.
+  await waitFor(() => expect(calls.filter((c) => c.route === "GET ai/accounts").length).toBeGreaterThan(1));
+});
+
+test("an account whose address isn't protected says what to change, and one on the person's own network can be accepted (S-1489)", async () => {
+  const user = userEvent.setup();
+  const calls = api({
+    "GET ai/accounts": () => [account("far", { label: "Far", unprotected: "service" }), account("near", { label: "Near", unprotected: "network" }), account("safe", { label: "Safe" })],
+    "POST settings": () => SAVED,
+  });
+  open();
+  const far = await row("Far");
+  expect(far).toHaveTextContent("It still works. Add the account again with its https:// address, then remove this one.");
+  expect(within(far).queryByRole("button", { name: /^Accept/ })).toBeNull();
+  expect((await row("Safe")).querySelector("[data-unprotected]")).toBeNull();
+  await user.click(within(await row("Near")).getByRole("button", { name: "Accept that Near is reached without protection on your network" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST settings")?.body).toMatchObject({ changes: { "ai.providers.near.accepted_unencrypted": true } }));
 });
 
 test("Rename changes the name the person sees and nothing else", async () => {
@@ -836,7 +994,7 @@ test("changing the model of an account that does the work is a switch: the cost 
   const go = await screen.findByRole("button", { name: "Switch and check (about $0.80)" });
   expect(screen.getByRole("button", { name: "Switch without checking" })).toBeInTheDocument();
   await user.click(go);
-  await waitFor(() => expect(calls.find((c) => c.route === "POST ai/accounts/main/switch-check")?.body).toEqual({ fingerprint: "fp-1", models: { everyday: "model-z" } }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST ai/accounts/main/switch-check")?.body).toEqual({ fingerprint: "fp-1", models: { everyday: "model-z" }, confirmed: true }));
   expect(await screen.findByText("Checking Main account. Today will show anything that needs attention.")).toBeInTheDocument();
 });
 
@@ -920,7 +1078,7 @@ test("no accounts says so, and a list that didn't load says so quietly", async (
   view.unmount();
   api({ "GET ai/accounts": () => new Refuse(500, "") });
   open();
-  expect(await screen.findByText("The list of AI accounts didn't load.")).toBeInTheDocument();
+  expect(await screen.findByText("The list of AI accounts couldn't be loaded.")).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: /AI accounts/ })).toBeNull();
 });
 
@@ -948,6 +1106,9 @@ const SKILLS: S["AiSkillsView"] = {
       models: [
         {
           model: "everyday",
+          measure_done: 0,
+          measure_total: 0,
+          measure_cost_unknown: false,
           skills: [
             skill("dates", "Dates", { measured: true, runs: 10, passes: 9, pass_rate: 0.9, age_days: 3, cost_per_pass_usd: 0.04 }),
             skill("use-term", "Using a term", { measured: true, runs: 4, passes: 1, pass_rate: 0.25, age_days: 0, below_min: true }),
@@ -955,7 +1116,7 @@ const SKILLS: S["AiSkillsView"] = {
             skill("evidence", "Quoting its evidence"),
           ],
         },
-        { model: "harder", skills: [skill("dates", "Dates", { measured: true, runs: 2, passes: 2, pass_rate: 1, age_days: 1 })] },
+        { model: "harder", measure_done: 0, measure_total: 0, measure_cost_unknown: false, skills: [skill("dates", "Dates", { measured: true, runs: 2, passes: 2, pass_rate: 1, age_days: 1 })] },
       ],
     },
   ],
@@ -976,10 +1137,24 @@ test("each row ends with one line of what it can do and See all opens the grid",
   expect(onCompare).toHaveBeenCalledTimes(1);
 });
 
+const ALL_PASS: S["AiSkillsView"] = {
+  min_score: 0.8,
+  stale_days: 60,
+  accounts: [{ name: "main", models: [{ model: "everyday", measure_done: 0, measure_total: 0, measure_cost_unknown: false, skills: [skill("dates", "Dates", { measured: true, runs: 10, passes: 9, pass_rate: 0.9, age_days: 3 }), skill("owners", "Owners", { measured: true, runs: 5, passes: 5, pass_rate: 1, age_days: 1 })] }] }],
+};
+
+test("an account that passed every test says so in one plain line (S-1346)", async () => {
+  api({ "GET ai/skills": () => ALL_PASS });
+  renderApp(<AiAccounts local onCompare={vi.fn()} />);
+  const main = await row("Main account");
+  await waitFor(() => expect(main).toHaveTextContent("Tested on all 2 kinds of work: all passed"));
+  expect(main).not.toHaveTextContent("Good at");
+});
+
 const NONE_YET: S["AiSkillsView"] = {
   min_score: 0.8,
   stale_days: 60,
-  accounts: [{ name: "main", models: [{ model: "everyday", skills: [skill("dates", "Dates"), skill("owners", "Owners")] }] }],
+  accounts: [{ name: "main", models: [{ model: "everyday", measure_done: 0, measure_total: 0, measure_cost_unknown: false, skills: [skill("dates", "Dates"), skill("owners", "Owners")] }] }],
 };
 
 test("an account with no result yet says Not checked yet with a Measure button, never Good at 0 of 2", async () => {
@@ -994,7 +1169,7 @@ test("an account with no result yet says Not checked yet with a Measure button, 
   await waitFor(() => expect(main).toHaveTextContent("Not checked yet"));
   expect(main).not.toHaveTextContent("Good at");
   expect(main).not.toHaveTextContent("not checked yet ·");
-  await user.click(within(main).getByRole("button", { name: "Check the skills of Main account" }));
+  await user.click(within(main).getByRole("button", { name: "Test the skills of Main account" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST ai/skills/main/measure")).toBe(true));
 });
 
@@ -1006,7 +1181,7 @@ test("Measure on a row goes to the compare page to ask first when the cost is ov
     "POST ai/skills/main/estimate": () => ({ models: ["everyday"], level: "internal", cases: 4, skipped: 0, runs: 3, usd: 0.9, confirm_above_usd: 0.1, needs_go: true }),
   });
   renderApp(<AiAccounts local onCompare={onCompare} />);
-  await user.click(await within(await row("Main account")).findByRole("button", { name: "Check the skills of Main account" }));
+  await user.click(await within(await row("Main account")).findByRole("button", { name: "Test the skills of Main account" }));
   await waitFor(() => expect(onCompare).toHaveBeenCalledTimes(1));
   expect(calls.some((c) => c.route === "POST ai/skills/main/measure")).toBe(false);
 });

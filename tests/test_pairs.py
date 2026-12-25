@@ -84,9 +84,9 @@ def test_the_scenario_lists_its_expected_differences_and_a_month_of_noise():
     assert len(scenario["differences"]) >= 2
     inputs = [s["input"] for s in scenario["history"] if "input" in s]
     assert any(s.get("watched") for s in inputs), "a re-saved file"
-    assert any("moved" in str(s["pasted"]) for s in inputs), "a moved meeting"
+    assert any("moved" in str(s.get("pasted")) for s in inputs), "a moved meeting"
     assert sum(not s["answer"]["ops"] for s in inputs) >= 2, "mail with nothing to record"
-    assert any("correct" in s for s in scenario["history"]) and any("keep_all" in s for s in scenario["history"])
+    assert any("correct" in s for s in scenario["history"])
 
 
 #: One ordinary working week of input as the designer counted it: the share of incoming changes of each kind, and the
@@ -145,7 +145,7 @@ def test_a_negative_pair_fails_when_the_later_output_changes(monkeypatch):
 
 def test_a_pair_that_keeps_nothing_fails_because_the_packet_lacks_what_was_learned(monkeypatch):
     def not_kept(pair):
-        pair["first"]["keep"] = False
+        pair["first"]["keep"] = "discard"
 
     result = edited(monkeypatch, DEMO_B, "routing", not_kept)
     assert not result.passed and any("the packet doesn't hold" in m for m in result.missing)
@@ -190,10 +190,13 @@ def test_an_unexpected_entry_goes_to_the_extras_when_they_are_asked_for_and_to_t
     assert joined.lines == ["a", "b", extra[0]] and joined.weight == 1.0 and joined.reaches
 
 
-def test_something_active_that_the_person_did_not_keep_fails_unless_their_own_act_made_it(monkeypatch):
-    assert run(DEMO_A, "not-a-project").passed
-    result = edited(monkeypatch, DEMO_A, "not-a-project", lambda pair: pair["first"].pop("allow_active"))
-    assert not result.passed and any("became active without the person's Keep" in m for m in result.missing)
+def test_a_pair_says_whether_what_was_learned_is_in_use_or_waits_for_a_yes(monkeypatch):
+    def expect(status):
+        return lambda pair: [e.update(status=status) for e in pair["first"]["expect_proposal"]]
+
+    assert edited(monkeypatch, DEMO_B, "routing", expect("active")).passed
+    result = edited(monkeypatch, DEMO_B, "routing", expect("held"))
+    assert not result.passed and any("no proposal like" in m for m in result.missing)
 
 
 def test_a_stage_that_cannot_go_on_says_why(monkeypatch):

@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/"
+  xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel rdf:about="https://@@NEWS@@/"><title>Harbor notices</title><link>https://@@NEWS@@/</link>
+<items><rdf:Seq><rdf:li rdf:resource="https://@@NEWS@@/n/1"/><rdf:li rdf:resource="https://@@NEWS@@/n/2"/></rdf:Seq></items>
+</channel>
+<item rdf:about="https://@@NEWS@@/n/1"><title>Pier closed</title><link>https://@@NEWS@@/n/1</link>
+<description>The east pier is closed for repairs.</description><dc:date>2030-03-04T09:00:00Z</dc:date></item>
+<item rdf:about="https://@@NEWS@@/n/2"><title>Ferry times</title><link>https://@@NEWS@@/n/2</link>
+<description>The evening ferry leaves at seven.</description><dc:date>2030-03-03T09:00:00Z</dc:date></item>
+</rdf:RDF>

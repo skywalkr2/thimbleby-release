@@ -7,18 +7,20 @@ import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { copyMessage } from "../lib/copy";
 import { useToasts } from "../lib/toasts";
+import { senderShown } from "../lib/queue-words";
 import { useWords } from "../lib/wording";
 import { useMessageActs } from "./MessageActs";
 import type { MenuAction } from "./RowMenu";
 import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
 import { OriginLink } from "./Origin";
+import { LeftOutNote } from "./DraftNotes";
 type Line = S["QueueLineView"];
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
-/** The words of a reply line: who it is to and what the message was about. */
+/** The words of a reply line: who it is to (with their address when nobody known has it) and what the message was about. */
 export function replyTitle(line: Line, t: T): string {
-  const name = line.person_name ?? line.sender ?? t("queue.title.someone");
+  const name = line.person_name ?? (senderShown(line.sender, line.sender_address, t) || t("queue.title.someone"));
   return t("queue.reply.title", { name, subject: line.subject ?? "" });
 }
 
@@ -89,7 +91,7 @@ export function useReplyChoices(line: Line, onClosed?: () => void): ReplyChoices
       />
     ) : asking === "edit" ? (
       <EditForm
-        value={draft}
+        value={draft || (line.reply_unread ?? "")}
         message={line.reply_message ?? ""}
         onSave={(text) =>
           void act(
@@ -109,8 +111,10 @@ export function useReplyChoices(line: Line, onClosed?: () => void): ReplyChoices
   const toMessage = message.menu(["reply"]);
   const copyEntry: MenuAction = { id: "copy-reply", label: t("queue.reply.copy"), run: () => void copy() };
   if (draft && message.canAct) {
-    return { primary: { label: t("queue.reply.send"), run: () => void message.replyNow(draft) }, menu: [copyEntry, ...toMessage, noReply, another, edit], form: shown };
+    return { primary: { label: t("queue.reply.send"), run: () => void message.replyNow(draft, line.secret_left_out) }, menu: [copyEntry, ...toMessage, noReply, another, edit], form: shown };
   }
+  // A draft to someone nobody knows may say what the records hold: it is read, and kept or changed, before it can be copied or sent.
+  if (!draft && line.reply_unread) return { primary: { label: t("queue.reply.read_draft"), run: () => setAsking("edit") }, menu: [...toMessage, noReply, another], form: shown };
   return draft
     ? { primary: { label: t("queue.reply.copy"), run: () => void copy() }, menu: [...toMessage, noReply, another, edit], form: shown }
     : { primary: { label: t("queue.reply.write"), run: () => setAsking("edit") }, menu: [...toMessage, noReply, another], form: shown };
@@ -141,9 +145,32 @@ export function ReplyDraft(props: { line: Line }) {
         )
       )}
       <OriginLink origin={props.line.origin} label={t("queue.reply.open_message")} />
+      {props.line.sender_address && (
+        <p className="problem-note" data-unknown-sender="">
+          {props.line.sender_alike_name
+            ? t("queue.reply.unknown_alike", { person: props.line.sender_alike_name, address: props.line.sender_address })
+            : t("queue.reply.unknown", { address: props.line.sender_address })}
+        </p>
+      )}
+      {props.line.sender_unsaid && (
+        <p className="problem-note" data-sender-unsaid="">
+          {t("queue.reply.unsaid")}
+        </p>
+      )}
+      {props.line.reply_address && (
+        <p className="problem-note" data-reply-address="">
+          {t("queue.reply.goes_to", { address: props.line.reply_address })}
+        </p>
+      )}
+      {(props.line.reply_leaves_out ?? []).length > 0 && (
+        <p className="problem-note" data-reply-leaves-out="">
+          {t("queue.reply.leaves_out", { who: (props.line.reply_leaves_out ?? []).join(" · ") })}
+        </p>
+      )}
       {draft ? (
         <>
           <span className="hint">{t(props.line.reply_reviewed ? "queue.reply.reviewed" : "queue.reply.draft")}</span>
+          <LeftOutNote show={props.line.secret_left_out} />
           <p className="reply-text">{draft}</p>
           {/* A reply answers an email, so the address it goes to came from one: said where the person copies or sends it. */}
           <span className="hint" data-outside-step="">
@@ -151,7 +178,7 @@ export function ReplyDraft(props: { line: Line }) {
           </span>
         </>
       ) : (
-        <span className="hint">{t("queue.reply.no_draft")}</span>
+        <span className="hint">{t(props.line.reply_unread ? "queue.reply.held" : "queue.reply.no_draft")}</span>
       )}
     </div>
   );

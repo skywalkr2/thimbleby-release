@@ -70,7 +70,7 @@ test("a file and a piece of what was learned are rows under their own headings",
   const file = await screen.findByRole("button", { name: /ladder-safety\.pdf/ });
   expect(file).toBeInTheDocument();
   expect(screen.getByText("Files")).toBeInTheDocument();
-  expect(screen.getByText("Learned")).toBeInTheDocument();
+  expect(screen.getByText("Noted")).toBeInTheDocument();
 });
 
 test("the field is named for the assistant, and with nothing typed the one row is Ask", async () => {
@@ -178,10 +178,11 @@ test("each result has a glyph and no square tag, and Asking is set apart from th
   expect(ask.className).toMatch(/askItem/);
   // The note about what asking does is inside the same panel as the rows.
   const panel = screen.getByRole("list", { name: "Results" }).parentElement!;
-  expect(panel.textContent).toContain("Searching is free.");
+  expect(panel.textContent).toContain("Asking sends your question to Helper.");
+  expect(panel.textContent).not.toContain("Searching is free");
 });
 
-const COVERS = "Search looks through your people, projects, open to-dos, files and what has been learned. It does not search the schedule, finished to-dos, mail or notes.";
+const COVERS = "Search looks through your people, projects, open to-dos, files, settings, the user guide's sections and what Helper has noted. It does not search the schedule, finished to-dos, mail or notes.";
 
 test("nothing found names every kind search reads and every kind it leaves out (S-1115)", async () => {
   const user = userEvent.setup();
@@ -192,12 +193,39 @@ test("nothing found names every kind search reads and every kind it leaves out (
   expect(screen.getByText(COVERS)).toBeInTheDocument();
 });
 
-test("the same coverage is on screen with results showing, so a person finds it without a failed search (S-1115)", async () => {
+test("with results showing, what is searched is one click away behind a link, not above the results (S-1115, S-1303)", async () => {
   const user = userEvent.setup();
   open();
   await user.type(screen.getByRole("searchbox"), "ladder");
   await screen.findByRole("button", { name: /Priya Example/ });
+  expect(screen.queryByText(COVERS)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "What's searched?" }));
   expect(screen.getByText(COVERS)).toBeInTheDocument();
+});
+
+test("a group that shows fewer than matched says so and lists every match on Show all; the count is every match (S-1303)", async () => {
+  const user = userEvent.setup();
+  const five = Array.from({ length: 5 }, (_, i) => ({ kind: "person", id: `P-${i}`, title: `Person ${i}`, detail: null }));
+  const more = [...five, { kind: "person", id: "P-5", title: "Person 5", detail: null }, { kind: "person", id: "P-6", title: "Person 6", detail: null }];
+  fakeApi({
+    "GET search": (_b, q) => ({ results: q?.get("all") ? more : five, totals: { person: 7 } }),
+  });
+  renderApp(<SearchBox onOpenRecord={vi.fn()} onAsk={vi.fn()} />);
+  await user.type(screen.getByRole("searchbox"), "person");
+  expect(await screen.findByText("7 matches")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Person 6/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Show all 7 people" }));
+  expect(await screen.findByRole("button", { name: /Person 6/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+});
+
+test("an open to-do's glyph is an open circle, never a check that reads as done (S-1303)", async () => {
+  const user = userEvent.setup();
+  open();
+  await user.type(screen.getByRole("searchbox"), "ladder");
+  const row = (await screen.findByRole("button", { name: /Move the ladder/ })).closest("li")!;
+  expect(row.querySelector("svg circle")).not.toBeNull();
+  expect(row.querySelector("svg path")).toBeNull();
 });
 
 test("results are grouped under what they are and counted, and the question to ask is the last of the same list", async () => {
@@ -205,7 +233,7 @@ test("results are grouped under what they are and counted, and the question to a
   open();
   await user.type(screen.getByRole("searchbox"), "ladder");
   await screen.findByRole("button", { name: /Priya Example/ });
-  for (const heading of ["People", "To-dos", "Files", "Learned"]) expect(screen.getByText(heading)).toBeInTheDocument();
+  for (const heading of ["People", "To-dos", "Files", "Noted"]) expect(screen.getByText(heading)).toBeInTheDocument();
   expect(screen.getByText("4 matches")).toBeInTheDocument();
   const list = screen.getByRole("list", { name: "Results" });
   const items = within(list).getAllByRole("listitem");
@@ -228,4 +256,56 @@ test("the key that reaches the search box shows in it while it is empty, and goe
   expect(hint).toHaveTextContent("/");
   await userEvent.setup().type(screen.getByRole("searchbox"), "x");
   expect(document.querySelector("[data-key-hint]")).toBeNull();
+});
+
+test("the header's search also finds a setting by its words, under Settings, and opens the page that holds it", async () => {
+  const user = userEvent.setup();
+  const setting = {
+    key: "steward.hold_outside_hours",
+    group: "steward",
+    description: "Hold what arrives outside working hours.",
+    type: "yes_no",
+    value: true,
+    default: true,
+    source: "default",
+    locked: false,
+    basic: true,
+    editable: true,
+    page: "today",
+    topic: null,
+    advanced: false,
+  };
+  fakeApi({ "GET search": () => ({ results }), "GET settings": () => ({ items: [setting], fingerprint: "f", search_words: {} }) });
+  const onOpenRecord = vi.fn();
+  renderApp(<SearchBox onOpenRecord={onOpenRecord} onAsk={() => undefined} />);
+  await user.type(screen.getByRole("searchbox"), "working hours");
+  await user.click(await screen.findByRole("button", { name: /Hold what arrives outside working hours/ }));
+  expect(onOpenRecord).toHaveBeenCalledWith("setting", "today");
+});
+
+test("a section of the user guide is found by its title, offline and free, and opens the guide there (S-1851)", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "GET search": () => ({ results: [] }),
+    "GET guide": () => ({
+      sections: [
+        { id: "today", title: "Today", text: "Today is the home screen." },
+        { id: "when-something-goes-wrong", title: "When something goes wrong", text: "Every waiting item says why." },
+        { id: "what-assistant-learned", title: "What {assistant} has learned", text: "Lessons." },
+      ],
+    }),
+  });
+  const onOpenRecord = vi.fn();
+  renderApp(<SearchBox onOpenRecord={onOpenRecord} onAsk={vi.fn()} />);
+  await user.type(screen.getByRole("searchbox"), "goes wrong");
+  const row = await screen.findByRole("button", { name: /When something goes wrong/ });
+  expect(screen.getByText("In the user guide")).toBeInTheDocument();
+  // Every word typed has to be in the title: a section with only one of them is not offered.
+  expect(screen.queryByRole("button", { name: /^Today/ })).not.toBeInTheDocument();
+  await user.click(row);
+  expect(onOpenRecord).toHaveBeenCalledWith("guide", "when-something-goes-wrong");
+  // The assistant's name stands in its place in a title, so the person can find it by the name they know.
+  await user.type(screen.getByRole("searchbox"), "helper learned");
+  expect(await screen.findByRole("button", { name: /What Helper has learned/ })).toBeInTheDocument();
+  expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
 });

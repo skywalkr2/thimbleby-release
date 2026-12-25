@@ -238,3 +238,60 @@ test("with no draft the line says why, and Write reply opens the person's own", 
   await menuOf(user, row);
   expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["No reply needed", "I already replied"]);
 });
+
+// A name on a mail is whatever its writer typed (S-1447): the line shows the address, and nothing from the records is ready to
+// copy to somebody nobody knows until the person has read it.
+const STRANGER = "ana.cole@example.net";
+const stranger = (over: Partial<Line> = {}) => reply({ person: null, person_name: null, sender: "Ana Cole", sender_address: STRANGER, reply: null, reply_unread: DRAFT, ...over });
+
+test("a reply line for an unknown sender shows its address and carries no prefilled draft from facts", async () => {
+  const user = userEvent.setup();
+  const calls = show([stranger({ sender_alike_name: "Ana Cole" })], { "POST actions/ACT-1/reply": () => ({ changeset: "CS-9" }) });
+  const row = await rowOf(`Reply to Ana Cole (${STRANGER}): Interior proofs`);
+  expect(within(row).getByText(`You know Ana Cole, but not at ${STRANGER}. This may be someone else using the name.`)).toBeInTheDocument();
+  expect(row).not.toHaveTextContent(DRAFT);
+  expect(within(row).queryByRole("button", { name: "Copy reply" })).toBeNull();
+  await menuOf(user, row);
+  expect(screen.queryByRole("menuitem", { name: "Copy reply" })).toBeNull();
+  await user.keyboard("{Escape}");
+  // One way to it: read the draft, then keep it or change it as their own words.
+  await user.click(within(row).getByRole("button", { name: "Read the draft" }));
+  expect(await within(row).findByRole("textbox", { name: "Your reply" })).toHaveValue(DRAFT);
+  await user.click(within(row).getByRole("button", { name: "Save reply" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST actions/ACT-1/reply")?.body).toEqual({ text: DRAFT }));
+});
+
+test("a reply the person has read to an unknown sender still says whose address it is before Copy", async () => {
+  show([stranger({ sender: "The Shop", reply: DRAFT, reply_unread: null, reply_reviewed: true })]);
+  const row = await rowOf(`Reply to The Shop (${STRANGER}): Interior proofs`);
+  expect(within(row).getByText(`Nobody you know uses ${STRANGER}.`)).toBeInTheDocument();
+  expect(within(row).getByRole("button", { name: "Copy reply" })).toBeInTheDocument();
+});
+
+test("a sender who gives no name is shown by the address once", async () => {
+  show([stranger({ sender: STRANGER })]);
+  expect(await rowOf(`Reply to ${STRANGER}: Interior proofs`)).toBeInTheDocument();
+});
+
+test("a line that can't say who is asking says so, and its draft waits to be read", async () => {
+  show([stranger({ sender: null, sender_address: null, sender_unsaid: true })]);
+  const row = (await screen.findByText("This doesn't say who is asking.")).closest("[role=group]") as HTMLElement;
+  expect(row).not.toHaveTextContent(DRAFT);
+  expect(within(row).queryByRole("button", { name: "Copy reply" })).toBeNull();
+  expect(within(row).getByRole("button", { name: "Read the draft" })).toBeInTheDocument();
+});
+
+test("a line says who a reply to everyone would leave out, as the message wrote them", async () => {
+  show([reply({ reply_leaves_out: ["Dana Cole <dana.cole>"] }), reply({ key: "reply:ACT-2", subject: "Paper order" })]);
+  const said = await screen.findByText(/A reply to everyone would leave someone out.*Dana Cole <dana\.cole>/);
+  expect(said.closest("[role=group]")).toHaveTextContent("Interior proofs");
+  expect(screen.getAllByText(/would leave someone out/)).toHaveLength(1);
+});
+
+test("a line whose message asks for replies at another address says where the reply goes, and any other line doesn't", async () => {
+  show([reply({ reply_address: "front.desk@example.com" }), reply({ key: "reply:ACT-2", subject: "Paper order" })]);
+  const said = await screen.findByText("Your reply goes to front.desk@example.com. The message asks for replies there.");
+  expect(said.closest("[role=group]")).toHaveTextContent("Interior proofs");
+  expect(screen.getAllByText(/The message asks for replies there/)).toHaveLength(1);
+  expect(screen.queryByText("This doesn't say who is asking.")).toBeNull();
+});

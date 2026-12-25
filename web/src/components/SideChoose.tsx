@@ -1,5 +1,5 @@
-// What the line that asks which side some items belong to opens (design 6.32, 7.7): the items the assistant couldn't place
-// and left under Personal, each in one question ("These 4 items might be Hale Upholstery's. Move them there?"). When they
+// What the line that asks which side some items belong to opens (design 6.32, 7.7): the items an earlier version couldn't
+// place and left under Personal, each in one question ("These 4 items might be Hale Upholstery's. Move them there?"). When they
 // could be on several sides the question says so and has a list of those sides, starting on the first (the side the
 // calendar or mailbox they came from serves, when it serves one). Move says what it changes first (the items will be
 // visible with that side's work), is the person's own change and has Undo; Keep leaves them under Personal and they are not
@@ -61,11 +61,8 @@ function SideQuestion(props: { question: Question }) {
         message:
           tn("filing.moved", done.count, { side: to.name }) +
           ((done.kept ?? 0) > 0 ? ` ${tn("filing.stay_done", done.kept ?? 0, { where: stays })}` : "") +
-          (done.rule ? ` ${t("filing.rule_proposed")}` : ""),
-        undo: async () => {
-          const report = await api.undo(done.changeset);
-          if (!report.restored.length) throw new Error("not undone");
-        },
+          (done.rule ? ` ${t("filing.rule_added")}` : ""),
+        undo: () => api.undo(done.changeset),
       }),
     );
   const keep = () =>

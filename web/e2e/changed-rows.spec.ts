@@ -39,7 +39,7 @@ for (const width of [1280, 600]) {
     await page.evaluate(() => {
       window.location.hash = "work/changed";
     });
-    await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible(LOADED);
+    await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible(LOADED);
     const lists = page.locator("ol").filter({ has: page.locator("[data-row]") }).first();
     await expect(lists.locator("> [data-row]")).toHaveCount(12, LOADED);
     const rows = await lists.locator("> [data-row]").evaluateAll((els) =>
@@ -103,7 +103,7 @@ test("What changed lists no work in progress: no group for it and no row of it, 
   await page.evaluate(() => {
     window.location.hash = "work/changed";
   });
-  await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible(LOADED);
+  await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible(LOADED);
   const rows = (await (await listed).json()) as Array<{ state: string; cause: unknown; dismissed: boolean }>;
   for (const row of rows) {
     expect(row.dismissed || !["queued", "running"].includes(row.state), "the list holds no work in progress, whatever it waits for").toBe(true);

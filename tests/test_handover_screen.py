@@ -351,3 +351,131 @@ def test_the_route_and_the_background_pass_never_run_at_once(two, tmp_path):  # 
             worker._sync_lock.release()
         t.join(10)
         assert seen == ["200"]
+
+
+def test_each_side_lists_its_newest_changes_in_words_and_the_newer_copy_is_marked(two):  # noqa: F811
+    from engine.handover import situation
+
+    a, cfg_a, _, _, _ = diverge(two)
+    found = situation(a, cfg_a)
+    assert found.here.recent and len(found.here.recent) <= 5 and found.folder.recent
+    assert "Made on A" in " ".join(found.here.recent) and "Made on B" in " ".join(found.folder.recent)
+    assert not any("PRJ-" in line for line in found.here.recent + found.folder.recent)
+
+
+# ---- a folder whose history can't be read (S-1664) -------------------------------------------------------------
+
+
+def _files(folder):
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def _damage_history(folder, *, manifest_matches):
+    """Change one byte in the middle of the folder's sealed history, as a writer's fault or a bad copy would; with
+    `manifest_matches` the manifest's hash is made to match, so the check that fails is the unsealing."""
+    import hashlib
+    import json
+
+    path, manifest_path = folder / ".cockpit" / "export" / "ledger.jsonl", folder / ".cockpit" / "manifest.json"
+    good = {path: path.read_bytes(), manifest_path: manifest_path.read_bytes()}
+    raw = bytearray(good[path])
+    raw[len(raw) // 2] ^= 0x01
+    path.write_bytes(bytes(raw))
+    if manifest_matches:
+        manifest = json.loads(manifest_path.read_text())
+        manifest[".cockpit/export/ledger.jsonl"] = hashlib.sha256(bytes(raw)).hexdigest()
+        manifest_path.write_text(json.dumps(manifest))
+    return good
+
+
+def ahead_of_a_damaged_folder(two, manifest_matches):  # noqa: F811
+    """This computer is ahead of the folder, and one byte of the folder's sealed history is changed."""
+    from engine.handover import open_workspace, release
+
+    a, cfg_a, _, _, folder = two
+    open_workspace(a, cfg_a)
+    write(a, cfg_a)
+    release(a, cfg_a)
+    change(a, cfg_a, "Made here after the write")
+    good = _damage_history(folder, manifest_matches=manifest_matches)
+    return a, cfg_a, folder, good
+
+
+@pytest.mark.parametrize("manifest_matches", [False, True], ids=["hash", "seal"])
+def test_a_start_on_a_damaged_folder_history_opens_held_takes_no_lease_and_writes_nothing(two, manifest_matches):  # noqa: F811
+    from engine.handover import open_or_hold, read_lease
+    from engine.storage import Store
+    from engine.worker import Events, Worker
+
+    a, cfg_a, folder, _ = ahead_of_a_damaged_folder(two, manifest_matches)
+    before, lease = _files(folder), read_lease(folder)
+    opened = open_or_hold(a, cfg_a)
+    assert opened.action == "held" and opened.held == "unreadable" and opened.problem
+    assert opened.problem in opened.message and "Settings" in opened.message
+    assert "Made here after the write" in projects(a, cfg_a)  # this computer's own copy, untouched
+    store = Store(a.db_path, cfg=cfg_a)
+    try:
+        worker = Worker(a, store, cfg_a, Events())
+        worker.hold_sync(unreadable=opened.problem)
+        assert worker.handover_state() == ("unreadable", opened.problem)
+        assert not worker.sync_if_changed()  # no write, no outside-edit pass, no heartbeat
+        worker.release_folder()
+    finally:
+        store.close()
+    assert _files(folder) == before and read_lease(folder) == lease
+
+
+def test_the_next_start_reads_the_folder_again_and_carries_on_once_it_reads_cleanly(two):  # noqa: F811
+    from engine.handover import install_id, open_or_hold, read_lease
+
+    a, cfg_a, folder, good = ahead_of_a_damaged_folder(two, manifest_matches=True)
+    assert open_or_hold(a, cfg_a).action == "held"
+    # The person puts the folder right (a good copy back from the other computer or the sync service's history).
+    for path, data in good.items():
+        path.write_bytes(data)
+    opened = open_or_hold(a, cfg_a)
+    assert opened.action == "newer_here" and not opened.held
+    assert read_lease(folder).holder == install_id(a)
+
+
+def test_a_damaged_history_drops_a_choice_noted_against_the_earlier_folder(two):  # noqa: F811
+    from engine.handover import choose, chosen, open_or_hold
+
+    a, cfg_a, _, _, folder = diverge(two)
+    choose(a, cfg_a, "folder")
+    _damage_history(folder, manifest_matches=True)
+    opened = open_or_hold(a, cfg_a)
+    assert opened.held == "unreadable" and chosen(a) is None
+    assert "Made on A" in projects(a, cfg_a) and "Made on B" not in projects(a, cfg_a)  # nothing was replaced
+
+
+def test_today_and_the_page_show_the_refusals_words_and_a_choice_is_refused(two, tmp_path):  # noqa: F811
+    from engine.handover import open_or_hold
+
+    a, cfg_a, folder, _ = ahead_of_a_damaged_folder(two, manifest_matches=True)
+    opened = open_or_hold(a, cfg_a)
+    app = create_app(a, cfg_a, TOKEN, ui_dist=tmp_path / "no-ui", sync_held=True, folder_unreadable=opened.problem)
+    with TestClient(app, headers=HEADERS) as client:
+        [line] = [x for x in client.get("/api/today/queue").json() if x["kind"] == "handover"]
+        assert line["state"] == "unreadable" and line["group"] == "decide" and line["text"] == opened.problem
+        page = client.get("/api/sync/handover").json()
+        assert page["state"] == "unreadable" and page["problem"] == opened.problem and page["folder_set"]
+        assert client.get("/api/sync").json()["handover"] == "unreadable"
+        assert client.post("/api/sync/handover", json={"which": "here"}).status_code == 409
+        assert client.post("/api/sync/check").json()["state"] == "unreadable"  # Check now writes nothing either
+
+
+def test_the_installed_apps_start_builds_the_held_app_on_a_damaged_history(two, tmp_path):  # noqa: F811
+    from engine.cli import make_app
+    from engine.handover import open_or_hold, read_lease
+
+    a, cfg_a, folder, _ = ahead_of_a_damaged_folder(two, manifest_matches=True)
+    before, lease = _files(folder), read_lease(folder)
+    opened = open_or_hold(a, cfg_a)
+    app, shut_down = make_app(a, cfg_a, TOKEN, opened, on_restart=lambda: None, on_erased=lambda: None)
+    try:
+        worker = app.state.worker
+        assert worker.sync_held and worker.handover_state() == ("unreadable", opened.problem)
+    finally:
+        shut_down()
+    assert _files(folder) == before and read_lease(folder) == lease

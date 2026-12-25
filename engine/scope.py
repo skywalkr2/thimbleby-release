@@ -70,7 +70,8 @@ def findings(op: OpModel, view: Any, people: Any, language: Any, project_id: str
             (
                 "other-team-item",
                 "everyone this action is for is on another team: record it as a fact, unless the input says you owe "
-                "it something",
+                "it something. The fact's words say who does what and by which day; it gets no date of its own, which "
+                "is only for a project's deadline, renewal or the like",
             )
         ]
     return []

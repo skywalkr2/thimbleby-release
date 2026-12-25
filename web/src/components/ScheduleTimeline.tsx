@@ -1,14 +1,14 @@
 // The Timeline view of the calendar page (design 7.7): where each piece of work stands over the coming weeks. One lane for each
-// project that has something in the range, grouped under its side; on a lane a circle is a calendar entry, a square a to-do or a
-// promise with a day, a diamond a project's target day or a dated fact, and a bar is a thing that runs over several days. Days
+// project that has something in the range, grouped under its side; on a lane a filled circle is a calendar entry, an open ring a to-do
+// or a promise with a day (a mark, not a box to tick: the item opens its page), a diamond a project's target day or a dated fact, and a bar is a thing that runs over several days. Days
 // people don't work are hatched on the lanes they apply to, and each item is a button: focus or hover show its details under the
 // lanes, and Enter opens a calendar entry's details or the page of anything else. In a window too narrow for the weeks the same
 // items are a list by week, so nothing scrolls sideways. Shapes are drawn by the styles and every item has its kind, day and
 // state in its name, so nothing is told apart by color or shape alone.
 import { useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent } from "react";
 import type { S } from "../lib/api";
-import { addDays, dayOfMonth, day, monthDay, monthDayLong, weekday } from "../lib/dates";
-import { fitsTimeline, GROUP_ROWS, labelMaxFor, LABEL_W, packLane, PITCH_MIN, runsOf, TOUCH, weekStarts, daysBetween } from "../lib/timeline";
+import { addDays, dayOfMonth, day, monthDay, monthDays, monthDayLong, weekday } from "../lib/dates";
+import { fitsTimeline, GROUP_ROWS, labelMaxFor, LABEL_W, packLane, PITCH_MIN, runsOf, textWidth, TOUCH, weekStarts, daysBetween, type LabelWords } from "../lib/timeline";
 import { useWidth } from "../lib/media";
 import { recordView, toHash } from "../lib/views";
 import { useWords } from "../lib/wording";
@@ -44,12 +44,18 @@ function whenOf(item: Item, t: T): string {
 /** The day a mark or row shows beside an item's title: its day; for a to-do past its day, drawn at today, the day it was due ("due Oct 14"). */
 function shownDay(item: Item, t: T, withWeekday = false): string {
   if (item.state === "overdue" && item.detail) return t("schedule.timeline.due_on", { day: monthDay(item.detail) });
-  if (withWeekday && item.start !== item.end) return t("schedule.timeline.range_short", { start: `${weekday(item.start)} ${monthDay(item.start)}`, end: monthDay(item.end) });
+  if (withWeekday && item.start !== item.end) {
+    const ends = monthDays(item.start, item.end);
+    return t("schedule.timeline.range_short", { start: `${weekday(item.start)} ${ends.start}`, end: ends.end });
+  }
   return withWeekday ? `${weekday(item.start)} ${monthDay(item.start)}` : monthDay(item.start);
 }
 
 /** The words that name an item for a screen reader and for its details: what it is, what it is called, when, and, for a to-do
  * or a promise, where it stands. */
+/** Whether an item is a calendar entry that is in a clash. */
+const inClash = (item: Item, clashing?: ReadonlySet<string>): boolean => !!item.entry && !!clashing?.has(`${item.entry.snapshot}#${item.entry.start}`);
+
 export function itemName(item: Item, t: T): string {
   const vars = { kind: kindWord(item, t), title: item.title, when: whenOf(item, t), state: t(`schedule.timeline.state.${item.state}`) };
   return item.kind === "todo" || item.kind === "promise" ? t("schedule.timeline.item", vars) : t("schedule.timeline.item_plain", vars);
@@ -118,7 +124,7 @@ function Details(props: { active: { item: Item; lane: Lane } | null; off: Timeli
   );
 }
 
-function Legend(props: { lanes: Lane[]; offDays: boolean; colorOf?: (entry: Entry) => string | undefined; nameOf?: (entry: Entry) => string | undefined }) {
+function Legend(props: { lanes: Lane[]; offDays: boolean; colorOf?: (entry: Entry) => string | undefined; nameOf?: (entry: Entry) => string | undefined; slotOf?: (entry: Entry) => { slot: number; name: string } | undefined }) {
   const { t } = useWords();
   const items = props.lanes.flatMap((l) => l.items);
   const has = (test: (i: Item) => boolean) => items.some(test);
@@ -133,15 +139,23 @@ function Legend(props: { lanes: Lane[]; offDays: boolean; colorOf?: (entry: Entr
   };
   // A calendar's entries are drawn in its color, so each color in use is named by its calendar; entries with no calendar color stay "Calendar entry".
   const calendars = new Map<string, string>();
+  // With several sides the circles are the side's colors, so the key names each side drawn, never a calendar.
+  const sides = new Map<number, string>();
   for (const i of items) {
     if (!i.entry || i.entry.own || i.entry.kind === "due") continue;
+    const side = props.slotOf?.(i.entry);
+    if (side) {
+      sides.set(side.slot, side.name);
+      continue;
+    }
     const color = props.colorOf?.(i.entry);
     if (color && !calendars.has(color)) calendars.set(color, props.nameOf?.(i.entry) ?? t("schedule.timeline.legend.entry"));
   }
   // The app's own entries are the app's own calendar, named so in the key as they are in the details; "Calendar entry" is for the rest.
   const own = has((i) => i.kind === "entry" && !!i.entry?.own);
-  const plain = has((i) => i.kind === "entry" && (!i.entry || (!i.entry.own && (i.entry.kind === "due" || !props.colorOf?.(i.entry)))));
+  const plain = has((i) => i.kind === "entry" && (!i.entry || (!i.entry.own && (i.entry.kind === "due" || (!props.colorOf?.(i.entry) && !props.slotOf?.(i.entry))))));
   const entries: [string, string, string?, string?][] = ([
+    ...[...sides].map(([slot, name]) => ["circle", name, `side-${slot}`] as [string, string, string]),
     ...[...calendars].map(([color, name]) => ["circle", name, undefined, color] as [string, string, string?, string?]),
     ...(own ? [["circle", t("schedule.pane.calendar_own"), "own"] as [string, string, string]] : []),
     ...(plain || (calendars.size === 0 && !own) ? [["circle", t("schedule.timeline.legend.entry")] as [string, string]] : []),
@@ -151,13 +165,13 @@ function Legend(props: { lanes: Lane[]; offDays: boolean; colorOf?: (entry: Entr
     ["square", t("schedule.timeline.legend.overdue"), "overdue"],
     ["square", t("schedule.timeline.legend.done"), "done"],
     ["off", t("schedule.timeline.legend.off")],
-  ] as [string, string, string?, string?][]).filter(([, label, state, color]) => (color || state === "own" ? true : shown[label] || label === t("schedule.timeline.legend.entry") && has((i) => i.kind === "entry")));
+  ] as [string, string, string?, string?][]).filter(([, label, state, color]) => (color || state === "own" || state?.startsWith("side-") ? true : shown[label] || label === t("schedule.timeline.legend.entry") && has((i) => i.kind === "entry")));
   if (entries.length === 0) return null;
   return (
     <ul className={styles.legend} aria-label={t("schedule.timeline.legend")}>
       {entries.map(([shape, label, state, color]) => (
         <li key={`${label}${color ?? ""}`}>
-          <span className={styles.key} data-shape={shape} data-state={state ?? "open"} data-color={color} aria-hidden="true">
+          <span className={styles.key} data-shape={shape} data-state={state?.startsWith("side-") ? "open" : (state ?? "open")} data-color={color} data-side-slot={state?.startsWith("side-") ? state.slice(5) : undefined} aria-hidden="true">
             {state === "overdue" && <Icon name="alert" size={12} />}
             {state === "done" && <Icon name="check" size={12} />}
           </span>
@@ -191,12 +205,46 @@ export function Timeline(props: {
   colorOf?: (entry: Entry) => string | undefined;
   /** The name of the calendar an entry is on, for the key. */
   nameOf?: (entry: Entry) => string | undefined;
+  /** With several sides, the color slot of the side an entry is on: its mark takes the side's color, as on the other views. */
+  slotOf?: (entry: Entry) => { slot: number; name: string } | undefined;
+  /** Lanes (the dated chart) or List (the items by week): the person's choice. */
+  layout?: "lanes" | "list";
+  /** Where a project's page is, for a lane with nothing dated. */
+  projectHref?: (project: string) => string;
+  /** The calendar entries in a clash (`snapshot#start`): each is marked, with the word, where it is drawn. */
+  clashing?: ReadonlySet<string>;
 }) {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const { data } = props;
   const frame = useRef<HTMLDivElement>(null);
   const width = useWidth(frame);
-  const wide = fitsTimeline(width, data.days);
+  // The fonts a label's day and title are drawn in, read from a label on the page once one is drawn (and again once the page's fonts have
+  // loaded), so every label is given the room its words take in them.
+  const [fonts, setFonts] = useState<{ date: string; title: string; loaded: boolean } | null>(null);
+  const [fontsLoaded, setFontsLoaded] = useState(false);
+  useLayoutEffect(() => {
+    let live = true;
+    void document.fonts?.ready.then(() => live && setFontsLoaded(true));
+    return () => {
+      live = false;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const label = frame.current?.querySelector<HTMLElement>(`[data-item-key] .${styles.label}`);
+    const date = label?.querySelector<HTMLElement>(`.${styles.pointDate}`);
+    const title = label?.querySelector<HTMLElement>(`.${styles.pointTitle}`);
+    // From the parts, since a page gives no shorthand for a font with features the shorthand cannot say (the day's tabular figures).
+    const fontOf = (el: HTMLElement | null | undefined) => {
+      if (!el) return "";
+      const cs = getComputedStyle(el);
+      return cs.fontSize && cs.fontFamily ? `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}` : "";
+    };
+    const dateFont = fontOf(date);
+    const titleFont = fontOf(title);
+    if (dateFont && titleFont) setFonts((was) => (was && was.date === dateFont && was.title === titleFont && was.loaded === fontsLoaded ? was : { date: dateFont, title: titleFont, loaded: fontsLoaded }));
+    // Read again when the labels may first be drawn: a new width or new lanes.
+  }, [fontsLoaded, width, props.lanes]);
+  const wide = fitsTimeline(width, data.days) && props.layout !== "list";
   // The pointer shows an item's details by moving over it, not by arriving: a layout change under a still pointer (the
   // details appearing) must not replace what keyboard focus chose.
   const [active, setActive] = useState<{ item: Item; lane: Lane } | null>(null);
@@ -234,7 +282,14 @@ export function Timeline(props: {
   const busy = props.lanes.filter((l) => l.items.length > 0);
   const pitch = width === null ? PITCH_MIN * 2 : Math.max(PITCH_MIN, (width - LABEL_W) / data.days);
   // A lane that would need many rows is its items by week, apart from the dated axis: its weeks are not placed on it.
-  const packedOf = (lane: Lane) => packLane(lane.items, data.first, data.days, pitch, (i) => `${shownDay(i, t)} ${i.title}`, labelMaxFor(width), dueDay);
+  const wordsOf = (i: Item): LabelWords | null => {
+    if (!fonts) return null;
+    const range = i.end !== i.start;
+    const date = textWidth(range ? t("schedule.timeline.range_short", monthDays(i.start, i.end)) : shownDay(i, t), fonts.date);
+    const title = textWidth(i.title, fonts.title);
+    return date === null || title === null ? null : { date, title };
+  };
+  const packedOf = (lane: Lane) => packLane(lane.items, data.first, data.days, pitch, (i) => `${shownDay(i, t)} ${i.title}`, labelMaxFor(width), dueDay, wordsOf);
   const weekLanes = busy.filter((l) => packedOf(l).rows > GROUP_ROWS);
   const axisLanes = busy.filter((l) => !weekLanes.includes(l));
   const groups = groupsOf(axisLanes);
@@ -276,7 +331,7 @@ export function Timeline(props: {
           <p className="sr">{t("schedule.timeline.today_on", { date: day(data.today) })}</p>
           {groups.map((group) => (
             <section key={group.side ?? ""} className={styles.group} aria-label={group.side && groups.length > 1 ? t("schedule.timeline.side", { side: props.sideName(group.side) ?? "" }) : undefined}>
-              {groups.length > 1 && (
+              {groups.length > 1 && !(group.lanes.length === 1 && group.side && props.sideName(group.side) === (group.lanes[0].name || other)) && (
                 <h3 className={styles.side}>{group.side ? (props.sideName(group.side) ?? "") : other}</h3>
               )}
               {group.lanes.map((lane) => {
@@ -292,7 +347,7 @@ export function Timeline(props: {
                     </Head>
                     {own.length > 0 && <p className="sr">{t("schedule.timeline.off_lane", { days: own.join("; ") })}</p>}
                     {works.length > 0 && <p className="sr">{t("schedule.timeline.works_on", { days: works.join("; ") })}</p>}
-                    <div className={styles.track} style={{ width: trackW, height: rows * ROW + 8 }}>
+                    <div className={styles.track} style={{ width: trackW, minHeight: rows * ROW + 8 }}>
                       {off.map((r) => (
                         <span
                           key={`${r.kind}-${r.from}`}
@@ -322,8 +377,10 @@ export function Timeline(props: {
                                 data-entry-key={item.entry ? key : undefined}
                                 data-item-key={key}
                                 data-color={item.entry && !item.entry.own && item.entry.kind !== "due" ? props.colorOf?.(item.entry) : undefined}
+                                data-side-slot={item.entry && !item.entry.own && item.entry.kind !== "due" ? props.slotOf?.(item.entry)?.slot : undefined}
                                 data-selected={props.selected === key ? "" : undefined}
-                                aria-label={itemName(item, t)}
+                                data-clash={inClash(item, props.clashing) ? "" : undefined}
+                                aria-label={inClash(item, props.clashing) ? `${itemName(item, t)} ${t("schedule.clash.head")}.` : itemName(item, t)}
                                 onFocus={(event) => holdFocus(key, item, lane, event.currentTarget)}
                                 onBlur={(event) => releaseFocus(event)}
                                 onClick={() => open(item, props.onOpen)}
@@ -334,7 +391,7 @@ export function Timeline(props: {
                                 {range && (
                                   <span className={styles.label} data-range-label="">
                                     <span className={styles.pointDate} aria-hidden="true">
-                                      {t("schedule.timeline.range_short", { start: monthDay(item.start), end: monthDay(item.end) })}
+                                      {t("schedule.timeline.range_short", monthDays(item.start, item.end))}
                                     </span>
                                     <span className={styles.pointTitle} title={item.title}>{item.title}</span>
                                   </span>
@@ -364,20 +421,30 @@ export function Timeline(props: {
         weekLanes.map((lane) => (
           <section key={lane.project ?? "none"} className={styles.grouped} data-lane-by-week="" data-lane={lane.project ?? ""} aria-label={t("schedule.timeline.by_week_of", { lane: laneTitle(lane, other, t) })}>
             <h3 className={styles.byWeekHead}>{t("schedule.timeline.by_week_of", { lane: laneTitle(lane, other, t) })}</h3>
-            <WeekList data={data} lanes={[lane]} other={other} selected={props.selected} onOpen={props.onOpen} colorOf={props.colorOf} onActive={(found) => setActive((now) => (found && now?.item === found.item ? now : found))} onHold={holdFocus} onRelease={releaseFocus} showLane={false} />
+            <WeekList clashing={props.clashing} data={data} lanes={[lane]} other={other} selected={props.selected} onOpen={props.onOpen} colorOf={props.colorOf} slotOf={props.slotOf} onActive={(found) => setActive((now) => (found && now?.item === found.item ? now : found))} onHold={holdFocus} onRelease={releaseFocus} showLane={false} />
           </section>
         ))}
-      {!empty && wide && quiet.length > 0 && <p className={styles.quiet}>{t("schedule.timeline.quiet", { names: quiet.map((l) => l.name || other).join(", ") })}</p>}
-      {!empty && !wide && <WeekList data={data} lanes={props.lanes} other={other} selected={props.selected} onOpen={props.onOpen} colorOf={props.colorOf} onHold={holdFocus} onRelease={releaseFocus} />}
+      {!empty && wide && quiet.length > 0 && (
+        <p className={styles.quiet} data-quiet="">
+          {tn("schedule.timeline.quiet_count", quiet.length)}{" "}
+          {quiet.map((l, n) => (
+            <span key={l.project ?? `none-${n}`}>
+              {n > 0 && ", "}
+              {l.project && props.projectHref ? <a href={props.projectHref(l.project)}>{l.name || other}</a> : l.name || other}
+            </span>
+          ))}
+        </p>
+      )}
+      {!empty && !wide && <WeekList clashing={props.clashing} data={data} lanes={props.lanes} other={other} selected={props.selected} onOpen={props.onOpen} colorOf={props.colorOf} slotOf={props.slotOf} onHold={holdFocus} onRelease={releaseFocus} />}
       {wide && !empty && <Details active={active} off={data.off_days} other={other} owners={ownersOf} />}
-      {!empty && <Legend colorOf={props.colorOf} nameOf={props.nameOf} lanes={props.lanes} offDays={data.off_days.length > 0 || props.lanes.some((l) => l.days_off.length > 0)} />}
+      {!empty && <Legend colorOf={props.colorOf} nameOf={props.nameOf} slotOf={props.slotOf} lanes={props.lanes} offDays={data.off_days.length > 0 || props.lanes.some((l) => l.days_off.length > 0)} />}
     </div>
   );
 }
 
 /** The same items as a list by week, for a window too narrow for the weeks: a heading for each week that has something, then a
  * row for each item with its shape, its day and its lane. */
-function WeekList(props: { data: TimelineData; lanes: Lane[]; other: string; selected: string | null; onOpen: (entry: Entry, date: string) => void; colorOf?: (entry: Entry) => string | undefined; onActive?: (found: { item: Item; lane: Lane } | null) => void; onHold?: (key: string, item: Item, lane: Lane, el: HTMLButtonElement) => void; onRelease?: (event: ReactFocusEvent<HTMLButtonElement>) => void; showLane?: boolean }) {
+function WeekList(props: { clashing?: ReadonlySet<string>; slotOf?: (entry: Entry) => { slot: number; name: string } | undefined; data: TimelineData; lanes: Lane[]; other: string; selected: string | null; onOpen: (entry: Entry, date: string) => void; colorOf?: (entry: Entry) => string | undefined; onActive?: (found: { item: Item; lane: Lane } | null) => void; onHold?: (key: string, item: Item, lane: Lane, el: HTMLButtonElement) => void; onRelease?: (event: ReactFocusEvent<HTMLButtonElement>) => void; showLane?: boolean }) {
   const { t } = useWords();
   const { data } = props;
   const all = props.lanes.flatMap((lane) => lane.items.map((item) => ({ item, lane })));
@@ -395,10 +462,16 @@ function WeekList(props: { data: TimelineData; lanes: Lane[]; other: string; sel
               const key = itemKey(lane, item);
               return (
                 <li key={key + item.title}>
-                  <button type="button" className={styles.row} data-kind={item.kind} data-state={item.state} data-color={item.entry && !item.entry.own && item.entry.kind !== "due" ? props.colorOf?.(item.entry) : undefined} data-entry-key={item.entry ? key : undefined} data-item-key={key} data-selected={props.selected === key ? "" : undefined} onFocus={(event) => { props.onActive?.({ item, lane }); props.onHold?.(key, item, lane, event.currentTarget); }} onBlur={(event) => { props.onActive?.(null); props.onRelease?.(event); }} onMouseMove={() => props.onActive?.({ item, lane })} onMouseLeave={() => props.onActive?.(null)} onClick={() => open(item, props.onOpen)}>
+                  <button type="button" className={styles.row} data-kind={item.kind} data-state={item.state} data-side-slot={item.entry && !item.entry.own && item.entry.kind !== "due" ? props.slotOf?.(item.entry)?.slot : undefined} data-color={item.entry && !item.entry.own && item.entry.kind !== "due" ? props.colorOf?.(item.entry) : undefined} data-entry-key={item.entry ? key : undefined} data-item-key={key} data-selected={props.selected === key ? "" : undefined} onFocus={(event) => { props.onActive?.({ item, lane }); props.onHold?.(key, item, lane, event.currentTarget); }} onBlur={(event) => { props.onActive?.(null); props.onRelease?.(event); }} onMouseMove={() => props.onActive?.({ item, lane })} onMouseLeave={() => props.onActive?.(null)} onClick={() => open(item, props.onOpen)}>
                     <Shape item={item} />
                     <span className="sr">{kindWord(item, t)}: </span>
                     <span className={styles.rowTitle}>{item.title}</span>
+                    {inClash(item, props.clashing) && (
+                      <span className={styles.rowClash} data-clash-mark="">
+                        <Icon name="alert" size={14} />
+                        {t("schedule.clash.head")}
+                      </span>
+                    )}
                     <span className={styles.rowDay}>
                       {shownDay(item, t, true)}
                     </span>

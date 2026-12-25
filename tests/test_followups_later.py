@@ -124,6 +124,27 @@ def test_a_question_held_for_a_series_waits_for_its_next_instance_and_stays_out_
         assert any(x["id"] == q for x in back.questions) and all(x["id"] != q for x in back.later)
 
 
+@pytest.mark.parametrize("gone", [{"cancelled": True}, {"dropped": "2026-10-18"}, {"response": "declined"}])
+def test_a_question_held_for_a_meeting_that_no_longer_stands_waits_for_the_next_of_its_series(env, gone):
+    _, cfg, store = env
+    with store.transaction() as tx:
+        sid = tx.create("series", {"title": "Print sync", "repeats": "weekly", "trust": "trusted"}, _PM).id
+    first = _entry(store, (TODAY + timedelta(days=2)).isoformat(), series=sid)
+    _entry(store, (TODAY + timedelta(days=9)).isoformat(), series=sid)
+    lone = _entry(store, (TODAY + timedelta(days=2)).isoformat())
+    for entry, waits in ((first, 9), (lone, None)):
+        q = _question(store)
+        hold_question(store, q, {"event": entry}, today=TODAY)
+        with store.transaction() as tx:
+            tx.update("event", entry, gone, _PM, read_version=tx.get("event", entry).version)
+        section = _section(store, cfg)
+        later = {x["id"]: x["held_until"] for x in section.later}
+        if waits is None:  # nothing is left to wait for: the question is back in To send
+            assert q not in later and any(x["id"] == q for x in section.questions)
+        else:
+            assert later[q] == (TODAY + timedelta(days=waits)).isoformat()
+
+
 def test_a_hold_for_a_meeting_that_cannot_be_dated_is_refused_and_so_is_a_closed_question(env):
     _, cfg, store = env
     q = _question(store)

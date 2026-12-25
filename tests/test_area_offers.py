@@ -256,7 +256,7 @@ def test_the_packet_has_the_items_with_what_was_bought_and_never_a_tracking_numb
 
 def test_the_packet_lists_the_areas_kept_and_those_offered_and_waiting_and_the_practice_covers_nesting(env):
     ws, cfg, store = env
-    book_orders(store, cfg)
+    standing = book_orders(store, cfg)[:2]
     with store.transaction() as tx:
         tx.create("project", {"name": "Garden", "parent": personal(cfg), "area": True}, _W)
         tx.create(
@@ -264,7 +264,7 @@ def test_the_packet_lists_the_areas_kept_and_those_offered_and_waiting_and_the_p
             {
                 "name": "Stamp collecting",
                 "why": "x",
-                "items": [{"kind": "action", "id": "ACT-9"}],
+                "items": [{"kind": kind_of(store, i), "id": i} for i in standing],
                 "status": "offered",
                 "offered_at": NOW.isoformat(),
             },
@@ -284,8 +284,9 @@ def test_the_packet_lists_the_areas_kept_and_those_offered_and_waiting_and_the_p
     packet = packets.build(ws, store, cfg, area_offers.queue(store, cfg, NOW), NOW.date())
     text = packet.task.request
     kept, waiting = text.split("# Areas already offered and waiting")
-    assert "- Garden" in kept and "- Stamp collecting" in waiting.split("# Items filed")[0]
-    assert "Old idea" not in text
+    waiting, turned_down = waiting.split("# Areas the person turned down")
+    assert "- Garden" in kept and "- Stamp collecting" in waiting
+    assert "Old idea" not in kept + waiting and "- Old idea" in turned_down.split("# Items filed")[0]
     assert "narrower kind" in packet.task.stable and "narrower kind" in packet.task.instructions
 
 
@@ -298,6 +299,7 @@ def test_the_evaluation_cases_offer_the_subject_never_a_shop_and_none_for_unrela
         "area-one-shops-deliveries-for-unrelated-things-are-no-area",
         "area-several-items-about-a-house-move-are-one-area-named-for-it",
         "area-a-narrower-kind-of-a-kept-area-is-no-new-area",
+        "area-a-broader-offer-over-a-turned-down-areas-senders-is-not-made",
     ]
     for result in evaluate(DEMO_A, stub=True, runs=1, env={}, only=only).results:
         assert result.passed, (result.case, result.missing, result.forbidden, result.got)

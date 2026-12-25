@@ -1,5 +1,5 @@
 import type { S } from "./api";
-import { changesOf, groupOf, itemsOf, notUsedInAWhile, sectionsOf, type Item } from "./knowledge";
+import { groupOf, itemsOf, notUsedInAWhile, sectionsOf, type Item } from "./knowledge";
 
 const DAY = 86_400_000;
 const NOW = new Date("2026-10-28T09:00:00Z");
@@ -27,7 +27,6 @@ function item(over: Partial<Item> = {}): Item {
     meaning: "",
     activated: null,
     messages: 0,
-    asks: over.status === "proposed",
     ...over,
   };
 }
@@ -52,11 +51,6 @@ test("a rule is placed by what it constrains, and a lesson about particular peop
   expect(groupOf(item({ kind: "glossary_entry" }))).toBe("other");
 });
 
-test("a proposal's change is its group, and a word for a glossary entry", () => {
-  expect(changesOf(item({ kind: "glossary_entry" }))).toBe("words");
-  expect(changesOf(item({ kind: "style_note" }))).toBe("write");
-});
-
 test("not used in a while: active and unused for the review's days, counted from when it was learned if never used; words never", () => {
   expect(notUsedInAWhile(item({ lastUsed: ago(40), used: 2 }), NOW, 30)).toBe(true);
   expect(notUsedInAWhile(item({ lastUsed: ago(5), used: 2, learnedAt: ago(90) }), NOW, 30)).toBe(false);
@@ -68,7 +62,7 @@ test("not used in a while: active and unused for the review's days, counted from
   expect(notUsedInAWhile(item({ learnedAt: ago(90) }), NOW, undefined)).toBe(false);
 });
 
-test("every item is in exactly one section, newest first, and groups with nothing are left out", () => {
+test("every item in use, retired or set aside is in exactly one section, newest first, and groups with nothing are left out", () => {
   const entry = (id: string, over: Partial<S["KnowledgeView"]>): S["KnowledgeView"] => ({
     id,
     kind: "lesson",
@@ -84,7 +78,6 @@ test("every item is in exactly one section, newest first, and groups with nothin
     given: 1,
     last_used: ago(1),
     messages: 0,
-    asks: over.status === "proposed",
     ...over,
   });
   const all = itemsOf(
@@ -95,36 +88,17 @@ test("every item is in exactly one section, newest first, and groups with nothin
       entry("LES-3", { status: "retired" }),
       entry("LES-4", { used: 0, last_used: undefined, learned_at: ago(90) }),
       entry("LES-5", { status: "discarded" }),
+      entry("LES-6", { status: "expired" }),
     ],
     [],
   );
   const sections = sectionsOf(all, NOW, 30);
-  expect(sections.waiting.map((i) => i.id)).toEqual(["LES-2"]);
+  // What an earlier version left waiting is in no section.
+  expect(all.map((i) => i.id)).not.toContain("LES-2");
   expect(sections.follows.map((g) => [g.group, g.items.map((i) => i.id)])).toEqual([["facts", ["LES-1"]]]);
   expect(sections.words.map((i) => [i.id, i.term, i.meaning])).toEqual([["GLOSS-1", "gutter", "the inner margin"]]);
   expect(sections.idle.map((i) => i.id)).toEqual(["LES-4"]);
   expect(sections.retired.map((i) => i.id)).toEqual(["LES-3"]);
-});
-
-test("a proposal that only describes is tentative: kept, never listed, and never a question; one that grants power is a question", () => {
-  const entry = (id: string, over: Partial<S["KnowledgeView"]>): S["KnowledgeView"] => ({
-    id,
-    kind: "lesson",
-    version: 1,
-    text: id,
-    status: "proposed",
-    learned_from: "input",
-    trust: "untrusted",
-    learned_at: ago(1),
-    applies_to: WORKSPACE,
-    id_patterns: [],
-    used: 0,
-    given: 0,
-    messages: 1,
-    asks: false,
-    ...over,
-  });
-  const all = itemsOf([entry("LES-1", {}), entry("LES-2", { asks: true })], []);
-  expect(all.map((i) => i.id)).toEqual(["LES-2"]);
-  expect(sectionsOf(all, NOW, 30).waiting.map((i) => i.id)).toEqual(["LES-2"]);
+  // Never used, or said to be wrong: both are set aside, where they can be used again.
+  expect(sections.setAside.map((i) => i.id).sort()).toEqual(["LES-5", "LES-6"]);
 });

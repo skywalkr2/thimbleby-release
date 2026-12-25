@@ -51,19 +51,29 @@ const measure = (page: Page) =>
     };
   });
 
+/** Reads the page again at the window's width now, and waits until it has drawn all that stands above the queue: the notice, and the
+ * week's line under the date, which is there only while the rail is below the queue. Measured any sooner, a line about to go or to
+ * come is measured with the page. */
+async function freshAt(page: Page, width: number) {
+  await page.setViewportSize({ width, height: 900 });
+  const week = page.waitForResponse((r) => r.url().includes("/api/week-ahead"));
+  await page.reload();
+  await week;
+  await expect(page.locator("[data-learning-notice]")).toBeVisible();
+  await expect(page.locator("[data-queue-line]").first()).toBeVisible();
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
 test.describe("Today's center and rail", () => {
   test("the first Decide row starts within 24px of the notice at 1099, 1100, 1279, 1280, 1679 and 1680px and does not move for a rail taller than the queue", async ({ page }) => {
     await serve(page);
     await page.setViewportSize({ width: 1099, height: 900 });
     await openScreen(page, "today");
-    await expect(page.locator("[data-learning-notice]")).toBeVisible();
-    await expect(page.locator("[data-queue-line]").first()).toBeVisible();
-    // The served entries are on the server's day, so the rail shows them: a rail left empty would prove nothing below.
-    await expect(page.getByText("Proof meeting number 1", { exact: true })).toBeVisible();
     const seen: Record<number, Awaited<ReturnType<typeof measure>>> = {};
     for (const width of [1099, 1100, 1279, 1280, 1679, 1680]) {
-      await page.setViewportSize({ width, height: 900 });
-      await expect(page.locator("[data-learning-notice]")).toBeVisible();
+      await freshAt(page, width);
+      // The served entries are on the server's day, so the rail shows them: a rail left empty would prove nothing below.
+      await expect(page.getByText("Proof meeting number 1", { exact: true })).toBeVisible();
       const m = await measure(page);
       console.log(`MEASURE ${width} ${JSON.stringify(m)}`);
       seen[width] = m;
@@ -76,13 +86,34 @@ test.describe("Today's center and rail", () => {
     await page.unroute("**/api/today/agenda");
     await page.route("**/api/today/agenda", (route) => route.fulfill({ json: [] }));
     for (const width of [1099, 1100, 1279, 1280, 1679, 1680]) {
-      await page.setViewportSize({ width, height: 900 });
-      await page.reload();
-      // Measured once the page has drawn what it measures: the notice comes from its own read, after the queue's.
-      await expect(page.locator("[data-learning-notice]")).toBeVisible();
-      await expect(page.locator("[data-queue-line]").first()).toBeVisible();
+      await freshAt(page, width);
       const short = await measure(page);
       expect(Math.abs(short.firstTop! - seen[width].firstTop!), `${width}px`).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("the note about learning from older mail is one sentence beside its button, never more than two lines, at 1024, 1280 and 1440px (S-1653)", async ({ page }) => {
+    await serve(page);
+    for (const width of [1024, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await openScreen(page, "today");
+      const notice = page.locator("[data-learning-notice]");
+      await expect(notice).toBeVisible();
+      await expect(notice).toContainText("is still learning from your older mail: 120 of 400 messages read.");
+      const m = await notice.evaluate((el) => {
+        const words = el.querySelector("p")!;
+        const button = el.querySelector("button")!;
+        const line = parseFloat(getComputedStyle(words).lineHeight);
+        const w = words.getBoundingClientRect();
+        const b = button.getBoundingClientRect();
+        return { line, height: w.height, top: w.top, buttonTop: b.top, buttonBottom: b.bottom, bottom: w.bottom };
+      });
+      console.log(`MEASURE learning ${width} ${JSON.stringify(m)}`);
+      // One sentence: one line where the column is wide, two at most where the menu shows its labels beside it (1280px).
+      expect(m.height, `${width}px: the words are at most two lines`).toBeLessThan(m.line * 2.5);
+      // The button stands on the same line as the words, not under them.
+      expect(m.buttonTop, `${width}px: the button is beside the words`).toBeLessThan(m.bottom);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${width}px: sideways scroll`).toBeLessThanOrEqual(0);
     }
   });
 

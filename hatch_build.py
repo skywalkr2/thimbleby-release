@@ -15,7 +15,7 @@ from pathlib import Path
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 #: Each shipped folder: where it is in the checkout, and its name under engine/_shipped/.
-FOLDERS = {"templates": "templates", "catalog": "catalog", "web/dist": "web"}
+FOLDERS = {"templates": "templates", "catalog": "catalog", "web/dist": "web", "docs/licenses": "licenses"}
 #: The made-up test workspaces, shipped (under `engine/_shipped/made-up/`) only from a source tree that holds the
 #: sandbox module: a build for a plugin's own tests. The public export leaves that module out, so its builds carry none.
 MADE_UP_MODULE = "engine/sandbox_command.py"

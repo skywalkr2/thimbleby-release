@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { addDays, fullDay, monthYear } from "../lib/dates";
 import { allDay, clash, entry, scheduleRoutes, TODAY, WEEK, type Content } from "../lib/schedule-fixtures";
-import { fakeApi, renderApp, type Routes } from "../test-utils";
+import { fakeApi, pickSide as pickHeaderSide, renderApp, type Routes } from "../test-utils";
+import { SideControl } from "../shell/SideControl";
 import { Schedule } from "./Schedule";
 
 // The calendar page (design 7.7): the four views, the keys, the arrows, overlapping entries, the details beside the calendar,
@@ -22,11 +23,15 @@ function room(over: { beside?: boolean; width?: number } = {}) {
   if (over.width !== undefined) Object.defineProperty(Element.prototype, "clientWidth", { configurable: true, get: () => over.width });
 }
 
+// The hours a day shows reach the hour it is now, so every test here is at three in the afternoon, whenever it runs.
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(`${TODAY}T15:00:00`));
   window.localStorage.clear();
   room();
 });
 afterEach(() => {
+  vi.useRealTimers();
   if (WIDTH) Object.defineProperty(Element.prototype, "clientWidth", WIDTH);
 });
 
@@ -34,11 +39,19 @@ const requested = (calls: ReturnType<typeof fakeApi>) => calls.filter((c) => c.r
 const lanes = () => Array.from(document.querySelectorAll("ul[data-day]")).map((el) => el.getAttribute("data-day"));
 const cells = () => Array.from(document.querySelectorAll("section[data-day]")).map((el) => el.getAttribute("data-day"));
 const radio = (name: string) => screen.getByRole("tab", { name });
+/** Opens the Showing menu and picks a side in it (the sides and the calendars are one menu on the Schedule). */
+/** The side is chosen in the header's Filter by side (drawn beside the screen here), never in the Schedule's own menu. */
+const pickSide = (user: ReturnType<typeof userEvent.setup>, name: string) => pickHeaderSide(user, name);
 const checked = () => screen.getAllByRole("tab").find((r) => r.getAttribute("aria-selected") === "true")?.textContent;
 
 async function open(content: Content = WEEK, over: Partial<S["ScheduleView"]> = {}, extra: Routes = {}) {
   const calls = fakeApi(scheduleRoutes(content, over, extra));
-  const view = renderApp(<Schedule />);
+  const view = renderApp(
+    <>
+      <SideControl />
+      <Schedule />
+    </>,
+  );
   await screen.findByRole("heading", { level: 2, name: /–|2026/ });
   await waitFor(() => expect(document.querySelector("[data-grid], [data-month], [data-agenda]")).not.toBeNull());
   // The first page asked for is the computer's week; the server's today (the fixtures') follows. Waiting for its day
@@ -55,11 +68,11 @@ async function open(content: Content = WEEK, over: Partial<S["ScheduleView"]> = 
 }
 
 describe("the views", () => {
-  test("the calendar opens on the work week: a lane for each working day, today named in words, and the range as the heading", async () => {
+  test("the calendar opens on the week with its working days: a lane for each, today named in words, and the range as the heading", async () => {
     const { calls } = await open();
     const first = "2026-10-26";
     expect(lanes()).toEqual([0, 1, 2, 3, 4].map((n) => addDays(first, n)));
-    expect(checked()).toBe("Work week");
+    expect(checked()).toBe("Week");
     expect(screen.getByRole("heading", { level: 2, name: "Oct 26 – 30" })).toBeInTheDocument();
     // Today is a word in its heading and on its lane, not only a tint.
     expect(screen.getByRole("heading", { level: 3, name: /^Today · / })).toBeInTheDocument();
@@ -67,17 +80,45 @@ describe("the views", () => {
     expect(requested(calls)).toContain(`schedule?from=${first}&days=7`);
   });
 
-  test("when today is a day off the work week holds all seven days and its tab says so, so the name matches the days shown (S-1135)", async () => {
-    // Monday is a day off here, so the work week shows the whole week with today in it.
+  test("when today is a day off the week holds all seven days and its Show weekends switch is on, so the switch matches the days shown (S-1135, S-1381)", async () => {
+    // Monday is a day off here, so the week shows the whole week with today in it.
     await open(WEEK, { work_days: [1, 2, 3, 4, 5] });
     expect(lanes()).toHaveLength(7);
-    expect(checked()).toBe("Work week and weekend");
-    expect(screen.queryByRole("tab", { name: "Work week" })).toBeNull();
+    expect(checked()).toBe("Week");
+    expect(screen.getByRole("switch", { name: "Show weekends" })).toBeChecked();
+  });
+
+  test("the Show weekends switch adds Saturday and Sunday to the one Week tab and is remembered on this browser (S-1381)", async () => {
+    const user = userEvent.setup();
+    const { view } = await open();
+    expect(lanes()).toHaveLength(5);
+    expect(screen.getAllByRole("tab").map((r) => r.textContent)).toEqual(["Day", "Week", "Month", "Timeline"]);
+    const toggle = screen.getByRole("switch", { name: "Show weekends" });
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    await waitFor(() => expect(lanes()).toHaveLength(7));
+    expect(window.localStorage.getItem("cockpit:schedule-weekends")).toBe("1");
+    view.unmount();
+    await open();
+    expect(lanes()).toHaveLength(7);
+    expect(screen.getByRole("switch", { name: "Show weekends" })).toBeChecked();
+    await user.click(screen.getByRole("switch", { name: "Show weekends" }));
+    await waitFor(() => expect(lanes()).toHaveLength(5));
+    expect(window.localStorage.getItem("cockpit:schedule-weekends")).toBe("0");
+  });
+
+  test("a view saved as the old Work week opens as Week (S-1381)", async () => {
+    window.localStorage.setItem("cockpit:schedule-view", "work_week");
+    await open();
+    expect(checked()).toBe("Week");
+    expect(lanes()).toHaveLength(5);
   });
 
   test("the week's card never says nothing is dated while the days shown hold entries (S-1135)", async () => {
     await open(WEEK, {}, { "GET week-ahead": () => ({ first: TODAY, last: addDays(TODAY, 6), state: "empty", sentence: null, rows: [], read_again: true, days_off: [], working_days: 0 }) });
-    expect(await screen.findByText(/entries? this week, listed by day below/)).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector(`[data-day="${TODAY}"]`)).not.toBeNull());
+    // The Schedule's card is one line drawn only when it has something to say: with nothing to say it is not there, so it cannot say nothing is dated.
+    expect(document.querySelector("[data-week-ahead-line]")).toBeNull();
     expect(screen.queryByText("Nothing dated this week.")).toBeNull();
   });
 
@@ -95,14 +136,14 @@ describe("the views", () => {
     expect(within(lane).queryByRole("button", { name: /Offsite/ })).toBeNull();
   });
 
-  test("Week shows all seven days, from the day the week starts on", async () => {
+  test("Week with weekends shown holds all seven days, from the day the week starts on", async () => {
     const user = userEvent.setup();
     await open(WEEK, { week_starts_on: 6 });
-    await user.click(radio("Week"));
+    await user.click(screen.getByRole("switch", { name: "Show weekends" }));
     await waitFor(() => expect(lanes()).toEqual([0, 1, 2, 3, 4, 5, 6].map((n) => addDays("2026-10-25", n))));
   });
 
-  test("Month shows six weeks, lists a few entries a day and opens the day from 'more'", async () => {
+  test("Month shows six weeks, lists a few entries a day and opens the rest in place from 'N more entries' (S-1374)", async () => {
     const user = userEvent.setup();
     await open();
     await user.click(radio("Month"));
@@ -114,9 +155,15 @@ describe("the views", () => {
     expect(within(today).getByRole("button", { name: /Offsite/ })).toBeInTheDocument();
     // Five entries, three listed (the setting), the rest counted.
     expect(within(today).getAllByRole("listitem")).toHaveLength(4);
-    expect(within(today).getByRole("button", { name: "2 more" })).toBeInTheDocument();
+    expect(within(today).getByRole("button", { name: "2 more entries" })).toBeInTheDocument();
     expect(within(today).getByRole("button", { name: /^Open .*: 5 entries$/ })).toBeInTheDocument();
-    await user.click(within(today).getByRole("button", { name: "2 more" }));
+    // "2 more entries" lists them in the same cell, with no change of view; the day's number is what opens Day.
+    await user.click(within(today).getByRole("button", { name: "2 more entries" }));
+    expect(within(today).getAllByRole("listitem")).toHaveLength(6);
+    expect(checked()).toBe("Month");
+    await user.click(within(today).getByRole("button", { name: "Show fewer" }));
+    expect(within(today).getAllByRole("listitem")).toHaveLength(4);
+    await user.click(within(today).getByRole("button", { name: /^Open .*: 5 entries$/ }));
     await waitFor(() => expect(lanes()).toEqual([TODAY]));
     expect(checked()).toBe("Day");
   });
@@ -192,7 +239,7 @@ describe("the views", () => {
     });
     document.body.innerHTML = "";
     await open();
-    expect(checked()).toBe("Work week");
+    expect(checked()).toBe("Week");
     blocked.mockRestore();
   });
 });
@@ -228,7 +275,7 @@ describe("a new range on its way", () => {
 });
 
 describe("the keys and the arrows", () => {
-  test("1 to 5 pick Day, Work week, Week, Month and the Timeline, but never while the cursor is in a field", async () => {
+  test("1 to 4 pick Day, Week, Month and the Timeline, but never while the cursor is in a field", async () => {
     fakeApi(scheduleRoutes());
     renderApp(
       <>
@@ -240,14 +287,14 @@ describe("the keys and the arrows", () => {
     fireEvent.keyDown(document.body, { key: "1" });
     await waitFor(() => expect(checked()).toBe("Day"));
     fireEvent.keyDown(document.body, { key: "3" });
-    await waitFor(() => expect(checked()).toBe("Week"));
-    fireEvent.keyDown(document.body, { key: "4" });
     await waitFor(() => expect(checked()).toBe("Month"));
+    fireEvent.keyDown(document.body, { key: "4" });
+    await waitFor(() => expect(checked()).toBe("Timeline"));
     fireEvent.keyDown(document.body, { key: "2" });
-    await waitFor(() => expect(checked()).toBe("Work week"));
+    await waitFor(() => expect(checked()).toBe("Week"));
     fireEvent.keyDown(screen.getByLabelText("Typing here"), { key: "1" });
     fireEvent.keyDown(document.body, { key: "1", ctrlKey: true });
-    expect(checked()).toBe("Work week");
+    expect(checked()).toBe("Week");
   });
 
   test("the view keys work with the cursor on the page's heading outside the calendar, where it lands when the screen opens", async () => {
@@ -261,7 +308,7 @@ describe("the keys and the arrows", () => {
     await screen.findByRole("heading", { level: 3, name: /^Today · / });
     const top = screen.getByRole("heading", { name: "Page heading" });
     top.focus();
-    fireEvent.keyDown(top, { key: "4" });
+    fireEvent.keyDown(top, { key: "3" });
     await waitFor(() => expect(checked()).toBe("Month"));
   });
 
@@ -277,7 +324,7 @@ describe("the keys and the arrows", () => {
     await user.click(screen.getByRole("button", { name: "Previous day" }));
     await screen.findByRole("heading", { level: 2, name: fullDay(addDays(TODAY, -1)) });
 
-    await user.click(radio("Work week"));
+    await user.click(radio("Week"));
     await user.click(screen.getByRole("button", { name: "Next week" }));
     await waitFor(() => expect(requested(calls)).toContain("schedule?from=2026-10-19&days=7"));
     await user.click(screen.getByRole("button", { name: "Today" }));
@@ -349,8 +396,8 @@ describe("the grid", () => {
     for (const title of ["Lunch", "Errand"]) expect((await screen.findByRole("button", { name: new RegExp(title) })).closest("[data-clash]")).toBeNull();
     // Two entries with no overlap that the engine lists for travel are a card that says it is about travel and the minutes asked for.
     const travel = await screen.findByRole("group", { name: /^Clash: not enough time to get there, .+ to .+$/ });
-    expect(within(travel).getByText("Clash · 20 min short to get there")).toBeInTheDocument();
-    expect(travel.querySelector("p")).toHaveAttribute("title", "Clash · travel: you need 30 min to get from one place to the other");
+    expect(within(travel).getAllByText("Clash · 20 min short to get there")[0]).toBeInTheDocument();
+    expect(travel.querySelector("[data-clash-open]")).toHaveAttribute("title", "Clash · travel: you need 30 min to get from one place to the other");
     expect(document.querySelectorAll("[data-clash]")).toHaveLength(2);
   });
 
@@ -435,7 +482,7 @@ describe("an entry's details", () => {
     expect(within(pane).getByText("Room A")).toBeInTheDocument();
     expect(within(pane).getByText("Work calendar")).toBeInTheDocument();
     expect(pane).toHaveTextContent(/9:00.*9:30/);
-    expect(within(pane).getByRole("link", { name: "Open the event" })).toHaveAttribute("href", expect.stringMatching(/#records\/event\/EVT-1$/));
+    expect(within(pane).getByRole("link", { name: "Open the entry" })).toHaveAttribute("href", expect.stringMatching(/#records\/event\/EVT-1$/));
     expect(button).toHaveAttribute("data-selected");
     fireEvent.keyDown(button, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("complementary", { name: "Standup" })).toBeNull());
@@ -450,7 +497,7 @@ describe("an entry's details", () => {
     const heading = within(dialog).getByRole("heading", { name: "Dentist" });
     await waitFor(() => expect(heading).toHaveFocus());
     expect(within(dialog).getByText("The app's own calendar")).toBeInTheDocument();
-    expect(within(dialog).getByRole("link", { name: "Open the event" })).toHaveAttribute("href", expect.stringMatching(/#records\/event\/EVT-7$/));
+    expect(within(dialog).getByRole("link", { name: "Open the entry" })).toHaveAttribute("href", expect.stringMatching(/#records\/event\/EVT-7$/));
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(screen.getByRole("button", { name: /Dentist/ })).toHaveFocus());
@@ -464,7 +511,7 @@ describe("an entry's details", () => {
     await user.click(screen.getByRole("button", { name: /Design review/ }));
     const pane = await screen.findByRole("complementary", { name: "Design review" });
     expect(within(pane).getByText("Home calendar")).toBeInTheDocument();
-    expect(within(pane).getByRole("link", { name: "Open the event" })).toHaveAttribute("href", expect.stringMatching(/#records\/calendar-event\/snap-Design%20review%40/));
+    expect(within(pane).getByRole("link", { name: "Open the entry" })).toHaveAttribute("href", expect.stringMatching(/#records\/calendar-event\/snap-Design%20review%40/));
     expect(within(pane).getByRole("link", { name: "Open in your calendar" })).toHaveAttribute("href", address);
     expect(pane).toHaveTextContent("meet.example.com");
   });
@@ -543,7 +590,7 @@ describe("an entry's details", () => {
     await open((date) => (date === TODAY ? { timed: [entry({ title: "Called off talk", cancelled: true })] } : {}));
     await user.click(radio("Day"));
     // A called-off entry does not stretch the hours, so it is drawn where the hours shown reach it, here all of them.
-    await user.click(await screen.findByRole("button", { name: "Show all hours" }));
+    await user.click(await screen.findByRole("button", { name: "Earlier" }));
     const button = await screen.findByRole("button", { name: /Called off talk/ });
     expect(within(button).getByText("Called off")).toBeInTheDocument();
     expect(within(button).getByText("Called off talk").className).toMatch(/struck/);
@@ -581,17 +628,16 @@ describe("the side filter", () => {
     const user = userEvent.setup();
     await open(onSides, {}, sides);
     await user.click(radio("Day"));
-    const group = await screen.findByRole("radiogroup", { name: "Show" });
-    expect(screen.getByRole("button", { name: /On the first side/ })).toBeInTheDocument();
-    await user.click(within(group).getByRole("radio", { name: FIRST.name }));
+    expect(await screen.findByRole("button", { name: /On the first side/ })).toBeInTheDocument();
+    await pickSide(user, FIRST.name);
     await waitFor(() => expect(screen.queryByRole("button", { name: /On the second side/ })).toBeNull());
     expect(screen.getByRole("button", { name: /On the first side/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /On neither side/ })).toBeInTheDocument();
-    await user.click(within(group).getByRole("radio", { name: SECOND.name }));
+    await pickSide(user, SECOND.name);
     await waitFor(() => expect(screen.queryByRole("button", { name: /On the first side/ })).toBeNull());
     expect(screen.getByRole("button", { name: /On the second side/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /On neither side/ })).toBeInTheDocument();
-    await user.click(within(group).getByRole("radio", { name: "All" }));
+    await pickSide(user, "All");
     expect(await screen.findByRole("button", { name: /On the first side/ })).toBeInTheDocument();
   });
 
@@ -600,14 +646,13 @@ describe("the side filter", () => {
     const shared: Content = (date) => (date === TODAY ? { timed: [entry({ title: "On two sides", side: null, sides: [FIRST.project, SECOND.project] })] } : {});
     await open(shared, {}, sides);
     await user.click(radio("Day"));
-    const group = await screen.findByRole("radiogroup", { name: "Show" });
     for (const side of [FIRST, SECOND]) {
-      await user.click(within(group).getByRole("radio", { name: side.name }));
+      await pickSide(user, side.name);
       expect(await screen.findByRole("button", { name: /On two sides/ })).toBeInTheDocument();
     }
-    await user.click(within(group).getByRole("radio", { name: "Personal" }));
+    await pickSide(user, "Personal");
     await waitFor(() => expect(screen.queryByRole("button", { name: /On two sides/ })).toBeNull());
-    await user.click(within(group).getByRole("radio", { name: "All" }));
+    await pickSide(user, "All");
   });
 
   test("the details name the entry's side", async () => {
@@ -621,38 +666,41 @@ describe("the side filter", () => {
 
   test("with no side set up the filter isn't offered", async () => {
     await open(onSides);
-    expect(screen.queryByRole("radiogroup", { name: "Show" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Showing: / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Filter by side/ })).toBeNull();
   });
 });
 
 describe("a narrow space", () => {
-  test("Week and Work week fall back to Day below the room their columns need, and Month stays", async () => {
+  test("Week falls back to Day below the room its columns need, and Month stays", async () => {
     room({ width: 400 });
     const user = userEvent.setup();
     await open();
     expect(lanes()).toEqual([TODAY]);
     expect(checked()).toBe("Day");
     expect(screen.queryByRole("tab", { name: "Week" })).toBeNull();
-    expect(screen.queryByRole("tab", { name: "Work week" })).toBeNull();
-    // The keys for views that don't fit do nothing; Month works.
-    fireEvent.keyDown(document.body, { key: "3" });
+    // The key for a view that doesn't fit does nothing; Month works.
+    fireEvent.keyDown(document.body, { key: "2" });
     expect(lanes()).toEqual([TODAY]);
     await user.click(radio("Month"));
     await waitFor(() => expect(cells()).toHaveLength(42));
   });
 
-  test("with room for five columns but not seven, Work week is offered and Week is not", async () => {
+  test("with room for five columns but not seven, Week is offered with its working days and asking for the weekend says it is left out (S-1381)", async () => {
     room({ width: 600 });
+    const user = userEvent.setup();
     await open();
     expect(lanes()).toHaveLength(5);
-    expect(screen.getByRole("tab", { name: "Work week" })).toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: "Week" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "Week" })).toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "Show weekends" }));
+    await waitFor(() => expect(document.querySelector("[data-weekdays-only]")).not.toBeNull());
+    expect(lanes()).toHaveLength(5);
   });
 
   test("with room for seven columns every view is offered", async () => {
     room({ width: 900 });
     await open();
-    expect(screen.getAllByRole("tab").map((r) => r.textContent)).toEqual(["Day", "Work week", "Week", "Month", "Timeline"]);
+    expect(screen.getAllByRole("tab").map((r) => r.textContent)).toEqual(["Day", "Week", "Month", "Timeline"]);
   });
 });
 
@@ -662,7 +710,7 @@ test("a schedule that can't be loaded says so and tries again", async () => {
   delete routes["GET schedule"];
   fakeApi(routes);
   renderApp(<Schedule />);
-  expect(await screen.findByText("Your schedule couldn't be loaded. The app got no answer from its server; nothing is lost.")).toBeInTheDocument();
+  expect(await screen.findByText("Your schedule couldn't be loaded.")).toBeInTheDocument();
   fakeApi(scheduleRoutes());
   await act(async () => {
     await user.click(screen.getByRole("button", { name: "Try again" }));
@@ -670,15 +718,16 @@ test("a schedule that can't be loaded says so and tries again", async () => {
   await screen.findByRole("heading", { level: 3, name: /^Today · / });
 });
 
-test("the Add drawer's disabled Add says why beside it", async () => {
+test("the Add drawer's Add is never disabled: pressing it with no name puts the cursor on What and says why beside it", async () => {
   const user = userEvent.setup();
   await open(() => ({}));
   await user.click(screen.getByRole("button", { name: /Add to schedule/ }));
   const drawer = await screen.findByRole("dialog");
-  const add = within(drawer).getByRole("button", { name: "Add" });
-  expect(add).toBeDisabled();
+  const add = within(drawer).getByRole("button", { name: "Add entry" });
+  expect(add).toBeEnabled();
+  await user.click(add);
   expect(drawer).toHaveTextContent("Say what it is first.");
-  expect(add).toHaveAccessibleDescription("Say what it is first.");
+  expect(within(drawer).getByLabelText("What")).toHaveFocus();
 });
 
 describe("an empty calendar and the details pane", () => {
@@ -690,10 +739,10 @@ describe("an empty calendar and the details pane", () => {
       expect(screen.queryByText(/^Nothing (this|on this)/)).toBeNull();
       expect(screen.queryByRole("button", { name: /^Look at / })).toBeNull();
     };
-    // The work week with no meeting is the list by day (S-0743): "No meetings" once, a row a day, and no empty hours.
+    // The work week with no meeting is the list by day (S-0743): "No entries" once, a row a day, and no empty hours.
     expect(document.querySelector("[data-agenda]")).not.toBeNull();
     expect(document.querySelector("[data-grid]")).toBeNull();
-    expect(screen.getByText("No meetings")).toBeInTheDocument();
+    expect(screen.getByText("No entries")).toBeInTheDocument();
     expect(screen.getAllByText("Nothing planned").length).toBeGreaterThan(0);
     bare();
     await user.click(radio("Month"));

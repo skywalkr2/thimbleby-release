@@ -1,12 +1,15 @@
 """A held item as a question (design 7.6, 7.7): what the person is asked to confirm, in structured form so the screen
-words it as "Close 'X'?" with a button that names the result. Only the holds that rest on an inference, that name a
-day the rules found, that end or move a promise, or that would drop something that already reached someone, are shaped
-here; any other hold is shown by its label. Reads only."""
+words it as "Close 'X'?" with a button that names the result. The holds that rest on an inference, that name a day the
+rules found, that end or move a promise, or that would drop something that already reached someone, are shaped here;
+every other step that can wait is shaped by `engine.held_steps`, so nothing that waits is ever shown as only a change
+to look at. `of_outcome` is how a screen asks for a held step's question. Reads only."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
+from engine import held_steps
 from engine.local_day import day_text, zone_of
 
 CLOSE, DATE, OWNER, ROUTING, DROP, MOVE, PART = "close", "date", "owner", "routing", "drop", "move", "part"
@@ -18,6 +21,8 @@ REMIND = "remind"
 ENDING = "ending"
 #: A rule the person stated that contradicts one in force: which wins is the person's to say.
 CONTRADICTION = "contradiction"
+#: A rule written beside outside words that isn't just the whole of what the person typed: save it, change it, or not.
+TYPED_RULE = "typed_rule"
 #: A day the rules found in the words of a message: the person is asked whether it is the right day.
 FACT_DATE = "fact_date"
 #: An organization the evidence doesn't settle: is it one already kept, and which, or another one.
@@ -28,6 +33,8 @@ CONTACT = "contact"
 RELATION = "relation"
 #: A sender's address for someone saved with only a name: the person is asked whether the sender is them.
 SENDER = "sender"
+#: Someone an input names who isn't on file: the person is asked whether to add them.
+PERSON = "person"
 
 
 def _text(record: Any) -> str:
@@ -136,9 +143,11 @@ def describe(
     organization: dict[str, Any] | None = None,
     reason: str | None = None,
     request: str | None = None,
-) -> dict[str, Any] | None:
-    """The held op as a question, or None when it isn't one of the shaped holds: `ask` (close, date, owner, routing,
-    drop, move or part), `item` (the words of what it is about), `value` (what it would change to), `from_value`
+    label: str | None = None,
+) -> dict[str, Any]:
+    """The held op as a question: `ask` (close, date, owner, routing, drop, move or part, and the others below, else
+    `step`, whose `step` names the shape in `engine.held_steps`; a step whose record is gone, or an add-on's own, is
+    asked by its `label`), `item` (the words of what it is about), `value` (what it would change to), `from_value`
     (what it is now), `to_name`, `told` (people already reached) and `told_on`, and `quote` (the words the
     assistant rested it on). An ending of an action also says what the input says happened (see `_ending`);
     `reporter` is who said it. With `choice`, a close or a drop of an action is the one question "done by its owners, or
@@ -147,10 +156,97 @@ def describe(
     names the rules it contradicts is the question of which one wins: `item` is the new rule, `against` the words of
     each active rule it contradicts and `record` the first of them. With `organization` (the hold's `asks`), the
     question of whether the named organization is one already kept: `item` is the name and `choices` the candidates,
-    each with its `id`, `name` and a `detail` (the side it is on and one mail domain its people have). A way to reach a
-    saved person (`contact`, its kind in `detail_kind`), a relation (`relation`) or a sender's address for someone
-    saved with only a name (`sender`, known by the hold's `reason`) names the person in `item`, the value in `value`
-    and the side it is for in `side_name` (the side of the input's `request` the person is on)."""
+    each with its `id`, `name` and a `detail` (the side it is on and one mail domain its people have); for a rule
+    written beside outside words, `item` is the rule, `typed` what the person typed and `added` and `left_out` the
+    difference. A way to reach a saved person (`contact`, its kind in `detail_kind`), a relation (`relation`) or a
+    sender's address for someone saved with only a name (`sender`, known by the hold's `reason`) names the person in
+    `item`, the value in `value` and the side it is for in `side_name` (the side of the input's `request` the person is
+    on)."""
+    shaped = _shaped(
+        view,
+        people,
+        op,
+        reporter=reporter,
+        choice=choice,
+        cfg=cfg,
+        contradiction=contradiction,
+        organization=organization,
+        reason=reason,
+        request=request,
+    )
+    if shaped is None:
+        shaped = {**held_steps.describe(view, people, op, label), "quote": (op.get("evidence") or {}).get("quote")}
+    about = _RECORDS.get(op.get("op", ""))
+    if about and op.get("id") and "record" not in shaped and view.get(about, op["id"]) is not None:
+        shaped["record"] = op["id"]
+    if shaped.get("record") and "record_kind" not in shaped:
+        shaped["record_kind"] = "rule" if shaped["ask"] == CONTRADICTION else about or op.get("kind") or "action"
+    return shaped
+
+
+#: The kind of record the ops shaped here name by their `id`.
+_RECORDS = {
+    "action.close": "action",
+    "action.drop": "action",
+    "action.move": "action",
+    "action.part": "action",
+    "action.owners": "action",
+    "question.done": "question",
+    "question.drop": "question",
+    "question.move": "question",
+}
+
+
+def of_outcome(
+    view: Any,
+    people: Any,
+    outcome: dict[str, Any],
+    *,
+    cfg: Any,
+    request: str | None = None,
+    asked_at: str | None = None,
+    now: Any = None,
+) -> dict[str, Any]:
+    """The question a held step asks, from its outcome in the change that holds it: the one place every screen's words
+    for it come from. It stays until it is answered. `asked_at` is when the change was made. `day_passed` is the day it
+    would set or is about, once that day came and went while it waited. `now` is the moment it is shown."""
+    from engine import endings, held_lapse, rule_contradiction
+
+    asked = describe(
+        view,
+        people,
+        outcome.get("op") or {},
+        reporter=outcome.get("reporter"),
+        choice=any(p.get("check") == endings.CHOICE_CHECK for p in outcome.get("problems") or []),
+        cfg=cfg,
+        contradiction=rule_contradiction.is_held_for(outcome),
+        organization=outcome.get("asks"),
+        reason=outcome.get("reason"),
+        request=request,
+        label=outcome.get("label"),
+    )
+    if asked["ask"] == TYPED_RULE:
+        # Where it applies and what it pauses or checks, which the question says beside the rule's own words.
+        back = outcome.get("read_back") or {}
+        asked |= {key: back.get(key) for key in ("applies", "pauses", "check")}
+    passed = held_lapse.day_passed(view, cfg, outcome, asked_at, now)
+    return {**asked, "day_passed": passed.isoformat() if passed else None}
+
+
+def _shaped(
+    view: Any,
+    people: Any,
+    op: dict[str, Any],
+    *,
+    reporter: str | None,
+    choice: bool,
+    cfg: Any,
+    contradiction: bool,
+    organization: dict[str, Any] | None,
+    reason: str | None,
+    request: str | None,
+) -> dict[str, Any] | None:
+    """The question of a hold this module shapes itself, or None for any other step or a record that isn't there."""
     name = op.get("op", "")
     quote = (op.get("evidence") or {}).get("quote")
     if organization and organization.get("candidates"):
@@ -160,6 +256,10 @@ def describe(
             "choices": _org_choices(view, cfg, organization["candidates"]),
             "quote": quote,
         }
+    if organization and organization.get("typed") and name == "rule.add":
+        from engine import typed_rule
+
+        return {"ask": TYPED_RULE, **typed_rule.question(op, organization)}
     if contradiction and name == "rule.add":
         from engine.ops import RuleAddOp
         from engine.rule_contradiction import contradicted
@@ -186,6 +286,13 @@ def describe(
             "told_on": on,
             "quote": quote,
             **_ending(people, found, {"op": "action.close"}, reporter),
+        }
+    if name == "person.add" and str(op.get("full_name") or "").strip():
+        return {
+            "ask": PERSON,
+            "item": " ".join(str(op["full_name"]).split()),
+            "value": " ".join(str(op.get("role") or "").split()) or None,
+            "quote": quote,
         }
     about = _about_person(op)
     if about is not None:
@@ -223,7 +330,9 @@ def describe(
         if found is None:
             return None
         shown = {"ask": CLOSE, "item": _text(found), "quote": quote}
-        return shown | _ending(people, found, op, reporter) if kind == "action" else shown
+        if kind == "question":
+            return {**shown, "value": " ".join(str(op.get("answer") or "").split()) or None}
+        return shown | _ending(people, found, op, reporter)
     if name == "record.set" and op.get("kind") in ("fact", "action") and op.get("field") == "remind_at":
         found = view.get(op["kind"], op.get("id", ""))
         if found is None:
@@ -273,6 +382,18 @@ def describe(
             "from_value": people.name(owners[0]["person"]) if owners else None,
             "quote": quote,
         }
+    if name == "action.owners":
+        found = view.get("action", op.get("id", ""))
+        if found is None:
+            return None
+        named = [(people.resolve(str(o)).person, o) for o in op.get("owners") or []]
+        return {
+            "ask": OWNER,
+            "item": _text(found),
+            "to_name": ", ".join(people.name(p) if p else " ".join(str(o).split()) for p, o in named) or None,
+            "from_value": ", ".join(people.name(o["person"]) for o in found.data.get("owners") or []) or None,
+            "quote": quote,
+        }
     if name == "question.move":
         found = view.get("question", op.get("id", ""))
         target = people.resolve(op.get("to", "")).person
@@ -296,16 +417,102 @@ def describe(
     return None
 
 
+def noted_waits(view: Any, cfg: Any, store: Any, about: tuple[str, str], *, asked: bool = False) -> str:
+    """Why a change read from the person's note waits because of the record they typed it on: what that record is, where
+    its words came from, and, on an entry of a connected calendar, that the note doesn't ask for the change itself.
+    `asked` is for a change the note does ask for, which waits all the same."""
+    from engine import sides
+    from engine.id_words import kind_words
+    from engine.origin import kept_from_calendar
+
+    record = view.get(*about)
+    item = kind_words(about[0])
+    named = not asked and record is not None and kept_from_calendar(view, record)
+    return sides.word(cfg, "held.noted.named" if named else "held.noted").format(
+        item=item[:1].upper() + item[1:], where=_where_from(view, cfg, store, record)
+    )
+
+
+def _where_from(view: Any, cfg: Any, store: Any, record: Any) -> str:
+    """Where the outside words of a record came from. One made from a note of the person's own says so, and where the
+    item they typed that note on came from: their own words are never said to have come in."""
+    from engine import handled, sides
+    from engine.origin import kept_from_calendar
+
+    note = sides.word(cfg, "held.noted.from.note")
+    lead, seen = "", set()
+    while record is not None and record.id not in seen:
+        seen.add(record.id)
+        if kept_from_calendar(view, record):
+            return lead + sides.word(cfg, "held.noted.from.calendar")
+        source = view.get("source", record.data["source"]) if record.data.get("source") else None
+        kind = str(source.data.get("kind") or "") if source is not None else ""
+        if kind.startswith("watched:"):
+            where = handled.item_kind_of_connector(kind.removeprefix("watched:"), handled.declared(store))
+            return lead + sides.word(cfg, f"held.noted.from.{where}")
+        if kind == "pasted" or (source is not None and source.data.get("trust") != "trusted"):
+            return lead + sides.word(cfg, "held.noted.from.pasted")
+        worded_outside = kind.startswith("note:") and record.id in view.created_untrusted(record.kind)
+        about = _typed_on(view, record) if worded_outside else None
+        if about is None:
+            break
+        lead, record = f"{note} ", view.get(*about)
+    return lead + sides.word(cfg, "held.noted.from.other")
+
+
+def _typed_on(view: Any, record: Any) -> tuple[str, str] | None:
+    """The item the person typed the note on that a record was made from, or None. An occurrence of a repeating to-do
+    was made from the note its first one was."""
+    first = record.data.get("occurrence_of") or record.id
+    _, request_id = view.creations(record.kind).get(first, (None, None))
+    request = view.get("request", request_id) if request_id else None
+    about = (request.data.get("about") or {}) if request is not None else {}
+    return (about["kind"], about["id"]) if about.get("kind") and about.get("id") else None
+
+
 def reason_of(outcome: dict[str, Any]) -> str | None:
     """Why a held op waits, in the words of today's checks: a hold made before the wording changed shows the same
     reason as one made now. Another kind of hold keeps the reason it was given."""
-    from engine.applier import ENDING_WAITS, FACT_REPLACE_WAITS, INFERENCE_WAITS, REACHED_WAITS
+    from engine.applier import (
+        ENDING_WAITS,
+        FACT_REPLACE_WAITS,
+        INFERENCE_WAITS,
+        MADE_WAITS,
+        REACHED_WAITS,
+        SET_BY_YOU_WAITS,
+    )
 
     words = {
         "inference-confirm": INFERENCE_WAITS,
         "ending-confirm": ENDING_WAITS,
         "reached-confirm": REACHED_WAITS,
         "outside-replaces": FACT_REPLACE_WAITS,
+        "made-confirm": MADE_WAITS,
+        "set-by-you": SET_BY_YOU_WAITS,
     }
-    found = [words[p["check"]] for p in outcome.get("problems") or [] if p.get("check") in words]
-    return "; ".join(dict.fromkeys(found)) if found else outcome.get("reason")
+    problems = outcome.get("problems") or []
+    # A change that waits because of the record a note was typed on was given its own words, which name that record.
+    found = [words.get(p["check"]) or p["message"] for p in problems if p.get("check") in {*words, "noted-confirm"}]
+    return "; ".join(dict.fromkeys(found)) if found else _plain_reason(outcome.get("reason"))
+
+
+#: What a record's field is called to the person, for the fields only the person may set.
+_FIELD_WORDS = {
+    "remind_at": "the reminder",
+    "effort_minutes": "how long it takes",
+    "priority": "the priority",
+    "relation": "how they are related to you",
+    "due": "the due day",
+    "owners": "who owes it",
+}
+_PERSON_ONLY = re.compile(r"^only you can set (\w+) on a (\w+)$")
+
+
+def _plain_reason(reason: str | None) -> str | None:
+    """A hold's reason with a stored field name said in plain words: "only you can set remind_at on a fact" reads
+    "Only you can set the reminder on a fact". Any other reason is left as it was kept."""
+    found = _PERSON_ONLY.match(reason or "")
+    if not found:
+        return reason
+    field, kind = found.groups()
+    return f"Only you can set {_FIELD_WORDS.get(field, field.replace('_', ' '))} on a {kind.replace('_', ' ')}"

@@ -84,7 +84,7 @@ def state_of_draft(tx: Any, ctx: Any, *, about_kind: str, about: list[str], in_r
         placed = set()
     elif not placed and request is not None:
         found, unplaced = provenance.request_sides(SimpleNamespace(read=lambda: tx), ctx.cfg, request.data)
-        if found and not unplaced:
+        if len(found) == 1 and not unplaced:  # work on several sides (a person known on two) says none of them
             placed = set(found)
     return _added_of(held, placed)
 
@@ -112,7 +112,7 @@ def state_of_question(tx: Any, ctx: Any, projects: list[str], source: str | None
         placed = set()
     elif not placed and request is not None:
         found, unplaced = provenance.request_sides(SimpleNamespace(read=lambda: tx), ctx.cfg, request.data)
-        if found and not unplaced:
+        if len(found) == 1 and not unplaced:  # work on several sides (a person known on two) says none of them
             placed = set(found)
     return _added_of(held, placed)
 
@@ -201,11 +201,12 @@ def sides_text(view: Any, cfg: Any, missing: list[str], unknown_open: bool) -> s
     named = names_of(view, cfg, missing)
     if unknown_open and not named:
         return str(words["act.sides.unknown"])
-    text = str(words["act.sides.not_allowed"]).format(sides=_list(named))
+    text = str(words["act.sides.not_allowed"]).format(sides=listed(named))
     return text + (" " + str(words["act.sides.and_unknown"]) if unknown_open else "")
 
 
-def _list(names: list[str]) -> str:
+def listed(names: list[str]) -> str:
+    """Several names as one phrase."""
     if len(names) <= 1:
         return "".join(names)
     return ", ".join(names[:-1]) + " and " + names[-1]

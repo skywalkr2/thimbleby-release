@@ -8,6 +8,7 @@ import { problemText } from "../lib/problem";
 import { useToasts } from "../lib/toasts";
 import { useWords } from "../lib/wording";
 import { useWrite } from "../lib/write";
+import { undone } from "../lib/undo-outcome";
 
 export function YourName() {
   const { t } = useWords();
@@ -39,9 +40,7 @@ export function YourName() {
         message: t("settings.row.your_name.saved", { name: done.full_name }),
         // A name given for the first time has nothing to go back to.
         undo: before
-          ? async () => {
-              client.setQueryData(["me"], await write(() => api.saveMe(before)));
-            }
+          ? () => undone(write(() => api.saveMe(before)).then((back) => client.setQueryData(["me"], back)))
           : undefined,
       });
     } catch (err) {

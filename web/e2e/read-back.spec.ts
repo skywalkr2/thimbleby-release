@@ -82,9 +82,9 @@ for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) 
     const lines = page.getByRole("region", { name: "What this rule does" });
     await expect(lines).toBeVisible();
     await expect(lines).toContainText("Applies to");
-    await expect(lines).toContainText("to-do project");
+    await expect(lines).toContainText("to-do side or project");
     await expect(lines).toContainText("Doesn't change");
-    await expect(lines).toContainText("note project");
+    await expect(lines).toContainText("note side or project");
     await expect(lines.getByRole("link", { name: "Every to-do names the project it belongs to." })).toBeVisible();
     await expect(lines).toContainText("Right now it would change");
     await expect(lines).toContainText("2 open items");

@@ -10,24 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from engine import act_accounts, endings
+from engine import act_accounts, endings, secrets_kept
 from engine.applier import apply_as_person
 from engine.channels import COPY
 from engine.config import Config
 from engine.names import People
 from engine.storage import Store, StoreError, WriteContext
-
-
-def serving(store: Store, account: str, kind: str, action: str) -> tuple[str, Any] | None:
-    """The channel that serves this kind of account and does this action, else the first that serves the account for
-    this kind of target (so the draft is refused with its own reason); None when none serves the account."""
-    kind_of = act_accounts.kind_of(account)
-    found = [
-        (name, channel)
-        for name, channel in sorted(store.plugins.channels().items())
-        if not channel.manual and channel.accounts and kind_of in channel.accounts and kind in channel.kinds
-    ]
-    return next(((n, c) for n, c in found if c.takes(kind, action)), found[0] if found else None)
 
 
 def chosen_account(store: Store, cfg: Config) -> str | None:
@@ -39,7 +27,7 @@ def chosen_account(store: Store, cfg: Config) -> str | None:
     def can(account: str | None) -> bool:
         if account is None or not act_accounts.acting_on(cfg, account):
             return False
-        carrier = serving(store, account, "message", "send")
+        carrier = act_accounts.serving(store.plugins, account, "message", "send")
         return carrier is not None and carrier[1].takes("message", "send")
 
     picked = act_accounts.last_picked(view)
@@ -61,7 +49,8 @@ def _draft_to(store: Store, cfg: Config, made: DraftedNotes, person: str, body: 
     """One note to one person as an outward act: a message on the account that can carry it, else Copy. Someone with no
     way to be reached gets no draft."""
     account = chosen_account(store, cfg)
-    carrier = serving(store, account, "message", "send") if account else None
+    body, gap = secrets_kept.without(body, cfg, store)
+    carrier = act_accounts.serving(store.plugins, account, "message", "send") if account else None
     draft_op: dict[str, Any] = {
         "op": "act.draft",
         "channel": carrier[0] if carrier else COPY.name,
@@ -78,6 +67,8 @@ def _draft_to(store: Store, cfg: Config, made: DraftedNotes, person: str, body: 
         cs = apply_as_person(store, cfg, [draft_op], "Drafted a note about a dropped action")
     except (StoreError, ValueError):
         return  # someone with no way to reach them gets no draft; the drop stands, with its Undo
+    if gap:
+        secrets_kept.note_on_draft(store, cs)
     made.changesets.append(cs)
     made.acts.append(store.read().get("changeset", cs).data["ops"][0]["records"][0]["id"])
     made.people.append(person)

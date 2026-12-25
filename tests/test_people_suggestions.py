@@ -92,9 +92,9 @@ def test_a_pasted_list_is_one_name_per_line_with_marks_addresses_blanks_and_repe
     assert people_suggestions.parse_pasted("") == [] and people_suggestions.parse_pasted(" \n \n") == []
 
 
-def test_a_pasted_list_is_bounded():
+def test_everyone_in_a_long_pasted_list_is_read():
     pasted = "\n".join(f"Name {chr(65 + n // 26)}{chr(97 + n % 26)}" for n in range(500))
-    assert len(people_suggestions.parse_pasted(pasted)) == 200
+    assert len(people_suggestions.parse_pasted(pasted)) == 500
 
 
 def test_a_pasted_list_keeps_only_lines_that_read_as_a_person_and_reads_a_relation_after_the_name():
@@ -137,6 +137,17 @@ def test_a_name_is_a_first_and_a_last_name_not_a_company_and_a_long_real_name_is
     found = people_suggestions.parse_list("Alex <alex@example.com>\nAlex\nTHE BIG COMPANY LTD", companies)
     assert [(p.name, p.address) for p in found.people] == [("Alex", "alex@example.com")]
     assert found.left_out == ["Alex", "THE BIG COMPANY LTD"]
+
+
+def test_a_relative_named_by_one_word_is_a_person_and_other_one_word_names_are_not():
+    """S-1272: "Mom" typed alone is a person; any other single typed word still is not."""
+    for right in ("Mom", "dad", "Grandma", "Auntie"):
+        assert people_suggestions.reads_as_a_person(right), right
+    for wrong in ("Alex", "Bob", "Cat", "Mom2"):
+        assert not people_suggestions.reads_as_a_person(wrong), wrong
+    found = people_suggestions.parse_list("Mom\nDad, my father\nAlex")
+    assert [(p.name, p.relation) for p in found.people] == [("Mom", None), ("Dad", "my father")]
+    assert found.left_out == ["Alex"]
 
 
 # ---- the routes -----------------------------------------------------------------------------------------------
@@ -209,8 +220,11 @@ def test_a_pasted_list_adds_each_name_with_no_relation_on_the_personal_side_and_
     # A name alone never says who someone is: the name on file waits for an answer, nothing is saved for it.
     assert done.json() == {
         "added": ["Correspondent A", "Correspondent B"],
+        "updated": [],
         "skipped": [],
+        "kept": [],
         "asked": [known],
+        "waiting": known,
         "left_out": [],
     }
     people = {p["name"]: p for p in client.get("/api/people").json()}
@@ -262,7 +276,9 @@ def test_distinct_people_who_share_a_name_both_survive(api):
     client, store, cfg = api
     _paste(client, "Pat Lee <pat.lee@example.com>")
     entries, done = _paste(client, "Pat Lee <other.pat@example.com>")
-    assert entries[0]["kind"] == "new" and done["added"] == ["Pat Lee"]
+    assert entries[0]["kind"] == "ask" and done["asked"] == ["Pat Lee"], "a name on file is said, not added again"
+    answered = {"text": "Pat Lee <other.pat@example.com>", "side": "personal", "answers": {"0": "someone_else"}}
+    assert client.post("/api/setup/people-paste", json=answered).json()["added"] == ["Pat Lee"]
     held = [p for p in store.read().list("person") if p.data["full_name"] == "Pat Lee"]
     assert len(held) == 2
     # One paste with both lines keeps both too.
@@ -307,7 +323,8 @@ def test_adding_a_suggested_person_keeps_their_address_so_a_later_message_from_i
         "/api/setup/people-add",
         json={"full_name": "Another Person", "aliases": [], "side": "personal", "address": first["address"]},
     )
-    assert store.read().get("person", other.json()["id"]).data["how_to_reach"] == {}
+    assert other.status_code == 409 and other.headers["X-Cockpit-Needs"] == "on-file"
+    assert first["name"] in other.json()["detail"]
 
 
 def test_leaving_people_out_keeps_them_off_the_list_for_good(api):
@@ -340,9 +357,10 @@ def test_the_paste_preview_shows_what_would_be_added_and_changes_nothing(api):
     before = len(store.read().list("person"))
     text = f"12345\nCorrespondent A, my sister\n{known}\n{WEB}example.com"
     body = client.post("/api/setup/people-paste/preview", json={"text": text, "side": "personal"}).json()
+    none = {"address": None, "gains": None, "stays": None}
     assert body["people"] == [
-        {"name": "Correspondent A", "relation": "my sister", "address": None, "kind": "new", "matches": []},
-        {"name": known, "relation": None, "address": None, "kind": "ask", "matches": body["people"][1]["matches"]},
+        {"name": "Correspondent A", "relation": "my sister", "kind": "new", "matches": [], **none},
+        {"name": known, "relation": None, "kind": "ask", "matches": body["people"][1]["matches"], **none},
     ]
     assert body["left_out"] == ["12345", WEB + "example.com"]
     assert len(store.read().list("person")) == before

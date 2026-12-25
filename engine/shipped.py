@@ -7,6 +7,7 @@ repository uses them where they are. Code asks for a shipped folder by name and 
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ FOLDERS = {
     "templates": "templates",
     "catalog": "catalog",
     "web": "web/dist",
+    "licenses": "docs/licenses",
 }
 
 #: The two fictional workspaces of the tests, in a checkout's `tests/workspaces/`. They hold only made-up names and are
@@ -36,6 +38,17 @@ def shipped(name: str, packaged: Path = PACKAGED, checkout: Path = CHECKOUT) -> 
         raise KeyError(name)
     inside = packaged / name
     return inside if inside.is_dir() else checkout / FOLDERS[name]
+
+
+def release_keys(facts: dict[str, Any]) -> list[str]:
+    """The public keys this build trusts to sign a release's list of files, the one the release build signs with
+    first. `release_key` in the facts is one key or a list of them (a text may hold several with spaces between, as a
+    variable of the release build gives them). A second one, whose private half is kept away from the build, is what
+    lets a lost or exposed first key be replaced without every installed app having to be installed again by hand."""
+    kept = facts.get("release_key")
+    texts = [kept] if isinstance(kept, str) else kept if isinstance(kept, list) else []
+    found = (key for text in texts if isinstance(text, str) for key in re.split(r"[\s,]+", text) if key)
+    return list(dict.fromkeys(found))
 
 
 #: The internal folder an installed app carries the evaluation corpus in: the allowlisted part of the test data's

@@ -23,6 +23,7 @@ import { OriginLink } from "./Origin";
 
 import { CheckboxGroup } from "../ui/CheckboxGroup";
 import { RowList } from "../ui/RowList";
+import { undone } from "../lib/undo-outcome";
 /** The ways something arrives that the sheet has a word for; a note the person typed is "your words"; any other is "other material". */
 const KINDS = ["pasted", "email", "calendar", "change", "note", "task"];
 /** The word for a way of arriving: the person's own typed notes (`note:<button>`) are their words. */
@@ -77,14 +78,12 @@ function Readers(props: { project: string; name: string; choices: S["ReaderChoic
   const nameOf = useAccountNames();
   const { t } = useWords();
   const act = useAct();
-  const reading = props.choices.filter((c) => c.reads).map((c) => c.account);
-  const change = (account: string, on: boolean) => {
-    const next = on ? [...reading, account] : reading.filter((a) => a !== account);
+  // One account, on or off: who else reads the area is the server's to know, so a press never brings back what another did.
+  const change = (account: string, on: boolean) =>
     void act(
-      () => api.setAreaReaders(props.project, next),
-      () => ({ message: t("knows.readers.changed", { area: props.name }), undo: () => api.setAreaReaders(props.project, reading) }),
+      () => api.setAreaReader(props.project, account, on),
+      () => ({ message: t("knows.readers.changed", { area: props.name }), undo: () => undone(api.setAreaReader(props.project, account, !on)) }),
     );
-  };
   return (
     <CheckboxGroup legend={t("knows.readers.title")} data-area-readers="">
       <p className="hint">{t("knows.readers.hint")}</p>
@@ -127,7 +126,7 @@ function Facts(props: { rows: S["KnowsFact"][] }) {
         <Row
           key={f.id}
           pill={f.key ? <Pill tone="neutral">{t("knows.key")}</Pill> : undefined}
-          title={<a href={viewHref(recordView("fact", f.id))}>{line(f.text, f.source.basis === "said" ? f.source.by : null)}</a>}
+          title={<a href={viewHref(recordView("fact", f.id))}>{line(f.text, f.source.basis === "said" ? f.source.by : null, f.source.by_you)}</a>}
           meta={<FactSource inline short source={f.source} fact={f.id} version={f.version} />}
         />
       ))}

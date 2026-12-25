@@ -1,5 +1,5 @@
 id: a-moved-date-sent-back-leaves-no-calendar-entry
-title: A calendar entry made for an action's own new date, sent back, is undone, the work is queued again with the note, and a lesson is proposed
+title: A calendar entry made for an action's own new date, sent back, is undone, the work is queued again with the note, and a lesson is learned
 skills: [dates, use-lesson]
 received: '2026-10-14'
 setup:
@@ -29,7 +29,7 @@ expect_records:
   text_has: [Sent back by the user, new due date]
   count: 1
 - kind: lesson
-  where: {status: proposed}
+  where: {status: active}
   text_has: [due date]
 - kind: action
   id: ACT-1

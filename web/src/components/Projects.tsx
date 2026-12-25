@@ -12,12 +12,14 @@ import { useAct } from "../lib/act";
 import { Ago } from "../ui/Ago";
 import { day } from "../lib/dates";
 import { useTotal } from "../lib/money";
-import { useSides } from "../lib/sides";
-import { recordView, viewHref } from "../lib/views";
+import { useSideFilter, useSides } from "../lib/sides";
+import { useSideSlot } from "../lib/marks";
+import { recordView, viewHref, type View } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { Button, ButtonLink } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { ListDetail } from "../ui/ListDetail";
+import { MarkDot } from "../ui/MarkDot";
 import { Pill } from "../ui/Pill";
 import { RecordsTable, type TableColumn, type TableGroup } from "../ui/RecordsTable";
 import { ListState } from "../ui/ListState";
@@ -36,6 +38,7 @@ import styles from "./Projects.module.css";
 import { PageHeader } from "../ui/PageHeader";
 import { Actions } from "../ui/Actions";
 import { DefinitionList, Definition } from "../ui/DefinitionList";
+import { undone } from "../lib/undo-outcome";
 type Project = S["ProjectView"];
 
 /** The projects in groups: each configured group in turn, those with none, and last the finished ones. A project inside
@@ -55,8 +58,10 @@ function nest(set: Project[]): Project[] {
 
 /** The projects under their sides (design 6.32): a side is the heading of its group, never a row, in the order the workspace
  * lists the sides; projects on no side follow, and the finished ones are last under Completed. */
-export function groupBySide(projects: Project[], labels: { loose: string; completed: string }): TableGroup<Project>[] {
-  const sides = projects.filter((p) => p.side);
+export function groupBySide(projects: Project[], labels: { loose: string; completed: string }, order: string[] = []): TableGroup<Project>[] {
+  // Personal and the sides first, in the person's own order (the order the header's Filter by side lists them in).
+  const at = (id: string) => (order.indexOf(id) < 0 ? order.length : order.indexOf(id));
+  const sides = projects.filter((p) => p.side).sort((a, b) => at(a.id) - at(b.id));
   const byId = new Map(projects.map((p) => [p.id, p]));
   const sideOf = (p: Project, seen: Set<string> = new Set()): string | null => {
     const parent = p.parent ? byId.get(p.parent) : undefined;
@@ -95,13 +100,13 @@ const PROJECTS_FIT = 640;
 
 /** The screen for the address of the project list: for a person with nothing beside their own life, who has no projects to
  * list, the page of that life (where its areas and anything still to be filed are); for everyone else, the projects. */
-export function ProjectsOrPersonal(props: { onBack: () => void }) {
+export function ProjectsOrPersonal(props: { onBack: () => void; backView?: View; backLabel?: string }) {
   const { justMe, personal } = useSides();
   const business = useQuery({ queryKey: ["business"], queryFn: api.business });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   // The list's own page draws its title and Add button while it loads and says so when it could not.
   if (business.isPending || projects.isPending) return <Projects />;
-  if (justMe && personal) return <RecordPage key={`project:${personal}`} kind="project" id={personal} onBack={props.onBack} />;
+  if (justMe && personal) return <RecordPage key={`project:${personal}`} kind="project" id={personal} onBack={props.onBack} backView={props.backView} backLabel={props.backLabel} />;
   return <Projects />;
 }
 
@@ -112,6 +117,8 @@ export function Projects() {
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Project | null>(null);
+  // The side a project is being added inside, from the button beside the side's name.
+  const [addingIn, setAddingIn] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
   const all = projects.data ?? [];
   const selected = all.find((p) => p.id === chosen) ?? null;
@@ -119,6 +126,8 @@ export function Projects() {
   // A side is a group: it is no project to list, count, pick or edit here, so what is inside it is looked up among projects.
   const real = all.filter((p) => !p.side);
   const sides = new Map(all.filter((p) => p.side).map((p) => [p.id, p]));
+  const sideOrder = useSideFilter().options.map((o) => o.id);
+  const slotOf = useSideSlot();
   const byId = new Map(real.map((p) => [p.id, p]));
 
   const menu = (p: Project): MenuAction[] => [
@@ -129,7 +138,7 @@ export function Projects() {
       run: () =>
         void act(
           () => api.removeProject(p.id),
-          () => ({ message: t("toast.removed", { name: p.name }), undo: () => api.restoreProject(p.id) }),
+          () => ({ message: t("toast.removed", { name: p.name }), undo: () => undone(api.restoreProject(p.id)) }),
         ),
     },
   ];
@@ -139,8 +148,8 @@ export function Projects() {
   const columns: TableColumn<Project>[] = [
     { id: "status", header: t("setup.status"), rank: 1, core: true, weight: 2, cell: (p) =>
         p.status ? (
-          <span className={styles.status}>
-            <Pill tone={p.status_tone ?? "neutral"}>{p.status}</Pill>
+          <span className={styles.status} title={p.status}>
+            <Pill tone={p.status_tone ?? "neutral"} className={styles.statusPill}>{p.status}</Pill>
             <ProjectStatusMark project={p} />
           </span>
         ) : (
@@ -148,10 +157,10 @@ export function Projects() {
         ),
     },
     { id: "stage", header: t("projects.col.stage"), rank: 1, cell: (p) => p.phase ?? "" },
-    { id: "target", header: t("projects.col.target"), rank: 1, core: true, cell: (p) => (p.target ? day(p.target) : "") },
-    { id: "updated", header: t("projects.col.updated"), rank: 2, weight: 1.5, cell: (p) => <Ago iso={p.last_change} /> },
-    { id: "group", header: t("projects.col.group"), rank: 2, cell: (p) => p.group ?? "" },
-    { id: "owner", header: t("setup.owner"), rank: 2, core: true, cell: (p) => p.owner_name ?? "" },
+    { id: "target", header: t("projects.col.target"), rank: 1, core: true, whole: true, cell: (p) => (p.target ? day(p.target) : "") },
+    { id: "updated", header: t("projects.col.updated"), rank: 2, weight: 1.5, whole: true, cell: (p) => <Ago iso={p.last_change} /> },
+    { id: "group", header: t("projects.col.group"), rank: 2, whole: true, cell: (p) => p.group ?? "" },
+    { id: "owner", header: t("setup.owner"), rank: 2, core: true, whole: true, cell: (p) => p.owner_name ?? "" },
     { id: "actions", header: t("projects.col.actions"), rank: 1, core: true, numeric: true, cell: (p) => (p.open_actions > 0 ? p.open_actions : "") },
     { id: "questions", header: t("projects.col.questions"), rank: 3, numeric: true, cell: (p) => (p.open_questions > 0 ? p.open_questions : "") },
   ];
@@ -202,18 +211,23 @@ export function Projects() {
                 columns={columns}
                 groups={
                   sides.size > 0
-                    ? groupBySide(all, { loose: t("projects.group.loose"), completed: t("projects.group.completed") })
+                    ? groupBySide(all, { loose: t("projects.group.loose"), completed: t("projects.group.completed") }, sideOrder)
                     : groupProjects(real, { none: t("projects.group.none"), open: t("projects.group.open"), completed: t("projects.group.completed") })
                 }
                 groupHead={(g) => {
                   const side = g.id.startsWith("side:") ? sides.get(g.id.slice(5)) : undefined;
                   // A name too long for the cell ends in an ellipsis, with the whole name as the title.
+                  const slot = side ? slotOf(side.id) : null;
                   return side ? (
                     <>
+                      {slot !== null && <span className={styles.sideDot}><MarkDot kind="side" slot={slot} /></span>}
                       <a className={styles.name} href={viewHref(recordView("project", side.id))} title={side.name}>
                         {side.name}
                       </a>
                       {g.rows.length === 0 && <span className="hint" data-group-empty=""> · {t("projects.group.empty")}</span>}
+                      <Button variant="quiet" size="sm" data-add-project-in={side.id} aria-label={t("projects.add_in", { side: side.name })} onClick={() => setAddingIn(side.id)}>
+                        {t("project.add_title")}
+                      </Button>
                     </>
                   ) : undefined;
                 }}
@@ -246,6 +260,7 @@ export function Projects() {
       <Unfiled />
       {adding && <ProjectDrawer onClose={() => setAdding(false)} onSaved={(id) => setChosen(id)} />}
       {editing && <ProjectDrawer project={editing} onClose={() => setEditing(null)} />}
+      {addingIn && <ProjectDrawer inside={addingIn} onClose={() => setAddingIn(null)} onSaved={(id) => setChosen(id)} />}
     </section>
   );
 }
@@ -289,7 +304,7 @@ function ProjectDetail(props: { project: Project; parent?: Project; total: (n: n
           <ul className="notes">
             {mine.map((n) => (
               <li key={n.id}>
-                <SafeText text={n.text} />
+                <SafeText asWritten={n.trust !== "untrusted"} text={n.text} />
               </li>
             ))}
           </ul>

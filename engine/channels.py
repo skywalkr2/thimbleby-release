@@ -15,11 +15,21 @@ from __future__ import annotations
 
 import inspect
 import logging
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from engine.ops import ACT_ACTIONS
+
+#: A mail's own id as its header writes it, with nothing around it.
+_MESSAGE_ID = re.compile(r"<[^<>\s]+>")
+
+
+def message_id_in(value: Any) -> str | None:
+    """The value when it is a mail's own Message-ID, else None: what a service calls a message is often only its own."""
+    text = str(value or "").strip()
+    return text if _MESSAGE_ID.fullmatch(text) else None
 
 
 @dataclass(frozen=True)
@@ -36,13 +46,17 @@ class OutgoingAbout:
     """One record an act is about, with the service's own id of it as it resolves now: `id` is the record's id in the
     workspace; `service_id` is what the service calls the saved message or calendar entry; `uid` and `sequence` are a
     calendar entry's, where the source gave them; `occurrence` is the original start (a date or a date-time, as text) of
-    the one date of a repeating series the entry stands for, None for a whole entry or series."""
+    the one date of a repeating series the entry stands for, None for a whole entry or series. For a saved mail,
+    `message_id` is its own Message-ID and `references` the Message-IDs of the messages before it in its thread, oldest
+    first, where the source gave them: what a reply names so that mail programs keep the thread together."""
 
     id: str
     service_id: str | None = None
     uid: str | None = None
     sequence: int | None = None
     occurrence: str | None = None
+    message_id: str | None = None
+    references: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -138,6 +152,15 @@ class ChannelFailed:
 
 
 @dataclass(frozen=True)
+class ChannelNoFolder(ChannelFailed):
+    """The core's own mailbox channel's answer when the act did not go out because there is no folder to archive to:
+    none is set or marked, or the one set is gone. The screen offers the mailbox's folders to pick one from."""
+
+    kind: Literal["no_folder"] = "no_folder"  # type: ignore[assignment]
+    reason: str = ""
+
+
+@dataclass(frozen=True)
 class ChannelFolder:
     """One place an account can file a message, as `folders` lists it: `id` is what the channel wants back in a move or
     label act (the act's `folder` or `label`), `name` what the person sees (a nested folder's whole path, such as
@@ -199,6 +222,9 @@ class ChannelRegistration:
     #: for one mailbox never carries an act through another that took its name. It reads settings only and reaches no
     #: service. None for a channel whose account id is the whole of what it resolves to.
     binding: Callable[[OutgoingAct], Mapping[str, str] | None] | None = None
+    #: The kinds of contact detail (a workspace's contact kinds, such as email) the channel can carry a message by;
+    #: empty means it does not say, and a message's way of reaching a person is then chosen from the person's own kinds.
+    reach_kinds: tuple[str, ...] = ()
 
     def takes(self, kind: str, action: str) -> bool:
         """Whether the channel declares this action for this kind of target. A channel that lists none takes the first

@@ -464,8 +464,8 @@ def test_the_kinds_of_line_each_have_a_statement_and_what_is_done_is_applied_wor
     # A new kind of line cannot be added without saying what kind of statement it is.
     emitted = {
         "invitation", "fact", "requested_action", "clash", "standup", "capacity", "dated", "meeting_wait", "own_due",
-        "owed_late", "yes", "digest", "on_today", "days_off", "done", "moved_ahead", "carried", "waiting",
-        "waiting_answer", "closed", "moved", "news", "prepare", "commitment", "consequence",
+        "owed_late", "yes", "digest", "on_today", "days_off", "done", "moved_ahead", "carried",
+        "carried_late", "waiting", "waiting_answer", "closed", "moved", "news", "prepare", "commitment", "consequence",
     }  # fmt: skip
     assert emitted <= set(brief.STATEMENT_OF) | {"yes", "digest"}
     assert brief.STATEMENT_OF["done"] == "done"
@@ -1277,3 +1277,18 @@ def test_the_quiet_day_says_it_is_quiet_on_what_it_rests_and_shows_only_useful_p
         assert datetime.fromisoformat(found.prepared_at) == NOW
     finally:
         store.close()
+
+
+def test_the_week_ahead_says_which_source_it_is_made_without_until_the_source_reads_again(client):
+    http, store, _ = client
+    now = datetime.now(UTC)
+    read(store, "cal", when=now)
+    last = now - timedelta(days=2)
+    read(store, "mail", when=last)
+    said = http.get("/api/week-ahead").json()["coverage"]
+    behind = next(s for s in said["sources"] if s["source"] == "mail")
+    assert behind["status"] != "current" and behind["label"] == "Work mail"
+    assert datetime.fromisoformat(behind["last_checked_at"]) == last
+    read(store, "mail", when=now)
+    said = http.get("/api/week-ahead").json()["coverage"]
+    assert next(s for s in said["sources"] if s["source"] == "mail")["status"] == "current"

@@ -26,12 +26,16 @@ import { AccountRow } from "../components/AccountRow";
 import { CoverageRows } from "../components/Coverage";
 import { accountStates, accountsNeedingYou } from "../lib/connections";
 import { useCoverage } from "../lib/coverage";
+import { readinessOf } from "../lib/ai-ready";
 import { wallWhen } from "../lib/dates";
 import { settingsView, viewHref } from "../lib/views";
 import { afterClose } from "../ui/afterClose";
 import { phaseWords, standingEntries } from "../lib/olderRead";
 import { listOf } from "../lib/packs";
 import { useAlive } from "./AssistantLine";
+import { RunFailed } from "./RunFailed";
+import { useCheckConnections } from "../components/CameInCard";
+import { anyReading } from "../lib/sources";
 import { ASSISTANT_OWN, connectionState, readingState, toneOf, worstState, type StatusKind } from "./status";
 import styles from "./StatusMenu.module.css";
 
@@ -130,6 +134,7 @@ export function StatusMenu(props: {
   const act = useAct();
   const phone = useIsNarrow();
   const [sheet, setSheet] = useState(false);
+  const [fineOpen, setFineOpen] = useState(false);
   const restart = useRestart();
   const what = useRestartWhat();
   const total = useTotal();
@@ -139,7 +144,7 @@ export function StatusMenu(props: {
   // The accounts are read from the same sources as Connections and say the same thing there: each is listed once, whatever
   // number of its connections can't be read, and the chip counts the ones that need the person to sign in.
   const watch = useQuery({ queryKey: ["watch"], queryFn: api.watchSources });
-  const accounts = accountStates(watch.data ?? []);
+  const accounts = accountStates(watch.data ?? [], (name, n) => t("sources.name.numbered", { name, n }));
   const needing = accountsNeedingYou(accounts);
   const assistant = alive && alive.tone !== "ok" && ASSISTANT_OWN.includes(alive.kind) ? alive.tone : undefined;
   const kind = worstState({ live: props.live.state, status: status.data, restartPhase: restart.phase, connections: connectionState(found), assistant, reading: readingState(found, status.data?.assistant.reading), page: props.page?.phase ?? null, refreshing: props.live.refreshing, refreshFailed: props.live.failed });
@@ -150,11 +155,19 @@ export function StatusMenu(props: {
   // Where the assistant's own line is not drawn (a narrow window), the chip says what it is doing while all is well, in place of "Live".
   const doing = props.narrow && kind === "live" ? (alive?.doing ?? null) : null;
   const backupWordNow = status.data ? backupWord(backupState(status.data.backup), t) : "";
-  const word = doing ?? (kind === "opening" && props.page?.today ? t("status.chip_opening_today") : kind === "backup" ? backupWordNow : (kind === "connection_failed" || kind === "connection_signed_out") && needing.length > 0 ? tn("status.chip_accounts_need", needing.length) : t(CHIP_WORD[kind]));
+  const wordBase = doing ?? (kind === "opening" && props.page?.today ? t("status.chip_opening_today") : kind === "backup" ? backupWordNow : (kind === "connection_failed" || kind === "connection_signed_out") && needing.length > 0 ? tn("status.chip_accounts_need", needing.length) : t(CHIP_WORD[kind]));
   const b = status.data?.backup;
   const spend = status.data ? spendText(status.data.spend, t, total) : null;
   const wait = status.data?.network_wait;
   const restartShown = restart.phase !== "idle" || !!status.data?.restart_needed;
+  // The one refresh control: it reads the screen again and, where a mail or calendar connection is read, checks those now too, so the
+  // button says what it re-reads and there is no second "Check now" beside it.
+  const check = useCheckConnections();
+  const reads = anyReading(watch.data ?? []);
+  const refreshAndCheck = () => {
+    props.live.refresh();
+    if (reads) void check.run();
+  };
   const backupNow = () => void act(() => api.backup(), () => ({ message: t("toast.backup_ran") }));
   const refreshedAt = props.live.lastUpdate ? time(props.live.lastUpdate) : null;
   const updates = props.live.failed
@@ -185,7 +198,28 @@ export function StatusMenu(props: {
   });
   // Older mail still being read is progress, not a fault: the reading line says how far it is, and the connections stay as they are.
   const connectionsWarn = ["connection_failed", "connection_signed_out", "connection_retrying", "reading_choice", "reading_older"].includes(kind);
+  // Mail that is held (for a restart, a choice, a limit) is a state that needs a look, so its dot and words agree.
+  // Older mail held for a restart is said once, in the restart's own row, with its one button; the reading row keeps the rest.
+  const restartReading = restartShown ? readingLines.find((line) => line.why === "restart") : undefined;
+  const readingRest = restartShown ? readingLines.filter((line) => line.why !== "restart") : readingLines;
+  const readingHeld = kind === "reading_waiting" || readingRest.some((line) => !!line.why);
+  // With something to look at, what is fine is one line ("Mail and backups are fine") and its Details open the rows. With nothing
+  // wrong every row is drawn as it is.
+  // A backup kept only on this computer is not folded away as fine: it is the state Today asks the person to act on.
+  const fineBackup = !!b && !b.needs_attention && b.configured;
+  // With no AI account of the person's own, what is fetched isn't read: mail is not "fine", and its row says why, as Today's brief does.
+  const unreadForAccount = !!found && readinessOf(ai) === "none";
+  const fineConnections = !!found && !connectionsWarn && !kind.startsWith("reading_") && found.complete && !unreadForAccount;
+  const fineSpend = !!spend && !spend.near;
+  const problem = restartShown || (assistantShown && alive?.tone !== "ok") || readingHeld || (wait?.count ?? 0) > 0 || (!!ai && ai.state !== "ok") || (!!b && b.needs_attention) || (!!found && !fineConnections) || (!!spend && spend.near);
+  const fineNames = [fineConnections ? t("status.fine.connections") : "", fineBackup ? t("status.fine.backup") : "", fineSpend ? t("status.fine.spend") : ""].filter(Boolean);
+  const folded = problem && fineNames.length > 0 && !fineOpen;
+  const fineLine = problem && fineNames.length > 0 ? listOf(fineNames) : "";
+  // A restart that is waiting for older mail says so on the chip; any other says it applies changes.
+  const word = kind === "restart" && doing === null ? t(restartReading ? "status.chip_restart_older" : "status.chip_restart") : wordBase;
   const body = (close: () => void) => (
+    <>
+      <div className={styles.scroll}>
           <ul className={styles.states}>
             {restartShown && (
               <li className={[styles.state, styles.warn].join(" ")} data-state="restart">
@@ -198,6 +232,7 @@ export function StatusMenu(props: {
                         {what}
                       </p>
                     )}
+                    {restartReading && <p className={styles.note}>{restartReading.words}</p>}
                     {status.data?.can_restart && (
                       <Button size="sm" disabled={restart.busy || restart.waiting} onClick={() => void restart.now()}>
                         {t("restart.now")}
@@ -220,6 +255,7 @@ export function StatusMenu(props: {
                   </span>
                   <span>{alive.say}</span>
                 </p>
+                {alive.kind === "run_failed" && status.data && <RunFailed assistant={status.data.assistant} className={styles.note} onGo={close} />}
                 {alive.kind === "stuck" && status.data?.can_restart && (
                   <Button size="sm" disabled={restart.busy || restart.waiting} onClick={() => void restart.now()}>
                     {t("restart.now")}
@@ -227,16 +263,16 @@ export function StatusMenu(props: {
                 )}
               </li>
             )}
-            {(readingLines.length > 0 || movingLines.length > 0) && (
-              <li className={styles.state} data-state="reading">
-                <StateName name={t("alive.reading")} warn={kind === "reading_waiting"} />
+            {(readingRest.length > 0 || (readingLines.length === 0 && movingLines.length > 0)) && (
+              <li className={[styles.state, readingHeld ? styles.warn : ""].join(" ")} data-state="reading">
+                <StateName name={t("alive.reading")} warn={readingHeld} />
                 {readingLines.length === 0 &&
                   movingLines.map((words) => (
                     <p key={words} className={`${styles.text} ${styles.full}`}>
                       {words}
                     </p>
                   ))}
-                {readingLines.map(({ words, why, sources }) => (
+                {readingRest.map(({ words, why, sources }) => (
                   <div key={words} className={styles.full}>
                     <p className={`${styles.text} ${styles.full}`}>{words}</p>
                     {/* The restart's own state above already offers Restart now. */}
@@ -266,7 +302,7 @@ export function StatusMenu(props: {
                 </Button>
               </li>
             )}
-            {b && (
+            {b && !(folded && fineBackup) && (
               <li className={[styles.state, b.needs_attention ? styles.warn : ""].join(" ")} data-state="backup">
                 <StateName name={b.needs_attention ? backupWord(backupState(b), t) : t("status.backup")} warn={b.needs_attention} said />
                 <p className={styles.text}>{backupText(b, t)}</p>
@@ -281,9 +317,14 @@ export function StatusMenu(props: {
                 )}
               </li>
             )}
-            {found && (
+            {found && !(folded && fineConnections) && (
               <li className={[styles.state, styles.wide, connectionsWarn ? styles.warn : ""].join(" ")} data-state="connections">
-                <StateName name={t("status.connections")} warn={connectionsWarn} />
+                <StateName name={t("status.connections")} warn={connectionsWarn || unreadForAccount} />
+                {unreadForAccount && (
+                  <p className={`${styles.text} ${styles.full}`} data-unread-no-account="">
+                    {t("brief.sentence.gap_no_account")}
+                  </p>
+                )}
                 <CoverageRows without={["unread"]} className={`${styles.full} ${styles.coverageRows}`} />
                 {accounts.length > 0 && (
                   <RowList className={`${styles.full} ${styles.accounts}`} aria-label={t("account.list")} data-accounts="">
@@ -299,17 +340,18 @@ export function StatusMenu(props: {
                 )}
               </li>
             )}
-            <li className={[styles.state, props.live.state === "offline" ? styles.warn : ""].join(" ")} data-state="updates">
-              <StateName name={t("status.updates")} warn={props.live.state === "offline" || !!props.live.failed} />
-              <p className={styles.text}>{updates}</p>
-              <Button size="sm" icon="refresh" disabled={props.live.refreshing} onClick={props.live.refresh}>
-                {t(props.live.refreshing ? "status.refreshing" : "status.refresh")}
-              </Button>
-            </li>
-            {spend && (
+            {spend && !(folded && fineSpend) && (
               <li className={[styles.state, spend.near ? styles.warn : ""].join(" ")} data-state="spend" data-spend>
                 <StateName name={t("status.spend")} warn={spend.near} />
                 <p className={`${styles.text} ${styles.full}`}>{spend.text}</p>
+              </li>
+            )}
+            {fineLine && (
+              <li className={styles.state} data-state="fine">
+                <p className={styles.text}>{t("status.fine", { what: fineLine })}</p>
+                <Button size="sm" variant="quiet" aria-expanded={fineOpen} onClick={() => setFineOpen((on) => !on)}>
+                  {t(fineOpen ? "status.fine_hide" : "status.fine_details")}
+                </Button>
               </li>
             )}
             {props.demo && (
@@ -319,6 +361,15 @@ export function StatusMenu(props: {
               </li>
             )}
           </ul>
+      </div>
+      <div className={[styles.state, props.live.state === "offline" ? styles.warn : ""].join(" ")} data-state="updates">
+            <StateName name={t("status.updates")} warn={props.live.state === "offline" || !!props.live.failed} />
+            <p className={styles.text}>{updates}</p>
+            <Button size="sm" icon="refresh" loading={!!props.live.refreshing || check.checking} onClick={refreshAndCheck} data-refresh="">
+              {t(props.live.refreshing || check.checking ? "status.refreshing" : reads ? "status.refresh_reads" : "status.refresh")}
+            </Button>
+          </div>
+    </>
   );
   const chip = (
     <StatusChip tone={toneOf(kind)} busy={doing !== null} aria-label={t("status.chip_named", { state: word })} data-status={kind} {...(phone ? { onPress: () => setSheet(true) } : {})}>

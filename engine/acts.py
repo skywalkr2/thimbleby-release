@@ -29,6 +29,7 @@ from typing import Any
 
 from engine import (
     act_accounts,
+    act_codes,
     act_sides,
     audience,
     notice_template,
@@ -37,7 +38,7 @@ from engine import (
     reminder_template,
     standing_yes,
 )
-from engine.channels import COPY, OutgoingAbout, OutgoingAct, OutgoingRecipient
+from engine.channels import COPY, OutgoingAbout, OutgoingAct, OutgoingRecipient, message_id_in
 from engine.cleaning import normalize
 from engine.contacts import reach_lists
 from engine.ops import (
@@ -50,7 +51,9 @@ from engine.ops import (
     ActDraftOp,
     ActEditOp,
     ActFailedOp,
+    ActPassedOverOp,
     ActRecipientIn,
+    ActReminderUndoOp,
     ActReminderWithdrawnOp,
     ActReopenOp,
     ActResendOp,
@@ -70,13 +73,15 @@ from engine.storage.store import Tx
 
 #: The states an act can be in (design 6.12).
 STATES = ("draft", "approved", "sending", "sent", "failed", "uncertain", "stale", "withdrawn", "undone")
+#: The states in which the week's message still waits: for the person's yes, to go out, or for a look.
+WEEK_WAITING = ("draft", "approved", "sending", "stale", "failed", "uncertain")
 #: Where a person's edit, a take-back or a new yes may start from.
 EDITABLE = ("draft", "approved", "stale", "failed")
 #: The event fields of a target, kept in the fingerprint when set.
 EVENT_FIELDS = ("start", "end", "title", "alarm_minutes", "answer", "proposed_start", "proposed_end", "label")
 APPROVABLE = ("draft", "stale", "failed")
 #: What a callout says about a recipient, in the order they are listed.
-CALLOUT_REASONS = ("new", "outside", "untrusted", "flagged")
+CALLOUT_REASONS = ("new", "outside", "untrusted", "flagged", "limited")
 LEVELS = ("open", "internal", "restricted")
 
 
@@ -365,7 +370,8 @@ def differences(before: Mapping[str, Any], now: Mapping[str, Any]) -> list[Diffe
 @dataclass(frozen=True)
 class Callout:
     """A recipient the person must look at before their yes, with why: `new` (never written to before), `outside` (not
-    one of the workspace's people), `untrusted` (taken from outside text) or `flagged` (whoever made the act asked)."""
+    one of the workspace's people), `untrusted` (taken from outside text), `flagged` (whoever made the act asked) or
+    `limited` (the act may say something from a message that wasn't meant for them)."""
 
     key: str
     person: str | None
@@ -373,32 +379,46 @@ class Callout:
     reasons: tuple[str, ...]
 
 
-def written_to(view: Any, key: str, *, except_act: str | None = None) -> bool:
-    """Whether the person has written to this recipient before: an act that went out, or a message they copied."""
-    for found in view.list("act"):
-        if found.id == except_act or found.data["status"] != "sent":
-            continue
-        if any(
-            recipient_key(r.get("person"), r["address"]) == key for r in found.data["target"].get("recipients") or []
-        ):
-            return True
-    return any(c.data.get("person") == key for c in view.list("copy"))
+def written_to(view: Any) -> dict[str, frozenset[str]]:
+    """Everyone the person has written to before, by recipient key: the ids of the acts that went out to them, and of
+    the messages to them the person copied. Read once for a read scope, whoever is asked about."""
+
+    def read() -> dict[str, frozenset[str]]:
+        found: dict[str, set[str]] = {}
+        for act_id, recipients in view.sent_recipients():
+            for r in recipients:
+                found.setdefault(recipient_key(r.get("person"), r["address"]), set()).add(act_id)
+        for copy_id, person in view.project("copy", ("person",)):
+            if person:
+                found.setdefault(person, set()).add(copy_id)
+        return {key: frozenset(ids) for key, ids in found.items()}
+
+    return view.derived("written to", read)
 
 
-def callouts(view: Any, pm: str | None, data: Mapping[str, Any], *, act_id: str | None = None) -> list[Callout]:
+def callouts(
+    view: Any,
+    pm: str | None,
+    data: Mapping[str, Any],
+    *,
+    act_id: str | None = None,
+    limited: Mapping[str, str] | None = None,
+) -> list[Callout]:
     """Each recipient of the act the person must acknowledge: new, outside the workspace's people, taken from untrusted
-    text or flagged by whoever made the act. The person themselves is never called out."""
+    text, flagged by whoever made the act, or outside the limit of something it uses (`limited`, from
+    `limited_recipients`). The person themselves is never called out."""
     found: list[Callout] = []
-    for r in data["target"].get("recipients") or []:
+    recipients = [r for r in data["target"].get("recipients") or [] if r.get("person") is None or r["person"] != pm]
+    before = written_to(view) if recipients else {}
+    for r in recipients:
         person = r.get("person")
-        if person is not None and person == pm:
-            continue
         key = recipient_key(person, r["address"])
         why = {
-            "new": not written_to(view, key, except_act=act_id),
+            "new": not before.get(key, frozenset()) - {act_id},
             "outside": person is None,
             "untrusted": bool(r.get("from_text")),
             "flagged": bool(r.get("called_out")),
+            "limited": key in (limited or {}),
         }
         reasons = tuple(name for name in CALLOUT_REASONS if why[name])
         if reasons:
@@ -431,6 +451,7 @@ def outgoing(view: Any, act_id: str, data: Mapping[str, Any]) -> OutgoingAct:
                 uid=ref.get("uid"),
                 sequence=ref.get("sequence"),
                 occurrence=ref.get("occurrence"),
+                **_thread_of(view, ref, data),
             )
             for ref in about_refs(view, data)
         ),
@@ -445,6 +466,41 @@ def outgoing(view: Any, act_id: str, data: Mapping[str, Any]) -> OutgoingAct:
         proposed_end=target.get("proposed_end"),
         did=data.get("did"),
     )
+
+
+def _thread_of(view: Any, ref: Mapping[str, Any], data: Mapping[str, Any]) -> dict[str, Any]:
+    """Where a message being answered sits in its thread, as its mail was read: its own Message-ID and those before it.
+    Nothing when the source gave none. It isn't part of what a yes covers: it says where the reply is filed, and the
+    message it answers is covered by its id."""
+    if what(data) not in ACT_REPLY_ACTIONS or not ref.get("source") or not ref.get("service_id"):
+        return {}
+    read = next(iter(view.find("snapshot", {"source": ref["source"], "key": ref["service_id"]})), None)
+    message = (read.data.get("message") or {}) if read is not None else {}
+    before = [i for i in map(message_id_in, message.get("references") or []) if i]
+    return {"message_id": message_id_in(message.get("message_id")), "references": tuple(dict.fromkeys(before))}
+
+
+def accounts_for(store: Any, cfg: Any, data: Mapping[str, Any]) -> list[act_accounts.AccountInfo]:
+    """The accounts a message can be sent from after the person's yes: acting is on for the account and a channel does
+    what the act does through it. A reply or a forward names a message its service has to find, so a signed-in account
+    is offered only when the message came in on it; a plain mailbox writes the mail itself, so any of them is."""
+    if data["target"]["kind"] != "message":
+        return []
+    action = what(data)
+    came_in = (
+        act_accounts.of_record(store.read(), store, cfg, data["in_reply_to"])
+        if action in ACT_REPLY_ACTIONS and data.get("in_reply_to")
+        else None
+    )
+
+    def can(account: str) -> bool:
+        signed_in = act_accounts.kind_of(account) != act_accounts.MAILBOX
+        if action in ACT_REPLY_ACTIONS and signed_in and not act_accounts.same(came_in or "", account):
+            return False
+        carrier = act_accounts.serving(store.plugins, account, "message", action)
+        return carrier is not None and carrier[1].takes("message", action)
+
+    return [a for a in act_accounts.known(store, cfg) if a.acting and can(a.id)]
 
 
 def _target_name(view: Any, data: Mapping[str, Any]) -> str:
@@ -488,6 +544,35 @@ def subject_problem(data: Mapping[str, Any]) -> str | None:
     if has_text((data.get("parts") or {}).get("subject")):
         return None
     return "this message has no subject: write one in the draft before approving it"
+
+
+#: What a mail carries besides the address: a forward carries the message it passes on too.
+MESSAGE_PARTS = ("subject", "body")
+QUOTED = "quoted"
+
+
+def _sent_parts(action: str) -> tuple[str, ...]:
+    return (*MESSAGE_PARTS, QUOTED) if action == "forward" else MESSAGE_PARTS
+
+
+def content_problem(channel: Any, action: str, parts: Mapping[str, Any]) -> str | None:
+    """Why a message's content can't be what goes out, or None: a part the mail wouldn't carry, which the card would
+    show and nobody would get, or no words at all. A message the person copies carries every part it has."""
+    said = {name for name, text in parts.items() if has_text(text)}
+    unsent = sorted(said - set(_sent_parts(action)))
+    copied = channel is None or channel.manual
+    if unsent and not copied:
+        return f"“{unsent[0]}” isn't a part of a message that would be sent: put those words in its text"
+    if not said - {"subject"}:
+        return "this message says nothing yet: write its text first"
+    return None
+
+
+def saved_content_problem(plugins: Any, data: Mapping[str, Any]) -> str | None:
+    """`content_problem` for an act as it is saved; None for anything that isn't a message."""
+    if (data.get("target") or {}).get("kind") != "message":
+        return None
+    return content_problem(channel_of(plugins, data["channel"]), what(data), data.get("parts") or {})
 
 
 def part_labels(view: Any, cfg: Any, data: Mapping[str, Any]) -> dict[str, str]:
@@ -630,10 +715,11 @@ def thread_people(ctx: Any, in_reply_to: str | None) -> set[str]:
     from engine.intake import source_text
     from engine.workspace import Workspace
 
-    if not in_reply_to:
+    source = ctx.store.read().get("source", in_reply_to) if in_reply_to else None
+    if source is None:
         return set()
-    text = source_text(Workspace(ctx.store.path.parent), ctx.store, in_reply_to)
-    return set(audience.people_of(text, ctx.people))
+    text = source_text(Workspace(ctx.store.path.parent), ctx.store, source.id)
+    return set(audience.people_of(text, ctx.people, watched=source.data.get("watched")))
 
 
 def stranger_problem(ctx: Any, op: ActDraftOp) -> str | None:
@@ -715,19 +801,34 @@ def copied_limited_sources(view: Any, ctx: Any, text: str) -> list[str]:
     return found
 
 
-def audience_problem(
-    view: Any, people: Any, sources: list[str], written: list[str], records: Iterable[str] = ()
-) -> str | None:
+def audience_problem(view: Any, people: Any, sources: list[str], written: list[str]) -> str | None:
     """Why an act can't go to one of these recipients: a saved message it draws on was limited to people they aren't
-    among, or a record its run was given rests on such a message (design 6.35)."""
-    given = _records_by_id(view, records)
+    among (design 6.35). What its run was only shown is `limited_recipients`, which the person can pass."""
     for who in written:
-        why = audience.recipient_problem(view, people, sources, who) or audience.records_problem(
-            view, people, given, who
-        )
-        if why is not None:
+        if (why := audience.recipient_problem(view, people, sources, who)) is not None:
             return why
     return None
+
+
+def limited_recipients(view: Any, people: Any, data: Mapping[str, Any]) -> dict[str, str]:
+    """Each recipient, by key, who is outside the limit of something the act's run was shown, with the title of the
+    message that was limited. The words of the act are never read for this: a paraphrase shares none with what it
+    restates, so the person is told whatever it says."""
+    records = _records_by_id(view, data.get("records") or [])
+    found: dict[str, str] = {}
+    for r in data["target"].get("recipients") or [] if records else []:
+        title = audience.limited_source(view, people, records, r.get("person") or r["address"])
+        if title is not None:
+            found[recipient_key(r.get("person"), r["address"])] = title
+    return found
+
+
+def limit_unseen(view: Any, people: Any, data: Mapping[str, Any]) -> str | None:
+    """Why an approved act can't go out yet: a recipient is outside a limit that the person's yes did not pass."""
+    passed = set((data.get("approved") or {}).get("limited") or [])
+    limited = limited_recipients(view, people, data)
+    unseen = next((title for key, title in limited.items() if key not in passed), None)
+    return f"uses restricted information from {unseen}" if unseen is not None else None
 
 
 def _records_by_id(view: Any, ids: Iterable[str]) -> list[dict[str, Any]]:
@@ -753,7 +854,22 @@ def act_recipients(view: Any, data: Mapping[str, Any]) -> list[str]:
 # ---- applying -------------------------------------------------------------------------------------------------------
 
 
-def _resolved(tx: Tx, ctx: Any, entries: list[ActRecipientIn]) -> list[dict[str, Any]]:
+def _way_to_reach(name: str, reach: Mapping[str, list[str]], channel: Any) -> str:
+    """The kind of contact detail a message goes by when the draft names none: the only kind the person has that the
+    channel carries; with several, an email kind before the others. Raises when the person has none the channel
+    carries, or several and no email kind among them."""
+    carried = [k for k in reach if not getattr(channel, "reach_kinds", ()) or k in channel.reach_kinds]
+    if len(carried) == 1:
+        return carried[0]
+    mail = next((k for k in carried if "mail" in k.casefold()), None)
+    if mail is not None:
+        return mail
+    if not reach:
+        raise StoreError(f"{name} has no way to reach them on file")
+    raise StoreError(f"{name} can be reached more than one way and this channel carries none of them: say which")
+
+
+def _resolved(tx: Tx, ctx: Any, entries: list[ActRecipientIn], channel: Any = None) -> list[dict[str, Any]]:
     """The recipients as an act keeps them: a person by id with the address their record gives for the way they are
     reached, an address of a known person turned back into that person, anyone else by address and marked as taken from
     outside text when the assistant or an add-on wrote it."""
@@ -769,10 +885,10 @@ def _resolved(tx: Tx, ctx: Any, entries: list[ActRecipientIn]) -> list[dict[str,
                 raise StoreError(f"{r.person!r} isn't one known person")
             pid = resolved.person
             reach = reach_lists(tx.get("person", pid).data.get("how_to_reach")) if pid else {}
-            if kind is None and len(reach) == 1:
-                kind = next(iter(reach))
-            if kind is None or not reach.get(kind):
-                raise StoreError(f"{ctx.people.name(pid)} has no {kind or 'way to reach them'} on file")
+            if kind is None:
+                kind = _way_to_reach(ctx.people.name(pid), reach, channel)
+            if not reach.get(kind):
+                raise StoreError(f"{ctx.people.name(pid)} has no {kind} on file")
             # One of the person's own addresses of that kind may be named; otherwise their first is used.
             address = next((v for v in reach[kind] if address and v.casefold() == address.casefold()), reach[kind][0])
         else:
@@ -847,7 +963,42 @@ def _from_screen(w: WriteContext) -> bool:
     return w.actor == "pm" and w.trust == "trusted"
 
 
+def _answered(view: Any, target: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The start and the revision of the calendar entry an answer is for, as it is now; None for any other act."""
+    if target["kind"] != "calendar" or target.get("action") != "answer" or not target.get("about"):
+        return None
+    entry = view.get("event", target["about"][0])
+    return {"start": str(entry.data["start"]), "sequence": entry.data.get("sequence")} if entry is not None else None
+
+
+def of_week(view: Any, plan_id: str) -> Any | None:
+    """The message drafted to go out for a week's record (`Act.week`): the one that still waits, else the one that went
+    out last. None when there is none, or when each one was withdrawn or taken back after it went."""
+    found = [a for a in view.list("act") if a.data.get("week") == plan_id]
+    waiting = [a for a in found if a.data["status"] in WEEK_WAITING]
+    if waiting:
+        return waiting[-1]
+    sent = [a for a in found if a.data["status"] == "sent"]
+    return max(sent, key=lambda a: str(a.data.get("sent_at") or ""), default=None)
+
+
+def _week_free(tx: Tx, week: str) -> None:
+    """Refuse a second message for a week: one waits or went out already. Checked in the write itself, so two presses at
+    the same moment never make two."""
+    if tx.get("week_plan", week) is None:
+        raise StoreError("the week this message is for is gone")
+    held = of_week(tx, week)
+    if held is not None:
+        raise StoreError(
+            "this week's message already went out"
+            if held.data["status"] == "sent"
+            else "this week's message is already waiting to go out"
+        )
+
+
 def _draft(tx: Tx, op: ActDraftOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
+    if op.week is not None:
+        _week_free(tx, op.week)
     about = _about(tx, op)
     channel, intended, account = route(
         tx,
@@ -862,6 +1013,11 @@ def _draft(tx: Tx, op: ActDraftOp, ctx: Any, w: WriteContext) -> list[dict[str, 
     for source in [*op.sources, *([op.in_reply_to] if op.in_reply_to else [])]:
         if tx.get("source", source) is None:
             raise StoreError(f"source {source} doesn't exist")
+    content = _with_quote(tx, ctx, op)
+    # The parts are checked against the channel that will carry it, now or once the person turns acting on.
+    carries = channel_of(ctx.store.plugins, intended or channel)
+    if op.target.kind == "message" and (why := content_problem(carries, op.target.what, content)) is not None:
+        raise StoreError(why)
     saved_about = about if op.target.kind == "mailbox" else []
     sources = list(
         dict.fromkeys(
@@ -887,7 +1043,9 @@ def _draft(tx: Tx, op: ActDraftOp, ctx: Any, w: WriteContext) -> list[dict[str, 
             "target": {
                 "kind": target.kind,
                 "action": target.what,
-                "recipients": _resolved(tx, ctx, _organizer(tx, op)),
+                "recipients": _resolved(
+                    tx, ctx, _organizer(tx, op), channel_of(ctx.store.plugins, intended or channel)
+                ),
                 "about": about,
                 "calendar": target.calendar,
                 "when": target.when,
@@ -905,7 +1063,7 @@ def _draft(tx: Tx, op: ActDraftOp, ctx: Any, w: WriteContext) -> list[dict[str, 
                 "proposed_start": target.proposed_start,
                 "proposed_end": target.proposed_end,
             },
-            "parts": _with_quote(tx, ctx, op),
+            "parts": content,
             "template": op.template.model_dump(mode="json") if op.template else None,
             "status": "draft",
             "made_by": "notices" if op.notice else _made_by(ctx),
@@ -914,18 +1072,20 @@ def _draft(tx: Tx, op: ActDraftOp, ctx: Any, w: WriteContext) -> list[dict[str, 
             "records": run_records(ctx, op),
             "facts": list(dict.fromkeys(op.facts)),
             "in_reply_to": op.in_reply_to,
+            "week": op.week,
             "project": op.project,
             "sensitivity": sensitivity_of(tx, sources),
             "reminder": op.reminder.action if op.reminder else None,
             "reminder_at": op.reminder.at.isoformat() if op.reminder else None,
+            "reminder_words": reminder_content.words_key(ctx.store, ctx.cfg, tx, tx.get("action", op.reminder.action))
+            if op.reminder
+            else None,
+            "answered": _answered(tx, {"kind": target.kind, "action": target.what, "about": about}),
             "notice": op.notice.model_dump(mode="json") if op.notice else None,
         },
         w,
     )
     return [{"kind": "act", "id": made.id}]
-
-
-QUOTED = "quoted"
 
 
 def _with_quote(tx: Tx, ctx: Any, op: ActDraftOp) -> dict[str, str]:
@@ -962,6 +1122,27 @@ def _clear_yes(found: Any, tx: Tx, changes: dict[str, Any], w: WriteContext) -> 
     return [{"kind": "act", "id": found.id}]
 
 
+def _changed_recipients(
+    tx: Tx, ctx: Any, entries: list[ActRecipientIn], before: list[dict[str, Any]], channel: Any
+) -> list[dict[str, Any]]:
+    """The recipients as the person changed them. Someone who stays keeps the address the draft was to, unless another
+    is named, and keeps being called out for what was known of them (an address taken from outside text, say)."""
+    held = {recipient_key(r.get("person"), r["address"]): r for r in before}
+    people = {r["person"]: r for r in before if r.get("person")}
+    named = []
+    for entry in entries:
+        kept = people.get(entry.person) if entry.person else None
+        if kept is not None and entry.kind is None:
+            entry = entry.model_copy(update={"kind": kept["kind"], "address": entry.address or kept["address"]})
+        named.append(entry)
+    found = _resolved(tx, ctx, named, channel)
+    for r in found:
+        was = held.get(recipient_key(r["person"], r["address"])) or {}
+        for mark in ("from_text", "called_out"):
+            r[mark] = bool(r[mark] or was.get(mark))
+    return found
+
+
 def _edit(tx: Tx, op: ActEditOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
     found = _get(tx, op.id)
     if found.version != op.read_version:
@@ -975,12 +1156,24 @@ def _edit(tx: Tx, op: ActEditOp, ctx: Any, w: WriteContext) -> list[dict[str, An
             raise StoreError("an act has some content")
         kept = {QUOTED: found.data["parts"][QUOTED]} if QUOTED in (found.data.get("parts") or {}) else {}
         changes["parts"] = {**kept, **op.parts}
+        if found.data.get("secret_left_out"):
+            changes["secret_left_out"] = False  # the words are the person's now
     if op.account is not None:
         target = found.data["target"]
+        carried_by = found.data.get("intended_channel") or found.data["channel"]
+        named = channel_of(ctx.store.plugins, carried_by)
+        serves = named is not None and not named.manual and act_accounts.kind_of(op.account) in (named.accounts or ())
+        if target["kind"] == "message" and not serves:
+            # A message goes by the channel of the account it is now sent from: one the person was to copy, or one that
+            # another kind of account was to carry.
+            carrier = act_accounts.serving(ctx.store.plugins, op.account, "message", what(found.data))
+            if carrier is None:
+                raise StoreError("nothing sends messages through that account")
+            carried_by = carrier[0]
         channel, intended, account = route(
             tx,
             ctx,
-            found.data.get("intended_channel") or found.data["channel"],
+            carried_by,
             target["kind"],
             what(found.data),
             op.account,
@@ -993,7 +1186,27 @@ def _edit(tx: Tx, op: ActEditOp, ctx: Any, w: WriteContext) -> list[dict[str, An
             raise StoreError("only a message has recipients")
         if not any(r.role == "to" for r in op.recipients):
             raise StoreError("a message goes to at least one person")
-        changes["target"] = {**found.data["target"], "recipients": _resolved(tx, ctx, op.recipients)}
+        changes["target"] = {
+            **found.data["target"],
+            "recipients": _changed_recipients(
+                tx,
+                ctx,
+                op.recipients,
+                found.data["target"].get("recipients") or [],
+                channel_of(
+                    ctx.store.plugins,
+                    changes.get("intended_channel")
+                    or changes.get("channel")
+                    or found.data.get("intended_channel")
+                    or found.data["channel"],
+                ),
+            ),
+        }
+    if op.parts is not None:
+        changed = {**found.data, **changes}
+        carried = {**changed, "channel": changed.get("intended_channel") or changed["channel"]}
+        if (why := saved_content_problem(ctx.store.plugins, carried)) is not None:
+            raise StoreError(why)
     return _clear_yes(found, tx, changes, w)
 
 
@@ -1018,11 +1231,9 @@ def _approve(tx: Tx, op: ActApproveOp, ctx: Any, w: WriteContext) -> list[dict[s
         ) is not None:
             raise StoreError(why)
     outward.check_outgoing(tx, ctx.cfg, part_labels(tx, ctx.cfg, data), recipient_names(tx, data))
-    if (why := subject_problem(data)) is not None:
+    if (why := subject_problem(data) or saved_content_problem(ctx.store.plugins, data)) is not None:
         raise StoreError(why)
-    if (
-        why := audience_problem(tx, ctx.people, data["sources"], act_recipients(tx, data), data.get("records") or [])
-    ) is not None:
+    if (why := audience_problem(tx, ctx.people, data["sources"], act_recipients(tx, data))) is not None:
         raise StoreError(why)
     now, parts = current_fingerprint(tx, ctx.store.plugins, data)
     if (why := act_sides.problem(tx, ctx.cfg, data, parts)) is not None:
@@ -1030,11 +1241,18 @@ def _approve(tx: Tx, op: ActApproveOp, ctx: Any, w: WriteContext) -> list[dict[s
     if now != op.fingerprint:
         raise StoreError("this act is different from the one you were shown; look at it again")
     pm = ctx.people.pm
-    called = callouts(tx, pm, data, act_id=found.id)
+    limited = limited_recipients(tx, ctx.people, data)
+    called = callouts(tx, pm, data, act_id=found.id, limited=limited)
     missing = [c for c in called if c.key not in set(op.acknowledged)]
     if missing:
         raise StoreError("acknowledge each recipient called out: " + ", ".join(c.key for c in missing))
-    keys = {c.key for c in called}
+    codes = act_codes.codes(ctx.store, ctx.cfg, data)
+    unticked = act_codes.problem(
+        ctx.cfg, codes, op.acknowledged, several=op.in_turn, standing=op.by_standing is not None
+    )
+    if unticked is not None:
+        raise StoreError(unticked)
+    keys = {c.key for c in called} | {c.key for c in codes}
     tx.update(
         "act",
         found.id,
@@ -1046,12 +1264,15 @@ def _approve(tx: Tx, op: ActApproveOp, ctx: Any, w: WriteContext) -> list[dict[s
                 "by": _pm(ctx),
                 "at": ctx.store.clock(),
                 "acknowledged": sorted(k for k in op.acknowledged if k in keys),
+                "limited": sorted(k for k in limited if k in keys),
                 "standing_yes": op.by_standing,
                 "shown": current_shown(tx, ctx.store.plugins, data),
             },
+            "answered": _answered(tx, data["target"]),
             "was_approved": None,
             "failure": None,
             "why": [],
+            "in_turn": op.in_turn,
         },
         w,
         read_version=found.version,
@@ -1099,6 +1320,13 @@ def _withdraw(tx: Tx, op: ActWithdrawOp, ctx: Any, w: WriteContext) -> list[dict
     return [{"kind": "act", "id": found.id}]
 
 
+def _codes_seen(ctx: Any, data: Mapping[str, Any]) -> None:
+    """Refuse to carry out an act that holds a password or a code its yes didn't tick."""
+    unseen = act_codes.unseen(ctx.store, ctx.cfg, data)
+    if (why := act_codes.problem(ctx.cfg, unseen, (), several=False, standing=False)) is not None:
+        raise StoreError(why)
+
+
 def _confirm_sent(tx: Tx, op: ActConfirmSentOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
     found = _get(tx, op.id)
     channel = channel_of(ctx.store.plugins, found.data["channel"])
@@ -1112,6 +1340,7 @@ def _confirm_sent(tx: Tx, op: ActConfirmSentOp, ctx: Any, w: WriteContext) -> li
             raise StoreError("this act changed since you approved it; approve it again")
         if (why := act_sides.problem(tx, ctx.cfg, found.data, parts)) is not None:
             raise StoreError(why)
+        _codes_seen(ctx, found.data)
     tx.update(
         "act",
         found.id,
@@ -1127,8 +1356,11 @@ def _resend(tx: Tx, op: ActResendOp, ctx: Any, w: WriteContext) -> list[dict[str
     _need(found, ("uncertain",), "it can't be sent again")
     now, parts = current_fingerprint(tx, ctx.store.plugins, found.data)
     covered = found.data["approved"]
-    if covered is None or now != covered["fingerprint"]:
-        changed = what_changed(covered["covers"] if covered else {}, parts) or ["content"]
+    codes = act_codes.unseen(ctx.store, ctx.cfg, found.data)
+    if covered is None or now != covered["fingerprint"] or codes:
+        changed = what_changed(covered["covers"] if covered else {}, parts) or [
+            act_codes.CHANGED if codes else "content"
+        ]
         tx.update(
             "act",
             found.id,
@@ -1137,7 +1369,7 @@ def _resend(tx: Tx, op: ActResendOp, ctx: Any, w: WriteContext) -> list[dict[str
             read_version=found.version,
         )
     else:
-        tx.update("act", found.id, {"status": "approved", "why": []}, w, read_version=found.version)
+        tx.update("act", found.id, {"status": "approved", "why": [], "in_turn": False}, w, read_version=found.version)
     return [{"kind": "act", "id": found.id}]
 
 
@@ -1155,6 +1387,7 @@ def _sending(tx: Tx, op: ActSendingOp, ctx: Any, w: WriteContext) -> list[dict[s
         raise StoreError("what the yes covered is different now")
     if (why := act_sides.problem(tx, ctx.cfg, found.data, parts)) is not None:
         raise StoreError(why)
+    _codes_seen(ctx, found.data)
     tx.update(
         "act",
         found.id,
@@ -1262,8 +1495,8 @@ def _reminder_withdrawn(tx: Tx, op: ActReminderWithdrawnOp, ctx: Any, w: WriteCo
     return [{"kind": "act", "id": found.id}]
 
 
-def _undo(tx: Tx, op: ActUndoOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
-    found = _get(tx, op.id)
+def _undo_asked(tx: Tx, found: Any, ctx: Any, w: WriteContext, **more: Any) -> list[dict[str, Any]]:
+    """Mark a sent act as asked back, when its channel can take it back and nobody has asked yet."""
     _need(found, ("sent",), "it can't be taken back")
     data = found.data
     if data["sent_by"] != "publisher":
@@ -1278,10 +1511,40 @@ def _undo(tx: Tx, op: ActUndoOp, ctx: Any, w: WriteContext) -> list[dict[str, An
     tx.update(
         "act",
         found.id,
-        {"undo_requested_at": ctx.store.clock(), "undo_failure": None},
+        {"undo_requested_at": ctx.store.clock(), "undo_failure": None, **more},
         w,
         read_version=found.version,
     )
+    return [{"kind": "act", "id": found.id}]
+
+
+def _reminder_undo(tx: Tx, op: ActReminderUndoOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
+    """A reminder's own event asked back: only one still ahead, and only when its to-do no longer has that reminder."""
+    found = _get(tx, op.id)
+    data = found.data
+    if not data.get("reminder") or data["target"]["kind"] != "calendar":
+        raise StoreError("only a reminder's own event is asked back this way")
+    if reminder_content.instant(data["reminder_at"]) <= op.at:
+        raise StoreError("its alarm has already gone off")
+    if reminder_content.gone_because(tx, data, op.at) != op.why:
+        raise StoreError("its to-do still has this reminder")
+    return _undo_asked(tx, found, ctx, w, why=[f"reminder_{op.why}"])
+
+
+def _undo(tx: Tx, op: ActUndoOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
+    return _undo_asked(tx, _get(tx, op.id), ctx, w, in_turn=op.in_turn)
+
+
+def _passed_over(tx: Tx, op: ActPassedOverOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
+    found = _get(tx, op.id)
+    _need(found, ("approved", "sending", "sent"), "it can't be passed over")
+    asked_back = found.data["status"] == "sent"
+    unclear = asked_back and op.unclear
+    why = {"kind": "refused", "reason": op.reason, "unclear": unclear, "at": op.at.isoformat()}
+    if not found.data.get("in_turn") or (asked_back and not found.data.get("undo_requested_at")):
+        raise StoreError("this act isn't waiting for its turn")
+    kept = {"undo_failure": why, "undo_requested_at": None} if asked_back else {"failure": why}
+    tx.update("act", found.id, {"in_turn": False, **kept}, w, read_version=found.version)
     return [{"kind": "act", "id": found.id}]
 
 
@@ -1301,7 +1564,7 @@ def _undone(tx: Tx, op: ActUndoneOp, ctx: Any, w: WriteContext) -> list[dict[str
 def _undo_failed(tx: Tx, op: ActUndoFailedOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
     found = _get(tx, op.id)
     _need(found, ("sent",), "taking it back can't have failed")
-    failure = {"kind": op.kind, "reason": op.reason, "at": op.at.isoformat()}
+    failure = {"kind": op.kind, "reason": op.reason, "unclear": op.unclear, "at": op.at.isoformat()}
     tx.update("act", found.id, {"undo_failure": failure, "undo_requested_at": None}, w, read_version=found.version)
     return [{"kind": "act", "id": found.id}]
 
@@ -1324,6 +1587,8 @@ _APPLY: dict[str, Callable[..., list[dict[str, Any]]]] = {
     "act.undone": _undone,
     "act.undo_failed": _undo_failed,
     "act.reminder_withdrawn": _reminder_withdrawn,
+    "act.reminder_undo": _reminder_undo,
+    "act.passed_over": _passed_over,
 }
 
 
@@ -1335,7 +1600,8 @@ def apply(tx: Tx, op: OpModel, ctx: Any, w: WriteContext) -> list[dict[str, Any]
 def undo_problem(tx: Tx, entries: list[dict[str, Any]]) -> str | None:
     """Why undoing these ledger entries is refused, or None. What the publisher wrote (an attempt, a result, a stale
     mark) is never undone: it records what happened outside the workspace. A draft can be undone only while it is
-    still a draft, so a draft taken back never deletes an act that has moved on."""
+    still a draft, so a draft taken back never deletes an act that has moved on, and a change to one only until it
+    goes."""
     from engine.ops import ACT_PUBLISHER_OPS
 
     for e in entries:
@@ -1350,4 +1616,9 @@ def undo_problem(tx: Tx, entries: list[dict[str, Any]]) -> str | None:
             current = tx.get("act", e["record_id"], include_deleted=True)
             if current is not None and not current.deleted and current.data["status"] != "draft":
                 return "an act that has moved on can't be taken away"
+        if name in ("act.edit", "act.allow_sides"):
+            # Once it has gone, or may have, the record says what went, to whom and from where.
+            current = tx.get("act", e["record_id"], include_deleted=True)
+            if current is not None and current.data["status"] not in (*EDITABLE, "withdrawn"):
+                return "a change to an act can't be undone once the act has gone"
     return None

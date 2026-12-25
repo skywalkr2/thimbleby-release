@@ -52,6 +52,7 @@ from api.scoped import read_scoped
 from engine import gate_measures, gate_sample, outcome, quality
 from engine.config import Config
 from engine.names import People
+from engine.route_words import refusal_words
 from engine.storage import Store, StoreError
 from engine.today import zone
 from engine.worker import Events, Worker
@@ -281,7 +282,7 @@ def build_quality_router(ws: Workspace, cfg: Config, store: Store, events: Event
         try:
             counted = outcome.record_review_time(store, cfg, body.screen, body.seconds, worker.now())
         except StoreError as err:
-            raise HTTPException(status_code=422, detail=str(err)) from None
+            raise HTTPException(status_code=422, detail=refusal_words(err)) from None
         return ReviewTimeSaved(seconds=counted)
 
     @r.put("/quality/counts/{day}")
@@ -292,7 +293,7 @@ def build_quality_router(ws: Workspace, cfg: Config, store: Store, events: Event
         try:
             previous = gate_measures.save_count(store, cfg, day, body.present, body.missed, now=worker.now())
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         found = next(
             c
             for c in store.read().list("promise_count")
@@ -315,7 +316,7 @@ def build_quality_router(ws: Workspace, cfg: Config, store: Store, events: Event
                 store, cfg, day, body.previous.model_dump() if body.previous is not None else None
             )
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         events.changed()
         return Ok(ok=day.isoformat())
 
@@ -327,7 +328,7 @@ def build_quality_router(ws: Workspace, cfg: Config, store: Store, events: Event
         try:
             gate_sample.draw(store, cfg, worker.now())
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         events.changed()
         found = _sample(gate_sample.measure(store.read()))
         assert found is not None
@@ -340,7 +341,7 @@ def build_quality_router(ws: Workspace, cfg: Config, store: Store, events: Event
         try:
             previous = gate_sample.record_reading(store, sample, source, body.present, body.missed, now=worker.now())
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         events.changed()
         return QualitySampleReadSaved(
             source=source,
@@ -357,7 +358,7 @@ def build_quality_router(ws: Workspace, cfg: Config, store: Store, events: Event
                 store, sample, source, body.previous.model_dump() if body.previous is not None else None
             )
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         events.changed()
         return Ok(ok=source)
 

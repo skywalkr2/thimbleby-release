@@ -19,11 +19,12 @@ h1.title { font-family: var(--font-display); font-size: var(--text-title); line-
 .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); min-width: 0; }
 /* The tab strip, then the filter chips on a row of their own under it, both starting on the content area's left edge: a strip never
    moves to the right of its row or hangs off a tab's end, whatever the window's width. */
-.bar { display: grid; justify-items: start; gap: var(--space-3); margin-top: var(--space-2); min-width: 0; }
-.ruled .tabs { border-bottom: 1px solid var(--border); }
+.bar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-2) var(--space-4); margin-top: var(--space-2); min-width: 0; }
+.ruled { position: relative; }
+.ruled::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; border-bottom: 1px solid var(--border); pointer-events: none; }
 /* A header whose filters are not offered (a person with no sides) draws no second row. */
 .bar:not(:has(.tabs, .chips > *)) { display: none; }
-.tabs { min-width: 0; max-width: 100%; justify-self: stretch; }
+.tabs { min-width: 0; max-width: 100%; flex: 1 1 auto; }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; max-width: 100%; }
 .chips:not(:has(> *)) { display: none; }
 .more { flex: none; order: 1; display: flex; align-items: center; }

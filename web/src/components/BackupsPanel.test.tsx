@@ -41,6 +41,7 @@ const view = (over: Partial<S["BackupsView"]> = {}): S["BackupsView"] => ({
   message: "Backed up 1 h ago.",
   targets: [{ path: "/mnt/drive", label: "Drive", reachable: true, last_success: "2026-10-28T09:00:00+00:00", last_error: null }],
   copies: [{ target: "Drive", path: "/mnt/drive/ws-20261028-090000", name: "ws-20261028-090000", made_at: "2026-10-28T09:00:00+00:00", encrypted: false, local: false, owner_unchecked: false }],
+  other_copies: [],
   schedule: true,
   switch: true,
   local_path: "/home/person/ws-backups",
@@ -64,7 +65,7 @@ const open = () => renderApp(<BackupsPanel local />);
 test("it shows where backups go, the last backup and the copies, each with Restore, and no command", async () => {
   api(() => view());
   open();
-  const where = await screen.findByRole("region", { name: "Where backups go" });
+  const where = await screen.findByRole("region", { name: "Your backups" });
   // A folder is shown by its name; the whole path is only behind Details (S-0796).
   const place = await within(where).findByText("Drive");
   expect(place).not.toHaveAttribute("title");
@@ -79,7 +80,7 @@ test("it shows where backups go, the last backup and the copies, each with Resto
   const copies = within(where).getByRole("list", { name: "Copies you can restore from" });
   expect(copies).toHaveTextContent("Drive");
   expect(within(copies).getByRole("button", { name: /^Restore the copy from / })).toBeEnabled();
-  const restore = within(where).getByRole("group", { name: "Restore from a backup" });
+  const restore = within(where).getByRole("group", { name: "Restore" });
   // The words say what restoring does; nothing says it isn't a button, and no command shows on screen.
   expect(restore).toHaveTextContent("set aside, not deleted");
   expect(restore).not.toHaveTextContent(/isn't a button|cockpit|--backup/);
@@ -202,7 +203,7 @@ test("with no folder Back up now still works (it makes the copy kept here), and 
     "POST backup": () => statusFixture(),
   });
   open();
-  const where = await screen.findByRole("region", { name: "Where backups go" });
+  const where = await screen.findByRole("region", { name: "Your backups" });
   const now = within(where).getByRole("button", { name: "Back up now" });
   expect(now).toBeEnabled();
   expect(where).not.toHaveTextContent("Choose where backups go first");
@@ -242,8 +243,8 @@ test("with no folder chosen it says backups are local only, lists the copy kept 
     { "POST backups/restore": () => ({ pending: { made_at: "2026-10-28T09:00:00+00:00", kind: "backup", records: 3, note: "" }, can_restart: true }) },
   );
   open();
-  const where = await screen.findByRole("region", { name: "Where backups go" });
-  expect(await within(where).findByText(/Pick a folder off this computer to keep your work if it is lost or breaks/)).toBeInTheDocument();
+  const where = await screen.findByRole("region", { name: "Your backups" });
+  expect(await within(where).findByText(/Copies stay on this computer only/)).toBeInTheDocument();
   expect(where).toHaveTextContent(/Copy kept on this computer/);
   const copies = within(where).getByRole("list", { name: "Copies you can restore from" });
   expect(copies).toHaveTextContent("This computer");
@@ -252,4 +253,69 @@ test("with no folder chosen it says backups are local only, lists the copy kept 
   await waitFor(() =>
     expect(calls.find((c) => c.route === "POST backups/restore")?.body).toEqual({ path: "/data/ws-backups/ws-20261028-090000", key: null }),
   );
+});
+
+test("the answer comes first, with Choose a folder and Back up now, and one Restore block (S-1344)", async () => {
+  api(() => view());
+  open();
+  const where = await screen.findByRole("region", { name: "Your backups" });
+  expect(await within(where).findByText(/Backed up/)).toBeInTheDocument();
+  // The status is above both buttons and above Restore; Choose a folder is the primary, with no path box to type in.
+  const status = where.querySelector("[data-last-backup]") as HTMLElement;
+  const choose = within(where).getByRole("button", { name: "Choose a folder" });
+  const now = within(where).getByRole("button", { name: "Back up now" });
+  const restore = within(where).getByRole("heading", { name: "Restore" });
+  expect(status.compareDocumentPosition(choose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(choose.compareDocumentPosition(restore) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(now.compareDocumentPosition(restore) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(where).queryByRole("textbox")).toBeNull();
+  // One heading for restoring: the copies and the explanation sit inside it.
+  expect(within(where).getAllByRole("heading").map((h) => h.textContent)).toEqual(["Restore"]);
+  expect(within(where).getByRole("group", { name: "Restore" })).toContainElement(within(where).getByRole("list", { name: "Copies you can restore from" }));
+});
+
+test("copies another workspace left in the folder are listed apart, restored through the same confirmation, and sign-ins are said to be entered again", async () => {
+  const user = userEvent.setup();
+  const other = { target: "Drive", path: "/mnt/drive/old-20261001-090000", name: "old-20261001-090000", made_at: "2026-10-01T09:00:00+00:00", encrypted: true, local: false, owner_unchecked: false };
+  const calls = api(() => view({ copies: [], other_copies: [other] }), [{ path: "/mnt/drive", label: "Drive" }], {
+    "POST backups/restore": () => ({
+      pending: { made_at: other.made_at, kind: "backup", records: 3, note: "Sign-ins aren't kept in a backup, so enter them again after the restore." },
+      can_restart: true,
+    }),
+  });
+  open();
+  const where = await screen.findByRole("region", { name: "Your backups" });
+  // The page's own list says none were made here, and points to the other workspace's copies.
+  expect(await within(where).findByText(/This app hasn't made a copy yet\. Copies made by another copy of the app are in your backup folder/)).toBeInTheDocument();
+  expect(within(where).queryByText("No copy has been made yet.")).toBeNull();
+  const group = await within(where).findByRole("heading", { name: "Copies made by another copy of the app" });
+  expect(group.closest("[data-other-copies]")).toHaveTextContent("Sign-ins aren't kept in a backup, so you enter them again afterwards.");
+  await user.click(within(where).getByRole("button", { name: /^Restore the copy from / }));
+  const dialog = await screen.findByRole("dialog");
+  await user.type(within(dialog).getByLabelText("Key for this copy"), "the old key");
+  await user.click(within(dialog).getByRole("button", { name: "Restore this copy" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST backups/restore")?.body).toEqual({ path: other.path, key: "the old key" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(await screen.findByText(/Ready\. Restart Thimbleby to finish the restore\. Sign-ins aren't kept in a backup/)).toBeInTheDocument();
+});
+
+test("with no copy of another workspace in the folder the page shows no such list", async () => {
+  api(() => view());
+  open();
+  await screen.findByRole("region", { name: "Your backups" });
+  expect(screen.queryByRole("heading", { name: "Copies made by another copy of the app" })).toBeNull();
+});
+
+test("it shows how many copies each place holds and how much room they take", async () => {
+  api(() =>
+    view({
+      targets: [{ path: "/mnt/drive", label: "Drive", reachable: true, last_success: "2026-10-28T09:00:00+00:00", last_error: null, held_copies: 7, held_bytes: 2_400_000_000 }],
+      local_held_copies: 3,
+      local_held_bytes: 340_000_000,
+    }),
+  );
+  open();
+  const sizes = await screen.findByRole("list", { name: "How much room the copies take" });
+  expect(sizes).toHaveTextContent("On this computer: 3 copies, 340.0 MB");
+  expect(sizes).toHaveTextContent("Drive: 7 copies, 2.4 GB");
 });

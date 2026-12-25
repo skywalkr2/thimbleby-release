@@ -43,11 +43,14 @@ from engine.evaluate import (
     AdapterFactory,
     Report,
     RunResult,
+    Spending,
+    _counted,
     _create_starting_records,
     _has_words,
     not_made,
     received_of,
     starting_records,
+    stopped,
 )
 from engine.pairs import (
     CHANGE_CORRECTIONS,
@@ -249,9 +252,11 @@ def evaluate_replays(
     notice: Callable[[str], None] | None = None,
     adapter_factory: AdapterFactory = make_adapter,
     pause: Callable[[float], None] = time.sleep,
+    meter: Spending | None = None,
 ) -> Report:
     """Run every replay (or `only` these) `runs` times. With `stub`, a learning run answers from `ideal`. A stage that
-    finds no network waits for it as the app's own work does (`pause` is how)."""
+    finds no network waits for it as the app's own work does (`pause` is how). With `meter`, each run's cost is counted
+    in the person's spending, and a run a limit stops is not made."""
     env = os.environ if env is None else env
     versions: dict[str, str | None] = {}
     everything = load_replays(template)
@@ -260,6 +265,8 @@ def evaluate_replays(
     for item, n in ((item, n) for item in items for n in range(1, runs + 1)):
         if results and results[-1].out_of_quota:
             results.append(not_made(item["id"], n, results[-1]))
+        elif meter is not None and meter.stops():
+            results.append(stopped(item["id"], n))
         else:
             step = f"[{len(results) + 1}/{total}] {item['id']}"
             if notice is not None:
@@ -283,8 +290,10 @@ def evaluate_replays(
                     on_outage=(lambda line, step=step: notice(f"{step}: {line}")) if notice else None,
                     pause=pause,
                     adapter_factory=adapter_factory,
+                    meter=meter,
                 )
             )
+            results[-1] = _counted(results[-1], meter)
         if progress is not None:
             progress(results[-1], len(results), total)
     return Report(

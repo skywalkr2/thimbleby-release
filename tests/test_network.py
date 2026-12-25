@@ -72,6 +72,97 @@ def test_a_token_request_redirected_to_another_allowed_host_never_carries_its_bo
     assert [(m, h, body) for m, h, body, _ in seen] == [("POST", API, b"a=1"), ("POST", API, b"a=1")]
 
 
+WEB = "https" + "://"
+SITE, WWW = N["site_host"], N["site_www"]
+
+
+def sent_on(to, status=301, *, typed=SITE, path="/feed", follow=True, **sent):
+    """Read a typed address whose service answers with a redirect: the answer (or the error) and what was asked."""
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx.Response(status, headers={"location": to, "set-cookie": f"signed-in=1; Domain={SITE}; Path=/"})
+        return httpx.Response(200, content=b"the feed")
+
+    client = WebClient([typed], same_site=follow, transport=httpx.MockTransport(handler))
+    try:
+        return client.get(f"{WEB}{typed}{path}", **sent), seen
+    except ConnectorError as err:
+        return err, seen
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("status", [301, 302, 303])
+def test_a_typed_address_that_moves_within_its_own_site_is_read_there(status):
+    """The address typed without its `www.` sends everyone on to the one with it, followed as a browser does."""
+    got, seen = sent_on(f"{WEB}{WWW}/feed", status)
+    assert got.text == "the feed" and [r.url.host for r in seen] == [SITE, WWW]
+    back, _ = sent_on(f"{WEB}{SITE}/feed", status, typed=WWW)
+    assert back.text == "the feed"
+    country, _ = sent_on(f"{WEB}{N['site_country_www']}/feed", status, typed=N["site_country_host"])
+    assert country.text == "the feed"
+
+
+def test_a_sign_in_or_a_key_is_never_sent_on_to_the_new_host():
+    got, seen = sent_on(f"{WEB}{WWW}/feed", headers={"Authorization": "Bearer key", "X-Api-Key": "key"})
+    assert got.text == "the feed" and seen[0].headers["authorization"] == "Bearer key"
+    assert not {"authorization", "x-api-key", "cookie"} & set(seen[1].headers)
+    typed_in = f"me:kept@{SITE}"  # a sign-in written into the address itself
+    client = WebClient([SITE], same_site=True, transport=httpx.MockTransport(lambda r: seen.append(r) or _moved(r)))
+    seen.clear()
+    assert client.get(f"{WEB}{typed_in}/feed").text == "the feed"
+    assert "authorization" in seen[0].headers and "authorization" not in seen[1].headers
+
+
+def _moved(request):
+    there = request.url.host == WWW
+    return (
+        httpx.Response(200, content=b"the feed") if there else httpx.Response(301, headers={"location": f"{WEB}{WWW}/"})
+    )
+
+
+@pytest.mark.parametrize(
+    ("typed", "to", "status"),
+    [
+        (SITE, f"{WEB}{N['site_moved_host']}/feed", 301),  # another site
+        (N["site_country_host"], f"{WEB}{N['site_country_other']}/feed", 301),  # only the country's ending is shared
+        (SITE, f"{WEB}{WWW}/feed", 307),  # asks for the same request again, elsewhere
+        (SITE, f"{WEB}{WWW}/feed", 308),
+    ],
+)
+def test_a_typed_address_that_moves_elsewhere_is_refused_naming_the_new_one(typed, to, status):
+    err, seen = sent_on(to, status, typed=typed, path="/private/abc123")
+    host = httpx.URL(to).host
+    assert err.kind == "no_access" and len(seen) == 1
+    assert host in err.detail and "abc123" not in err.detail and err.advice_key == "sources.advice.address_moved"
+
+
+@pytest.mark.parametrize(
+    ("typed", "to"),
+    [
+        (SITE, WEB + "127.0.0.1/feed"),
+        (SITE, WEB + "localhost/feed"),
+        (SITE, WEB + "printer/feed"),
+        (SITE, "http" + f"://{WWW}/feed"),  # no longer protected on its way
+        (SITE, f"{WEB}{WWW}:8443/feed"),
+        ("10.0.0.7", WEB + "192.168.0.7/feed"),  # addresses in numbers have no site
+        (N["site_inside"], f"{WEB}{N['site_inside_other']}/feed"),
+    ],
+)
+def test_a_typed_address_is_never_followed_to_this_computer_or_a_private_network(typed, to):
+    err, seen = sent_on(to, typed=typed)
+    assert err.kind == "no_access" and len(seen) == 1
+
+
+def test_a_client_that_wasnt_given_a_typed_address_follows_nothing_new():
+    """An add-on reaches the hosts it declared, and no other host of the same site."""
+    err, seen = sent_on(f"{WEB}{WWW}/feed", follow=False)
+    assert err.kind == "no_access" and len(seen) == 1 and err.advice_key is None
+
+
 def test_failures_become_connector_error_kinds():
     routes = {
         f"GET https://{API}/a": (401, b"", None),

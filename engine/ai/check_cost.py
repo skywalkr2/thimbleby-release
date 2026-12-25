@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from engine.ai.calibration import lookup, scaled
+from engine.ai.pricing import own_price
 from engine.config import Config
 
 # One call of the check reads about this many tokens and writes about this many.
@@ -46,7 +47,7 @@ def cost(cfg: Config, name: str, catalogs: Any, where: Any = None) -> float | No
     found = size(cfg)
     dearest: float | None = None
     for short, model_id in provider.models.items():
-        price = cfg.ai.prices.get(f"{name}/{short}")
+        price = own_price(cfg, name, short)
         if price is not None:
             read, write = price.input_per_million, price.output_per_million
         else:

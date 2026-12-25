@@ -87,10 +87,22 @@ class RefTo:
 
     A reference blocks deleting the record it points at while it holds that record's id. With `blocks_delete=False`
     the target can be deleted and the id stays: reading it finds no record (never an error) and the screens show it as
-    removed. Writing the reference still needs the target to exist."""
+    removed. Writing the reference still needs the target to exist.
+
+    Marking the key of a map marks every key of it: `dict[Annotated[str, RefTo("person")], date]`."""
 
     kind: str
     blocks_delete: bool = True
+
+
+@dataclass(frozen=True)
+class MayName:
+    """Marks a text field that holds the id of a record of this kind or something else: an address where nobody known
+    has it, words, or the id of a record of another kind. It is in the table of references (`REFERENCES`), so whatever
+    follows a record everywhere follows it here too; it is never required to name a record, and it never keeps the
+    record it names from being removed."""
+
+    kind: str
 
 
 @dataclass(frozen=True)
@@ -138,27 +150,50 @@ def ref_fields(model: type[BaseModel], _prefix: str = "", _depth: int = 0) -> li
 
 
 def soft_ref_paths(model: type[BaseModel]) -> frozenset[str]:
-    """The reference paths of a model whose `RefTo` says `blocks_delete=False`: the target may be deleted while the
-    record still holds its id."""
-    return frozenset(path for path, _, blocks in _ref_marks(model, "", 0) if not blocks)
+    """The paths of a model that may hold the id of a removed record: those whose `RefTo` says `blocks_delete=False`,
+    and those marked `MayName`."""
+    return frozenset(path for path, _, blocks in _ref_marks(model, "", 0) if not blocks) | frozenset(
+        path for path, _ in naming_paths(model)
+    )
+
+
+def naming_paths(model: type[BaseModel]) -> list[tuple[str, str]]:
+    """(path, kind) for every field marked `MayName`: it holds an id of that kind, or something that is no id of it."""
+    return [(path, kind) for path, kind, _ in _ref_marks(model, "", 0, MayName)]
+
+
+def path_field(path: str) -> str:
+    """The record's own field a reference path starts in ("owners" of "owners[].person", "told" of "told{}")."""
+    return path.split(".")[0].removesuffix("[]").removesuffix("{}")
 
 
 @functools.cache
-def _ref_marks(model: type[BaseModel], _prefix: str = "", _depth: int = 0) -> tuple[tuple[str, str, bool], ...]:
+def _ref_marks(
+    model: type[BaseModel], _prefix: str = "", _depth: int = 0, _mark: Any = RefTo
+) -> tuple[tuple[str, str, bool], ...]:
     """References are honored (checked on write, guarded on delete, rendered as names) up to MAX_REF_DEPTH levels into
     a record: its own fields, models in them, and models in those, and so on.
 
     (path, kind it points to, whether it blocks deleting the target) for every field marked with RefTo: "field" for a
-    single reference, "field[]" for a list of references (`list[Annotated[str, RefTo("kind")]]`), optional or not, and
-    paths into nested models such as "relations[].person" for a list of models whose `person` field is a reference."""
+    single reference, "field[]" for a list of references (`list[Annotated[str, RefTo("kind")]]`), optional or not,
+    "field{}" for the keys of a map (`dict[Annotated[str, RefTo("kind")], date]`), and paths into nested models such
+    as "relations[].person" for a list of models whose `person` field is a reference. `_mark`: the marker looked for."""
     from typing import Annotated, Union, get_args, get_origin
 
-    def ref_meta(annotation: Any) -> list[RefTo]:
+    def ref_meta(annotation: Any) -> list[Any]:
         if get_origin(annotation) is Annotated:
-            return [m for m in annotation.__metadata__ if isinstance(m, RefTo)]
+            return [m for m in annotation.__metadata__ if isinstance(m, _mark)]
         return []
 
-    def in_list(annotation: Any) -> list[RefTo]:
+    def keys_of(annotation: Any) -> list[Any]:
+        """The marks on the keys of a map a field holds, optional or not."""
+        if get_origin(annotation) is dict:
+            return ref_meta(get_args(annotation)[0])
+        if get_origin(annotation) is Union or type(annotation).__name__ == "UnionType":
+            return [m for arg in get_args(annotation) for m in keys_of(arg)]
+        return []
+
+    def in_list(annotation: Any) -> list[Any]:
         origin = get_origin(annotation)
         if origin in (list, tuple, set):
             return [m for arg in get_args(annotation) for m in ref_meta(arg)]
@@ -166,7 +201,7 @@ def _ref_marks(model: type[BaseModel], _prefix: str = "", _depth: int = 0) -> tu
             return [m for arg in get_args(annotation) for m in in_list(arg)]
         return []
 
-    def single_in_union(annotation: Any) -> list[RefTo]:
+    def single_in_union(annotation: Any) -> list[Any]:
         """A single reference written as one member of a union: `Annotated[str, RefTo("k")] | None`."""
         origin = get_origin(annotation)
         if origin is Union or type(annotation).__name__ == "UnionType":
@@ -184,22 +219,24 @@ def _ref_marks(model: type[BaseModel], _prefix: str = "", _depth: int = 0) -> tu
             return [found for arg in get_args(annotation) for found in nested(arg)]
         return []
 
+    def blocks(mark: Any) -> bool:
+        return getattr(mark, "blocks_delete", False)
+
     found: list[tuple[str, str, bool]] = []
     for name, info in model.model_fields.items():
         # A reference path names the key the record is stored under: the alias only for a model stored by alias.
         path = f"{_prefix}{info.alias if info.alias and model.model_config.get('serialize_by_alias') else name}"
         for meta in info.metadata:
-            if isinstance(meta, RefTo):
-                found.append((path, meta.kind, meta.blocks_delete))
+            if isinstance(meta, _mark):
+                found.append((path, meta.kind, blocks(meta)))
         singles = single_in_union(info.annotation)
-        found += [(path, m.kind, m.blocks_delete) for m in singles]
+        found += [(path, m.kind, blocks(m)) for m in singles]
         single_kinds = {m.kind for m in singles}
-        found += [
-            (f"{path}[]", m.kind, m.blocks_delete) for m in in_list(info.annotation) if m.kind not in single_kinds
-        ]
+        found += [(f"{path}[]", m.kind, blocks(m)) for m in in_list(info.annotation) if m.kind not in single_kinds]
+        found += [(f"{path}{{}}", m.kind, blocks(m)) for m in keys_of(info.annotation)]
         if _depth < MAX_REF_DEPTH - 1:
             for inner, many in nested(info.annotation):
-                found += _ref_marks(inner, f"{path}[]." if many else f"{path}.", _depth + 1)
+                found += _ref_marks(inner, f"{path}[]." if many else f"{path}.", _depth + 1, _mark)
     return tuple(found)
 
 
@@ -222,20 +259,26 @@ class Evidence(BaseModel):
 
 
 class FiledBy(BaseModel):
-    """Why the assistant filed an item under a project: the signal that decided (`people` it names or came from, the
-    sender's mail `domain`, the watched `source` it was read from, a project's `alias`, a project's `name`, or a
-    configured side `word`), the word, domain or source that matched (none for people) and the project it was filed
-    under."""
+    """Why an item was filed under a project: the signal that decided (`people` it names or came from, the sender's mail
+    `domain`, the watched `source` it was read from, a project's `alias`, a project's `name`, a configured side `word`,
+    the person's rule about a `sender`, or the `thread` it goes on with), the word, domain, address or source that
+    matched (none for people and a thread) and the project it was filed under. `given` means that nothing had to be
+    worked out: the assistant read where it belongs, or the person said so for the whole message."""
 
     model_config = ConfigDict(extra="forbid")
 
-    by: Literal["people", "source", "domain", "alias", "name", "word"] = Field(description="The signal that decided.")
+    by: Literal["people", "source", "domain", "alias", "name", "word", "sender", "thread", "given"] = Field(
+        description="The signal that decided."
+    )
     word: str | None = Field(None, description="The word, domain or source that matched; none when people decided.")
+    person: Annotated[str | None, RefTo("person", blocks_delete=False)] = Field(
+        None, description="For people: the id of the person whose side decided, the sender when it was the sender's."
+    )
     project: str = Field(description="The id of the project it was filed under.")
     unsure: bool = Field(
         False,
-        description="True when the assistant left the project empty and this is only the rules' best guess (design "
-        "6.32); false when the person's own settled choice or a fixed reading decided.",
+        description="True only on an item an earlier version filed on a guess, which is still asked about (design "
+        "6.32). Nothing is filed on a guess any more: what no signal places is left on no project and asked about.",
     )
 
 
@@ -369,6 +412,11 @@ class OnHold(BaseModel):
         description="When the hold ends on its own: the start of the day it was given, in the person's time zone. From "
         "then the to-do is due, chased and shown again by its own dates; nothing else moves.",
     )
+    source: str | None = Field(
+        None,
+        description="The input the hold's words were read from, when they weren't the person's own: they are shown "
+        "to the assistant as outside content.",
+    )
 
     @field_validator("on")
     @classmethod
@@ -381,7 +429,7 @@ class OnHold(BaseModel):
     def _leave_out_an_unnamed_blocker(self, handler: Any) -> dict[str, Any]:
         """A hold with only words is stored as it always was, with no blocker key."""
         data = handler(self)
-        for key in ("on", "entry", "until"):
+        for key in ("on", "entry", "until", "source"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
@@ -476,6 +524,17 @@ class Membership(BaseModel):
     )
 
 
+class NameSide(BaseModel):
+    """A side on which a name of someone's means them: another side's "Mr Smith" is somebody else."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="The name, as it is among their names.")
+    side: Annotated[str, RefTo("project", blocks_delete=False)] = Field(
+        description="The side, as the id of its top-level project."
+    )
+
+
 class Person(Record):
     """Someone the workspace works with or tracks. Added by `person.add`; role, org, why_they_matter, side and relation
     change through `record.set`; a period they are away is added by `person.away`; the person edits the rest (the
@@ -487,6 +546,7 @@ class Person(Record):
     #: How someone relates to the person is the person's to say: what an input says about it is proposed and waits for
     #: their yes.
     person_only: ClassVar[dict[str, tuple[Any, ...]]] = {"relation": (), "facts_side": ()}
+    fixed_fields: ClassVar[tuple[str, ...]] = ("same_as",)
 
     full_name: str = Field(min_length=1, description="The name shown wherever the person appears.")
 
@@ -502,6 +562,18 @@ class Person(Record):
     aliases: list[str] = Field(
         default_factory=list, description="Other names that mean this person, such as a first name or nickname."
     )
+    alias_sides: list[NameSide] = Field(
+        default_factory=list,
+        description='For a name every side has its own of ("Mr Smith", "Aunt May"): the sides the person said it '
+        'means this one on. Kept with the answer to "Who is this?", and gone when the name is.',
+    )
+
+    @model_validator(mode="after")
+    def _sides_of_names_they_have(self) -> Person:
+        names = {" ".join(n.split()).casefold() for n in (self.full_name, *self.aliases)}
+        self.alias_sides = [n for n in self.alias_sides if " ".join(n.name.split()).casefold() in names]
+        return self
+
     role: str | None = Field(None, description="Their job or part in the work, in plain words.")
     team: str | None = Field(None, description="The id of the team they belong to.")
     org: Annotated[str | None, RefTo("organization")] = Field(
@@ -586,6 +658,16 @@ class Person(Record):
 
     status: Literal["active", "left"] = Field(
         "active", description="active: still around. left: no longer part of the work."
+    )
+    same_as: Annotated[str | None, RefTo("person", blocks_delete=False)] = Field(
+        None,
+        description="Set only on a removed entry: the id of the person it turned out to be a second entry for "
+        "(`person.same`). What still names this entry's id means that person.",
+    )
+    not_same_as: list[Annotated[str, RefTo("person", blocks_delete=False)]] = Field(
+        default_factory=list,
+        description="The ids of the people the person said are someone else, however alike the entries look: whether "
+        "they are one person is never asked again.",
     )
     forgotten_on: date | None = Field(
         None,
@@ -773,7 +855,7 @@ class ByKind(BaseModel):
     entry: str = Field(description="The id of the lesson or routing entry applied.")
     kind_of_work: str = Field(description="The kind of work the entry stands for, as it says it.")
     learned_on: date = Field(description="The day the entry was learned: the day of the person's correction.")
-    owners_before: list[str] = Field(
+    owners_before: list[Annotated[str, RefTo("person", blocks_delete=False)]] = Field(
         default_factory=list, description="The owners the action would have had without the guess, by person id."
     )
 
@@ -855,6 +937,11 @@ class Action(Record):
         description="The reply the assistant drafted for a question someone asked the person, ready to copy. Empty "
         "when no recorded fact holds the answer; the action's text then says what is missing.",
     )
+    secret_left_out: bool = Field(
+        False,
+        description="A password, a code or an account number was left out of the drafted reply, or of a to-do that is "
+        "someone else's, because nobody asked for it to be given: said beside the draft, never in it.",
+    )
     reply_reviewed: bool = Field(
         False,
         description="False until the person approves the drafted reply or writes their own; a reply that is not "
@@ -892,10 +979,10 @@ class Action(Record):
         "clears it. An action on hold is never counted as due, overdue or in need of a follow-up, and keeps its due "
         "date for when it comes off hold.",
     )
-    told: dict[str, date] = Field(
+    told: dict[Annotated[str, RefTo("person", blocks_delete=False)], date] = Field(
         default_factory=dict, description="Who has been told about it: a person id mapped to the day they were told."
     )
-    followed_up: dict[str, list[date]] = Field(
+    followed_up: dict[Annotated[str, RefTo("person", blocks_delete=False)], list[date]] = Field(
         default_factory=dict,
         description="Who has been chased about it: a person id mapped to the days they were chased, oldest first. "
         "A chase is not a notice (`told`) and never closes the action.",
@@ -967,6 +1054,12 @@ class Action(Record):
         None,
         description="For a later occurrence of a repeating to-do, the id of the first occurrence; empty for the first.",
     )
+    repeat_day: date | None = Field(
+        None,
+        description="For a later occurrence of a repeating to-do, the date of the repeat it stands for. Moving its due "
+        "day leaves it as it is, so the next one is never made for the same date again; empty for the first, which "
+        "stands for the day its repeat starts on.",
+    )
     work: Annotated[str | None, LongText("markdown")] = Field(
         None,
         description="The work the action stands for (a message, a list, a page) when the assistant drafted it at the "
@@ -994,6 +1087,9 @@ class HeldFor(BaseModel):
     on: date | None = Field(None, description="The day to send it, when it waits for a date.")
     since: date | None = Field(
         None, description="The day it was held, set when it is; a series is read from this day on."
+    )
+    words: str | None = Field(
+        None, description="What the person typed to put it off, word for word, when their own words did."
     )
 
     @model_validator(mode="after")
@@ -1057,6 +1153,11 @@ class Question(Record):
     )
     series: Annotated[str | None, RefTo("series")] = Field(
         None, description="The id of the series it belongs to; it sits on the series' next instance."
+    )
+    secret_left_out: bool = Field(
+        False,
+        description="A password, a code or an account number was left out of its words, because nobody asked for it to "
+        "be given to the person being asked: said beside the message to them, never in it.",
     )
     needed_by: str | None = Field(
         None,
@@ -1164,9 +1265,23 @@ class Watched(BaseModel):
     key: str = Field(description="The item's key within that source.")
     change: Literal["new", "changed", "removed"] = Field(description="What happened to the item.")
     author: str | None = Field(None, description="Who changed it last, as the source says.")
+    sender_verified: bool | None = Field(
+        None,
+        description="For mail: whether the receiving mail service proved the sender's address (True), found it forged "
+        "(False), or couldn't say (None).",
+    )
+    reply_to: list[str] = Field(
+        default_factory=list,
+        description="For mail: where it asks for replies, as its connector read it; empty when it doesn't say.",
+    )
+    automatic: str | None = Field(
+        None,
+        description="For mail: the kind of automatic mail its headers say it is (auto_reply, generated or bounce), "
+        "none when they don't say.",
+    )
     by_us: bool = Field(False, description="The author is one of the names the app publishes under.")
     by_you: bool = Field(False, description="The change is the person's own work, from their source or their names.")
-    credited_to: str | None = Field(
+    credited_to: Annotated[str | None, MayName("person"), MayName("team")] = Field(
         None, description="The person or team the source names as the author of all it holds, as an id."
     )
 
@@ -1177,7 +1292,7 @@ class Audience(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    people: list[str] = Field(
+    people: list[Annotated[str, MayName("person")]] = Field(
         description="The person ids it is limited to; an address no known person holds is kept lowercased."
     )
     marking: str | None = Field(None, description="The phrase in the message that limits it, as the rules found it.")
@@ -1187,12 +1302,15 @@ class Audience(BaseModel):
     group: str | None = Field(
         None, description="The group the message names, in its own words, when the assistant narrowed the limit to it."
     )
-    widened_by: str | None = Field(None, description="The id of the person who widened the limit, when they did.")
+    widened_by: Annotated[str | None, RefTo("person", blocks_delete=False)] = Field(
+        None, description="The id of the person who widened the limit, when they did."
+    )
 
 
 class Source(Record):
     """One input the workspace received, such as pasted text; the text is kept by its hash. The engine adds it when
-    something is handed in, and its content never changes; the person may mark how it may be quoted."""
+    something is handed in, and its content never changes once it has been read: only the line of a picture still to be
+    read gives way to its words before that. The person may mark how it may be quoted."""
 
     record_kind: ClassVar[str] = "source"
     prefix: ClassVar[str] = "SRC"
@@ -1205,8 +1323,9 @@ class Source(Record):
         "watched",
         "author",
         "audience",
+        "sender",
     )
-    person_only: ClassVar[dict[str, tuple[Any, ...]]] = {"sensitivity": ()}
+    person_only: ClassVar[dict[str, tuple[Any, ...]]] = {"sensitivity": (), "from_person": ()}
 
     received_at: datetime = Field(
         description="When the input arrived: a mail's own received time, else when it was handed in or first read."
@@ -1234,6 +1353,16 @@ class Source(Record):
         description="A note that is content the person reports: typed on a button that relays someone else, or "
         "repeating what someone else said. Facts from it apply; a change to how the product behaves from it waits for "
         "the person.",
+    )
+    sender: str | None = Field(
+        None,
+        description="For a message the person handed in: the From entry it starts with, as written. None for one that "
+        "names nobody; a watched message's sender is on its snapshot.",
+    )
+    from_person: Annotated[str | None, RefTo("person", blocks_delete=False)] = Field(
+        None,
+        description="The id of the person it is from, when it names nobody the app can tell and the person running the "
+        "app said who (design 6.7).",
     )
     watched: Watched | None = Field(None, description="For an input a watcher found: where and what changed.")
     excerpts: Literal["allowed", "never"] = Field(
@@ -1391,6 +1520,7 @@ class SnapshotOccurrence(BaseModel):
     title: str | None = None
     where: str | None = None
     sequence: int | None = None
+    free: bool | None = None
 
 
 class SnapshotEvent(BaseModel):
@@ -1413,6 +1543,7 @@ class SnapshotEvent(BaseModel):
     described: bool | None = None
     uid: str | None = None
     sequence: int | None = None
+    free: bool | None = None
 
 
 class SnapshotMessage(BaseModel):
@@ -1429,6 +1560,31 @@ class SnapshotMessage(BaseModel):
     message_id: str | None = None
     references: list[str] = Field(default_factory=list)
     where: str | None = None
+    sender_verified: bool | None = None
+    in_sent: bool | None = None
+    reply_to: list[str] = Field(default_factory=list)
+    automatic: str | None = None
+
+
+class SnapshotDocument(BaseModel):
+    """For a document in a capture folder: what its own fields say of who wrote it, and whether it was read as the
+    person's own words, so the next version of it is read the same way while those fields stay the same."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    authors: list[str] = Field(
+        default_factory=list, description="The names in the file's author fields, as the file wrote them."
+    )
+    digest: str = Field(description="Hash of the file's bytes, so a renamed file is known again.")
+    own: bool = Field(False, description="It was read as the person's own words.")
+    asks: str | None = Field(
+        None,
+        description="Whose words it holds isn't settled: the name the person is asked about, empty when the file "
+        "names nobody. None when it is settled.",
+    )
+    answer: str | None = Field(
+        None, description="The id of the person's answer it rests on, when it rests on one; they may have removed it."
+    )
 
 
 class Snapshot(Record):
@@ -1459,14 +1615,40 @@ class Snapshot(Record):
     set_aside: dict[str, str] | None = Field(
         None,
         description="For a mail item set aside as not work: {section (personal, sales or notices), rule, reason}, and "
-        "{confirmed_at} once the person confirmed it (it is then deleted from the app after a short while). Today "
+        "{confirmed_at} once the person confirmed it (it is then deleted from the app after a short while), or "
+        "{aged_out_at} when the app deleted its content because it had been listed for its days. Today "
         "leaves it out and counts it until it is confirmed; the Set aside folder lists it.",
+    )
+    with_offer: dict[str, str] | None = Field(
+        None,
+        description="For a mail item that waits with an area of life the assistant offered (`offer`, its id): the "
+        "section, rule and reason the sorting had set it aside for, kept so it goes back as it was if the offer stops "
+        "standing. It is in no list but the offer's until the person answers.",
     )
     deleted: bool = Field(
         False,
-        description="The person confirmed the message was rightly set aside and its content was deleted from the app. "
+        description="The message was set aside and its content was deleted from the app: the person confirmed it, or "
+        "it had been listed for `watch.handled_keep_days`. "
         "Only a marker is kept (the source, key, sender address, date, section and rule), so a later read doesn't "
         "hand it in again.",
+    )
+    handed_in: str | None = Field(
+        None,
+        description="For a note in a capture folder: the request that handed in this version's words, so the next "
+        "edit is compared with this version only when the assistant read it.",
+    )
+    read_hash: str | None = Field(
+        None,
+        description="For a note in a capture folder: the hash of the last version the assistant read, when it had not "
+        "yet read this one as it was saved. None with no `handed_in` for a snapshot saved before this was kept.",
+    )
+    same_as: str | None = Field(
+        None,
+        description="For a note in a capture folder that came in with the words of another note there: that note's "
+        "key. Its words were handed in once, with the other; when it is edited it goes in whole, as a new note.",
+    )
+    document: SnapshotDocument | None = Field(
+        None, description="For a document in a capture folder: who its own fields say wrote it, and how it was read."
     )
 
 
@@ -1506,7 +1688,11 @@ class WatchRun(Record):
         "quietly. failed: it couldn't be read. offline: no network here, so it wasn't tried. throttled: the service "
         "asked to wait."
     )
-    retry_at: datetime | None = Field(None, description="For a throttled read: not read again before this time.")
+    retry_at: datetime | None = Field(
+        None,
+        description="For a throttled read, or one that stopped with an error nothing expected: not read again before "
+        "this time.",
+    )
     refused_status: int | None = Field(
         None, description="For a throttled or failed read the service refused: the status code it answered, if it did."
     )
@@ -1522,6 +1708,11 @@ class WatchRun(Record):
         "unreadable (something in what it holds stopped the read with an error nothing expected).",
     )
     error: str | None = Field(None, description="What went wrong, in the connector's words.")
+    error_type: str | None = Field(
+        None,
+        description="For a read that stopped with an error nothing expected: the error's type, never its words, so a "
+        "person can report it.",
+    )
     error_own: bool = Field(
         False,
         description="The error is in the app's own words (the app found the fault itself, or a connector the app ships "
@@ -1616,6 +1807,13 @@ class WatchRun(Record):
         "looked at. A look further back moves it earlier; none for a source with no mail or another kind of first "
         "read.",
     )
+    partial_day: date | None = Field(
+        None,
+        description="For a mail source's first read that took it in quietly and stopped at its cap part-way through a "
+        "day: that day, whose mail before the oldest message the read took was not read. While `looked_back_to` is "
+        "that same day, a read of older mail reads the day whole and hands in only what the first read did not. None "
+        "when the first read was not capped, or its mail reached past its window.",
+    )
     from_now: date | None = Field(
         None,
         description="For a mail source's first read that took it in quietly: the day the person's choice of From now "
@@ -1645,6 +1843,13 @@ class WatchRun(Record):
         "full read (none for a look further back), and `go` that the person's choice was also the go for what the "
         "read takes in. None when no read is "
         "waiting to continue.",
+    )
+    older_stopped: dict[str, Any] | None = Field(
+        None,
+        description="For a source's first read that took it in quietly: the person's stop of its read of older mail, "
+        "so Undo can put it back. `older_read` is the read that was waiting to carry on (none when nothing was), "
+        "`requests` the older mail's requests that had not started and were withdrawn (each `id`, `state` and "
+        "`waiting` as they were) and `at` when it was stopped. None when no stop can be undone.",
     )
     header_sweep: dict[str, Any] | None = Field(
         None,
@@ -1833,7 +2038,7 @@ class WeekPlan(Record):
     message to whoever they report to. One record for each person and week, made when the first goal is confirmed or
     the message is first asked for; the week is named by its first day. The goals are the person's own words and
     nothing but the person writes them. The message is a draft the assistant writes, unreviewed until the person copies
-    it, and it is never sent from here."""
+    it, and it is never sent from here: when the person drafts it to go out, that act names this record (`Act.week`)."""
 
     record_kind: ClassVar[str] = "week_plan"
     prefix: ClassVar[str] = "WEEK"
@@ -1876,6 +2081,24 @@ class WeekPlan(Record):
         "with the record it comes from.",
     )
     read_at: datetime | None = Field(None, description="When the week was last read by the assistant; none before.")
+    read_from: date | None = Field(
+        None, description="The first of the days the latest reading covered (the day after it was asked for)."
+    )
+    read_records: list[str] | None = Field(
+        None,
+        description="The ids of the week's records the latest reading was given. A dated record that came later is not "
+        "among them and gets a row by rule; one that is among them and has no row was left out by the assistant.",
+    )
+    read_when: dict[str, str] | None = Field(
+        None,
+        description="When each of those records was, as the latest reading was given it, by id: its first day, with "
+        "the time of day after a T when it has one. Words written for another time or day are not shown.",
+    )
+    read_held: list[str] | None = Field(
+        None,
+        description="The ids of the records Today held a line for when the week was last read: they were there and "
+        "were left out of what the reading was given.",
+    )
     set_aside: list[str] = Field(
         default_factory=list,
         description="The ids of the records the person set aside for this week with Not this week, so the week "
@@ -1980,6 +2203,16 @@ class TextVersion(Record):
         default_factory=list, description="For a draft, the questions for the person it ended with, shown beside it."
     )
     run: str | None = Field(None, description="The AI run that wrote it, for a draft.")
+    secret_left_out: bool = Field(
+        False,
+        description="A password, a code or an account number was left out of this draft, because nobody asked for it "
+        "to be given: said beside the draft, never in it.",
+    )
+    occurrence: str | None = Field(
+        None,
+        description="For the person's own text of a calendar entry that repeats: which date of it the text was written "
+        "for, as when its rule had it. None where the page it was written on named no date.",
+    )
     created_at: datetime = Field(description="When it was written.")
 
 
@@ -2025,6 +2258,17 @@ class About(BaseModel):
     id: str = Field(description="The record's id.")
 
 
+class ReadMissed(BaseModel):
+    """Which parts of a watched item too long for one call weren't read: some of the earlier messages it quotes
+    (`older`), the middle of its own text (`middle`), and the names of its attached files not read in full
+    (`files`)."""
+
+    model_config = ConfigDict(extra="forbid")
+    older: bool = Field(False, description="Whether some of the earlier messages it quotes weren't read.")
+    middle: bool = Field(False, description="Whether the middle of its own text wasn't read.")
+    files: list[str] = Field(default_factory=list, description="Its attached files that weren't read in full, by name.")
+
+
 class SideProposal(BaseModel):
     """A step of a run on no side that would link to a record on a side, held until the person says which side the run
     was for: where it is kept and what it was, in one plain line."""
@@ -2054,6 +2298,30 @@ class NeedsSide(BaseModel):
     side: str | None = Field(None, description="The side the person picked (the id of its top project).")
     left: bool = Field(False, description="The person left it with no side: nothing is drafted.")
     drafting: str | None = Field(None, description="The scoped drafting request the pick queued.")
+
+
+class HandedPart(BaseModel):
+    """One part of what the person handed in at once: what they pasted, or a file."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["pasted", "document", "picture", "voice"] = Field(description="What the part is.")
+    name: str = Field("", description="The file's name; empty for what was pasted.")
+    state: Literal["read", "waiting", "unread"] = Field(
+        description="read: its words are in the source, or for a voice note in the person's note. waiting: it is still "
+        "to be turned into text. unread: it couldn't be, and the rest is read without it."
+    )
+    file: str | None = Field(None, description="The id of the kept file; none for a document whose words were read.")
+    reason: str | None = Field(None, description="Why it couldn't be read, in a few plain words.")
+    mark: str | None = Field(
+        None,
+        description="The mark at the end of a picture's line in the source while the picture is still to be read: its "
+        "words take that line's place.",
+    )
+    at: list[int] | None = Field(
+        None,
+        description="For a hand-in that was waiting before its pictures had marks: where the picture's line stood in "
+        "the source's text, start and end.",
+    )
 
 
 class StoppedRound(BaseModel):
@@ -2162,12 +2430,38 @@ class Request(Record):
         "plus the high figure; none until the first dispatch after a go.",
     )
     note: str | None = Field(None, description="The person's own words that came with the request.")
+    person_note: str | None = Field(
+        None,
+        description="The person's own words added to work an outside input started (bringing a set-aside mail in): "
+        "theirs, so trusted, while the input stays outside.",
+    )
+    earlier_note: str | None = Field(
+        None,
+        description="For work done again that the person didn't start (an add-on, a schedule or an outside input did): "
+        "the note that work had. It isn't the person's words, so it is always shown as from outside; `note` holds only "
+        "what the person said.",
+    )
+    about_items: list[str] = Field(
+        default_factory=list,
+        description="For work sent back over single items: the titles of those items, so the new run knows which ones "
+        "the person's note is about. The person didn't write them, so they are shown as data beside the note, never "
+        "in it.",
+    )
     answers: str | None = Field(
         None,
         description="The id of the question that went out, when the input is a reply handed in against it. The rules "
         "that answer a reply's own question first read it.",
     )
     source: str | None = Field(None, description="The id of the source the request is about, if any.")
+    parts: list[HandedPart] = Field(
+        default_factory=list,
+        description="For a hand-in that came with files: each part of it, in order. The pictures and voice notes among "
+        "them are turned into text as steps of this request, before the whole is read.",
+    )
+    press: str | None = Field(
+        None,
+        description="Marks the press of Hand in that made the request, so the same press sent twice makes it once.",
+    )
     origin: Literal["pm", "input", "schedule"] = Field(
         description="Who started it: pm, the person (handing something in or sending work back); input, an outside "
         "input; schedule, a schedule or a stage entry."
@@ -2231,6 +2525,17 @@ class Request(Record):
         "with its {reason} (unreadable: couldn't be read here, ambiguous: more than one file has the name, with the "
         "{choices} as {file, source}, limit: past the limit, with the {limit}). A request with unread parts lacks that "
         "evidence.",
+    )
+    read_part: dict[str, int] | None = Field(
+        None,
+        description="For a watched item longer than the largest input (`dispatch.max_input_chars`): how much of it the "
+        "work read, as {read, of} in characters. The lines that show the work say so, with what was missed "
+        "(`read_missed`). Set by the engine, never taken from the model.",
+    )
+    read_missed: ReadMissed | None = Field(
+        None,
+        description="With `read_part`: which parts of the item weren't read. Empty for work done before this was kept, "
+        "which read only the first part. Set by the engine, never taken from the model.",
     )
     opened_from: About | None = Field(
         None,
@@ -2330,7 +2635,8 @@ class Request(Record):
     stopped_answer: str | None = Field(
         None,
         description="For a request that stopped after its return rounds: the assistant's last answer as it gave it, "
-        "cut at `dispatch.keep_stopped_answer_chars`. Kept on this computer only; cleared when the request finishes.",
+        "cut at `dispatch.keep_stopped_answer_chars`. Kept on this computer only, never in the history; cleared "
+        "when the request finishes, is let go or a later try takes its place.",
     )
     stopped_rounds: list[StoppedRound] = Field(
         default_factory=list,
@@ -2386,11 +2692,26 @@ class Request(Record):
         description="For a request taken in from a new source: the person opened the list of what was found (or "
         "marked it seen), so its results show on Today one by one again if they still need a look.",
     )
+    occurrence: str | None = Field(
+        None,
+        description="For a prep note on the person's own entry that repeats: which date of it the note is for, as when "
+        "its rule had it. A kept note is that date's, and the next date is prepared on its own.",
+    )
     held_on_today: list[str] | None = Field(
         None,
         description="For a reading of the week ahead: the ids of the records Today held a line for when the run's "
         "packet was built. The reading is checked against these, not against lines that reached Today after the "
         "packet was made, so a first answer is never refused for what its packet could not have told it.",
+    )
+    week_records: list[str] | None = Field(
+        None,
+        description="For a reading of the week ahead: the ids of the week's records its packet held, kept with the "
+        "reading when it is applied.",
+    )
+    week_when: dict[str, str] | None = Field(
+        None,
+        description="For a reading of the week ahead: when each of the week's records was in its packet, by id: its "
+        "first day, with the time of day after a T when it has one.",
     )
     asked_about: list[str] | None = Field(
         None,
@@ -2402,6 +2723,11 @@ class Request(Record):
         None,
         description="For a look at who they deal with: for each address in `asked_about`, the messages from them and "
         "to them its packet showed. An address is asked about again only when these counts have changed.",
+    )
+    asked_series: list[str] | None = Field(
+        None,
+        description="For a look at who they deal with: a mark (a digest, never the title) for each repeating calendar "
+        "entry it was made with. An entry a look has read is no reason for another look.",
     )
     attempts: int = Field(0, description="How many times the assistant has started on it.")
     retries: int = Field(
@@ -2463,12 +2789,13 @@ class Changeset(Record):
         description="Whether the input it was made from was trusted; records its ops create carry the same mark."
     )
     reviewed: bool = Field(
-        False, description="True once nothing waits for a look at it: the person accepted it, or the app closed it."
+        False, description="True once the person has been shown it, or let go of what it couldn't record."
     )
     reviewed_by: Literal["person", "app"] | None = Field(
         None,
-        description="Who marked it reviewed: the person with their own Looks good, or the app for a read with nothing "
-        "to do and an answer that changed nothing else. Empty while it is not reviewed, and on one marked before this "
+        description="Who marked it reviewed: the person, by dismissing it, or the app, once a list that shows it was "
+        "opened, for a read with nothing to do and for an answer that changed nothing else. Empty while it is "
+        "not reviewed, and on one marked before this "
         "was kept, which counts as the person's.",
     )
     followups: list[str] = Field(
@@ -2561,11 +2888,16 @@ class Fact(Record):
     series: Annotated[str | None, RefTo("series")] = Field(
         None, description="The id of the series it belongs to; it sits on the series' next instance."
     )
-    about: str | None = Field(
+    about: Annotated[str | None, MayName("person")] = Field(
         None,
         description="The id of the record it is about when that is any record (a to-do, a question, a person, an "
         "organization, a pack's own record), not only a project, a calendar entry or a series. The record's page shows "
         "it, and a run working on that record reads it. Added with the fact; never changed after.",
+    )
+    other_sender: str | None = Field(
+        None,
+        description="An email address the person said belongs to someone else with the same name as the person it is "
+        "about: mail from it is never taken as theirs, and is not asked about again. Set only by their answer.",
     )
     reaches_children: bool = Field(
         False,
@@ -2580,13 +2912,18 @@ class Fact(Record):
     on_kind: Literal["deadline", "renewal", "expiry", "warranty", "bill"] | None = Field(
         None, description="With `on`: what kind of day it is. A bill is a reminder only: no amount is kept."
     )
+    numbers: list[str] = Field(
+        default_factory=list,
+        description="The order or booking numbers it is about, from its own words or the mail it came from, worked out "
+        "when it is added. Facts that share one are filed on one side. Never shown.",
+    )
     remind_at: AwareDatetime | None = Field(
         None,
         description="When to remind the person of a dated fact, as a moment with its time zone. The rules propose it "
         "from the day and the settings; it waits for the person's yes, and the person may set or move it. The "
         "reminder is a line on Today from that moment until the day has passed.",
     )
-    fixed_fields: ClassVar[tuple[str, ...]] = ("supersedes", "basis", "said_by", "about")
+    fixed_fields: ClassVar[tuple[str, ...]] = ("supersedes", "basis", "said_by", "about", "numbers")
 
 
 class Scope(BaseModel):
@@ -2655,6 +2992,8 @@ class Rule(Record):
         "more_evidence",
         "pauses",
         "until",
+        "sender",
+        "side",
     )
 
     name: str = Field(
@@ -2715,6 +3054,14 @@ class Rule(Record):
     until: str | None = Field(
         None, description='With `pauses`: when the pause ends, in the person\'s words (such as "I say it is ready").'
     )
+    sender: str | None = Field(
+        None,
+        description="For a rule that says where a sender's mail goes: their address, in small letters. The rule is "
+        "found by it, never by its sentence.",
+    )
+    side: Annotated[str | None, RefTo("project", blocks_delete=False)] = Field(
+        None, description="With `sender`: the side their mail goes to, by the id of its project."
+    )
 
 
 class EntryRepeat(BaseModel):
@@ -2753,6 +3100,16 @@ class EntryException(BaseModel):
     start: str | None = Field(None, description="Where it moved to; empty when it is only called off.")
     end: str | None = Field(None, description="Where its end moved to, in the same form, when it has one.")
     cancelled: bool = Field(False, description="True when this date is skipped.")
+
+
+class CapturedDate(BaseModel):
+    """One date of a repeating entry that what happened was written down for, or that had nothing to note: `was` is
+    when the rule had it, `at` when it was marked."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    was: str = Field(description="When the repeat rule had this date, as ISO 8601 text.")
+    at: AwareDatetime = Field(description="When it was marked.")
 
 
 class EntryPerson(BaseModel):
@@ -2829,7 +3186,7 @@ class CalendarEntry(Record):
     prefix: ClassVar[str] = "EVT"
     record_label: ClassVar[str] = "calendar entry"
     layout: ClassVar[str | None] = "calendar/{id}"
-    fixed_fields: ClassVar[tuple[str, ...]] = ("agenda", "captured_at")
+    fixed_fields: ClassVar[tuple[str, ...]] = ("agenda", "captured_at", "captured_dates")
 
     title: str = Field(min_length=1, description="What the entry is, in a few words.")
     start: str = Field(
@@ -2895,6 +3252,12 @@ class CalendarEntry(Record):
         description="For an entry kept from a calendar source: the revision number its organizer gave it, as the "
         "source says. An answer to the invitation echoes it. None when the source doesn't say.",
     )
+    free: bool | None = Field(
+        None,
+        description="For an entry kept from a calendar source: True when that calendar shows the person as free during "
+        "it. It stays on the schedule and takes none of their time: no clash, and the day's free time counts it as "
+        "free.",
+    )
     organizer: EntryPerson | None = Field(None, description="Who invited, or who organizes it.")
     attendees: list[EntryPerson] = Field(default_factory=list, description="Who is asked, with each one's answer.")
     response: str | None = Field(
@@ -2948,6 +3311,11 @@ class CalendarEntry(Record):
         None,
         description="When the person wrote down what happened at it, or said there was nothing to note; the line on "
         "Today that asks goes once this is set. Set by the screen's capture, never edited.",
+    )
+    captured_dates: list[CapturedDate] = Field(
+        default_factory=list,
+        description="For the person's own entry that repeats: the dates what happened was written down for, each on "
+        "its own, so the next date is asked about again. Set by the screen's capture, never edited.",
     )
     prep: Annotated[str | None, LongText("markdown")] = Field(
         None,
@@ -3110,9 +3478,9 @@ class KnowledgeRecord(Record):
     )
     guess_until_kept: bool = Field(
         False,
-        description="Learned from the person's own correction and waiting for their Keep (it grants power): until "
-        "kept, a run is given it only as a guess, and everything it decides is marked for the person with one click "
-        "to take it back.",
+        description="Learned from the person's own correction about a whole kind of work: a run is given it as a "
+        "guess, and everything it decides is marked for the person with one click to take it back, until the person "
+        "makes it their own.",
     )
     kind_of_work: str | None = Field(
         None,
@@ -3139,20 +3507,21 @@ class KnowledgeRecord(Record):
     learned_at: datetime = Field(description="When the entry was made.")
     status: Literal["proposed", "active", "discarded", "expired", "retired"] = Field(
         "proposed",
-        description="proposed: not in use yet (a describing one from mail waits for enough messages to agree; one that "
-        "grants power waits for the person). active: guides runs. discarded: the person said no. "
-        "expired: a proposal nobody reviewed in time. retired: was active, and no longer is.",
+        description="active: guides runs, from the moment it is learned. discarded: the person said it is wrong. "
+        "retired: was active, and no longer is. expired: never answered, and not used. proposed: waited for the person "
+        "in an earlier version; nothing is made this way now.",
     )
     discard_reason: str | None = Field(None, description="Why the person discarded it, if they said.")
     kept_by: Annotated[str | None, RefTo("person")] = Field(
         None, description="The person who made it active, and so the author of its wording."
     )
     kept_at: datetime | None = Field(None, description="When it was made active.")
-    activated: Literal["person_note", "correction", "agreement"] | None = Field(
+    activated: Literal["person_note", "correction", "input", "agreement"] | None = Field(
         None,
         description="How an entry became active with nobody pressing Keep: person_note, from the person's own typed "
-        "words; correction, restated from one of their corrections; agreement, several messages said the same "
-        "thing. Empty for an entry the person kept, and for one that is not active.",
+        "words; correction, restated from one of their corrections; input, learned from something that came in; "
+        "agreement, several messages said the same thing (an earlier version). Empty for an entry the person kept, and "
+        "for one that is not active.",
     )
     applies_to: Scope = Field(default_factory=Scope, description="What it applies to.")
 
@@ -3258,7 +3627,9 @@ class StyleNote(KnowledgeRecord):
     prefix: ClassVar[str] = "STYLE"
     record_label: ClassVar[str] = "style note"
 
-    audience: str = Field(min_length=1, description="A person's id, or a kind of audience in words.")
+    audience: Annotated[str, MayName("person")] = Field(
+        min_length=1, description="A person's id, or a kind of audience in words."
+    )
     observation: str = Field(min_length=1, description="What they want or avoid.")
 
 
@@ -3487,9 +3858,9 @@ class Signal(Record):
         "work on one screen (the note says which screen and how long; it is a measure, not a correction); "
         "answer_helpful or answer_not_helpful, said one answer from Ask helped or didn't (the ref is the answer; "
         'the note is "taken back" once the person undid it; a measure that teaches nothing by itself); confirmed, '
-        'said "All looks good" to a batch of the assistant\'s work on Today (the ref is the request, one signal for '
-        'each; the note is "taken back" once the person undid it; a measure, not a correction); dismissed, let go of a '
-        'batch in which every item was refused (the ref is the request; the note is "taken back" once the person '
+        'said "All looks good" to a batch of the assistant\'s work (no longer recorded: nothing done waits for an '
+        "approval; kept for what an earlier version recorded); dismissed, let go of a "
+        'batch in which something was refused (the ref is the request; the note is "taken back" once the person '
         "undid it; the person saw it and let it go, so it is neither a confirmation nor a correction)."
     )
     refs: list[str] = Field(default_factory=list, description="The ids of the records the correction is about.")
@@ -3503,8 +3874,8 @@ class Signal(Record):
     )
     corrected: list[str] = Field(
         default_factory=list,
-        description="The ids of the questions or other records a send back of chosen items sent back, when the items "
-        "made records.",
+        description="The ids of the questions or other records a send back of chosen items sent back, or an Undo took "
+        "back, when the items made or changed records.",
     )
     resolved_by: str | None = Field(
         None,
@@ -3520,6 +3891,12 @@ class Signal(Record):
         None,
         description="Set when the learning run for this correction ended with nothing proposed: the version the "
         "corrected record was at then, so its row says nothing could be learned until the record changes again.",
+    )
+    from_entry: int | None = Field(
+        None,
+        description="For a correction recorded with the act that made it, in one step: where the ledger stood before "
+        "the act. The act's own entries are the ones between that place and this record's, so its Undo puts back "
+        "exactly what it changed.",
     )
     at: datetime = Field(description="When the correction was made.")
 
@@ -3712,7 +4089,13 @@ class ActApproval(BaseModel):
     by: Annotated[str, RefTo("person")] = Field(description="The person who said yes.")
     at: AwareDatetime = Field(description="When they said it.")
     acknowledged: list[str] = Field(
-        default_factory=list, description="The recipients called out that the yes acknowledged, by key."
+        default_factory=list,
+        description="The recipients called out, and the passwords, codes and account numbers it holds, that the yes "
+        "ticked, by key.",
+    )
+    limited: list[str] = Field(
+        default_factory=list,
+        description="Of those, the ones outside the limit of a message the act may draw on, which the yes passed.",
     )
     standing_yes: Annotated[str | None, RefTo("standing_yes")] = Field(
         None,
@@ -3743,9 +4126,22 @@ class ActFailure(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["auth", "refused", "outage", "offline"] = Field(description="How it failed.")
+    kind: Literal["auth", "refused", "outage", "offline", "no_folder"] = Field(description="How it failed.")
     reason: str = Field(description="Why, in plain words for the person.")
+    unclear: bool = Field(
+        False, description="Its service gave no clear answer to taking it back, so it may have come back all the same."
+    )
     at: AwareDatetime = Field(description="When it failed.")
+
+
+class ActAnswered(BaseModel):
+    """The calendar entry an answer was made for, as it stood then: a meeting that moves, or that its organizer sends
+    again, is one the person hasn't answered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start: str = Field(description="When it started, as its calendar gave it.")
+    sequence: int | None = Field(None, description="Its revision number, where its calendar gives one.")
 
 
 class Act(Record):
@@ -3775,6 +4171,11 @@ class Act(Record):
         default_factory=dict, description="The content in named parts (a subject, a body), exactly as it will go."
     )
     template: ActTemplate | None = Field(None, description="The template the content was rendered from, if any.")
+    secret_left_out: bool = Field(
+        False,
+        description="A password, a code or an account number was left out of this draft, because nobody asked for it "
+        "to be given: said beside the draft, never in it.",
+    )
     status: Literal["draft", "approved", "sending", "sent", "failed", "uncertain", "stale", "withdrawn", "undone"] = (
         Field("draft", description="Where it stands.")
     )
@@ -3800,6 +4201,11 @@ class Act(Record):
         description="For an act its channel began and could not finish: how far it got, in plain words for the person.",
     )
     failure: ActFailure | None = Field(None, description="Why it failed, when it did.")
+    in_turn: bool = Field(
+        False,
+        description="The person said yes to several at once, or took several back: this one is carried out in its turn "
+        "in the background, and what the app didn't get to when it was closed is done when it next runs.",
+    )
     undo_requested_at: AwareDatetime | None = Field(
         None, description="When the person asked to take a sent act back, until the channel answers."
     )
@@ -3833,6 +4239,16 @@ class Act(Record):
         description="For a reminder act: the reminder time it was drafted for, so one reminder time never gets two "
         "acts and a snooze is noticed.",
     )
+    reminder_words: str | None = Field(
+        None,
+        description="For a reminder act: a hash of the to-do's words it was drafted with, so words changed since are "
+        "noticed.",
+    )
+    answered: ActAnswered | None = Field(
+        None,
+        description="For an answer to an invitation: the entry's start and revision when the answer was made, then "
+        "when the person said yes to it.",
+    )
     run: Annotated[str | None, RefTo("run")] = Field(None, description="The AI run that wrote the draft, if one did.")
     sources: list[Annotated[str, RefTo("source")]] = Field(
         default_factory=list, description="The saved inputs the content draws on."
@@ -3849,6 +4265,12 @@ class Act(Record):
     )
     in_reply_to: Annotated[str | None, RefTo("source")] = Field(
         None, description="The message this answers; the people in that thread are people it may address."
+    )
+    week: Annotated[str | None, RefTo("week_plan")] = Field(
+        None,
+        description="For the weekly message to whoever the person reports to: the week's record it is for, so the "
+        "Monday briefing says where it stands and a week never gets a second one while one waits or after one went "
+        "out. Set only when the person drafts it from the briefing.",
     )
     project: Annotated[str | None, RefTo("project")] = Field(None, description="The project it is about, if any.")
     sensitivity: Literal["open", "internal", "restricted"] = Field(
@@ -3880,8 +4302,9 @@ class Act(Record):
     )
     why: list[str] = Field(
         default_factory=list,
-        description="Codes for why it is stale (content, target, template, channel or sides), uncertain (part_done, "
-        "lost_answer, no_status or no_channel) or withdrawn (reminder_moved or reminder_ended); the screens word them.",
+        description="Codes for why it is stale (content, target, template, channel, sides, or code: it holds a "
+        "password or a code its yes didn't tick), uncertain (part_done, lost_answer, no_status or no_channel) or "
+        "withdrawn (reminder_moved, reminder_reworded or reminder_ended); the screens word them.",
     )
 
 
@@ -3934,6 +4357,11 @@ class AreaOffer(Record):
     )
     offered_at: datetime = Field(description="When the assistant offered it.")
     project: str | None = Field(None, description="The area it became, once kept.")
+    lesson: str | None = Field(
+        None,
+        description="The describing lesson written when the person turned it down; while it is in use, an offer made "
+        "mostly of the same senders and threads is not made. Setting it aside ends that wider reach.",
+    )
 
 
 class PersonOffer(Record):
@@ -3964,6 +4392,45 @@ class PersonOffer(Record):
     )
     offered_at: datetime = Field(description="When the assistant offered it.")
     person: str | None = Field(None, description="The person it became, once kept.")
+    may_be: Annotated[str | None, RefTo("person", blocks_delete=False)] = Field(
+        None,
+        description="The id of the person on file it may be, when the name is theirs or close to it: nobody is added, "
+        "and the person is asked whether they are one person.",
+    )
+
+
+class DocumentAnswerFile(BaseModel):
+    """One file that names nobody, as the person answered for it: what it was called and the hash of its bytes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(max_length=200, description="The file's name when the person was asked.")
+    digest: str = Field(description="Hash of the file's bytes, so a renamed file is known again.")
+
+
+class DocumentAuthor(Record):
+    """What the person said when asked whose words a document holds (design 6.32, "Whose words a document holds"): that
+    they wrote these files, or that somebody else did, by the files' content; or that a name in files' author fields is
+    somebody else's. Only the person's press on that question writes one, the Knowledge screen lists it, and removing
+    it there puts later files back to being asked about."""
+
+    record_kind: ClassVar[str] = "document_author"
+    prefix: ClassVar[str] = "DAUT"
+    record_label: ClassVar[str] = "document author"
+
+    name: str = Field(
+        "",
+        max_length=200,
+        description="The name as the files wrote it, when the answer is that it is somebody else's; empty when the "
+        "answer is about the files.",
+    )
+    mine: bool = Field(description="True when the person said they wrote them; false when somebody else did.")
+    files: list[DocumentAnswerFile] = Field(
+        default_factory=list, description="The files the person answered for, by their content; empty for a name."
+    )
+    person: Annotated[str | None, RefTo("person")] = Field(None, description="Who answered.")
+    question: Annotated[str | None, RefTo("question")] = Field(None, description="The question they answered.")
+    answered_at: datetime = Field(description="When they answered.")
 
 
 class WorkView(Record):
@@ -3991,6 +4458,33 @@ class WorkView(Record):
         default_factory=list,
         description="The projects in the view, each inside its side. A project's sub-projects come with it. A project "
         "that has been deleted is skipped when the view is read.",
+    )
+
+
+class KeptSecret(Record):
+    """One password or code the person said is one, or said is none (design 6.7). It is known by its value however a
+    sentence words it, wherever words for someone else are checked. Only the person's own `secret.keep` and
+    `secret.not_one` write one; the value is in no answer, list, label or packet, and a file made to be read outside
+    the app shows that it was left out."""
+
+    record_kind: ClassVar[str] = "kept_secret"
+    prefix: ClassVar[str] = "KEPT"
+    record_label: ClassVar[str] = "password or code"
+    data_level: ClassVar[str] = "restricted"
+
+    name: str = Field(min_length=1, max_length=80, description="What it is for, in the person's words.")
+    value: str = Field(min_length=1, max_length=300, description="The password or the code itself.")
+    is_one: bool = Field(
+        True, description="False when the person said it is no password or code, so it is treated as none."
+    )
+    earlier: bool = Field(
+        False, description="True for one that another took the place of: it stays known as an old one."
+    )
+    stands_in: Annotated[str | None, MayName("fact"), MayName("note"), MayName("action")] = Field(
+        None, description="The id of the fact, note or to-do it stands in. It stays when that one is deleted."
+    )
+    own_fact: bool = Field(
+        False, description="True when the fact it stands in was written down with it, from what the person typed."
     )
 
 
@@ -4043,6 +4537,8 @@ REGISTRY: dict[str, type[Record]] = {
         Act,
         StandingYes,
         WorkView,
+        DocumentAuthor,
+        KeptSecret,
     )
 }
 
@@ -4075,7 +4571,8 @@ AGENDA_REFERENCES = [
     ("agenda[].added_by", "person"),
 ]
 
-#: Fields that hold ids of other records, per kind, as (field, kind it points to). Used to check references.
+#: Fields that hold ids of other records, per kind, as (field, kind it points to): every field there is, however deep, a
+#: map's keys (`told{}`) included. Used to check references, and to carry them from one record to another.
 REFERENCES: dict[str, list[tuple[str, str]]] = {
     "look": [("person", "person")],
     "screen_look": [("person", "person")],
@@ -4083,7 +4580,8 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
     "gate_sample": [("person", "person"), ("items[].source", "source")],
     "week_plan": [("person", "person")],
     "area_offer": [("project", "project")],
-    "person_offer": [("person", "person")],
+    "person_offer": [("person", "person"), ("may_be", "person")],
+    "document_author": [("person", "person"), ("question", "question")],
     "copy": [("person", "person"), ("questions[]", "question"), ("actions[]", "action"), ("sent_source", "source")],
     "act": [
         ("target.recipients[].person", "person"),
@@ -4096,6 +4594,7 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("sources[]", "source"),
         ("facts[]", "fact"),
         ("in_reply_to", "source"),
+        ("week", "week_plan"),
         ("project", "project"),
     ],
     "standing_yes": [("person", "person")],
@@ -4105,6 +4604,9 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("sides[]", "project"),
         ("memberships[].org", "organization"),
         ("memberships[].side", "project"),
+        ("alias_sides[].side", "project"),
+        ("same_as", "person"),
+        ("not_same_as[]", "person"),
     ],
     "team": [("members[]", "person")],
     "project": [
@@ -4133,6 +4635,10 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("on_hold.on", "action"),
         ("on_hold.on", "question"),
         ("source", "source"),
+        ("told{}", "person"),
+        ("followed_up{}", "person"),
+        ("by_kind.owners_before[]", "person"),
+        ("filed_by.person", "person"),
     ],
     "question": [
         ("to", "person"),
@@ -4144,8 +4650,17 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("held_for.series", "series"),
         ("source", "source"),
         ("sides_allowed.by", "person"),
+        ("filed_by.person", "person"),
     ],
-    "source": [("projects[]", "project"), ("author", "person")],
+    "source": [
+        ("projects[]", "project"),
+        ("author", "person"),
+        ("from_person", "person"),
+        ("watched.credited_to", "person"),
+        ("watched.credited_to", "team"),
+        ("audience.people[]", "person"),
+        ("audience.widened_by", "person"),
+    ],
     "request": [
         ("source", "source"),
         ("changeset", "changeset"),
@@ -4165,6 +4680,8 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("source", "source"),
         ("supersedes", "fact"),
         ("said_by", "person"),
+        ("about", "person"),
+        ("filed_by.person", "person"),
     ],
     "rule": [
         *MORE_EVIDENCE_REFERENCES,
@@ -4172,6 +4689,7 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("applies_to.projects[]", "project"),
         ("applies_to.people[]", "person"),
         ("applies_to.except[]", "project"),
+        ("side", "project"),
     ],
     "signal": [("run", "run"), ("changeset", "changeset"), ("person", "person")],
     "event": [
@@ -4187,11 +4705,17 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
     ],
     "series": [("project", "project"), ("source", "source"), *AGENDA_REFERENCES],
     "view": [("side", "project"), ("projects[]", "project")],
-    "note": [("project", "project"), ("question", "question"), ("source", "source")],
+    "kept_secret": [("stands_in", "fact"), ("stands_in", "note"), ("stands_in", "action")],
+    "note": [
+        ("project", "project"),
+        ("question", "question"),
+        ("source", "source"),
+        ("filed_by.person", "person"),
+    ],
     "lesson": [*KNOWLEDGE_REFERENCES, ("signal", "signal")],
     "glossary_entry": [*KNOWLEDGE_REFERENCES, ("project", "project")],
     "routing_entry": [*KNOWLEDGE_REFERENCES, ("person", "person"), ("team", "team")],
-    "style_note": list(KNOWLEDGE_REFERENCES),
+    "style_note": [*KNOWLEDGE_REFERENCES, ("audience", "person")],
     "run": [("request", "request")],
     "file": [("project", "project"), ("replaces", "file"), ("from_person", "person")],
     "working_copy": [("file", "file"), ("returned_file", "file"), ("proposal", "text_version")],
@@ -4209,10 +4733,13 @@ def model_for(kind: str) -> type[Record]:
 
 
 def values_at(data: object, path: str) -> list[object]:
-    """The values at a reference path such as "owner", "members[]" or "owners[].person"."""
+    """The values at a reference path such as "owner", "members[]", "owners[].person" or "told{}" (a map's keys)."""
     if not path:
         return [data]
     head, _, rest = path.partition(".")
+    if head.endswith("{}"):
+        held = data.get(head[:-2]) if isinstance(data, dict) else None
+        return list(held) if isinstance(held, dict) else []
     if head.endswith("[]"):
         items = data.get(head[:-2], []) if isinstance(data, dict) else []
         return [v for item in items for v in values_at(item, rest)]
@@ -4221,10 +4748,27 @@ def values_at(data: object, path: str) -> list[object]:
     return values_at(data.get(head), rest)
 
 
+@functools.cache
+def _blocking() -> dict[str, tuple[tuple[str, str], ...]]:
+    soft = {kind: soft_ref_paths(model) for kind, model in REGISTRY.items()}
+    return {
+        kind: tuple((path, target) for path, target in refs if path not in soft.get(kind, frozenset()))
+        for kind, refs in REFERENCES.items()
+    }
+
+
+def blocking_references() -> dict[str, list[tuple[str, str]]]:
+    """The declared references that keep the record they point at from being removed: REFERENCES less every path a
+    kind's `RefTo(blocks_delete=False)` marks soft (a view's projects, a calendar entry's guessed guests). The one table
+    `referrers`, `referrers_among` and the plugin host's blocking references read."""
+    return {kind: list(refs) for kind, refs in _blocking().items()}
+
+
 def referrers(view: Any, kind: str, record_id: str) -> list[tuple[str, str]]:
-    """Every live record that refers to this one, as (kind, id), from the declared references."""
+    """Every live record whose reference keeps this one from being removed, as (kind, id), from the blocking table (a
+    reference marked as not blocking removal is left out)."""
     found = []
-    for other_kind, refs in REFERENCES.items():
+    for other_kind, refs in _blocking().items():
         paths = [path for path, target in refs if target == kind]
         if not paths:
             continue
@@ -4244,7 +4788,7 @@ def referrers_among(view: Any, kind: str, record_ids: Iterable[str]) -> dict[str
     ids = list(dict.fromkeys(record_ids))
     found: dict[str, list[tuple[str, str]]] = {record_id: [] for record_id in ids}
     needles = [dumps(record_id) for record_id in ids]
-    for other_kind, refs in REFERENCES.items():
+    for other_kind, refs in _blocking().items():
         paths = [path for path, target in refs if target == kind]
         if not paths:
             continue

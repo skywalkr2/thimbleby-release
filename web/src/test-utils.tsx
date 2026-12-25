@@ -1,6 +1,6 @@
 // Rendering components against a fake API: routes map "METHOD path" to a handler that returns the JSON body.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "./lib/api";
@@ -22,13 +22,31 @@ export class Refuse {
   ) {}
 }
 
+const REMINDER_WORDS: S["ReminderTextView"] = { subject: "A reminder", body: "A reminder.", event_title: "A reminder" };
+/** How reminders go where none has stopped: shown in the app, with no account that could carry them elsewhere. */
+const REMINDERS_GOING: S["ReminderWhereView"] = { where: "app", stale: [], accounts: [], missing: {}, switch_on: [], template_version: "v1", look_ahead_hours: 24, example: { item: REMINDER_WORDS, plain: REMINDER_WORDS } };
+
+const textOf = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+
+/** What the server answers a Hand in sheet with: one request about all of it, and every file read, or as `states` says by its name. */
+export function handedSheet(body: unknown, states: Record<string, Partial<S["HandedPart"]>> = {}, over: Partial<S["HandedSheet"]> = {}): S["HandedSheet"] {
+  const files = (body as { files: { name: string }[] }).files.map(({ name }) => ({ kind: "document" as const, name, state: "read" as const, file: null, reason: null, ...states[name] }));
+  return { request: "REQ-1", source: null, files, pointed: null, ...over };
+}
+
 export function fakeApi(routes: Routes) {
   const calls: Array<{ route: string; body: unknown; headers?: HeadersInit }> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).replace(/^api\//, "");
     const route = `${init?.method ?? "GET"} ${path}`;
-    // JSON bodies are parsed for the handler; a file's bytes are passed as they are.
-    const body = typeof init?.body === "string" ? JSON.parse(init.body) : init?.body;
+    // JSON bodies are parsed for the handler; a file's bytes are passed as they are. Of a Hand in sheet the handler gets its first line.
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : path === "handin/sheet" ? JSON.parse((await textOf(init!.body as Blob)).split("\n", 1)[0]) : init?.body;
     calls.push({ route, body, headers: init?.headers });
     const [bare, query] = path.split("?");
     const handler = routes[route] ?? (query !== undefined ? routes[`${init?.method ?? "GET"} ${bare}`] : undefined);
@@ -41,6 +59,8 @@ export function fakeApi(routes: Routes) {
       const compact = list.map((x) => ({ id: x.id, label: x.label, connector: x.connector, connector_label: x.connector_label, reads: x.reads, enabled: x.enabled, account: x.account, account_state: x.account_state, sides: x.sides, last: x.last ? { outcome: x.last.outcome, error_kind: x.last.error_kind, started_at: x.last.started_at, retry_at: x.last.retry_at } : null, read_at: x.read_at }));
       return new Response(JSON.stringify(compact), { status: 200, headers: { "content-type": "application/json" } });
     }
+    // A test that is not about how reminders go still gets the answer of a workspace where none has stopped, since Today's count waits for it.
+    if (!handler && bare === "reminders/where" && (init?.method ?? "GET") === "GET") return new Response(JSON.stringify(REMINDERS_GOING), { status: 200, headers: { "content-type": "application/json" } });
     if (!handler) return new Response(JSON.stringify({ detail: "not found" }), { status: 404 });
     // A handler may answer later (a promise), to stand for a slow server.
     const answer = await handler(body, new URLSearchParams(query ?? ""));
@@ -96,8 +116,11 @@ export function rcFixture(extra: Partial<S["RuntimeConfig"]> = {}): S["RuntimeCo
     logo: false,
     theme: "system",
     density: "comfortable",
+    text_size: "normal",
+    browser_notices: false,
     language: "en-US",
     timezone: "UTC",
+    walkthrough_may_open: false,
     pm: null,
     shortcuts: { undo: "u", hand_in: "n", help: "?", ask: "/" },
     toast_seconds: 0,
@@ -160,6 +183,7 @@ export function setupView(
     first_go_given?: boolean;
     reading?: Partial<S["ReadingView"]>;
     people_by_hand?: boolean;
+    company_words?: string[];
     sides_later?: boolean;
     walkthrough?: Partial<S["WalkthroughView"]>;
   } = {},
@@ -178,6 +202,7 @@ export function setupView(
     first_go_given: over.first_go_given ?? true,
     reading: { state: "none", why: "no_mail", sources: 0, read: 0, found: 0, waiting: 0, restart_waits: 0, ...over.reading },
     people_by_hand: over.people_by_hand ?? false,
+    company_words: over.company_words ?? [],
     sides_later: over.sides_later ?? false,
     walkthrough: { open: false, step: "you", closed: false, finished: false, ...over.walkthrough },
   };
@@ -293,3 +318,37 @@ export const taskDisclosure = (over: Partial<S["DisclosureView"]> = {}): S["Disc
   parts: 0,
   ...over,
 });
+
+/** People's one Add button: opens its menu and chooses Person or Organization, the way a person adds either. */
+export async function chooseAdd(user: ReturnType<typeof userEvent.setup>, what: "Person" | "Organization"): Promise<void> {
+  await user.click(await screen.findByRole("button", { name: "Add" }));
+  await user.click(await screen.findByRole("menuitem", { name: what }));
+}
+
+/** The header's "Filter by side" button (shell/SideControl), found once it is drawn. */
+export const findSideControl = (): Promise<HTMLElement> => screen.findByRole("button", { name: /^Filter by side: / });
+
+/** Picks a choice of "Filter by side" the way a person does: opens the list, picks the choice by its name and closes it with Done. */
+export async function pickSide(user: ReturnType<typeof userEvent.setup>, name: string | RegExp): Promise<void> {
+  await user.click(await findSideControl());
+  await user.click(await screen.findByRole("radio", { name: typeof name === "string" ? new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(,|$)`) : name }));
+  await user.click(screen.getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Choose a side" })).toBeNull());
+}
+
+/** The choices "Filter by side" offers, by the names shown, in order (it opens the list and closes it again with Escape). */
+export async function sideChoices(user: ReturnType<typeof userEvent.setup>): Promise<string[]> {
+  await user.click(await findSideControl());
+  const list = await screen.findByRole("radiogroup", { name: "Choose a side" });
+  const names = within(list)
+    .getAllByRole("radio")
+    .map((r) => (r.closest("label")?.querySelector("[data-side-name]")?.textContent ?? "").trim());
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Choose a side" })).toBeNull());
+  return names;
+}
+
+/** Finds the element whose whole text is exactly these words, however many pieces it is drawn in (an address in a message is a piece
+ * of its own, so that it wraps whole). The innermost such element, so one is found. */
+export const wholeText = (words: string) => (_: string, element: Element | null) =>
+  element?.textContent === words && !Array.from(element.children).some((child) => child.textContent === words);

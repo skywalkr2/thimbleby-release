@@ -21,6 +21,11 @@ test("a read saved for the background, or between its slices, says it is being r
   expect(stopWords({ stopped: "reading", continues_at: at, taken: 40 }, say)).toBe("read.stopped.reading");
 });
 
+test("a page that couldn't be worked through here is tried again by itself, and the mail service isn't blamed", () => {
+  expect(stopWords({ stopped: "failed", continues_at: at, taken: 40 }, say)).toMatch(/^read\.hold\.retry read\.hold\.until @read\.wait\.around/);
+  expect(stopWords({ stopped: "failed", gave_up: true, taken: 40 }, say)).toBe("read.stopped.gave_up");
+});
+
 import { firstReadLines, firstReadPending, stillReading } from "./olderRead";
 
 const first = (over: Partial<Parameters<typeof firstReadPending>[0]> = {}) => ({ label: "Your inbox", enabled: true, read_at: null, account_state: "signed_in", last: null, ...over });

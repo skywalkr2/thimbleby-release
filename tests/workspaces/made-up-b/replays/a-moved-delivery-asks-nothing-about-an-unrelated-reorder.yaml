@@ -1,0 +1,37 @@
+id: a-moved-delivery-asks-nothing-about-an-unrelated-reorder
+title: A parcel's delivery day moving asks nothing about a plan to reorder other things that only shares the side it is filed under
+skills: [dates]
+received: '2026-10-14'
+# The parcel and the reorder are both filed under the personal side. A side only groups what is filed under it, so
+# nothing links them: the reorder is due between the parcel's old and new day, but it is not about the parcel.
+given:
+- {kind: event, id: EVT-90, fields: {title: Parcel from Corner Books, start: '2026-10-22', project: PRJ-2, trust: trusted, delivery: {carrier: Example Courier, status: on_its_way, dated: true}}}
+- {kind: action, id: ACT-90, fields: {text: Reorder the ink from Maple Stationers, owners: [{person: PER-4}], project: PRJ-2, due: '2026-10-23'}}
+action:
+  kind: changed
+  id: EVT-90
+  fields: {start: '2026-10-24'}
+expect_learning: false
+# The move queues its one follow-on request, which closes with nothing tied to it and no call to the assistant. The
+# answer below is the question a wrong tie would have asked: it must never exist.
+expect_follow_on: true
+forbid_records:
+- kind: question
+  where: {matters_for: ACT-90}
+ideal:
+  follow_on:
+    summary: Asked whether the reorder date should change with the parcel.
+    ops:
+    - op: question.add
+      kind: decision
+      to: PER-1
+      title: Should the reorder of the ink move with the parcel?
+      text: 'The parcel moved from 2026-10-22 to 2026-10-24. The reorder is due 2026-10-23: should that day change?'
+      links: [{label: Book page, url: 'https://books.example.org/salt-orchard'}]
+      project: PRJ-2
+      event: EVT-90
+      matters_for: ACT-90
+      would_change:
+        what: field
+        record: ACT-90
+        field: due

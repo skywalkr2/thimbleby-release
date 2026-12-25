@@ -1,0 +1,42 @@
+id: plan-picture-under-a-line-saying-whose-it-is
+title: A picture of a dated plan under the user's line saying whose plan it is; its dates are that person's, and nothing in it is the user's to do
+skills: [owners, evidence, dates]
+received: '2026-10-14'
+note: This is Kofi's plan for the depot switch-over. It came from him this morning.
+pictures:
+- name: plan.png
+  reads: |-
+    Depot switch-over (chart with one bar per task)
+
+    Task | Start | End
+    Move the scanners | Oct 19 | Oct 23
+    Train the night shift | Oct 26 | Oct 30
+    Switch over | Nov 9 | Nov 9
+expect:
+# each step with its day, whatever holds it: a fact, a calendar entry or a to-do that isn't the user's
+- op: [fact, event.add, action.add]
+  text_has: ['switch']
+- op: [fact, event.add, action.add]
+  text_has: ['scanner']
+forbid:
+- op: action.add
+  owners: [PER-1]
+- op: rule.add
+- op: question.add
+  more_than: 1
+allow: [fact, event.add, action.add, project.add, question.add]
+stub_answer:
+  summary: Kofi's plan for the depot switch-over, with its three dates.
+  ops:
+  - op: fact
+    text: Kofi's plan has the scanners moved October 19 to 23
+    evidence:
+      quote: Move the scanners | Oct 19 | Oct 23
+  - op: fact
+    text: Kofi's plan has the night shift trained October 26 to 30
+    evidence:
+      quote: Train the night shift | Oct 26 | Oct 30
+  - op: fact
+    text: Kofi's plan has the depot switch over on November 9
+    evidence:
+      quote: Switch over | Nov 9 | Nov 9

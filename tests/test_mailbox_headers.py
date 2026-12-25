@@ -7,6 +7,7 @@ from __future__ import annotations
 import imaplib
 from datetime import UTC, date, datetime, timedelta
 
+import pytest
 import yaml
 
 from engine.config import load_config
@@ -55,6 +56,8 @@ class Recorded(imaplib.IMAP4_SSL):
         self.commands.append((command, *args))
         if command == "SEARCH":
             return "OK", [b" ".join(str(u).encode() for u in self.mailbox)]
+        if args[1] == "(INTERNALDATE)":
+            return "OK", [None]  # a server that gives no times: its messages are read in the order of the folder
         wanted = [int(u) for u in args[0].split(",")]
         if "BODY.PEEK[HEADER.FIELDS" not in args[1]:
             return "OK", [(b"1 (BODY[] {1}", self.mailbox[wanted[0]][0]), b")"]
@@ -96,7 +99,7 @@ def test_the_headers_come_from_the_headers_fetch_alone_with_no_text_and_no_files
     assert one.message.sender == "Sender 1 <sender1@example.com>"
     assert one.message.participants == ("friend@example.com",)
     assert (one.message.unread, found[1].message.unread, one.message.where) == (False, True, "inbox")
-    fetches = [c for c in Recorded.commands if c[0] == "FETCH"]
+    fetches = [c for c in Recorded.commands if c[0] == "FETCH" and c[2] != "(INTERNALDATE)"]
     assert fetches and all("HEADER.FIELDS" in c[2] and "BODY.PEEK[]" not in c[2] for c in fetches)
     assert SECRET_WORDS not in repr(found)
 
@@ -168,4 +171,65 @@ def test_a_header_read_past_its_deadline_keeps_the_newest_batch_and_says_it_stop
     found = read_headers(settings(), date(2029, 1, 1), NOW.date(), 10, context)
     assert isinstance(found, Poll) and found.stopped is not None
     assert [i.key for i in found.items] == [f"<h{n}@mail.example.com>" for n in (4, 5)]
-    assert len([c for c in Recorded.commands if c[0] == "FETCH"]) == 1
+    assert len([c for c in Recorded.commands if c[0] == "FETCH" and "HEADER.FIELDS" in c[2]]) == 1
+
+
+def _read(*headers: str):
+    """A plain message with these header lines, read as an item."""
+    from engine.connectors.mailbox import message_item
+
+    lines = ["Message-ID: <odd@example.com>", *headers, "", "Lunch is at noon."]
+    return message_item("\r\n".join(lines).encode("utf-8"))
+
+
+@pytest.mark.parametrize("name", ["idna", "undefined", "punycode", "utf\x00-8", "no-such-set"])
+def test_a_word_naming_a_character_set_that_cant_be_used_never_stops_the_mail(name):
+    subject = _read("From: a@example.com", f"Subject: =?{name}?q?Lunch_menu?= today")
+    assert subject.title == "Lunch menu today"
+    sender = _read(f"From: =?{name}?q?Dana_Lee?= <dana@example.com>", f"To: =?{name}?q?Pat?= <pat@example.com>")
+    assert sender.message.sender == "Dana Lee <dana@example.com>"
+    assert sender.message.participants == ("Pat <pat@example.com>",)
+
+
+@pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        ("=?utf-8?q?Hello world from Dana?=", "Hello world from Dana"),
+        ("=?utf-8?q?caf=C3=A9 menu?= for =?utf-8?b?RnJpZGF5?=", "café menu for Friday"),
+        ("=?utf-8?b?!!!notbase64!!!?= after", "=?utf-8?b?!!!notbase64!!!?= after"),
+        ("=?utf-8?q?One?= =?utf-8?b?!!!?= =?utf-8?q?two?=", "One =?utf-8?b?!!!?= two"),
+        ("=?utf-8?q?caf=C3?= =?utf-8?q?=A9?=", "café"),
+        ("Is =?this? an odd? subject", "Is =?this? an odd? subject"),
+    ],
+)
+def test_a_subject_reads_as_a_mail_program_shows_it_and_nothing_is_dropped(written, shown):
+    assert _read("From: a@example.com", f"Subject: {written}").title == shown
+
+
+@pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        ("Pat Example", "Pat Example"),
+        ("=?utf-8?q?Pat_Example?=", "Pat Example"),
+        # Decoding must not make an address of what its sender wrote as a name.
+        ("=?utf-8?q?boss=40example.com?=", "=?utf-8?q?boss=40example.com?="),
+        ("Pat Example <pat@example.com>", "Pat Example <pat@example.com>"),
+    ],
+)
+def test_a_from_line_with_only_a_name_keeps_the_whole_name(written, shown):
+    item = _read(f"From: {written}", "Subject: Hello")
+    assert item.message.sender == shown
+    assert item.text.startswith(f"From: {shown}\n")
+
+
+def test_the_people_on_a_message_are_read_quickly_from_a_line_of_commas():
+    import email
+    import email.policy
+    import time
+
+    from engine.connectors.mailbox import participants
+
+    raw = b"To: " + b"," * 31_000 + b" dana@example.com\r\nCc: " + b"\\" * 31_000 + b"\r\n\r\nHello"
+    started = time.monotonic()
+    participants(email.message_from_bytes(raw, policy=email.policy.default))
+    assert time.monotonic() - started < 5

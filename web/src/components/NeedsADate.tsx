@@ -1,11 +1,12 @@
 // "Needs a date" (design 7.5): the open to-dos with no date that the person owns or has told someone about, at the top of
 // the to-dos, each with a date picker. Picking a day sets the to-do's date as the person's own change, at once, with Undo; it
 // drops the words an old date was read from and leaves the group on its own. Nothing here guesses a date.
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { api } from "../lib/api";
 import { useAct } from "../lib/act";
 import { day } from "../lib/dates";
 import type { OpenAction } from "../lib/open-items";
+import type { KeptRows } from "../lib/ticked-rows";
 import { shortTitle } from "../lib/title-dates";
 import { viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
@@ -16,6 +17,7 @@ import { GroupLabel } from "../ui/GroupLabel";
 import { RowList } from "../ui/RowList";
 import { ActionRow } from "./OpenItems";
 import styles from "./OpenItems.module.css";
+import { undoInOrder } from "../lib/undo-outcome";
 
 /** A day typed or picked in full: four digits for the year, so a year half typed is never saved. */
 const FULL_DAY = /^(19|2\d)\d\d-\d\d-\d\d$/;
@@ -23,70 +25,45 @@ const FULL_DAY = /^(19|2\d)\d\d-\d\d-\d\d$/;
 /** How many rows the card shows before "Show N more". */
 export const NEEDS_DATE_SHOWN = 5;
 
-/** A date field with its Set button beside it. A day picked or typed only fills the field; Set (or Enter in the field) saves it,
- * so a card left alone, or touched by accident, sets nothing. The field's name is `label`, never a visible label. */
-function DayAndSet(props: { id: string; label: string; setLabel: string; onSet: (day: string) => void }) {
+/** A date field that saves the moment a whole day is picked or read from typed words ("Friday"): there is no button to press.
+ * The field's name is `label`, never a visible label. */
+function DayAndSet(props: { id: string; label: string; onSet: (day: string) => void }) {
   const { t } = useWords();
-  const [picked, setPicked] = useState("");
-  // What the field holds right now, so Enter sees a day the field has just read from words ("tomorrow") in the same key press.
-  const latest = useRef("");
-  const whole = FULL_DAY.test(picked);
-  const save = () => {
-    if (FULL_DAY.test(latest.current)) props.onSet(latest.current);
-  };
-  // Words the box cannot read itself ("next Tuesday") are read by the same reader the add box uses; Enter waits for that answer.
-  const pending = useRef<Promise<unknown> | null>(null);
-  const readWords = (text: string) => {
-    const read = api
+  // Words the box cannot read itself ("next Tuesday") are read by the same reader the add box uses.
+  const readWords = (text: string) =>
+    api
       .checkTodoDay({ words: text })
       .then((view) => (view.status === "ok" && view.day ? view.day : null))
       .catch(() => null);
-    pending.current = read;
-    void read.finally(() => {
-      if (pending.current === read) pending.current = null;
-    });
-    return read;
-  };
   return (
-    <div
-      className={styles.pick}
-      onKeyDown={(e) => {
-        // Enter in the text box only; a calendar's own Enter chooses a day and is not a save.
-        if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
-          const waiting = pending.current;
-          if (waiting) void waiting.then(save);
-          else save();
-        }
-      }}
-    >
+    <div className={styles.pick}>
       <DateField
         id={props.id}
         aria-label={props.label}
         placeholder={t("open.needs_date.placeholder")}
         readWords={readWords}
-        value={picked}
+        value=""
         onChange={(e) => {
-          latest.current = e.target.value;
-          setPicked(e.target.value);
+          if (FULL_DAY.test(e.target.value)) props.onSet(e.target.value);
         }}
       />
-      <Button className={styles.setBtn} aria-disabled={!whole} onClick={save}>
-        {props.setLabel}
-      </Button>
     </div>
   );
 }
 
 /** `hint` names the wording of the note under the group (its `.one` and `.other` forms), for a screen where the dated to-do goes
  * somewhere other than the list below. */
-export function NeedsADate(props: { rows: OpenAction[]; first?: boolean; hint?: string; headless?: boolean }) {
+export function NeedsADate(props: { rows: OpenAction[]; kept: KeptRows | null; first?: boolean; hint?: string; headless?: boolean }) {
   const { t, tn } = useWords();
   const act = useAct();
   const [expanded, setExpanded] = useState(false);
   const [bulk, setBulk] = useState(false);
   if (props.rows.length === 0) return null;
-  const shown = expanded ? props.rows : props.rows.slice(0, NEEDS_DATE_SHOWN);
-  const hidden = props.rows.length - shown.length;
+  // A to-do just ticked keeps its row and its Undo, and is not one that needs a date any more.
+  const open = props.rows.filter((a) => !props.kept?.has(a.id));
+  const waiting = new Set((expanded ? [] : open.slice(NEEDS_DATE_SHOWN)).map((a) => a.id));
+  const shown = props.rows.filter((a) => !waiting.has(a.id));
+  const hidden = waiting.size;
   const edit = (row: OpenAction, picked: string) => api.editRecord({ kind: "action", id: row.id, fields: { due: picked, due_words: null, due_check: false }, read_version: row.version });
   const setDay = (row: OpenAction, picked: string) => {
     if (!FULL_DAY.test(picked)) return;
@@ -97,7 +74,7 @@ export function NeedsADate(props: { rows: OpenAction[]; first?: boolean; hint?: 
         undo: () => api.undo(result.changeset),
       }),
       undefined,
-      { once: `needs-date:${row.id}` },
+      { once: `needs-date:${row.id}:${picked}`, key: "needs-date" },
     );
   };
   // One day for every to-do in the card, as one act with one Undo.
@@ -106,17 +83,15 @@ export function NeedsADate(props: { rows: OpenAction[]; first?: boolean; hint?: 
     void act(
       async () => {
         const changesets: string[] = [];
-        for (const row of props.rows) changesets.push((await edit(row, picked)).changeset);
+        for (const row of open) changesets.push((await edit(row, picked)).changeset);
         return changesets;
       },
       (changesets) => ({
         message: t("open.needs_date.saved_all", { n: String(changesets.length), date: day(picked) }),
-        undo: async () => {
-          for (const changeset of changesets) await api.undo(changeset);
-        },
+        undo: () => undoInOrder(changesets.map((changeset) => () => api.undo(changeset))),
       }),
       undefined,
-      { once: "needs-date:all" },
+      { once: `needs-date:all:${picked}`, key: "needs-date" },
     );
     setBulk(false);
   };
@@ -129,10 +104,10 @@ export function NeedsADate(props: { rows: OpenAction[]; first?: boolean; hint?: 
     >
       {!props.headless && (
         <>
-          <GroupLabel as="h2" id="needs-date-title" count={props.rows.length} className={styles.needsHead}>
+          <GroupLabel as="h2" id="needs-date-title" count={open.length} className={styles.needsHead}>
             {t("open.needs_date.title")}
           </GroupLabel>
-          <p className="hint">{tn(props.hint ?? "open.needs_date.hint", props.rows.length)}</p>
+          <p className="hint">{tn(props.hint ?? "open.needs_date.hint", open.length)}</p>
         </>
       )}
       {/* The same row as every other to-do (circle, title, meta, menu), with the date picker as its one primary. */}
@@ -142,21 +117,22 @@ export function NeedsADate(props: { rows: OpenAction[]; first?: boolean; hint?: 
             key={a.id}
             action={a}
             inlineOrigin
+            kept={props.kept}
             data-needs-row=""
-            primary={<DayAndSet id={`needs-date-${a.id}`} label={t("open.needs_date.pick", { text: shortTitle(a.text) })} setLabel={t("open.needs_date.set")} onSet={(d) => setDay(a, d)} />}
+            primary={<DayAndSet id={`needs-date-${a.id}`} label={t("open.needs_date.pick", { text: shortTitle(a.text) })} onSet={(d) => setDay(a, d)} />}
           />
         ))}
       </RowList>
-      {(hidden > 0 || props.rows.length > 1) && (
+      {(hidden > 0 || open.length > 1) && (
         <div className={styles.needsFoot}>
           {hidden > 0 && (
             <Button variant="quiet" size="sm" data-show-more="needs-date" onClick={() => setExpanded(true)}>
               {tn("open.show_more", hidden)}
             </Button>
           )}
-          {props.rows.length > 1 &&
+          {open.length > 1 &&
             (bulk ? (
-              <DayAndSet id="needs-date-all" label={t("open.needs_date.all_label", { n: String(props.rows.length) })} setLabel={t("open.needs_date.set_all")} onSet={setEvery} />
+              <DayAndSet id="needs-date-all" label={t("open.needs_date.all_label", { n: String(open.length) })} onSet={setEvery} />
             ) : (
               <Button variant="quiet" size="sm" onClick={() => setBulk(true)}>
                 {t("open.needs_date.all")}
@@ -185,16 +161,19 @@ export function NeedsADateLink(props: { rows: OpenAction[]; note: string }) {
 
 /** The to-dos that need a date, listed at the foot of the list under one line that counts them ("2 to-dos need a date"), each with
  * its date picker beside it, never behind a button. Nothing at all with none. */
-export function NeedsADateLine(props: { rows: OpenAction[] }) {
+export function NeedsADateLine(props: { rows: OpenAction[]; kept: KeptRows }) {
   const { tn } = useWords();
   if (props.rows.length === 0) return null;
+  const open = props.rows.filter((a) => !props.kept.has(a.id)).length;
   return (
     <li className={styles.needsLine} data-needs-date-line="">
-      <div className={styles.needsLineRow}>
-        <Icon name="calendar" size={16} />
-        <span>{tn("open.needs_date.line", props.rows.length)}</span>
-      </div>
-      <NeedsADate rows={props.rows} headless />
+      {open > 0 && (
+        <div className={styles.needsLineRow}>
+          <Icon name="calendar" size={16} />
+          <span>{tn("open.needs_date.line", open)}</span>
+        </div>
+      )}
+      <NeedsADate rows={props.rows} kept={props.kept} headless />
     </li>
   );
 }

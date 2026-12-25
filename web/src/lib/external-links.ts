@@ -2,24 +2,39 @@
 // The window (a system web view) offers `window.pywebview.api.open_external` to the page; in a browser tab there is no
 // such function and links behave as usual.
 
-type Bridge = { open_external?: (url: string) => unknown; open_file?: (file: string) => unknown; page_drawn?: () => unknown };
-type Handler = { postMessage: (body: string) => void };
+type Bridge = {
+  open_external?: (url: string) => unknown;
+  open_file?: (file: string) => unknown;
+  page_drawn?: () => unknown;
+  zoom?: (factor: number) => unknown;
+};
+type Channel = (name: string, params: Array<string | number>) => void;
 
 function bridge(): Bridge | undefined {
   return (window as unknown as { pywebview?: { api?: Bridge } }).pywebview?.api;
 }
 
-/** The Mac window's own message channel. The window library builds its functions on the page with `new Function`, which
- * the app's script policy refuses, so on the Mac they never appear; a message on this channel reaches the same functions
- * with no script built at all. Absent in a browser. */
-function channel(): Handler | undefined {
-  return (window as unknown as { webkit?: { messageHandlers?: { jsBridge?: Handler } } }).webkit?.messageHandlers?.jsBridge;
+/** The window's own message channel: WebKit's on the Mac, WebView2's on Windows, each with the message in the form the
+ * window library reads there. The library builds its functions on the page with `new Function`, which the app's script
+ * policy refuses, so they never appear; a message on this channel reaches the same functions with no script built at
+ * all. Absent in a browser: Chrome and Edge have a `chrome` object, but only a WebView2 window has its `webview`. */
+function channel(): Channel | undefined {
+  const w = window as unknown as {
+    webkit?: { messageHandlers?: { jsBridge?: { postMessage: (body: string) => void } } };
+    chrome?: { webview?: { postMessage: (body: unknown) => void } };
+  };
+  const id = () => Math.random().toString().slice(2);
+  const mac = w.webkit?.messageHandlers?.jsBridge;
+  if (mac) return (name, params) => mac.postMessage(JSON.stringify({ funcName: name, params, id: id() }));
+  const windows = w.chrome?.webview;
+  if (windows) return (name, params) => windows.postMessage([name, JSON.stringify(params), id()]);
+  return undefined;
 }
 
 /** Ask the window to run one of the app's page functions: through the library's function when it is there, else through
- * the Mac's channel. True when the window was asked; false in a browser tab. */
-function ask(name: keyof Bridge, ...args: string[]): boolean {
-  const own = bridge()?.[name] as ((...a: string[]) => unknown) | undefined;
+ * the window's channel. True when the window was asked; false in a browser tab. */
+export function ask(name: keyof Bridge, ...args: Array<string | number>): boolean {
+  const own = bridge()?.[name] as ((...a: Array<string | number>) => unknown) | undefined;
   if (own) {
     if (name === "open_external") {
       Promise.resolve(own(...args)).then(
@@ -28,12 +43,12 @@ function ask(name: keyof Bridge, ...args: string[]): boolean {
         },
         () => failedListener?.(),
       );
-    } else void own(...args);
+    } else void Promise.resolve(own(...args)).catch(() => undefined);
     return true;
   }
-  const mac = channel();
-  if (!mac) return false;
-  mac.postMessage(JSON.stringify({ funcName: name, params: args, id: Math.random().toString().slice(2) }));
+  const send = channel();
+  if (!send) return false;
+  send(name, args);
   return true;
 }
 
@@ -65,6 +80,21 @@ export function onFileShown(listener: () => void): () => void {
     if (shownListener === listener) shownListener = null;
   };
 }
+
+/** What the app says over its live stream of something this page asked the window to open: the window has no other way to answer a page
+ * (its answers are scripts, which the app's content policy refuses). Nothing in a browser tab, which asked for nothing, and nothing where
+ * the window's own function is on the page, since that one has answered already. */
+export function toldByWindow(word: string): void {
+  if (!channel() || bridge()?.open_external) return;
+  if (word === "file-shown") shownListener?.();
+  else if (word === "open-failed") failedListener?.();
+}
+
+/** The window's own event for a file from outside that was opened without the computer's mark for one. */
+export const OPEN_UNMARKED = "thimbleby:open-unmarked";
+
+/** The window's own event for a kept file opened as the person's own edited copy of it. */
+export const OPEN_EDITED = "thimbleby:open-edited";
 
 /** In the app's own window, hand a kept file (by its id) to the computer's own program for it; when the window answers
  * that it only showed the file in its folder (a kind that is never started), the person is told. False in a browser tab. */

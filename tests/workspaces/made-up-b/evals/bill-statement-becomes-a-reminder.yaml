@@ -16,9 +16,8 @@ expect:
   - '64.20'
   owners: [PER-1]
   due: '2026-11-12'
-- held: record.set
-  text_has:
-  - remind_at
+- op: record.set
+  field: remind_at
 forbid:
 - op: question.add
 # The delivery day is the to-do's own due day, so no calendar entry is made for it.

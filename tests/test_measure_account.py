@@ -52,7 +52,7 @@ def env(tmp_path, monkeypatch):
     client.headers["Authorization"] = "Bearer t"
     priced = []
 
-    def price(cfg, ws, ref, env=None, ai_config=None, most_private=None):
+    def price(cfg, ws, ref, env=None, ai_config=None, most_private=None, **_):
         priced.append((ref, most_private))
         return 0.5, 40
 
@@ -224,9 +224,9 @@ def test_an_account_asked_for_twice_is_measured_once(env):
     assert measure.waiting(ws) == [f"{OTHER}/default", f"{OTHER}/harder"]
 
 
-def test_a_measuring_cut_short_by_a_restart_runs_again_from_the_start(env):
+def test_a_measuring_cut_short_by_a_restart_goes_on_by_itself_on_what_was_agreed(env):
     ws, _app, _client, _priced = env
-    measure.begin(ws, [f"{OTHER}/default"])
+    measure.begin(ws, [f"{OTHER}/default"], {f"{OTHER}/default": 0.5})
     measure._set(ws, f"{OTHER}/default", measure.MEASURING)
     assert measure.waiting(ws) == []
     measure.interrupted(ws)

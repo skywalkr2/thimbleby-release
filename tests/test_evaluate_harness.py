@@ -214,6 +214,24 @@ def test_an_expected_op_naming_several_kinds_is_met_by_any_one_of_them(monkeypat
     assert not missed.passed and missed.missing
 
 
+def test_either_of_two_expected_ops_meets_a_case_each_by_its_own_words(monkeypatch):
+    case = case_of(DEMO_A, "chat-pasted-as-text-credits-each-speaker")
+    fact, to_do = case["expect"][0]["either"]
+    rest = case["stub_answer"]["ops"][1:]
+    quote = case["stub_answer"]["ops"][0]["evidence"]
+
+    def passes(op):
+        answer = {"summary": "s", "ops": [{**op, "evidence": quote}, *rest]}
+        return run_edited(monkeypatch, DEMO_A, case["id"], stub_answer=answer).passed
+
+    assert passes(case["stub_answer"]["ops"][0])
+    owed = {"op": "action.add", "text": "Share the new checklist version", "owners": to_do["owners"]}
+    assert passes({**owed, "promised_to": to_do["promised_to"]})
+    # A to-do owed to nobody is another team's, and a fact that doesn't say who will do it meets neither.
+    assert not passes(owed)
+    assert not passes({"op": "fact", "text": "The new checklist version comes by Friday, October 16"})
+
+
 def test_an_entrys_time_matches_however_the_answer_wrote_it(monkeypatch):
     case = case_of(DEMO_B, "invitation-event")
     [entry] = case["stub_answer"]["ops"]
@@ -238,7 +256,9 @@ def test_each_expected_op_accounts_for_one_produced_op_so_a_duplicate_is_extra(m
 def test_a_held_op_is_extra_unless_the_case_expects_something_held(monkeypatch):
     unknown = case_of(DEMO_B, "unknown-person")
     close = case_of(DEMO_B, "close-action")
-    stray = {**unknown["stub_answer"]["ops"][0], "evidence": {"quote": quote_of(close)}}
+    link = fixture_records(DEMO_B, "project")[0]["links"][0]
+    asked = {"op": "question.add", "title": "Is it all there?", "text": "The printer has the file.", "links": [link]}
+    stray = {**asked, "to": unknown["stub_answer"]["ops"][0]["owners"][0], "evidence": {"quote": quote_of(close)}}
     result = run_edited(monkeypatch, DEMO_B, close["id"], stub_answer=with_ops(close, stray))
     assert len(result.extra) == 1 and result.extra[0].endswith("held") and result.extra_weight == 0.5
     assert run_edited(monkeypatch, DEMO_B, unknown["id"]).extra == [], "a case that expects a held action allows it"
@@ -771,3 +791,13 @@ def test_notes_todos_that_follow_a_calendar_step_are_tied_to_it_as_they_are_made
     assert run_edited(monkeypatch, DEMO_B, case["id"]).passed
     untied = [{k: v for k, v in op.items() if k not in ("event", "due_at_event")} for op in case["stub_answer"]["ops"]]
     assert not run_edited(monkeypatch, DEMO_B, case["id"], stub_answer={**case["stub_answer"], "ops": untied}).passed
+
+
+def test_a_picture_case_quotes_what_the_picture_reads_and_a_picture_with_no_reading_is_refused(monkeypatch):
+    """The words a picture reads are in the one source the case is scored on; a case that leaves them out never runs."""
+    case = next(c for c in load_cases(DEMO_B) if c.get("pictures"))
+    assert quote_of(case) not in case.get("note", "") and quote_of(case) in case["pictures"][0]["reads"]
+    assert run_edited(monkeypatch, DEMO_B, case["id"]).passed
+    monkeypatch.undo()
+    with pytest.raises(ValueError, match="pictures is a list"):
+        ev._check_case(DEMO_B, {**case, "pictures": [{"name": "plan.png"}]})

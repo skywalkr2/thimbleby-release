@@ -100,3 +100,34 @@ def test_an_item_the_rules_filed_beside_a_side_on_a_guess_is_a_question_of_its_o
     assert [q for q in client.get("/api/filing/questions").json()["questions"] if q["kept_under"] is not None] == []
     assert client.post(f"/api/changesets/{done.json()['changeset']}/undo", json={"ops": None}).status_code == 200
     assert store.read().get("action", guessed).data["project"] == side
+
+
+def test_wrong_side_moves_with_undo_names_the_lesson_and_learned_today_lists_it_for_that_s_wrong(app):
+    from tests.test_filing_unsure import mail_item
+
+    client, store, side, personal, ids = app
+    item = mail_item(store, "pat.marsh@example.com", "w1", "Pick up the order")
+    sibling = mail_item(store, "pat.marsh@example.com", "w1", "Pay the invoice")
+    for one in (item, sibling):
+        with store.transaction() as tx:
+            tx.update("action", one, {"project": side}, ASSISTANT, read_version=store.read().get("action", one).version)
+    page = client.get(f"/api/record-pages/{item}", params={"kind": "action"}).json()
+    assert page["filed"]["by"] == "judgment" and page["filed"]["same_message"] == 1
+    assert [o["project"] for o in page["filed"]["move_options"]] == [personal]
+    body = {"kind": "action", "id": item, "side": personal, "read_version": page["filed"]["version"]}
+    done = client.post("/api/filing/wrong-side", json={**body, "with_message": True})
+    assert done.status_code == 200, done.text
+    result = done.json()
+    assert result["count"] == 2 and result["lesson"]
+    assert {store.read().get("action", i).data["project"] for i in (item, sibling)} == {personal}
+    learned = client.get("/api/knowledge/learned-today").json()["items"]
+    assert [e["id"] for e in learned] == [result["lesson"]]
+    wrong = client.post(
+        f"/api/knowledge/{result['lesson']}/wrong",
+        json={"read_version": store.read().get("lesson", result["lesson"]).version},
+    )
+    assert wrong.status_code == 200 and store.read().get("lesson", result["lesson"]).data["status"] == "discarded"
+    assert client.post(f"/api/changesets/{result['changeset']}/undo", json={"ops": None}).status_code == 200
+    assert store.read().get("action", sibling).data["project"] == side
+    again = client.post("/api/filing/wrong-side", json={**body, "side": side})
+    assert again.status_code == 409 and "already" in again.json()["detail"]

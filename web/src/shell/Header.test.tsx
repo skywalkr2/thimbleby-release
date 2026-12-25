@@ -2,8 +2,9 @@ import "@testing-library/jest-dom/vitest";
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { RestartProvider } from "../lib/restart";
 import { initAppearance } from "../lib/theme";
 import { fakeApi, rcFixture, renderApp, statusFixture } from "../test-utils";
@@ -14,7 +15,7 @@ function below1440() {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width:\s*1439px/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 }
 
-function show(over: { live?: Partial<{ refreshing: boolean; failed: boolean; refresh: () => void; lastUpdate: Date | null }>; screen?: string; status?: ReturnType<typeof statusFixture> | Promise<ReturnType<typeof statusFixture>>; changes?: unknown[]; demo?: boolean; logo?: boolean; narrow?: boolean; links?: unknown; handlers?: Partial<Record<"onHandIn" | "onAsk" | "onHelp" | "onFeedback" | "onReport" | "onOpenGuide" | "onOpenQuality" | "onOpenSettings", () => void>> } = {}) {
+function show(over: { live?: Partial<{ refreshing: boolean; failed: boolean; refresh: () => void; lastUpdate: Date | null }>; screen?: string; status?: ReturnType<typeof statusFixture> | Promise<ReturnType<typeof statusFixture>>; changes?: unknown[]; demo?: boolean; logo?: boolean; narrow?: boolean; links?: unknown; handlers?: Partial<Record<"onHandIn" | "onAsk" | "onHelp" | "onFeedback" | "onOpenGuide" | "onOpenQuality" | "onOpenSettings", () => void>> } = {}) {
   const calls = fakeApi({
     "GET settings": () => ({ fingerprint: "fp", items: over.links === undefined ? [] : [linksItem(over.links)] }),
     "GET status": () => over.status ?? statusFixture(),
@@ -39,7 +40,6 @@ function show(over: { live?: Partial<{ refreshing: boolean; failed: boolean; ref
         onAsk={h.onAsk ?? noop}
         onHelp={h.onHelp ?? noop}
         onFeedback={h.onFeedback ?? noop}
-        onReport={h.onReport}
         onOpenGuide={h.onOpenGuide ?? noop}
         onOpenQuality={h.onOpenQuality ?? noop}
         onOpenSettings={h.onOpenSettings ?? noop}
@@ -174,31 +174,31 @@ test("Hand something in is the outline weight, never the filled or the tonal one
   expect(onHandIn).toHaveBeenCalledTimes(1);
 });
 
-test("Help is a menu: shortcuts, the setup guide, Missed one, feedback and the version as a line that does nothing", async () => {
+test("Help is a menu: the user guide first, then shortcuts, the setup guide, one feedback entry and the version as a line that does nothing", async () => {
   const user = userEvent.setup();
   const onHelp = vi.fn();
   const onFeedback = vi.fn();
   const onOpenGuide = vi.fn();
   show({ handlers: { onHelp, onFeedback, onOpenGuide } });
   await user.click(screen.getByRole("button", { name: "Help" }));
-  expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Show keyboard shortcuts", "Setup guide", "Report something Helper missed", "Write feedback", "Version 9.8.7, run from source, not an installed build"]);
-  expect(screen.getByRole("menuitem", { name: "Version 9.8.7, run from source, not an installed build" })).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["User guide", "What this alpha doesn't do yet", "Show keyboard shortcuts", "Setup guide", "Send feedback", "Version 9.8.7"]);
+  expect(screen.getByRole("menuitem", { name: "Version 9.8.7" })).toHaveAttribute("aria-disabled", "true");
   await user.click(screen.getByRole("menuitem", { name: "Show keyboard shortcuts" }));
   expect(onHelp).toHaveBeenCalledTimes(1);
   await user.click(screen.getByRole("button", { name: "Help" }));
   await user.click(screen.getByRole("menuitem", { name: "Setup guide" }));
   await waitFor(() => expect(onOpenGuide).toHaveBeenCalledTimes(1));
   await user.click(screen.getByRole("button", { name: "Help" }));
-  await user.click(screen.getByRole("menuitem", { name: "Write feedback" }));
+  await user.click(screen.getByRole("menuitem", { name: "Send feedback" }));
   expect(onFeedback).toHaveBeenCalledTimes(1);
 });
 
-test("each Help entry has an icon of its own: keys for the shortcuts, a book for the guide, a flag for what was missed, a bubble for feedback", async () => {
+test("each Help entry has an icon of its own: a page for the user guide, keys for the shortcuts, a book for the setup guide, a bubble for feedback", async () => {
   const user = userEvent.setup();
   show({ handlers: { onHelp: vi.fn(), onFeedback: vi.fn(), onOpenGuide: vi.fn() } });
   await user.click(screen.getByRole("button", { name: "Help" }));
   const icons = screen.getAllByRole("menuitem").map((i) => i.querySelector("[data-icon]")?.getAttribute("data-icon") ?? null);
-  expect(icons.slice(0, 4)).toEqual(["keyboard", "book", "flag", "chat"]);
+  expect(icons.slice(0, 5)).toEqual(["note", "flag", "keyboard", "book", "chat"]);
 });
 
 test("the person's initials open the user menu, where theme and density are saved for this device", async () => {
@@ -242,7 +242,7 @@ test("on a phone only the brand, the status chip, a search icon and the user men
   expect(within(header).getByText("Made up")).toBeInTheDocument();
 });
 
-test("on a phone only the logo, the status chip, the Refresh icon, the search icon and the avatar are in the header: no workspace name, no assistant label", async () => {
+test("on a phone only the logo, the status chip, the search icon and the avatar are in the header: no workspace name, no assistant label", async () => {
   show({ narrow: true });
   const header = screen.getByRole("banner");
   const brand = within(header).getByRole("link", { name: "Go to Today · Example Workspace" });
@@ -251,7 +251,7 @@ test("on a phone only the logo, the status chip, the Refresh icon, the search ic
   expect(brand.querySelector("img[data-brand-mark]")).not.toBeNull();
   await within(header).findByRole("button", { name: /^App status: / });
   expect(within(header).queryByRole("button", { name: /^Helper/ })).toBeNull();
-  expect(Array.from(header.querySelectorAll("button, a")).map((el) => el.getAttribute("aria-label") ?? el.textContent)).toHaveLength(5);
+  expect(Array.from(header.querySelectorAll("button, a")).map((el) => el.getAttribute("aria-label") ?? el.textContent)).toHaveLength(4);
 });
 
 test("the search icon on a phone opens the search field in a strip under the header, which ends with Ask", async () => {
@@ -264,6 +264,53 @@ test("the search icon on a phone opens the search field in a strip under the hea
   await user.click(field);
   await user.click(screen.getByRole("button", { name: "Ask Helper" }));
   expect(onAsk).toHaveBeenCalledWith("");
+});
+
+test("Escape closes the narrow search strip and returns focus to the search icon (S-1482)", async () => {
+  const user = userEvent.setup();
+  show({ narrow: true });
+  const icon = screen.getByRole("button", { name: "Search" });
+  await user.click(icon);
+  await user.type(screen.getByRole("searchbox"), "harbor");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(icon).toHaveFocus();
+});
+
+test("the narrow search strip closes when the cursor leaves it, and its icon still opens and closes it (S-1482)", async () => {
+  const user = userEvent.setup();
+  show({ narrow: true });
+  const icon = screen.getByRole("button", { name: "Search" });
+  await user.click(icon);
+  expect(screen.getByRole("searchbox")).toHaveFocus();
+  act(() => screen.getByRole("link", { name: /^Go to Today/ }).focus());
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  await user.click(icon);
+  expect(screen.getByRole("searchbox")).toBeInTheDocument();
+  await user.click(icon);
+  expect(screen.queryByRole("searchbox")).toBeNull();
+});
+
+test("the narrow search strip closes when another screen opens (S-1482)", async () => {
+  const user = userEvent.setup();
+  fakeApi({ "GET settings": () => ({ fingerprint: "fp", items: [] }), "GET status": () => statusFixture(), "GET me": () => ({ full_name: "Casey Example", person: null }), "GET runtime-config": () => ({ instance: null }), "GET changes/any": () => ({ any: true }) });
+  const rc = rcFixture({});
+  const noop = () => undefined;
+  function App() {
+    const [name, setName] = useState("today");
+    return (
+      <RestartProvider hellos={1}>
+        <Header rc={rc} live={{ state: "live", lastUpdate: null, refresh: noop }} screen={name} narrow shortcuts={rc.shortcuts} onHandIn={noop} onOpenRecord={noop} onAsk={noop} onHelp={noop} onFeedback={noop} onOpenGuide={noop} onOpenQuality={noop} onOpenSettings={noop} />
+        {/* A tab that takes no focus of its own, as a tap on a phone. */}
+        <span onClick={() => setName("todos")}>Another screen</span>
+      </RestartProvider>
+    );
+  }
+  renderApp(<App />);
+  await user.click(screen.getByRole("button", { name: "Search" }));
+  expect(screen.getByRole("searchbox")).toBeInTheDocument();
+  act(() => screen.getByText("Another screen").click());
+  expect(screen.queryByRole("searchbox")).toBeNull();
 });
 
 test("on a phone the assistant's state is in the status chip's popover", async () => {
@@ -327,7 +374,7 @@ test("the header has no Quick links button: the links are the first group of the
   expect(screen.queryByRole("menuitem", { name: "Odd one" })).toBeNull();
   // The person and Settings lead, then the links under their own title, then the figures and the appearance choices.
   const groups = screen.getAllByRole("group").map((g) => g.getAttribute("aria-label"));
-  expect(groups.slice(0, 3)).toEqual(["Casey Example · Example Workspace", "Quick links", "How Helper is doing"]);
+  expect(groups.slice(0, 3)).toEqual(["Casey Example · Example Workspace", "Quick links", "Helper's accuracy and costs"]);
   expect(screen.getAllByRole("radiogroup").map((g) => g.getAttribute("aria-label"))).toEqual(["Theme", "Spacing"]);
 });
 
@@ -342,7 +389,7 @@ test("the person's menu leads with their name and the workspace's, then Settings
   expect(first).toHaveAccessibleName("Casey Example · Example Workspace");
   expect(within(first).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Settings"]);
   // The figures entry is a plain line: nothing in it looks like a chosen option.
-  const doing = screen.getByRole("menuitem", { name: "How Helper is doing" });
+  const doing = screen.getByRole("menuitem", { name: "Helper's accuracy and costs" });
   expect(doing.querySelector("svg")).toBeNull();
   await user.click(within(first).getByRole("menuitem", { name: "Settings" }));
   await waitFor(() => expect(onOpenSettings).toHaveBeenCalledTimes(1));
@@ -361,32 +408,8 @@ test("the person's menu has How the assistant is doing, which opens the figures,
   const onOpenQuality = vi.fn();
   show({ handlers: { onOpenQuality } });
   await user.click(await screen.findByRole("button", { name: /^Menu for / }));
-  await user.click(screen.getByRole("menuitem", { name: "How Helper is doing" }));
+  await user.click(screen.getByRole("menuitem", { name: "Helper's accuracy and costs" }));
   expect(onOpenQuality).toHaveBeenCalledTimes(1);
-});
-
-test("The missed-something item is in the Help menu, with its words, and not a button of the header", async () => {
-  const user = userEvent.setup();
-  show();
-  await user.click(await screen.findByRole("button", { name: "Help" }));
-  expect(await screen.findByRole("menuitem", { name: "Report something Helper missed" })).toBeInTheDocument();
-  await user.keyboard("{Escape}");
-  expect(screen.queryByRole("button", { name: "Missed something?" })).toBeNull();
-});
-
-test("a new workspace offers no Missed one until something has been read or handed in", async () => {
-  show({ changes: [] });
-  const user = userEvent.setup();
-  await screen.findByRole("button", { name: "Hand something in" });
-  await user.click(screen.getByRole("button", { name: "Help" }));
-  await waitFor(() => expect(screen.queryByRole("menuitem", { name: "Report something Helper missed" })).toBeNull());
-});
-
-test("Missed one shows once the assistant has been given anything it could have missed", async () => {
-  const user = userEvent.setup();
-  show({ changes: [{ id: "REQ-1" }] });
-  await user.click(await screen.findByRole("button", { name: "Help" }));
-  expect(await screen.findByRole("menuitem", { name: "Report something Helper missed" })).toBeInTheDocument();
 });
 
 test("the header clips what is wider than the window but lets the search results drop below it", () => {
@@ -406,28 +429,18 @@ test("a touch screen is not offered the list of keyboard shortcuts, and the rest
     const names = screen.getAllByRole("menuitem").map((i) => i.textContent);
     expect(names).not.toContain("Show keyboard shortcuts");
     expect(names).toContain("Setup guide");
-    expect(names).toContain("Write feedback");
+    expect(names).toContain("Send feedback");
   } finally {
     vi.unstubAllGlobals();
   }
 });
 
-test("Help offers Report a problem only where the app was given a report address to send to", async () => {
-  const user = userEvent.setup();
-  const onReport = vi.fn();
-  show({ handlers: { onReport } });
-  await user.click(screen.getByRole("button", { name: "Help" }));
-  const item = screen.getByRole("menuitem", { name: "Report a problem" });
-  expect(item.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("alert");
-  await user.click(item);
-  expect(onReport).toHaveBeenCalledTimes(1);
-});
-
-test("with no report address Help has no Report a problem", async () => {
+test("Help has one feedback entry, never separate entries for a problem or something missed (S-1367)", async () => {
   const user = userEvent.setup();
   show();
   await user.click(screen.getByRole("button", { name: "Help" }));
-  expect(screen.queryByRole("menuitem", { name: "Report a problem" })).toBeNull();
+  const names = screen.getAllByRole("menuitem").map((i) => i.textContent);
+  expect(names.filter((n) => /feedback|problem|missed/i.test(n ?? ""))).toEqual(["Send feedback"]);
 });
 
 // A row near the limit measures "fits" without the line and "doesn't" with it (drawing the line changes the chip's word and the
@@ -449,31 +462,17 @@ test("the assistant's line settles within two draws on a row that fits only with
   expect(nextLineFits(true, true, 1180, hiddenAt)).toBe(true);
 });
 
-test("a Refresh button is in the header beside the status, not only in the status menu: it reads the screen again", async () => {
-  const user = userEvent.setup();
-  const refresh = vi.fn();
-  show({ live: { refresh } });
-  const button = await screen.findByRole("button", { name: "Refresh" });
-  expect(button.closest("[data-header-status]")).not.toBeNull();
-  await user.click(button);
-  expect(refresh).toHaveBeenCalledTimes(1);
-});
-
-test("while Refresh runs the button says Refreshing at once and does nothing when pressed again, and so does the status", async () => {
-  const user = userEvent.setup();
-  const refresh = vi.fn();
-  show({ live: { refresh, refreshing: true } });
-  const button = await screen.findByRole("button", { name: "Refreshing…" });
-  expect(button).toBeDisabled();
-  await user.click(button);
-  expect(refresh).not.toHaveBeenCalled();
-  await waitFor(() => expect(screen.getByRole("button", { name: /^App status: / })).toHaveTextContent("Refreshing…"));
-});
-
-test("the header says the time the data arrived as Last refreshed, never Updated, and says nothing until there is one", async () => {
+test("the header holds no Refresh button and no time: the one refresh control is in the status menu, with the time beside it", async () => {
   show({ live: { lastUpdate: new Date(2026, 11, 17, 14, 15) } });
-  expect(await screen.findByText(/^Last refreshed /)).toBeInTheDocument();
-  expect(screen.queryByText(/Updated/)).toBeNull();
+  await screen.findByRole("button", { name: /^App status: / });
+  expect(screen.queryByRole("button", { name: /^Refresh/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Check mail/ })).toBeNull();
+  expect(screen.queryByText(/^Last refreshed /)).toBeNull();
+});
+
+test("while a refresh runs the status says Refreshing", async () => {
+  show({ live: { refreshing: true } });
+  await waitFor(() => expect(screen.getByRole("button", { name: /^App status: / })).toHaveTextContent("Refreshing…"));
 });
 
 test("All good is not said until the status has been read: the chip says it is checking, then All good", async () => {
@@ -496,14 +495,21 @@ test("a refresh that left a read failed says so in the status and keeps the old 
   expect(screen.queryByText(/^Last refreshed /)).toBeNull();
 });
 
-test("at a desktop width the Refresh button shows its words, and says Refreshing and is busy while it runs", async () => {
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: /min-width:\s*(1024|1440)px/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+
+test("Help lists what this alpha doesn't do yet and opens that section of the guide (S-1850)", async () => {
   const user = userEvent.setup();
-  const refresh = vi.fn();
-  show({ live: { refresh, refreshing: true } });
-  const button = await screen.findByRole("button", { name: "Refreshing…" });
-  expect(button).toHaveTextContent("Refreshing…");
-  expect(button).toHaveAttribute("aria-busy", "true");
-  await user.click(button);
-  expect(refresh).not.toHaveBeenCalled();
+  window.location.hash = "today";
+  show({ handlers: { onHelp: vi.fn(), onFeedback: vi.fn(), onOpenGuide: vi.fn() } });
+  await user.click(screen.getByRole("button", { name: "Help" }));
+  await user.click(screen.getByRole("menuitem", { name: "What this alpha doesn't do yet" }));
+  await waitFor(() => expect(window.location.hash).toBe("#guide/what-this-alpha-doesn-t-do-yet"));
+});
+
+test("the user guide is the first entry of Help and opens the guide, free, with no question asked (S-1851)", async () => {
+  const user = userEvent.setup();
+  window.location.hash = "today";
+  show({ handlers: { onHelp: vi.fn(), onFeedback: vi.fn(), onOpenGuide: vi.fn() } });
+  await user.click(screen.getByRole("button", { name: "Help" }));
+  await user.click(screen.getAllByRole("menuitem")[0]);
+  await waitFor(() => expect(window.location.hash).toBe("#guide"));
 });

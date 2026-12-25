@@ -73,6 +73,7 @@ test("a backup that has never worked is a gap in setup, a plain line whose one a
   expect(found).toBe(row("backup"));
   expect(within(found).getByText("Not run yet")).toBeInTheDocument();
   expect(found).toHaveTextContent("No backup has worked yet");
+  expect(found).not.toHaveTextContent("No backup yet");
   expect(screen.queryByRole("region", { name: "Backup" })).toBeNull();
   expect(found.closest("section")).toHaveAccessibleName(/^Finish setting up/);
   // Round 4 (r4-t1): a gap keeps its one way on, drawn quiet, and no menu; the group's Continue setup is the one outlined button.

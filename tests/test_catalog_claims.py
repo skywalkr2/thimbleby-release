@@ -265,6 +265,22 @@ def test_a_reason_code_the_entry_names_means_the_key_was_refused_on_a_request_fo
     assert generation_error(case["entry"], 400, case["other_reason_body"]).kind == "other"
 
 
+def test_an_error_body_wrapped_in_a_list_of_one_is_read_as_the_body():
+    """S-1740: the service answers a request for work with its error body inside a one-item list; it is read like the
+    object, so a refused key, a retired model and a spent allowance are named, not tried again as unknown failures."""
+    case = CLAIMS["wrapped_errors"]
+    assert isinstance(case["refused"], list) and len(case["refused"]) == 1
+    assert generation_error(case["entry"], 400, case["refused"]).kind == "auth"
+    assert generation_error(case["entry"], 404, case["retired"]).kind == "model_retired"
+    spent = generation_error(case["entry"], 429, case["no_credit"])
+    assert spent.kind == "quota" and spent.retry_after is None
+    # The same bodies unwrapped are read the same way: the list changes nothing.
+    assert generation_error(case["entry"], 404, case["retired"][0]).kind == "model_retired"
+    # A list of more than one, or of something else, is no error body.
+    assert generation_error(case["entry"], 404, case["retired"] * 2).kind == "other"
+    assert generation_error(case["entry"], 404, ["no longer available"]).kind == "other"
+
+
 def test_the_status_alone_is_not_read_as_a_refused_key_on_an_entry_that_does_not_say_so():
     for entry_id in CLAIMS["no_key_refused_setting"]:
         kind = entry(entry_id)

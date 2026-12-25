@@ -2,10 +2,13 @@
 // the Stages view and Today behave the same (act at once, offer Undo, show a refusal on the row).
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
-import { api, ApiError, type S } from "./api";
+import { STAGE_WRITES } from "./act";
+import { api, type S } from "./api";
 import { useToasts, type ToastInput } from "./toasts";
 import { useWords } from "./wording";
 import { runWrite } from "./write";
+import { settled } from "./undo-outcome";
+import { failedText } from "./problem";
 
 export type StageView = S["StageView"];
 
@@ -64,25 +67,22 @@ export function useRowAction() {
       setBusy(true);
       setError(null);
       try {
-        const result = await runWrite(client, call);
+        const result = await runWrite(client, call, STAGE_WRITES);
         const done = toast(result);
         const undo = done.undo;
         push({
           ...done,
           undo: undo
             ? async (confirmed) => {
-                await runWrite(client, async () => {
-                  await undo(confirmed);
-                });
-                confirmed();
+                const came = await runWrite(client, () => settled(() => undo(confirmed)), STAGE_WRITES);
+                if (came.undo === "done") confirmed();
+                return came;
               }
             : undefined,
         });
         return result;
       } catch (err) {
-        const signedOut = err instanceof ApiError && err.status === 401;
-        const detail = err instanceof ApiError ? err.detail : "";
-        setError(signedOut ? t("error.signed_out") : t("error.failed", { detail }).trim());
+        setError(failedText(err, t));
         return undefined;
       } finally {
         running.current = false;
@@ -103,10 +103,7 @@ export function useMove() {
       () => api.stageMove({ record: view.record, to: to.id, read_version: view.version }),
       (moved) => ({
         message: t("toast.stage_moved", { title: titleOfView(view, t), stage: to.label }),
-        undo: async () => {
-          const report = await api.undo(moved.changeset);
-          if (!report.restored.length) throw new Error("not undone");
-        },
+        undo: () => api.undo(moved.changeset),
       }),
     );
   return { error, busy, move };

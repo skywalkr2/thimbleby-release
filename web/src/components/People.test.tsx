@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { org, person, project } from "../lib/records-fixtures";
-import { Refuse, fakeApi, renderApp, type Routes, snapshotOf } from "../test-utils";
+import { Refuse, chooseAdd, fakeApi, renderApp, type Routes, snapshotOf } from "../test-utils";
 import { FILTER_BAR_MIN, setFilterBarMin } from "../lib/filterbar";
 import { People } from "./People";
 
@@ -51,7 +51,9 @@ test("people are a table of Name, Role, Open items, Waiting on them and Last con
   expect(tr.querySelector("td:last-child")?.querySelector("button")).not.toBeNull();
   const bare = await row("Ben Person");
   expect(within(bare).queryByText(/Waiting/)).toBeNull();
-  expect(bare).not.toHaveTextContent(/\d/);
+  // An empty count says 0, never a blank cell; no other number (an id, an age) is in the row.
+  expect(bare).toHaveTextContent("0");
+  expect(bare).not.toHaveTextContent(/[1-9]/);
 });
 
 test("a person waited on with no known age says how many things wait, and with nothing waiting the column is not drawn", async () => {
@@ -139,7 +141,7 @@ test("adding a person opens a drawer with the cursor in the name, and the form i
 
 test("the person form chooses the organization by name and sends its id; undo puts the old id back", async () => {
   const user = userEvent.setup();
-  const calls = api([person("P-1", "Ana Person", { org: firstOrg.id, org_name: firstOrg.name })], { "POST people/P-1": () => ({ ok: "P-1" }) });
+  const calls = api([person("P-1", "Ana Person", { org: firstOrg.id, org_name: firstOrg.name })], { "POST people/P-1": () => ({ ok: "P-1", changeset: "CS-1" }), "POST changesets/CS-1/undo": () => ({ restored: ["P-1"], skipped: [] }) });
   renderApp(<People />);
   const dialog = await edit(user, "Ana Person");
   const select = within(dialog).getByRole("combobox", { name: /Organization/ });
@@ -150,44 +152,41 @@ test("the person form chooses the organization by name and sends its id; undo pu
   await waitFor(() => expect(calls.some((c) => c.route === "POST people/P-1")).toBe(true));
   expect(calls.find((c) => c.route === "POST people/P-1")!.body).toMatchObject({ org: secondOrg.id });
   await undoToast(user);
-  await waitFor(() => expect(calls.filter((c) => c.route === "POST people/P-1")).toHaveLength(2));
-  expect(calls.filter((c) => c.route === "POST people/P-1")[1].body).toMatchObject({ org: firstOrg.id });
+  // Undo takes that change back whole, so what changed on them since is left alone.
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/undo")).toBe(true));
 });
 
-test("adding an organization from the person form posts it, selects it, and sends its id with the person", async () => {
+test("adding an organization from a person's form posts it, selects it, and sends its id with the person", async () => {
   const user = userEvent.setup();
   let made = false;
-  const calls = api([], {
+  const calls = api([person("P-1", "Ana Person")], {
     "GET organizations": () => (made ? [firstOrg, secondOrg, org("ORG-3", "Org three")] : [firstOrg, secondOrg]),
     "POST organizations": () => {
       made = true;
       return { id: "ORG-3" };
     },
-    "POST people": () => ({ id: "P-9" }),
+    "POST people/P-1": () => ({ ok: "P-1" }),
   });
   renderApp(<People />);
-  await user.click((await screen.findAllByRole("button", { name: "Add a person" }))[0]);
-  const dialog = await screen.findByRole("dialog", { name: "Add a person" });
-  await user.type(within(dialog).getByLabelText("Full name"), "New Person");
+  const dialog = await edit(user, "Ana Person");
   await user.selectOptions(within(dialog).getByRole("combobox", { name: /Organization/ }), "Add an organization…");
   await user.type(within(dialog).getByRole("textbox", { name: "Name of the new organization" }), "Org three{Enter}");
   await waitFor(() => expect(calls.find((c) => c.route === "POST organizations")?.body).toMatchObject({ name: "Org three" }));
   await waitFor(() => expect(within(dialog).getByRole("combobox", { name: /Organization/ })).toHaveValue("ORG-3"));
-  await user.click(within(dialog).getByRole("button", { name: "Add a person" }));
-  await waitFor(() => expect(calls.some((c) => c.route === "POST people")).toBe(true));
-  expect(calls.find((c) => c.route === "POST people")!.body).toMatchObject({ full_name: "New Person", org: "ORG-3" });
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST people/P-1")).toBe(true));
+  expect(calls.find((c) => c.route === "POST people/P-1")!.body).toMatchObject({ org: "ORG-3" });
 });
 
 test("Escape cancels the new organization field without closing the form", async () => {
   const user = userEvent.setup();
-  const calls = api([]);
+  const calls = api([person("P-1", "Ana Person")]);
   renderApp(<People />);
-  await user.click((await screen.findAllByRole("button", { name: "Add a person" }))[0]);
-  const dialog = await screen.findByRole("dialog", { name: "Add a person" });
+  const dialog = await edit(user, "Ana Person");
   await user.selectOptions(within(dialog).getByRole("combobox", { name: /Organization/ }), "Add an organization…");
   await user.type(within(dialog).getByRole("textbox", { name: "Name of the new organization" }), "Nope{Escape}");
   expect(within(dialog).queryByRole("textbox", { name: "Name of the new organization" })).toBeNull();
-  expect(screen.getByRole("dialog", { name: "Add a person" })).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "Edit person" })).toBeInTheDocument();
   expect(calls.some((c) => c.route === "POST organizations")).toBe(false);
 });
 
@@ -246,7 +245,8 @@ test("the organizations section has one row each with how many people work there
   expect(rows[0]).toHaveTextContent("Org one");
   expect(rows[0]).toHaveTextContent("2");
   expect(rows[1]).toHaveTextContent("Org two");
-  expect(rows[1]).not.toHaveTextContent(/\d/);
+  expect(rows[1]).toHaveTextContent("0");
+  expect(rows[1]).not.toHaveTextContent(/[1-9]/);
   expect(section).not.toHaveTextContent("ORG-1");
 });
 
@@ -267,8 +267,7 @@ test("an organization is added in a drawer and undo removes it", async () => {
   const user = userEvent.setup();
   const calls = api([], { "POST organizations": () => ({ id: "ORG-3" }), "POST organizations/ORG-3/remove": () => ({ ok: "ORG-3" }) });
   renderApp(<People />);
-  const section = await screen.findByRole("region", { name: "Organizations" });
-  await user.click(within(section).getByRole("button", { name: "Add an organization" }));
+  await chooseAdd(user, "Organization");
   const dialog = await screen.findByRole("dialog", { name: "Add an organization" });
   await waitFor(() => expect(within(dialog).getByLabelText("Organization name")).toHaveFocus());
   await user.type(within(dialog).getByLabelText("Organization name"), "Org three");
@@ -280,7 +279,7 @@ test("an organization is added in a drawer and undo removes it", async () => {
 
 test("an organization is renamed in a drawer, and undo renames it back", async () => {
   const user = userEvent.setup();
-  const calls = api([], { "POST organizations/ORG-2": () => ({ ok: "ORG-2" }) });
+  const calls = api([], { "POST organizations/ORG-2": () => ({ ok: "ORG-2", changeset: "CS-1" }), "POST changesets/CS-1/undo": () => ({ restored: ["ORG-2"], skipped: [] }) });
   renderApp(<People />);
   const item = (await screen.findByText("Org two")).closest("tr")!;
   await user.click(within(item).getByRole("button", { name: /More actions for/ }));
@@ -292,10 +291,10 @@ test("an organization is renamed in a drawer, and undo renames it back", async (
   await user.type(field, "Org second");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST organizations/ORG-2")).toBe(true));
-  expect(calls.find((c) => c.route === "POST organizations/ORG-2")!.body).toEqual({ name: "Org second", distinct: false });
+  expect(calls.find((c) => c.route === "POST organizations/ORG-2")!.body).toEqual({ name: "Org second", distinct: false, read_version: 1 });
   await undoToast(user);
-  await waitFor(() => expect(calls.filter((c) => c.route === "POST organizations/ORG-2")).toHaveLength(2));
-  expect(calls.filter((c) => c.route === "POST organizations/ORG-2")[1].body).toEqual({ name: "Org two", distinct: true });
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/undo")).toBe(true));
+  expect(calls.filter((c) => c.route === "POST organizations/ORG-2")).toHaveLength(1);
 });
 
 test("an organization people still work for can't be removed, and the menu says why", async () => {
@@ -356,7 +355,7 @@ test("with no side besides Personal people have Name and Who they are, with no R
   expect(screen.queryByText(/Organization/)).toBeNull();
 });
 
-test("with no side besides Personal an empty list asks for the people in your life, and the form asks who they are to you", async () => {
+test("with no side besides Personal an empty list asks for the people in your life, and the form asks for the name only", async () => {
   const user = userEvent.setup();
   const calls = api([], { ...justMe, "POST people": () => ({ id: "P-9" }) });
   renderApp(<People />);
@@ -366,11 +365,10 @@ test("with no side besides Personal an empty list asks for the people in your li
   expect(within(dialog).queryByLabelText(/^Role/)).toBeNull();
   expect(within(dialog).queryByLabelText(/^Organization/)).toBeNull();
   await user.type(within(dialog).getByLabelText(/^Full name/), "Cal Person");
-  await user.click(within(dialog).getByRole("combobox", { name: /^Who they are to you/ }));
-  await user.click(await screen.findByRole("option", { name: "Doctor" }));
+  expect(within(dialog).queryByLabelText(/^Who they are to you/)).toBeNull();
   await user.click(within(dialog).getByRole("button", { name: "Add a person" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST people")).toBe(true));
-  expect(calls.find((c) => c.route === "POST people")?.body).toMatchObject({ full_name: "Cal Person", relation: "doctor" });
+  expect(calls.find((c) => c.route === "POST people")?.body).toMatchObject({ full_name: "Cal Person" });
   expect(calls.find((c) => c.route === "POST people")?.body).not.toHaveProperty("role");
 });
 
@@ -467,7 +465,7 @@ test("removing an organization says what was removed, and an organizations list 
   const item = (await screen.findByText("Org two")).closest("tr")!;
   await user.click(within(item).getByRole("button", { name: /More actions for/ }));
   await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
-  expect(await screen.findByText("Removed organization Org two. Its history is kept until you delete the workspace.")).toBeInTheDocument();
+  expect(await screen.findByText("Removed organization Org two. Its history is kept.")).toBeInTheDocument();
 });
 
 test("when only the organizations fail to load, the organizations section says so with Try again and never claims there are none", async () => {
@@ -514,7 +512,7 @@ describe("the weekly look's line under People's title (S-0655)", () => {
     renderApp(<People />);
     const line = await screen.findByText(/Helper looks at who you deal with every week\./);
     expect(line.closest("[data-person-look-line]")).not.toBeNull();
-    await user.click(within(line.closest("p")!).getByRole("button", { name: "Change" }));
+    await user.click(within(line.closest("p")!).getByRole("button", { name: "Change how often" }));
     const dialog = await screen.findByRole("dialog", { name: "How often it looks at who you deal with" });
     expect(await within(dialog).findByText("About $0.10 a week (1 look a week).")).toBeInTheDocument();
     await user.selectOptions(within(dialog).getByRole("combobox", { name: "How often it looks" }), "Every 2 weeks");
@@ -532,7 +530,7 @@ describe("the weekly look's line under People's title (S-0655)", () => {
     });
     renderApp(<People />, {}, { unnamed: true });
     expect(await screen.findByText("Your assistant looks at who you deal with every day.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Change" }));
+    await user.click(screen.getByRole("button", { name: "Change how often" }));
     expect(await screen.findByText("Included in your plan, so no money a week (7 looks a week).")).toBeInTheDocument();
   });
 });
@@ -571,4 +569,45 @@ test("the name opens the person's page in one activation and Preview opens the p
   const pane = await screen.findByRole("dialog", { name: "Ana Person" });
   expect(within(pane).getByRole("button", { name: "Edit" })).toBeInTheDocument();
   expect(within(pane).getByRole("link", { name: "Open Ana Person's page" })).toBeInTheDocument();
+});
+
+// ---- one Add menu, and a filter box over ten rows (S-1357) ----------------------------------------------------------
+
+test("People has one Add button whose menu offers Person and Organization, and the organizations section has no button of its own", async () => {
+  const user = userEvent.setup();
+  api([person("P-1", "Ana Person")]);
+  renderApp(<People />);
+  const add = await screen.findByRole("button", { name: "Add" });
+  const section = await screen.findByRole("region", { name: "Organizations" });
+  expect(within(section).queryByRole("button", { name: /^Add/ })).toBeNull();
+  await user.click(add);
+  expect((await screen.findAllByRole("menuitem")).map((i) => i.textContent)).toEqual(["Person", "Organization"]);
+  await user.click(screen.getByRole("menuitem", { name: "Person" }));
+  expect(await screen.findByRole("dialog", { name: "Add a person" })).toBeInTheDocument();
+});
+
+test("a filter box over the table appears once there are more than ten people, and narrows the rows by name", async () => {
+  const user = userEvent.setup();
+  const many = Array.from({ length: 11 }, (_, i) => person(`P-${i + 1}`, i === 4 ? "Zelda Findme" : `Person ${String.fromCharCode(65 + i)}`));
+  api(many);
+  renderApp(<People />);
+  const box = await screen.findByRole("searchbox", { name: "Filter by name" });
+  await user.type(box, "zelda");
+  expect(await screen.findByRole("link", { name: "Zelda Findme" })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Person A" })).toBeNull();
+});
+
+test("with ten people or fewer there is no filter box", async () => {
+  api(Array.from({ length: 10 }, (_, i) => person(`P-${i + 1}`, `Person ${String.fromCharCode(65 + i)}`)));
+  renderApp(<People />);
+  await screen.findByRole("link", { name: "Person A" });
+  expect(screen.queryByRole("searchbox", { name: "Filter by name" })).toBeNull();
+});
+
+test("the header's button is Add whether or not the people could be read (S-2124)", async () => {
+  api([person("P-1", "Ana Person")], { "GET people": () => new Refuse(500, "") });
+  renderApp(<People />);
+  expect(await screen.findByRole("alert")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add a person" })).toBeNull();
 });

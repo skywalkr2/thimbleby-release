@@ -101,9 +101,8 @@ test("only the first item is chosen, so its details are shown; the others are on
   expect(rowButton("Third thing")).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByText("Send Second thing")).toBeNull();
   expect(screen.queryByText("Send Third thing")).toBeNull();
-  // Looks good is each unchecked line's own button; the detail beside the list has none.
-  expect(screen.getAllByRole("button", { name: "Looks good" })).toHaveLength(3);
-  expect(within(screen.getByRole("complementary")).queryByRole("button", { name: "Looks good" })).toBeNull();
+  // Nothing done waits for an approval, on its line or in the detail beside the list.
+  expect(screen.queryByRole("button", { name: "Looks good" })).toBeNull();
 });
 
 test("another item is chosen by its line, and its details replace the first's", async () => {

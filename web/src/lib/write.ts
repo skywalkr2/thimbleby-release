@@ -3,7 +3,7 @@
 // it can name nothing narrower (and that is counted).
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { answeredWrites } from "./api";
+import { answeredWrites, ApiError, MAY_STILL_FINISH } from "./api";
 import { familiesFor, noteOwnRefresh, readInOrder, readsAgain, writeAnswered, writeSent } from "./live";
 
 export interface WriteOptions<T> {
@@ -15,7 +15,8 @@ export interface WriteOptions<T> {
   also?: readonly string[];
   /** The kinds of record written; the families that show them are read again when `touches` is not given. */
   kinds?: readonly string[];
-  /** Names one press of a button or one save of a form. While a write with the same name is out, asking again does nothing (`alreadyOut`); a
+  /** Names one press of a button or one save of a form, with what it holds when presses can differ (a day picked, the fields of a form), so a
+   * different second one is sent and answered for; give those a `key` too, so they go out in order. While a write with the same name is out, asking again does nothing (`alreadyOut`); a
    * second press never sends the same change twice. Left out, writes are not told apart. */
   once?: string;
   /** Called the moment the server answers, before any screen reads again: the place to say what was done. */
@@ -27,7 +28,7 @@ export const broadRefreshes = { count: 0 };
 
 const tails = new WeakMap<QueryClient, Map<string, Promise<unknown>>>();
 const out = new WeakMap<QueryClient, Map<string, number>>();
-const done = new WeakMap<QueryClient, Map<string, number>>();
+const done = new WeakMap<QueryClient, Map<string, { at: number; sent: ReadonlySet<string> }>>();
 
 /** How long after a write answered a second press of it is still the person's own double press. */
 const OWN_PRESS_MS = 10_000;
@@ -42,14 +43,15 @@ const DOUBLE_PRESS_MS = 700;
 
 /** Whether a write with this name answered within the time of a double press: a press now is the second press of that one. */
 export function justAnswered(client: QueryClient, once: string): boolean {
-  const at = done.get(client)?.get(once);
-  return at !== undefined && Date.now() - at < DOUBLE_PRESS_MS;
+  const last = done.get(client)?.get(once);
+  return last !== undefined && Date.now() - last.at < DOUBLE_PRESS_MS;
 }
 
-/** Whether a write with this name answered a moment ago: a refusal of "changed since you read it" is then the person's own second press. */
-export function justDone(client: QueryClient, once: string): boolean {
-  const at = done.get(client)?.get(once);
-  return at !== undefined && Date.now() - at < OWN_PRESS_MS;
+/** Whether a write with this name answered a moment ago and sent exactly this (`ApiError.sent`): a refusal of "changed since you read it" is
+ * then the person's own second press of what was just saved. One that sent anything else holds something new, and is said. */
+export function justDone(client: QueryClient, once: string, sent: string | null): boolean {
+  const last = done.get(client)?.get(once);
+  return last !== undefined && sent !== null && Date.now() - last.at < OWN_PRESS_MS && last.sent.has(sent);
 }
 
 function mark(client: QueryClient, once: string, by: 1 | -1): void {
@@ -60,10 +62,11 @@ function mark(client: QueryClient, once: string, by: 1 | -1): void {
   else names.delete(once);
 }
 
-function noteDone(client: QueryClient, once: string): void {
+function noteDone(client: QueryClient, once: string, since: number): void {
   let names = done.get(client);
   if (!names) done.set(client, (names = new Map()));
-  names.set(once, Date.now());
+  const sent = answeredWrites.entries.flatMap((e) => (e.seq > since && e.sent ? [e.sent] : []));
+  names.set(once, { at: Date.now(), sent: new Set(sent) });
 }
 
 /** Reads again the named families, or everything when there are none to name. */
@@ -126,7 +129,7 @@ export function runWrite<T>(client: QueryClient, run: () => Promise<T>, options:
     writeSent(client);
     try {
       const result = await run();
-      if (once !== undefined) noteDone(client, once);
+      if (once !== undefined) noteDone(client, once, since);
       options.answered?.(result);
       // A write that names nothing itself reads again what the server said it changed; one that changed no record reads
       // everything, as before. The reads follow the answer: nothing waits for them, so the next step starts at once.
@@ -135,6 +138,12 @@ export function runWrite<T>(client: QueryClient, run: () => Promise<T>, options:
       const families = options.touches ?? (named && options.also ? [...new Set([...named, ...options.also])] : named);
       void refreshFamilies(client, families, kinds, positionAnsweredSince(since)).catch(() => undefined);
       return result;
+    } catch (err) {
+      // No answer came in time, so the server may have done it: what the write is about is read again, never taken as unchanged. One that names
+      // nothing is read again when the server's own news says what it changed.
+      const about = [...(options.touches ?? (options.kinds?.length ? familiesFor(options.kinds) : null) ?? []), ...(options.also ?? [])];
+      if (about.length && err instanceof ApiError && err.needs === MAY_STILL_FINISH) void refreshFamilies(client, about, options.kinds).catch(() => undefined);
+      throw err;
     } finally {
       if (once !== undefined) mark(client, once, -1);
       // The stream's news of this write, if it came first, is told apart from another writer's now that the write's reads are noted.

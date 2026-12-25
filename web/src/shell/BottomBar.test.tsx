@@ -61,7 +61,7 @@ test("More has the work screens, the saved items and Settings in sections, with 
   show({ onHelp });
   await user.click(screen.getByRole("button", { name: "More" }));
   const sheet = await screen.findByRole("dialog", { name: "More" });
-  expect(within(sheet).getAllByRole("link").map((a) => a.textContent)).toEqual(["What changed", "Handled for you", "Follow-ups", "Stages", "Projects", "People", "Files", "Notes", "Knowledge", "Settings"]);
+  expect(within(sheet).getAllByRole("link").map((a) => a.textContent)).toEqual(["What Helper did", "Follow-ups", "Stages", "Projects", "People", "Files", "Notes", "What Helper has learned", "Settings"]);
   expect(within(sheet).getByText("Work")).toBeInTheDocument();
   for (const group of ["Projects", "People and files", "Help"]) expect(within(sheet).getAllByText(group).length).toBeGreaterThan(0);
   expect(within(sheet).queryByText("Saved items")).toBeNull();
@@ -69,8 +69,12 @@ test("More has the work screens, the saved items and Settings in sections, with 
   // Keyboard shortcuts are for a keyboard: the phone's sheet offers no item for them.
   expect(within(sheet).queryByRole("button", { name: "Show keyboard shortcuts" })).toBeNull();
   expect(within(sheet).getByRole("button", { name: "Setup guide" })).toBeInTheDocument();
-  expect(within(sheet).getByRole("button", { name: "Write feedback" })).toBeInTheDocument();
+  expect(within(sheet).getByRole("button", { name: "What this alpha doesn't do yet" })).toBeInTheDocument();
+  expect(within(sheet).getByRole("button", { name: "Send feedback" })).toBeInTheDocument();
   expect(within(sheet).getByText("Version 9.8.7, build 52 (630a595)")).toBeInTheDocument();
+  // The user guide is the first of the help items (S-1851), and opens the guide.
+  const help = within(sheet).getByRole("button", { name: "User guide" });
+  expect(help.compareDocumentPosition(within(sheet).getByRole("button", { name: "Setup guide" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(sheet).getByRole("radiogroup", { name: "Theme" })).toBeInTheDocument();
   expect(within(sheet).getByRole("radiogroup", { name: "Spacing" })).toBeInTheDocument();
   expect(onHelp).not.toHaveBeenCalled();
@@ -93,5 +97,5 @@ test("with no side besides Personal the phone's More sheet says Keeping track, n
   expect(await within(sheet).findByText("Keeping track")).toBeInTheDocument();
   expect(within(sheet).queryByText("Work")).toBeNull();
   expect(within(sheet).queryByRole("link", { name: "Stages" })).toBeNull();
-  expect(within(sheet).getAllByRole("link").slice(0, 3).map((a) => a.textContent)).toEqual(["What changed", "Handled for you", "Follow-ups"]);
+  expect(within(sheet).getAllByRole("link").slice(0, 3).map((a) => a.textContent)).toEqual(["What Helper did", "Follow-ups", "Personal"]);
 });

@@ -41,7 +41,8 @@ export function useHiddenCalendars(): [Set<string>, (id: string) => void] {
   return [hidden, toggle];
 }
 
-function Toggle(props: { calendar: NonNullable<Calendars["list"]>[number]; off: boolean; onToggle: (id: string) => void }) {
+/** One calendar's row: a tick box in its color and its name, which shows or hides its entries. */
+export function Toggle(props: { calendar: NonNullable<Calendars["list"]>[number]; off: boolean; onToggle: (id: string) => void }) {
   const { t } = useWords();
   const { calendar, off } = props;
   return (

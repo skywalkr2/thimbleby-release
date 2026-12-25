@@ -9,6 +9,7 @@ import platform
 import re
 import sys
 from collections.abc import Mapping
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from build_model import release_versions
@@ -84,11 +85,92 @@ def write_build_stamp(path: Path, env: Mapping[str, str], maker: str = "") -> bo
     return True
 
 
+def keep_passed(installers: Path, passed: set[str], expected: list[str]) -> tuple[list[str], list[str]]:
+    """Keep only the installers whose whole build job passed, so a release lists and attaches no file that a failed
+    build left behind. `installers` holds one folder per kept build (`Thimbleby-<version>-<target>-unsigned`), `passed`
+    the targets whose job reached its end, `expected` the targets the run chose. Removes the other folders and returns
+    the targets kept and the targets missing, in the order chosen."""
+    import shutil
+
+    kept: list[str] = []
+    for folder in sorted(p for p in installers.iterdir() if p.is_dir()) if installers.is_dir() else []:
+        target = next((t for t in expected if folder.name.endswith(f"-{t}-unsigned")), None)
+        if target is not None and target in passed:
+            kept.append(target)
+        else:
+            shutil.rmtree(folder)
+    return [t for t in expected if t in kept], [t for t in expected if t not in kept]
+
+
+def _passed_step(installers: Path, passed_dir: Path, expected_json: str) -> None:
+    """The release's `passed` step: keep what passed, say in the run which installers are missing, and stop when none
+    passed."""
+    expected = [t["target"] for t in json.loads(expected_json)["include"]]
+    passed = {p.name for p in passed_dir.iterdir()} if passed_dir.is_dir() else set()
+    kept, missing = keep_passed(installers, passed, expected)
+    lines = [f"Installers in this release: {', '.join(kept) or 'none'}."]
+    if missing:
+        lines.append(f"Missing, because their build didn't pass: {', '.join(missing)}.")
+        print(f"::warning::{lines[-1]}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with Path(summary).open("a", encoding="utf-8") as out:
+            out.write("\n".join(lines) + "\n")
+    (installers.parent / "missing.txt").write_text("".join(t + "\n" for t in missing), encoding="utf-8")
+    print("\n".join(lines))
+    if not kept:
+        raise SystemExit("No installer's build passed, so there is nothing to release.")
+
+
+def check_catalog_key(facts: str, tagged: bool) -> str:
+    """What to say about the key the built app checks the product's own add-on catalog with (`pack_catalog_key` in the
+    build's facts): nothing when it is there, a warning when a build made by hand has none. A tag without one, or any
+    build with one that isn't a key, raises `ValueError`: the app would refuse its own catalog."""
+    from engine.catalog_signature import is_public_key
+    from engine.yaml_load import load_yaml
+
+    key = str((load_yaml(facts) or {}).get("pack_catalog_key") or "").strip()
+    fix = "Set the repository variable PACK_CATALOG_KEY to the public key the catalog is signed with"
+    if key and not is_public_key(key):
+        raise ValueError(f"The catalog key isn't a public key (32 bytes, as base64 text). {fix}.")
+    if not key and tagged:
+        raise ValueError(f"The catalog key isn't set, so the app could not check its own add-on catalog. {fix}.")
+    return "" if key else "The catalog key isn't set: this build refuses the product's own add-on catalog."
+
+
+STEPS = ("prepare", "notes", "catalog-key", "ai-prices", "dmg", "wizard-art", "hashes", "passed")
+#: How old the check of a shipped price list may be when a release is made.
+PRICES_CHECKED_WITHIN_DAYS = 30
+
+
+def check_prices(prices: str, today: date) -> None:
+    """Refuse a release whose list of AI prices (`catalog/ai-prices.yaml`) wasn't looked at lately: the spending limits
+    count from it. Raises `ValueError` naming each service, how old its check is and the page to read. Only a release
+    asks; the app itself works with the list it has, however old."""
+    from engine.yaml_load import load_yaml
+
+    old = []
+    for service, listed in ((load_yaml(prices) or {}).get("services") or {}).items():
+        days = (today - date.fromisoformat(str(listed["checked"]))).days
+        if days > PRICES_CHECKED_WITHIN_DAYS:
+            old.append(f"{service}: checked {days} days ago; compare it with {listed['page']}")
+    if old:
+        raise ValueError(
+            f"The AI prices were checked more than {PRICES_CHECKED_WITHIN_DAYS} days ago. Correct "
+            f"catalog/ai-prices.yaml and its checked day. {'; '.join(old)}."
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("step", choices=("prepare", "notes", "dmg", "wizard-art", "hashes"))
+    parser.add_argument("step", choices=STEPS)
     parser.add_argument("--out", help="notes: the file to write the release notes to")
+    parser.add_argument("--installers", help="passed: the folder of the installers the builds kept")
+    parser.add_argument("--passed", help="passed: the folder of the targets whose build passed")
     args = parser.parse_args()
+    if args.step == "passed":
+        _passed_step(Path(args.installers), Path(args.passed), os.environ["EXPECTED"])
+        return
     root = Path(__file__).resolve().parents[3]  # the repository root
     if args.step == "prepare":
         # A build started by hand from the Actions tab has no tag: it is the version the package says.
@@ -109,13 +191,31 @@ def main() -> None:
         except (ValueError, OSError) as error:
             raise SystemExit(str(error)) from error
         Path(args.out).write_text(notes, encoding="utf-8")
+    elif args.step == "catalog-key":
+        sys.path.insert(0, str(root))
+        try:
+            said = check_catalog_key(
+                (root / "catalog" / "product.yaml").read_text(encoding="utf-8"), os.environ.get("TAGGED") == "true"
+            )
+        except ValueError as error:
+            print(f"::error::{error}")
+            raise SystemExit(1) from error
+        if said:
+            print(f"::warning::{said}")
+    elif args.step == "ai-prices":
+        sys.path.insert(0, str(root))
+        try:
+            check_prices((root / "catalog" / "ai-prices.yaml").read_text(encoding="utf-8"), datetime.now(UTC).date())
+        except ValueError as error:
+            print(f"::error::{error}")
+            raise SystemExit(1) from error
     elif args.step == "dmg":
         if platform.system() != "Darwin":
             raise SystemExit("Create a disk image on a native macOS builder")
         version, _ = release_versions("v" + os.environ["APP_VERSION"])
         architecture = platform.machine().lower()
-        if architecture not in {"arm64", "x86_64"}:
-            raise SystemExit("Unknown build architecture")
+        if architecture != "arm64":
+            raise SystemExit("The Mac installer is built for a Mac with an Apple chip only")
         app = root / "dist" / "Thimbleby.app"
         if not app.is_dir():
             raise SystemExit("The application bundle is missing")

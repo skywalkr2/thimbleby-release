@@ -5,6 +5,7 @@
 // It runs on the layout server (long made-up text, setup unfinished); the lines it needs that the server doesn't hold are
 // answered by the page's own route.
 import { expect, type Page } from "@playwright/test";
+import { handOneIn } from "./journey-helpers";
 import { test } from "./test";
 
 const LOADED = { timeout: 20_000 };
@@ -35,13 +36,8 @@ test.describe("Today and the work screens", () => {
     // The tab counts what is yours; the line under the title counts the open to-dos (S-0539).
     const opened = await page.getByText(/^\d+ open\b/).first().innerText();
     const total = Number(/^(\d+)/.exec(opened)?.[1]);
-    // The line under the title says how many need the person only when that is not all of them, never more than the tab holds.
-    const line = page.locator("[data-need-count]");
-    if (await line.count()) {
-      const said = /^· (\d+) yours$|^· None yours$/.exec((await line.innerText()).trim());
-      expect(said, await line.innerText()).not.toBeNull();
-      expect(Number(said?.[1] ?? 0)).toBeLessThanOrEqual(total);
-    }
+    // The line under the title no longer says how many are the person's own: it is the open count, overdue and due today.
+    await expect(page.locator("[data-need-count]")).toHaveCount(0);
     // The line under the title counts the rows of the tab shown, the to-dos (design 7.5).
     expect(Number(/^(\d+)/.exec(opened)?.[1])).toBe(total);
   });
@@ -57,7 +53,7 @@ test.describe("Today and the work screens", () => {
 
   test("a name to place is asked on one line, and the lists to look over don't ask it again (X88)", async ({ page }) => {
     await open(page);
-    const lines = [...(await (await page.request.get("api/today/queue")).json()), ...(await (await page.request.get("api/handled/batches")).json())];
+    const lines = await (await page.request.get("api/today/queue")).json();
     const queue = lines as Array<{ kind: string; text?: string; changeset?: string; op?: number; items?: Array<{ kind: string; changeset?: string; op?: number }> }>;
     const names = queue.filter((line) => line.kind === "who_is").map((line) => (line.text ?? "").trim().toLowerCase());
     expect(new Set(names).size).toBe(names.length);
@@ -74,7 +70,7 @@ test.describe("Today and the work screens", () => {
     const found = { ...base, key: "intake_review:m", kind: "intake_review", count: 2, source: "m", subject: "Inbox", outcome: { actions_added: 2, held: 3 }, changesets: ["CS-1"], items: [todo(0), todo(1), held(2), held(3), held(4)] };
     await page.route("**/api/today/queue*", (route) => route.fulfill({ json: [found] }));
     await open(page);
-    await expect(page.getByText("Look over what was found in Inbox: 5 items")).toBeVisible(LOADED);
+    await expect(page.getByText("5 items found in Inbox")).toBeVisible(LOADED);
     await page.getByRole("button", { name: "Look over" }).click();
     await expect(page.locator("[data-batch-item]")).toHaveCount(2);
     await expect(page.locator("ul:has([data-batch-item]) > li")).toHaveCount(5);
@@ -85,7 +81,7 @@ test.describe("Today and the work screens", () => {
     await expect(page.getByRole("heading", { name: "Follow-ups", level: 1 })).toBeVisible(LOADED);
     const sections = (await (await page.request.get("api/followups")).json()) as Array<{ is_pm: boolean; actions: Array<{ text: string; due_soon?: boolean; to_send: boolean; chase_due: boolean }> }>;
     const settled = sections.flatMap((s) => (s.is_pm ? [] : s.actions.filter((a) => a.due_soon && !a.to_send && !a.chase_due).map((a) => a.text)));
-    for (const tab of ["To send", "Waiting on them", "Later"]) {
+    for (const tab of ["To send", "Waiting on them", "Put off"]) {
       const button = page.getByRole("button", { name: tab, exact: false }).first();
       if (await button.count()) await button.click();
       const bands = await page.locator("[data-due-soon]").allInnerTexts();
@@ -98,7 +94,7 @@ test.describe("Today and the work screens", () => {
     const brief = (await (await page.request.get("api/brief?form=evening")).json()) as { sections?: Array<{ key: string; lines: Array<{ kind: string }> }> };
     for (const section of brief.sections ?? []) {
       if (section.key === "moved") expect(section.lines.every((l) => l.kind === "moved_ahead")).toBe(true);
-      if (section.key === "carried") expect(section.lines.every((l) => l.kind === "carried")).toBe(true);
+      if (section.key === "carried") expect(section.lines.every((l) => l.kind === "carried" || l.kind === "carried_late")).toBe(true);
     }
   });
 
@@ -178,14 +174,17 @@ test.describe("Today and the work screens", () => {
       return found;
     });
     expect(faults).toEqual([]);
-    // A batch that needs no decision is Handled's (design 7.7): its items are laid out under its row there.
+    // What was done needs no decision (design 7.7): its steps are laid out under its row in what the assistant did.
+    await handOneIn(page);
     await open(page, "work/handled");
-    const review = page.locator("[data-handled-batches] li[data-row]").first();
-    await expect(review).toBeVisible(LOADED);
-    await review.getByRole("button", { name: "Look over", exact: true }).click();
+    await page.getByRole("group", { name: "Which list" }).getByRole("button", { name: /^What .+ did/ }).click();
+    const did = page.locator("[data-handled-work] [data-standing]").first();
+    await expect(did).toBeVisible(LOADED);
+    await did.getByRole("button", { name: /^What .+ did \(\d+\)/ }).click();
+    await expect(did.locator("[data-handled-result] [data-item]").first()).toBeVisible(LOADED);
     const overlaps = await page.evaluate(() => {
       const found: string[] = [];
-      for (const item of Array.from(document.querySelectorAll("[data-batch-item]"))) {
+      for (const item of Array.from(document.querySelectorAll("[data-handled-result] [data-item]"))) {
         const boxes = Array.from(item.children).map((c) => c.getBoundingClientRect()).filter((b) => b.width > 0 && b.height > 0);
         boxes.forEach((a, i) =>
           boxes.slice(i + 1).forEach((b) => {
@@ -243,9 +242,11 @@ test.describe("Today and the work screens", () => {
     await page.getByRole("menuitem", { name: "Look closer" }).click();
     // (The line's own group is named "Site visit and Supplier call overlap": each event's group is matched by its whole name.)
     const first = page.getByRole("group", { name: "Site visit", exact: true });
-    await expect(first.getByRole("link", { name: "Open the event", exact: true })).toHaveAttribute("href", /calendar-event/);
     await expect(first).toContainText("Change it in your calendar app");
-    await expect(page.getByRole("group", { name: "Supplier call", exact: true }).getByRole("link", { name: "Open the event", exact: true })).toHaveAttribute("href", /calendar-event/);
+    // Opening either meeting is in the clash panel's menu, and goes to its page.
+    await page.getByRole("button", { name: "More actions for The clash" }).click();
+    await page.getByRole("menuitem", { name: "Open Supplier call" }).click();
+    await expect.poll(() => page.evaluate(() => window.location.hash)).toMatch(/calendar-event/);
   });
 
   test("an answer that changed nothing is a Today line that quotes the person's words, and Leave it dismisses it with an Undo (S-0018)", async ({ page }) => {

@@ -13,7 +13,7 @@ import engine.pairs as pairs_module
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.ai.task import AiError
-from engine.dispatcher import process, process_through_outage
+from engine.dispatcher import network_wait, process, process_through_outage
 from engine.evaluate import evaluate
 from engine.intake import hand_in
 from engine.pairs import evaluate_pairs
@@ -83,8 +83,7 @@ def test_a_request_that_finds_no_network_is_looked_at_again_after_its_wait_and_u
     )
     # Two looks that found no network, then the answers: the first, and any return round a check asks for.
     assert done is not None and answered and provider.calls == 2 + len(answered)
-    wait = cfg.dispatch.offline_check_seconds
-    assert pauses == [wait, wait]
+    assert pauses == [network_wait(cfg, 1).total_seconds(), network_wait(cfg, 2).total_seconds()]
     assert seen == [("queued", "offline", 0, 0)] * 2, "waiting, with no try used and no retry counted"
     request = store.read().get("request", handed.request).data
     assert request["attempts"] == 1 and request["retries"] == 0

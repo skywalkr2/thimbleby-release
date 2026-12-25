@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from engine import intake, pointed_parts, sides
+from engine import intake, pointed_parts, provenance, sides
 from engine import packet as packets
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
@@ -22,6 +22,7 @@ from engine.extract.attached import with_files_read
 from engine.storage import Store, WriteContext
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_A, fixture_records, without_first_go
+from tests.test_submission import sheet
 
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 TODAY = date(2026, 10, 20)
@@ -300,6 +301,132 @@ def test_a_file_name_that_matches_nothing_is_not_a_reference(env):
     request = ask(env, "What did notes.txt and example.com say?", side=here)
     found = pointed_parts.resolve(ws, store, cfg, store.read().get("request", request).data, "What did notes.txt say?")
     assert not found.any
+
+
+# ---- names as people write them ----
+
+
+def read_for(env, words: str, side: str | None = None, **more):
+    ws, cfg, store = env[0], env[1], env[2]
+    return pointed_parts.resolve(
+        ws, store, cfg, store.read().get("request", ask(env, words, side=side, **more)).data, words
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "words"),
+    [
+        ("Room plan final.docx", "What does Room plan final.docx say about the doors?"),
+        ("Room plan final.docx", "what does room  plan FINAL.docx say?"),
+        ("Room plan final.docx", "Compare (Room plan final.docx), please."),
+        ("Room plan (2).docx", "Read \u201cRoom plan (2).docx\u201d."),
+        ("Wren\u2019s list, v2.docx", "Is it in Wren's list, v2.docx?"),
+        ("Etage\u0301 plan.docx", "Read Etag\u00e9 plan.docx"),
+        ("5. plan.docx", "What is in 5. plan.docx"),
+        ("Stra\u00dfenplan.docx", "What does Stra\u00dfenplan.docx say?"),
+        ("Stra\u00dfenplan.docx", "What does STRASSENPLAN.docx say?"),
+        ("Strassenplan.docx", "Read (Stra\u00dfenplan.docx), gro\u00df or not."),
+        ("\u0130stanbul plan.docx", "Is it in \u0130stanbul  plan.docx?"),
+        ("O\ufb03ce plan.docx", "Is it in O\ufb03ce plan.docx?"),
+    ],
+)
+def test_a_file_name_is_found_as_the_person_writes_it(env, name, words):
+    here = env[3]
+    mine = saved_mail(env, attachments={name: "The doors open at nine."}, project=here)
+    found = read_for(env, words, here)
+    assert [r.source for r in found.read] == [mine] and not found.unread
+    assert "The doors open at nine." in found.read[0].text
+
+
+def test_two_names_with_letters_that_fold_to_two_are_each_read_and_shown_as_they_were_typed(env):
+    here = env[3]
+    street = saved_mail(env, attachments={"Stra\u00dfenplan.docx": "The street is closed."}, project=here)
+    size = saved_mail(env, attachments={"Gr\u00f6\u00dfe.docx": "Two by three."}, project=here)
+    words = "Is die Gro\u00dfe Gasse in Stra\u00dfenplan.docx or in Gr\u00f6\u00dfe.docx, not Ma\u00dfe.docx?"
+    assert [r.source for r in read_for(env, words, here).read] == [street, size]
+    found = pointed_parts._names_in(words, ["Stra\u00dfenplan.docx", "Gr\u00f6\u00dfe.docx"])
+    assert sorted(found) == [(words.index(n), n) for n in ("Stra\u00dfenplan.docx", "Gr\u00f6\u00dfe.docx")]
+
+
+def test_the_longest_name_is_the_one_meant_and_the_shorter_inside_it_is_not_read_too(env):
+    here = env[3]
+    saved_mail(env, attachments={"plan.docx": "The short one."}, project=here)
+    saved_mail(env, attachments={"Room plan.docx": "The long one."}, project=here, received="2026-10-02T09:00:00+00:00")
+    (long,) = read_for(env, "What does Room plan.docx say?", here).read
+    assert "The long one." in long.text
+    first, second = read_for(env, "Compare plan.docx with Room plan.docx", here).read
+    assert "The short one." in first.text and "The long one." in second.text
+    for apart in ("See old-plan.docx", "See plan.docx.bak", "See notes/plan.docx", "See plan.docxx"):
+        assert not read_for(env, apart, here).any
+
+
+def test_a_document_handed_in_is_read_by_its_name(app):
+    """It has no file record of its own: its words are in the saved item the hand-in made."""
+    client, ws, cfg, store, here, there = app
+    env = (ws, cfg, store, here, there)
+    name = "Room plan final.docx"
+    given = sheet([(name, DOCX, fixtures.document(body="The doors open at nine."))], project=here)
+    source = client.post("/api/handin/sheet", content=given).json()["source"]
+    assert files_named(store, name) == []
+    found = read_for(env, f"When do the doors open in {name}?", here)
+    assert [(r.source, r.name) for r in found.read] == [(source, name)] and "open at nine" in found.read[0].text
+    # From the other side it is as if it had never been handed in.
+    assert not read_for(env, f"When do the doors open in {name}?", there).any
+
+
+def test_the_same_document_twice_is_one_and_two_that_differ_are_asked_about_and_picked(app):
+    client, ws, cfg, store, here, there = app
+    env = (ws, cfg, store, here, there)
+
+    def handed(words: str, day: str) -> str:
+        text = f"Attached file: {NAME}\n{words}\nEnd of attached file: {NAME}"
+        return save_source(env, text, kind="pasted", project=here, received=f"2026-10-{day}T09:00:00+00:00")
+
+    handed("Nine doors.", "01")
+    newest = handed("Nine doors.", "02")
+    assert [r.source for r in read_for(env, f"Read {NAME}", here).read] == [newest]
+    other = handed("Ten doors.", "03")
+    asked = client.post("/api/ask", json={"question": f"Read {NAME}", "side": here}).json()["id"]
+    (gap,) = next(a for a in client.get("/api/asks").json() if a["id"] == asked)["pointed"]["unread"]
+    assert gap["reason"] == "ambiguous" and [c["file"] for c in gap["choices"]] == [other, newest]
+    assert [c["received"] for c in gap["choices"]] == ["2026-10-03", "2026-10-02"]
+    pick = {"question": f"Read {NAME}", "again": asked, "picked": [{"words": gap["words"], "file": newest}]}
+    again = client.post("/api/ask", json=pick).json()["id"]
+    text = packet_of(env, again).task.request
+    assert "Nine doors." in text and "Ten doors." not in text
+
+
+def test_a_named_file_that_could_not_be_read_is_said_so(env):
+    here, there = env[3], env[4]
+    line = "Attached file: Room plan.docx (not read: it is protected by a password)"
+    save_source(env, f"See the plan.\n\n{line}", project=here)
+    found = read_for(env, "What is in Room plan.docx?", here)
+    assert not found.read and [(u.words, u.reason) for u in found.unread] == [("Room plan.docx", "unreadable")]
+    # Work on another side is told nothing: that would confirm the file is there.
+    assert not read_for(env, "What is in Room plan.docx?", there).any
+
+
+def test_a_name_means_the_file_handed_in_with_the_words_not_an_earlier_one(app):
+    client, ws, cfg, store, here, there = app
+    name = "Room plan.docx"
+    for words in ("The first plan.", "The second plan."):
+        given = sheet([(name, DOCX, fixtures.document(body=words))], project=here, note=f"Read {name}")
+        done = client.post("/api/handin/sheet", content=given).json()
+        assert done["pointed"] is None
+        text = packet_of((ws, cfg, store, here, there), done["request"]).task.request
+        assert words in text and ("The first plan." in text) == (words == "The first plan.")
+
+
+def test_a_document_handed_in_for_a_project_is_on_its_side_also_one_from_before(env):
+    """An earlier version kept the project on the request alone, so the document counted as on no side."""
+    ws, cfg, store, here, _ = env
+    source = intake.hand_in(ws, store, pasted="Nine doors.", project=here, cfg=cfg).source
+    assert provenance.sides_of_source(store.read(), cfg, source) == {here}
+    with store.transaction() as tx:
+        tx.update("source", source, {"projects": []}, _WRITER, read_version=tx.get("source", source).version)
+    assert provenance.sides_of_source(store.read(), cfg, source) is None
+    assert intake.place_stored(store) == 1 and intake.place_stored(store) == 0
+    assert provenance.sides_of_source(store.read(), cfg, source) == {here}
 
 
 # ---- the same name twice ----

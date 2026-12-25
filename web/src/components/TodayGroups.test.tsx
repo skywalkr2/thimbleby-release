@@ -124,7 +124,7 @@ test("an expired account is the first line at risk, naming its side and since wh
   expect((await screen.findAllByText("2 things need you")).length).toBeGreaterThan(0);
 });
 
-test("three accounts of one service, one refused: one line naming the service and the account's own label, no address anywhere on Today", async () => {
+test("three accounts of one service, one refused: one line naming the account by its address, and no other account's address on Today (S-1368)", async () => {
   const one = (id: string, address: string, over: Partial<Source> = {}) => source(id, { account: address, label: `${id}-label, ${address}`, ...over });
   show([], {
     "GET watch": () => [
@@ -134,16 +134,17 @@ test("three accounts of one service, one refused: one line naming the service an
     ],
   });
   const line = await screen.findByText(/aren't|isn't being read/);
-  expect(line).toHaveTextContent(/^b-label's mail isn't being read/);
-  expect(document.body).not.toHaveTextContent("@example.com");
+  expect(line).toHaveTextContent(/^robin\.hart@example\.com's mail isn't being read/);
+  expect(document.body).not.toHaveTextContent("avery.lane@example.com");
+  expect(document.body).not.toHaveTextContent("sam.ford@example.com");
   expect(document.querySelectorAll("[data-account-line]")).toHaveLength(1);
 });
 
-test("two accounts of one service with the same label are told apart by number, never by address", async () => {
+test("two accounts of one service with the same label are told apart by address, never by a number (S-1368)", async () => {
   const one = (id: string, address: string, over: Partial<Source> = {}) => source(id, { account: address, label: "Your inbox", ...over });
   show([], { "GET watch": () => [one("a", "avery.lane@example.com", { account_state: "expired" }), one("b", "robin.hart@example.com")] });
-  expect(await screen.findByText(/^Your Example mail account \(1\)'s mail isn't being read/)).toBeInTheDocument();
-  expect(document.body).not.toHaveTextContent("@example.com");
+  expect(await screen.findByText(/^avery\.lane@example\.com's mail isn't being read/)).toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent("Your Example mail account (");
 });
 
 test("a refused account says calendar when it holds only a calendar, and both when it holds both", async () => {

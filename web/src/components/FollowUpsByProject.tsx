@@ -1,6 +1,6 @@
 // Follow-ups grouped by side, then by project (design 7.5, 7.13): the same open questions and to-dos as the groups by person,
 // one line per project under the side it is on; choosing it shows that project's items in the detail, with who each is with
-// and where it stands. An item filed on a side and in no project of it is "Not in a project" under that side's heading. With one group
+// and where it stands. An item filed on a side and in no project of it is "Not in a project" under that side's heading; an item on no side has a heading of its own, "No side". With one group
 // only, its items show in place. An item's button goes to that person's group, where Copy, Mark sent and Record reply are.
 import { useRef } from "react";
 import type { S } from "../lib/api";
@@ -12,6 +12,7 @@ import { useSideFilter, type Side } from "../lib/sides";
 import { todayOn } from "../lib/dates";
 import { dueState } from "../lib/due-state";
 import { useWords } from "../lib/wording";
+import { EmptyState } from "../ui/EmptyState";
 import { ListDetail } from "../ui/ListDetail";
 import { OriginLink } from "./Origin";
 import { RowList } from "../ui/RowList";
@@ -63,8 +64,18 @@ function itemsOf(section: Section, names: Map<Side, string>, w: Words): Array<[P
   for (const q of section.later ?? []) {
     out.push([place(q.project_name, q.side, q.side_name), { ...base, id: q.id, title: q.title, state: w.t("followups.by_project.later"), kind: "question", origin: q.origin }]);
   }
+  for (const a of section.later_actions ?? []) {
+    out.push([place(a.project_name, a.side, a.side_name), { ...base, id: a.id, title: a.text, state: w.t("followups.by_project.later"), kind: "action", origin: a.origin }]);
+  }
   for (const a of section.actions) {
-    const state = waiting(a.told_days, a.chase_due, w);
+    // The same state as its row in the person's group: paused, to send, or waiting (a promise of theirs was never sent).
+    const state = a.on_hold
+      ? w.t("hold.pill", { what: a.on_hold })
+      : a.to_send
+        ? waiting(null, false, w)
+        : a.told_days === null
+          ? w.t("followups.filter.waiting")
+          : waiting(a.told_days, a.chase_due, w);
     const when = isDueSoon(a) ? dueState(a.due, a.due_check, todayOn(new Date()), w.t) : undefined;
     out.push([place(a.project_name, a.side, a.side_name), { ...base, id: a.id, title: a.text, state, kind: "action", when, origin: a.origin }]);
   }
@@ -75,6 +86,8 @@ function itemsOf(section: Section, names: Map<Side, string>, w: Words): Array<[P
 export interface Group {
   key: string;
   title: string;
+  /** The project's name; empty for what is filed in none. */
+  project: string;
   items: Item[];
 }
 
@@ -100,6 +113,8 @@ export function groupBySide(sections: Section[], sideOrder: Array<{ id: Side; na
       sides.set(place.side ?? "", at);
     }
   }
+  // With no project anywhere the project level says nothing ("Not in a project" on every card): each side is the line itself.
+  const noProjects = [...sides.values()].every((at) => [...at.projects.keys()].every((project) => project === ""));
   const order = [...sideOrder.map((s) => s.id as string), ""];
   const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length - 1);
   return [...sides.entries()]
@@ -112,7 +127,8 @@ export function groupBySide(sections: Section[], sideOrder: Array<{ id: Side; na
         .map(([project, items]) => ({
           key: `${id}|${project}`,
           // The side is the heading above the group (when there are several), so the group is not worded with it again.
-          title: project || w.t("followups.by_project.unplaced"),
+          project,
+          title: project || (noProjects ? place.sideName || w.t("followups.by_project.no_side") : w.t("followups.by_project.unplaced")),
           items: [...items].sort((a, b) => a.name.localeCompare(b.name) || a.title.localeCompare(b.title)),
         })),
     }));
@@ -121,18 +137,20 @@ export function groupBySide(sections: Section[], sideOrder: Array<{ id: Side; na
 /** The width the list needs beside the pane: a project's name and how many are open. */
 const BY_PROJECT_FIT = 420;
 
-export function FollowUpsByProject(props: { sections: Section[]; everything?: Section[]; compact: boolean; beside?: boolean; onOpenPerson: (person: string) => void }) {
+export function FollowUpsByProject(props: { /** What to say when no section holds an item. */ empty: string; sections: Section[]; everything?: Section[]; compact: boolean; beside?: boolean; onOpenPerson: (person: string) => void }) {
   const words = useWords();
   const { t } = words;
   const filter = useSideFilter();
   const bySide = groupBySide(props.sections, filter.options, words);
   const groups = bySide.flatMap((s) => s.groups);
+  const noProjects = groups.every((g) => !g.project);
   // What is due soon on any tab, by the same project lines: each project's detail opens with it.
-  const soonOnly = (props.everything ?? props.sections).map((s) => ({ ...s, questions: [], later: [], actions: s.actions.filter(isDueSoon) }));
+  const soonOnly = (props.everything ?? props.sections).map((s) => ({ ...s, questions: [], later: [], later_actions: [], actions: s.actions.filter(isDueSoon) }));
   const soon = new Map(groupBySide(soonOnly, filter.options, words).flatMap((s) => s.groups).map((g) => [g.key, g.items] as const));
   const soonOf = (g: Group) => (soon.get(g.key) ?? []).filter((item) => !g.items.some((i) => i.id === item.id));
   const choice = useListChoice({ keys: groups.map((g) => g.key), beside: !!props.beside });
   const selected = groups.find((g) => g.key === choice.chosen) ?? null;
+  if (groups.length === 0) return <EmptyState text={props.empty} />;
   // With one group there is nothing to choose between: its items are shown where the list would be.
   if (groups.length === 1) {
     const only = groups[0];
@@ -148,18 +166,23 @@ export function FollowUpsByProject(props: { sections: Section[]; everything?: Se
       title={selected ? selected.title : ""}
       onClose={choice.close}
       fit={BY_PROJECT_FIT}
+      detailKey={selected?.key}
       detail={selected ? <ProjectItems group={selected} soon={soonOf(selected)} onOpenPerson={props.onOpenPerson} /> : null}
     >
-      {bySide.map((s) => (
-        <section key={s.side ?? "none"} className="by-side" aria-labelledby={bySide.length > 1 && s.name ? `by-side-${s.side}` : undefined}>
-          {bySide.length > 1 && s.name && <h2 id={`by-side-${s.side}`}>{s.name}</h2>}
-          <RowList as="ol" aria-label={bySide.length > 1 && s.name ? undefined : t("followups.by_project.list")} aria-labelledby={bySide.length > 1 && s.name ? `by-side-${s.side}` : undefined}>
-            {s.groups.map((g) => (
-              <ProjectLine key={g.key} group={g} choice={choice} />
-            ))}
-          </RowList>
-        </section>
-      ))}
+      {bySide.map((s) => {
+        // With several sides each has a heading; what is on no side has its own, so it is never read as the side above it.
+        const heading = bySide.length > 1 && !noProjects ? s.name || t("followups.by_project.no_side") : "";
+        return (
+          <section key={s.side ?? "none"} className="by-side" aria-labelledby={heading ? `by-side-${s.side ?? "none"}` : undefined}>
+            {heading && <h2 id={`by-side-${s.side ?? "none"}`}>{heading}</h2>}
+            <RowList as="ol" aria-label={heading ? undefined : t("followups.by_project.list")} aria-labelledby={heading ? `by-side-${s.side ?? "none"}` : undefined}>
+              {s.groups.map((g) => (
+                <ProjectLine key={g.key} group={g} choice={choice} />
+              ))}
+            </RowList>
+          </section>
+        );
+      })}
     </ListDetail>
   );
 }

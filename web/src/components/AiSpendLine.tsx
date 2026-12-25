@@ -2,13 +2,13 @@
 // for the day at $2 · Change". Change opens the two amounts as money fields (the workspace's currency symbol in front,
 // from the wording sheet). The amounts are ordinary settings; the screen's Continue saves a change with the account, so
 // there is one button and one read-back. Until Change is pressed nothing about spending is asked.
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 import { api, ApiError, type S } from "../lib/api";
 import { useAmount } from "../lib/money";
 import { problemText } from "../lib/problem";
 import { fromDraft } from "../lib/settings";
-import { useAfterSave } from "../lib/settings-save";
+import { freshSettings, inOrder, useAfterSave } from "../lib/settings-save";
 import { useWords } from "../lib/wording";
 import { FormField } from "../ui/FormField";
 import { MoneyField } from "./MoneyField";
@@ -24,6 +24,8 @@ function emphasised(text: string): ReactNode[] {
 export interface SpendLine {
   /** The sentence, or the two fields once Change was pressed; nothing until the settings have loaded. */
   node: ReactNode;
+  /** The same without the note on what counts toward the limits, for a place that says it elsewhere (a card's Details). */
+  nodeShort: ReactNode;
   /** An amount was changed and isn't saved yet. */
   pending: boolean;
   /** An amount isn't a number. */
@@ -39,6 +41,7 @@ export function useSpendLine(enabled = true): SpendLine {
   const { t, locale } = useWords();
   const amount = useAmount();
   const afterSave = useAfterSave();
+  const client = useQueryClient();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, enabled });
   const [editing, setEditing] = useState(false);
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -62,7 +65,11 @@ export function useSpendLine(enabled = true): SpendLine {
     if (!settings.data || !pending || bad) return !bad;
     setProblem("");
     try {
-      const saved = await api.saveSettings({ changes, reset: [], fingerprint: settings.data.fingerprint, by_setup: enabled });
+      // In order with the account's own save and on the settings as they are now: the account that Continue saved first
+      // rewrote the files the fingerprint covers, and the fingerprint this render holds is the one from before it.
+      const saved = await inOrder(async () =>
+        api.saveSettings({ changes, reset: [], fingerprint: (await freshSettings(client)).fingerprint, by_setup: enabled }),
+      );
       setEdits({});
       setEditing(false);
       await afterSave(saved);
@@ -100,7 +107,7 @@ export function useSpendLine(enabled = true): SpendLine {
     );
   };
 
-  const node =
+  const build = (flat: boolean): ReactNode =>
     enabled && confirm && day ? (
       <section className="spend" aria-labelledby={`${base}-title`}>
         <h3 id={`${base}-title`} className="sr">
@@ -120,12 +127,22 @@ export function useSpendLine(enabled = true): SpendLine {
         ) : (
           <p className="spend-line" data-spend-line="">
             {emphasised(t("welcome.spend.sentence", { ask: `\u0001${amount(number(confirm))}\u0001`, stop: `\u0001${amount(number(day))}\u0001` }))}{" "}
-            <button type="button" className="link-button" aria-expanded={false} onClick={() => setEditing(true)}>
+            <button
+              type="button"
+              className="link-button"
+              aria-expanded={false}
+              onClick={() => {
+                setEditing(true);
+                // The line is replaced by the fields, so the cursor goes to the first of them, never to the page's body.
+                const first = `${base}-${confirm.key.replace(/\./g, "-")}`;
+                window.requestAnimationFrame(() => document.getElementById(first)?.focus());
+              }}
+            >
               {t("welcome.spend.change")}
             </button>
           </p>
         )}
-        {!editing && <p className="hint">{t("welcome.spend.flat")}</p>}
+        {!editing && flat && <p className="hint">{t("welcome.spend.flat")}</p>}
         {problem && (
           <p className="problem-note" role="alert">
             {problem}
@@ -134,5 +151,5 @@ export function useSpendLine(enabled = true): SpendLine {
       </section>
     ) : null;
 
-  return { node, pending, bad, save, perDay: day ? number(day) : null };
+  return { node: build(true), nodeShort: build(false), pending, bad, save, perDay: day ? number(day) : null };
 }

@@ -6,6 +6,8 @@
 3. what it overlaps with: each active rule whose target intersects this one;
 4. what it would change right now: the count of the current open records the target matches, and the first few.
 
+A rule that holds off questions about a record, or that runs a check on the assistant's work, says that too.
+
 The result is plain data (it is stored on the change's outcome and sent as it is), worded on screen from the wording
 sheet. Reads only; nothing here writes.
 """
@@ -58,7 +60,8 @@ def _holds(value: Any, wanted: Any) -> bool:
     return value == wanted
 
 
-def _mentions(data: Any, people: list[str]) -> bool:
+def mentions(data: Any, people: list[str]) -> bool:
+    """Whether a record's data names any of these people."""
     return any(_holds(data, person) for person in people)
 
 
@@ -85,7 +88,7 @@ def _matches(view: Any, record: Any, scope: Scope, field: str | None) -> bool:
         return False
     if (scope.scope == "projects" or scope.except_) and not _in_projects(view, record, scope):
         return False
-    return not (scope.people and not _mentions(data, scope.people))
+    return not (scope.people and not mentions(data, scope.people))
 
 
 def _title(record: Any) -> str:
@@ -232,6 +235,20 @@ def overlapping(view: Any, scope: Scope, constrains: list[str], exclude: set[str
     return found
 
 
+def _paused(store: Any, view: Any, record_id: str, until: str | None) -> dict[str, Any]:
+    """The record a rule holds off questions about, by its words, and until when."""
+    from engine.learn import kind_of_id
+
+    kind = kind_of_id(store.plugins.records, record_id)
+    found = view.get(kind, record_id) if kind is not None else None
+    return {
+        "kind": kind or "",
+        "id": record_id,
+        "title": _title(found) if found is not None else record_id,
+        "until": " ".join((until or "").split()).rstrip(" ."),
+    }
+
+
 def read_back(
     store: Any,
     view: Any,
@@ -239,18 +256,28 @@ def read_back(
     constrains: list[str] | None = None,
     *,
     exclude: set[str] | None = None,
+    replaces: list[Any] | None = None,
     people: Any = None,
+    pauses: str | None = None,
+    until: str | None = None,
+    check: str | None = None,
 ) -> dict[str, Any]:
-    """The four lines for a rule with this target, as plain data. `exclude` holds the record ids of rules that don't
-    count as overlaps (the rule itself, once it is a record). `count` is None when the target names no record type:
-    the rule is about how work is done, so there is nothing to count."""
+    """The lines for a rule with this target, as plain data. `exclude` holds the record ids of rules that don't
+    count as overlaps (the rule itself, once it is a record). `replaces` are the rules it takes the place of. `count` is
+    None when the target names no record type: the rule is about how work is done, so there is nothing to count.
+    `pauses` (a record's id, with `until` in words) is what it holds off questions about, and `check` the check it
+    runs."""
     models = store.plugins.records
     count, items = _count(view, scope) if scope.records else (None, [])
+    older = [{"id": r.id, "name": r.data["name"], "text": r.data.get("text") or ""} for r in replaces or []]
     return {
         "applies": _applies(view, models, scope, people),
         "unchanged": _unchanged(view, models, sorted(store.plugins.tasks), scope),
-        "overlaps": overlapping(view, scope, constrains or [], exclude or set()),
+        "overlaps": overlapping(view, scope, constrains or [], {*(exclude or set()), *(r["id"] for r in older)}),
+        "replaces": older,
         "count": count,
         "items": items,
         "matches_nothing": count == 0,
+        "pauses": _paused(store, view, pauses, until) if pauses else None,
+        "check": check,
     }

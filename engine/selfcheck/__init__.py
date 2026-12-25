@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from engine.config import ConfigError, load_config
-from engine.records import REFERENCES, values_at
+from engine.records import REFERENCES, REGISTRY, naming_paths, values_at
 from engine.selfcheck.file_names import check_conflict_markers, check_name_case
 from engine.selfcheck.free_text import check_free_text
 from engine.selfcheck.guide import check_guide
@@ -140,10 +140,15 @@ def _check_references(store: Store, name: str) -> list[Finding]:
         targets: dict[str, list[str]] = {}
         for field, target in refs:
             targets.setdefault(field, []).append(target)
+        # A field that holds an id or something else (an address, words) is checked only for what reads as such an id.
+        loose = {path for path, _ in naming_paths(REGISTRY[kind])} if kind in REGISTRY else set()
         for stored in view.list(kind):
             for field, kinds_named in targets.items():
+                like_an_id = [f"{REGISTRY[t].prefix}-" for t in kinds_named] if field in loose else [""]
                 for value in values_at(stored.data, field):
-                    if value is not None and not any(value in ids.get(target, set()) for target in kinds_named):
+                    if value is None or not str(value).startswith(tuple(like_an_id)):
+                        continue
+                    if not any(value in ids.get(target, set()) for target in kinds_named):
                         findings.append(
                             Finding(
                                 "fixture",

@@ -1,4 +1,4 @@
-// The time grid of the Day, Work week and Week views (design 7.7): an hour column, a heading for each day, an all-day strip on
+// The time grid of the Day and Week views (design 7.7): an hour column, a heading for each day, an all-day strip on
 // top for what has no time (all-day events, due dates, dated deliveries) and each day's timed entries placed by start and end,
 // overlapping ones side by side. The hours are the configured ones, grown to hold an entry outside them. A line marks now on
 // today's column. Today is named in words in its heading, never only by color.
@@ -26,6 +26,42 @@ export interface DayEntries {
   timed: Entry[];
   /** The pairs of entries the engine says clash on this day (the same rules as Today's clash lines); empty when none. */
   clashes: S["ScheduleClashView"][];
+  /** The pairs on this day that are on at the same time but are no clash, each with why (the engine's); none when not given. */
+  left_out?: S["ScheduleLeftOutView"][];
+}
+
+/** Why two entries on at the same time are no clash, in the words' keys: the engine's reason for a pair it left out, or what the entry is
+ * (a to-do due at a time, a delivery's window), which the screen knows itself. */
+export type OverlapWhy = S["ScheduleLeftOutView"]["reason"] | "to_do";
+
+/** Whether two timed entries of a day are on at the same time by their own times (an entry with no end lasts `SHORT`), not by how long
+ * they are drawn: two short meetings drawn close together are not "on at once". */
+export function onAtOnce(a: Entry, b: Entry): boolean {
+  const as = minutesOf(a.begins) ?? 0;
+  const bs = minutesOf(b.begins) ?? 0;
+  const ae = minutesOf(a.ends) ?? as + SHORT;
+  const be = minutesOf(b.ends) ?? bs + SHORT;
+  return as < be && bs < ae;
+}
+
+/** Why the entries drawn over one another are no clash: the reasons of the pairs among them that are on at once, each once, in order. */
+export function overlapWhy(items: readonly Entry[], day: Pick<DayEntries, "left_out">): OverlapWhy[] {
+  const id = (e: { snapshot: string; start: string }) => `${e.snapshot}#${e.start}`;
+  const found: OverlapWhy[] = [];
+  for (let i = 0; i < items.length; i++)
+    for (let j = i + 1; j < items.length; j++) {
+      const [a, b] = [items[i], items[j]];
+      if (!onAtOnce(a, b)) continue;
+      const pair = (day.left_out ?? []).find((p) => (id(p.first) === id(a) && id(p.second) === id(b)) || (id(p.first) === id(b) && id(p.second) === id(a)));
+      const why: OverlapWhy | null = a.kind === "due" || b.kind === "due" ? "to_do" : a.kind === "delivery" || b.kind === "delivery" ? "window" : (pair?.reason ?? null);
+      if (why && !found.includes(why)) found.push(why);
+    }
+  return found;
+}
+
+/** The words for why entries on at once are no clash: "Not a clash: you haven't accepted one of them yet", or nothing when none is known. */
+export function overlapWhyWords(why: readonly OverlapWhy[], t: (key: string, values?: Record<string, string | number>) => string): string {
+  return why.length === 0 ? "" : t("schedule.overlap.why", { why: why.map((w) => t(`schedule.overlap.why.${w}`)).join("; ") });
 }
 
 /** Where a timed entry sits on its day, in minutes after midnight. One with no end is drawn short, unless it goes on past
@@ -114,6 +150,11 @@ const storedAllHours = (): boolean => {
 const MAX_GROWTH = 180;
 /** The hour column's width in px. */
 const HOURS_WIDTH = 64;
+/** An hour is as tall as the window leaves room for, never less than this many px (a half hour is then still a readable row) and never more than the other. */
+const MIN_HOUR_PX = 44;
+const MAX_HOUR_PX = 120;
+/** The room, in px, kept under the hours for the "Later" row and the page's own margin. */
+const BELOW_HOURS_PX = 72;
 
 export function TimeGrid(props: {
   days: DayEntries[];
@@ -126,8 +167,10 @@ export function TimeGrid(props: {
   onOpen: (entry: Entry, date: string | null) => void;
   /** A group card's "+N more" was pressed: the screen opens the group in its side pane. */
   onOpenGroup: (group: GroupRef) => void;
-  /** What stands at the left of the line above the grid, where "Show all hours" is at the right: the key to the sides' colors. */
+  /** What stands at the left of the line above the grid: the key to the sides' colors (on a phone). */
   lead?: ReactNode;
+  /** An empty place on a day was pressed: the day and the start of the half hour pressed ("09:30"), so an entry can be added there. */
+  onAdd?: (day: string, time: string) => void;
   /** The days nobody works (a holiday, a team's closure) by day, with the reason: hatched in the grid and named at the top of the day. */
   off?: ReadonlyMap<string, string>;
 }) {
@@ -194,19 +237,45 @@ export function TimeGrid(props: {
     }
   };
   const { from, to } = allHours ? { from: 0, to: 24 } : shownHours;
-  // A clash card that needs more height than its span takes the free room below it, up to the next entry or the end of the grid, and
-  // pushes nothing: what still does not fit is counted in the card's "+N more".
-  const cardEnd = (i: number, c: { start: number; end: number }) => {
-    const want = Math.max(c.end, c.start + (grown[`${props.days[i].date}:${c.start}`] ?? 0));
-    const next = Math.min(to * 60, ...perDay[i].clashes.filter((o) => o.start >= c.end && o.start !== c.start).map((o) => o.start), ...perDay[i].placed.filter((p) => p.start >= c.end).map((p) => p.start));
+  // A card (a clash's, or an overlap's in a narrow column) that needs more height than its span takes the free room below it, up to the
+  // next entry or the end of the grid, and pushes nothing: what still does not fit is counted in the card's "+N more".
+  const cardEnd = (i: number, c: { start: number; end: number }, key: string = String(c.start)) => {
+    const want = Math.max(c.end, c.start + (grown[`${props.days[i].date}:${key}`] ?? 0));
+    const next = Math.min(
+      to * 60,
+      ...perDay[i].clashes.filter((o) => o.start >= c.end && o.start !== c.start).map((o) => o.start),
+      ...perDay[i].placed.filter((p) => p.start >= c.end).map((p) => p.start),
+    );
     return Math.max(c.end, Math.min(want, next));
   };
-  const canShowAll = allHours || shownHours.to - shownHours.from < 24;
+  const earlier = !allHours && shownHours.from > 0;
+  const later = !allHours && shownHours.to < 24;
   const hours = Array.from({ length: to - from }, (_, n) => from + n);
   // What the days hold, so the frame is placed again when the entries of a newly picked range arrive after its empty days.
   const shape = `${allHours ? "all" : ""}${perDay.map((d) => `${d.placed.length}.${d.clashes.length}`).join()}`;
   const gridRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
+  // The hour's height that fits the hours shown in the window under the headings: measured from where the hours start, so the working day is
+  // in view without scrolling (never under MIN_HOUR_PX, when the page scrolls instead). None until measured (the style sheet's size stands).
+  const [fit, setFit] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const grid = gridRef.current;
+    const column = grid?.querySelector<HTMLElement>("[data-hours-col]");
+    if (!grid || !column) return;
+    const measure = () => {
+      const top = column.getBoundingClientRect().top + window.scrollY;
+      const px = top > 0 ? Math.min(MAX_HOUR_PX, Math.max(MIN_HOUR_PX, Math.floor((window.innerHeight - top - BELOW_HOURS_PX) / Math.max(1, to - from)))) : null;
+      setFit((was) => (was === px ? was : px));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const watch = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    watch?.observe(document.body);
+    return () => {
+      window.removeEventListener("resize", measure);
+      watch?.disconnect();
+    };
+  }, [from, to, props.days.length]);
   // The day headings stay on top and the all-day row under them, so the row sticks at the headings' height, whatever it is.
   useLayoutEffect(() => {
     const grid = gridRef.current;
@@ -231,14 +300,18 @@ export function TimeGrid(props: {
     return () => watch?.disconnect();
   }, [props.days.length]);
   // What was measured is forgotten when the width or the days change, so a box is never left taller than its title and time need.
-  const drawing = `${column}|${phone}|${props.days.map((d) => d.date + d.timed.length).join()}`;
-  const [measuredFor, setMeasuredFor] = useState(drawing);
-  if (measuredFor !== drawing) {
-    setMeasuredFor(drawing);
+  // A taller hour is forgotten too, since every box then has more room than was measured; a shorter one is not: the boxes ask again for
+  // what they lack. A box that grows past the last hour adds an hour, which makes every hour shorter, so forgetting then would take the room
+  // back, drop the hour and grow the box again, without end.
+  const drawing = `${column}|${phone}|${fit}|${props.days.map((d) => d.date + d.timed.length).join()}`;
+  const laidOut = `${column}|${phone}|${props.days.map((d) => d.date + d.timed.length).join()}`;
+  const [measuredFor, setMeasuredFor] = useState({ laidOut, fit });
+  if (measuredFor.laidOut !== laidOut || (fit ?? 0) > (measuredFor.fit ?? 0)) {
+    setMeasuredFor({ laidOut, fit });
     setGrown({});
     setNeeds({});
     setUnreadable({});
-  }
+  } else if (fit !== measuredFor.fit) setMeasuredFor({ laidOut, fit });
   // A box whose title and time don't fit whole in its height asks for the room, and a clash card that needs more height than its span
   // asks for it too (it takes only what is free below it, see `cardEnd`; the rest is in its "+N more").
   useLayoutEffect(() => {
@@ -257,9 +330,9 @@ export function TimeGrid(props: {
       if (slot && extra > 1) nextNeeds[b.dataset.entryKey ?? ""] = minutes(slot.getBoundingClientRect().height + extra);
     }
     const nextGrown: Record<string, number> = {};
-    for (const li of box.querySelectorAll<HTMLElement>("ul[data-day] > li[data-clash]:not([data-side])")) {
+    for (const li of box.querySelectorAll<HTMLElement>("ul[data-day] > li[data-clash]:not([data-side]), ul[data-day] > li[data-overlap]")) {
       const need = Number(li.querySelector<HTMLElement>("[data-group-card]")?.dataset.need ?? 0);
-      if (need > li.getBoundingClientRect().height + 1) nextGrown[`${li.closest<HTMLElement>("ul[data-day]")?.dataset.day}:${li.dataset.clash}`] = minutes(need);
+      if (need > li.getBoundingClientRect().height + 1) nextGrown[`${li.closest<HTMLElement>("ul[data-day]")?.dataset.day}:${li.dataset.clash ?? li.dataset.overlap}`] = minutes(need);
     }
     const lost: Record<string, true> = {};
     for (const li of box.querySelectorAll<HTMLElement>("ul[data-day] > li[data-clash][data-side]")) {
@@ -447,12 +520,12 @@ export function TimeGrid(props: {
   }, [props.days[0]?.date, props.days.length, shape, anyAllDay]);
   return (
     <>
-    {(canShowAll || props.lead) && (
+    {(props.lead || earlier || allHours) && (
       <div className={styles.hoursSwitch} data-hours-switch="">
         <div className={styles.hoursLead}>{props.lead}</div>
-        {canShowAll && (
-          <button type="button" className={styles.hoursButton} data-all-hours="" aria-pressed={allHours} onClick={() => pickAllHours(!allHours)}>
-            {t(allHours ? "schedule.hours.fewer" : "schedule.hours.all")}
+        {(earlier || allHours) && (
+          <button type="button" className={styles.hoursButton} data-all-hours={allHours ? "fewer" : "earlier"} onClick={() => pickAllHours(!allHours)}>
+            {t(allHours ? "schedule.hours.fewer" : "schedule.hours.earlier")}
           </button>
         )}
       </div>
@@ -465,7 +538,7 @@ export function TimeGrid(props: {
       </div>
     )}
     <div ref={scrollerRef} className={styles.scroller} tabIndex={0} role="region" aria-label={t("schedule.grid.region")} data-scroller="">
-    <div ref={gridRef} className={styles.grid} style={{ ["--cols" as string]: props.days.length, ["--rows" as string]: to - from }} data-grid="" data-few={props.days.length <= 6 || tight ? "" : undefined}>
+    <div ref={gridRef} className={styles.grid} style={{ ["--cols" as string]: props.days.length, ["--rows" as string]: to - from, ...(fit !== null ? { ["--hour" as string]: `${fit}px` } : {}) }} data-grid="" data-few={props.days.length <= 6 || tight ? "" : undefined}>
       <div aria-hidden="true" className={styles.corner} />
       {props.days.map((d) => (
         <h3 key={d.date} className={styles.colHead} data-today={d.date === props.today ? "" : undefined}>
@@ -477,7 +550,7 @@ export function TimeGrid(props: {
         props.days.map((d, i) => (
           <AllDayStrip key={d.date} date={d.date} label={`${t("schedule.all_day")}, ${label(d.date)}`} today={d.date === props.today} items={strips[i]} off={props.off?.has(d.date) ? offWords(props.off.get(d.date) ?? "", t) : undefined} calendars={props.calendars} selected={props.selected} onOpen={props.onOpen} onMore={props.onOpenGroup} />
         ))}
-      <div className={styles.hours} aria-hidden="true">
+      <div className={styles.hours} aria-hidden="true" data-hours-col="">
         {hours.map((h) => (
           <span key={h} className={styles.hour} data-hour="" data-first={h === from ? "" : undefined} style={{ top: `calc(${h - from} * var(--hour))` }}>
             {hourLabel(wallTime(`2000-01-01T${String(h).padStart(2, "0")}:00`))}
@@ -485,7 +558,23 @@ export function TimeGrid(props: {
         ))}
       </div>
       {props.days.map((d, i) => (
-        <ul key={d.date} className={styles.lane} aria-label={label(d.date)} data-day={d.date} data-today={d.date === props.today ? "" : undefined} data-off={props.off?.has(d.date) ? "" : undefined}>
+        <ul
+          key={d.date}
+          className={styles.lane}
+          aria-label={label(d.date)}
+          data-day={d.date}
+          data-today={d.date === props.today ? "" : undefined}
+          data-off={props.off?.has(d.date) ? "" : undefined}
+          data-add-slot={props.onAdd ? "" : undefined}
+          onClick={(event) => {
+            // An empty place on the day (not an entry or a card) starts an entry at the half hour pressed.
+            if (!props.onAdd || event.target !== event.currentTarget) return;
+            const box = event.currentTarget.getBoundingClientRect();
+            const hourPx = box.height / Math.max(1, to - from);
+            const minutes = Math.min(24 * 60 - 30, from * 60 + Math.floor(((event.clientY - box.top) / hourPx) * 2) * 30);
+            props.onAdd(d.date, `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`);
+          }}
+        >
           {layout[i].singles.map((p, n) => (
             <li
               key={`${entryKey(p.item, d.date)}:${n}`}
@@ -500,12 +589,28 @@ export function TimeGrid(props: {
               <EntryButton entry={p.item} date={d.date} calendars={props.calendars} time={false} block short={p.end - p.start < SHORT_BLOCK} selected={props.selected === entryKey(p.item, d.date)} onOpen={props.onOpen} t={t} />
             </li>
           ))}
-          {layout[i].cards.map((c, n) => (
-            <li key={`overlap:${c.start}:${n}`} className={styles.slot} style={{ top: `calc(${(c.start - from * 60) / 60} * var(--hour))`, height: `calc(${(c.end - c.start) / 60} * var(--hour))`, left: 0, width: "100%" }} data-overlap="">
+          {layout[i].cards.map((c, n) => {
+            // Entries drawn over one another that are not on at once (two short meetings close together) are said to be close together, not to
+            // overlap; ones on at once that are no clash say why, in the card and on hover.
+            const atOnce = c.items.some((a, k) => c.items.slice(k + 1).some((b) => onAtOnce(a, b)));
+            const why = overlapWhyWords(overlapWhy(c.items, d), t);
+            const head = t(atOnce ? "schedule.overlap.head" : "schedule.overlap.close", { n: c.items.length, time: clockWhole(c.start) });
+            return (
+            <li key={`overlap:${c.start}:${n}`} className={styles.slot} style={{ top: `calc(${(c.start - from * 60) / 60} * var(--hour))`, height: `calc(${(cardEnd(i, c, `o${c.start}`) - c.start) / 60} * var(--hour))`, left: 0, width: "100%" }} data-overlap={`o${c.start}`}>
               <GroupCard
                 tone="overlap"
-                label={t("schedule.overlap.label", { names: c.items.map((e) => e.title).join(", ") })}
-                head={<span className={styles.clashText}>{t("schedule.overlap.head", { n: c.items.length, time: clockWhole(c.start) })}</span>}
+                label={[t("schedule.overlap.label", { names: c.items.map((e) => e.title).join(", ") }), why].filter(Boolean).join(". ")}
+                head={
+                  <span className={styles.clashText}>
+                    {head}
+                    {why && (
+                      <span className={styles.overlapWhy} data-overlap-why="">
+                        {why}
+                      </span>
+                    )}
+                  </span>
+                }
+                headTitle={why ? `${head}. ${why}` : undefined}
                 items={c.items}
                 time={clockOf(c.start)}
                 startKey={String(c.start)}
@@ -516,7 +621,8 @@ export function TimeGrid(props: {
                 onMore={props.onOpenGroup}
               />
             </li>
-          ))}
+            );
+          })}
           {perDay[i].clashes.map((c, n) => {
             const timed = new Map(perDay[i].spans.map((x) => [x.item, x]));
             const members = placeOverlaps(c.items.map((e) => ({ item: e, start: timed.get(e)?.start ?? 0, end: Math.min(timed.get(e)?.end ?? 0, c.end) })));
@@ -595,6 +701,14 @@ export function TimeGrid(props: {
       ))}
     </div>
     </div>
+    {later && (
+      <div className={styles.hoursSwitch} data-hours-later="">
+        <div className={styles.hoursLead} />
+        <button type="button" className={styles.hoursButton} data-all-hours="later" onClick={() => pickAllHours(true)}>
+          {t("schedule.hours.later")}
+        </button>
+      </div>
+    )}
     {cut.below > 0 && (
       <div className={styles.cueBelow}>
         <button type="button" className={styles.cue} data-more="below" onClick={() => scrollBy(1)}>

@@ -130,10 +130,16 @@ def test_memory_levels_off_over_many_reads():
         gc_policy._pause.collect_if_idle()
         return len(gc.get_objects())
 
-    one_read()
-    after_first = one_read()
-    for _ in range(200):
-        last = one_read()
+    # What the tests before this one left alive is set aside: each collection would scan all of it again.
+    gc.collect()
+    gc.freeze()
+    try:
+        one_read()
+        after_first = one_read()
+        for _ in range(200):
+            last = one_read()
+    finally:
+        gc.unfreeze()
     assert last <= after_first + 200
 
 

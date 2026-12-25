@@ -517,10 +517,10 @@ def test_an_unexpected_error_on_one_target_is_a_failed_try_and_the_others_are_st
     cfg = ws.config(env={}, flags={"storage.backups.targets": [{"path": str(bad)}, {"path": str(good)}]})
     real = backup._write_copy
 
-    def write(ws_, base, stamp, secret, keep):
+    def write(ws_, base, stamp, secret, keep, **more):
         if base == bad:
             raise RuntimeError("an unexpected error")
-        return real(ws_, base, stamp, secret, keep)
+        return real(ws_, base, stamp, secret, keep, **more)
 
     monkeypatch.setattr(backup, "_write_copy", write)
     now = datetime.now(UTC)

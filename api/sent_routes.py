@@ -17,7 +17,7 @@ from api.scoped import read_scoped
 from engine import sent_version
 from engine.blocked import standing_hold
 from engine.config import Config
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 
@@ -29,7 +29,7 @@ def build_sent_router(cfg: Config, store: Store, events: Events, worker: Worker)
         try:
             return fn()
         except (StoreError, sent_version.CopyError, ValueError, KeyError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
 
     def need_copy(copy_id: str) -> None:
         if store.read().get("copy", copy_id) is None:
@@ -55,7 +55,7 @@ def build_sent_router(cfg: Config, store: Store, events: Events, worker: Worker)
         made = sent_version.record_copy(
             store, "reply", record.data.get("asker"), draft, actions=[action_id], now=worker.now()
         )
-        events.changed()
+        events.wrote()
         return Copied(id=made)
 
     @r.post("/actions/{action_id}/work/copied")
@@ -70,7 +70,7 @@ def build_sent_router(cfg: Config, store: Store, events: Events, worker: Worker)
         made = sent_version.keep_work(store, action_id, now=worker.now())
         if made is None:
             raise HTTPException(status_code=409, detail=said("routes.there_is_nothing_drafted_to_copy"))
-        events.changed()
+        events.wrote()
         return Copied(id=made)
 
     @r.post("/copies/{copy_id}/settle")
@@ -78,7 +78,7 @@ def build_sent_router(cfg: Config, store: Store, events: Events, worker: Worker)
         """The person's answer to whether a message they copied went out. Returns what Undo takes."""
         need_copy(copy_id)
         previous = guard(lambda: sent_version.settle(store, cfg, copy_id, body.how, worker.now()))
-        events.changed()
+        events.wrote()
         return CopySettled(**previous)
 
     @r.post("/copies/{copy_id}/unsettle")
@@ -97,7 +97,7 @@ def build_sent_router(cfg: Config, store: Store, events: Events, worker: Worker)
                 },
             )
         )
-        events.changed()
+        events.wrote()
         return Ok(ok=copy_id)
 
     return r

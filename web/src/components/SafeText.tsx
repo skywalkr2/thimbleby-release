@@ -30,15 +30,17 @@ export function SafeLink(props: { label: string; url: string }) {
   );
 }
 
-function line(text: string): ReactNode {
+function line(text: string, asWritten: boolean): ReactNode {
   const labelled = LABELLED_LINK.exec(text);
   if (labelled) return <SafeLink label={labelled[1]} url={labelled[2]} />;
   const bare = BARE_LINK.exec(text);
   if (bare) return <SafeLink label={domainOf(bare[1]) ?? bare[1]} url={bare[1]} />;
-  return plainDates(text);
+  return asWritten ? text : plainDates(text);
 }
 
-export function SafeText(props: { text: string; className?: string }) {
+/** A text of several lines as paragraphs and lists, its links showing where they go. `asWritten` is for what a person or a message
+ * wrote (a note, a long text, a file's words): not a word or a date of it is changed. */
+export function SafeText(props: { text: string; className?: string; asWritten?: boolean }) {
   const blocks: ReactNode[] = [];
   let items: string[] = [];
   const flush = () => {
@@ -46,7 +48,7 @@ export function SafeText(props: { text: string; className?: string }) {
       blocks.push(
         <ul key={`l${blocks.length}`}>
           {items.map((item, i) => (
-            <li key={i}>{line(item)}</li>
+            <li key={i}>{line(item, !!props.asWritten)}</li>
           ))}
         </ul>,
       );
@@ -60,7 +62,7 @@ export function SafeText(props: { text: string; className?: string }) {
       continue;
     }
     flush();
-    if (text.trim()) blocks.push(<p key={`p${blocks.length}`}>{line(text)}</p>);
+    if (text.trim()) blocks.push(<p key={`p${blocks.length}`}>{line(text, !!props.asWritten)}</p>);
   }
   flush();
   return <div className={props.className ?? "safe-text"}>{blocks}</div>;
@@ -96,9 +98,9 @@ export function findQuote(text: string, quote: string): [number, number] | null 
 const ADDRESS = /https?:\/\/[^\s<>"')\]]+/g;
 
 /** A source's words for reading: each address becomes "link: <its real domain>", never the long address (a tracking
- * address many lines long hides where it goes), and ISO days read as days. */
+ * address many lines long hides where it goes). Everything else, its dates among them, is shown as it was written. */
 export function readableSource(text: string, t: (key: string, vars?: Record<string, string>) => string): string {
-  return plainDates(text).replace(ADDRESS, (found) => {
+  return text.replace(ADDRESS, (found) => {
     const trailing = /[.,;:!?]+$/.exec(found)?.[0] ?? "";
     const host = domainOf(trailing ? found.slice(0, -trailing.length) : found);
     return host ? t("source.link", { domain: host.replace(/^www\./, "") }) + trailing : found;

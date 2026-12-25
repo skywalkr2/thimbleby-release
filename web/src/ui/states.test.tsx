@@ -172,21 +172,22 @@ test("filtered to nothing is a titled card with what waits outside the filter an
 
 test("a count above the limit is written with a plus, and the limit itself in full", () => {
   expect(countText(7)).toBe("7");
-  expect(countText(COUNT_MAX)).toBe("99");
-  expect(countText(COUNT_MAX + 1)).toBe("99+");
-  expect(countText(140)).toBe("99+");
+  expect(countText(COUNT_MAX)).toBe("999");
+  expect(countText(COUNT_MAX + 1)).toBe("999+");
+  expect(countText(1400)).toBe("999+");
+  expect(countText(143)).toBe("143");
 });
 
-test("a large count shows as 99+ in a group label and a tab, and the tab still says the real number to a screen reader", () => {
+test("a large count shows as 999+ in a group label and a tab, and the tab still says the real number to a screen reader", () => {
   renderApp(
     <>
-      <GroupLabel count={128}>Look over</GroupLabel>
-      <TabStrip label="Lists" value="a" onChange={() => undefined} options={[{ value: "a", label: "Open", count: 140 }]} />
+      <GroupLabel count={1280}>Look over</GroupLabel>
+      <TabStrip label="Lists" value="a" onChange={() => undefined} options={[{ value: "a", label: "Open", count: 1400 }]} />
     </>,
   );
-  expect(document.querySelector("[data-group-count]")).toHaveTextContent("99+");
-  const tab = screen.getByRole("button", { name: "Open, 140" });
-  expect(tab).toHaveTextContent("99+");
+  expect(document.querySelector("[data-group-count]")).toHaveTextContent("999+");
+  const tab = screen.getByRole("button", { name: "Open, 1400" });
+  expect(tab).toHaveTextContent("999+");
 });
 
 function Probe(props: { read: () => Promise<string[]>; offline?: boolean }) {

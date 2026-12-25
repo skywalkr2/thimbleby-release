@@ -4,7 +4,7 @@
 //
 // One workspace made by the init command with no template, started as the new-start journey starts it: the mail add-on is
 // installed from the catalog (which restarts the app once), beside fakes that play the outside services. A person walks the
-// walkthrough pressing only Continue and "I'll do this later", opens Today, presses Start once, then does what a person does on the
+// walkthrough pressing only Continue and "Skip for now", opens Today, presses Start once, then does what a person does on the
 // screens after it. The walk only records what it saw; each line below asserts on what was recorded, so one line's failure never
 // hides another's. Names come from the fictional workspace the fake services serve, never written out here.
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -140,7 +140,7 @@ test.describe.serial("rough paths: a fresh install, pressing only Continue and s
     await page?.context().close();
   });
 
-  test("the walk: a fresh workspace from Welcome to Today, pressing only Continue and I'll do this later", async ({ browser }, testInfo) => {
+  test("the walk: a fresh workspace from Welcome to Today, pressing only Continue and Skip for now", async ({ browser }, testInfo) => {
     test.setTimeout(420_000);
     const baseURL = (testInfo.project.use as { baseURL: string }).baseURL;
     const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true, permissions: ["clipboard-read", "clipboard-write"], reducedMotion: "reduce" });
@@ -178,7 +178,7 @@ test.describe.serial("rough paths: a fresh install, pressing only Continue and s
     await expect(main.getByRole("heading", { level: 2, name: "Your AI account" })).toBeVisible();
     await main.getByRole("radio", { name: /Something else/ }).check();
     await main.getByRole("button", { name: /^Another service/ }).click();
-    await main.getByLabel(/^Another service/).check();
+    await main.getByLabel(/^Another service/).click();
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
@@ -319,8 +319,9 @@ test.describe.serial("rough paths: a fresh install, pressing only Continue and s
       }
       await expect.poll(async () => (await starts.count()) !== before, { timeout: 30_000 }).toBe(true);
     }
-    // What was found is batches to look over; they need no decision, so Handled lists them (design 7.7), not Today.
-    const foundCount = async () => ((await (await page.request.get("api/handled/batches")).json()) as Array<{ kind: string }>).filter((l) => l.kind === "intake_review").length;
+    // What was found needs no decision, so what the assistant did lists it (design 7.7), not Today.
+    const foundCount = async () =>
+      ((await (await page.request.get("api/handled/work?q=")).json()) as { days: Array<{ items: unknown[] }> }).days.reduce((n, d) => n + d.items.length, 0);
     await expect.poll(foundCount, { timeout: 120_000 }).toBeGreaterThan(0);
     seen.foundLines = await foundCount();
     const today = await page.evaluate(() => (window as unknown as { __today: { overlaps: string[]; empty: string[] } }).__today);
@@ -403,18 +404,17 @@ test.describe.serial("rough paths: a fresh install, pressing only Continue and s
     await page.evaluate(() => {
       window.location.hash = "settings/ai";
     });
-    const section = page.getByRole("region", { name: /^AI accounts/ });
-    await expect(section.getByRole("heading", { name: /^AI accounts/ })).toBeVisible(LOADED);
+    const section = page.getByRole("region", { name: /^AI and spending/ });
+    await expect(section.getByRole("heading", { name: /^AI and spending/ })).toBeVisible(LOADED);
     await section.getByRole("button", { name: "Add an account" }).click();
     const drawer = page.getByRole("dialog", { name: "Add an account" });
     await expect(drawer).toBeVisible(LOADED);
     await drawer.getByText("More options", { exact: true }).first().click();
-    await drawer.getByRole("radio", { name: /Another service/ }).check();
+    await drawer.getByRole("radio", { name: /Another service/ }).click();
     await drawer.locator("#ai-key").fill("a-made-up-key-2");
     const address = drawer.getByRole("textbox", { name: "Service address" });
     if (await address.count()) await address.fill(info.ai_base_url);
-    await drawer.getByRole("button", { name: "Check", exact: true }).click();
-    // Checking the key lists its models, and the rest of the form (its name, what it is for) comes with them.
+    // The form asks its name and what it is for beside the key; the one button at its foot checks the key and adds the account.
     await expect(drawer.getByLabel("Name it")).toBeVisible({ timeout: 30_000 });
     await drawer.getByLabel("Name it").fill("Second account");
     // An account added to keep and try is "Nothing yet".
@@ -426,7 +426,9 @@ test.describe.serial("rough paths: a fresh install, pressing only Continue and s
     await expect(added).toBeVisible(LOADED);
     // Tested at once: it does not say it waits, and the person is not given a Test button to press.
     await expect(added).not.toContainText("Not tested yet", { timeout: 20_000 });
-    await expect(added.getByRole("button", { name: /^Test /, exact: false })).toHaveCount(0);
+    // The row's other Test button, "Test the skills of …", is for how well it does each kind of work, which is the person's choice to run.
+    await expect(added).toContainText(/Works · checked/, { timeout: 20_000 });
+    await expect(added.getByRole("button", { name: "Test Second account", exact: true })).toHaveCount(0);
   });
 
   test("U4 1: nothing is typed into a text box in any pick-list in setup or Settings", async () => {

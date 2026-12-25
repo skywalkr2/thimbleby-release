@@ -5,12 +5,12 @@ import { vi } from "vitest";
 import { setSideChoice } from "../lib/sides";
 import { project } from "../lib/records-fixtures";
 import { Sidebar } from "../shell/Sidebar";
-import { fakeApi, renderApp } from "../test-utils";
-import { SideFilter } from "./SideFilter";
+import { fakeApi, findSideControl, renderApp, sideChoices } from "../test-utils";
+import { SideControl } from "../shell/SideControl";
 
-// Long names of sides (design 6.32, 7.1): the side filter is a list to pick from on a phone and cut chips with the full name on
-// hover elsewhere, and the menu cuts a long name, gives the full one on hover, and marks each side so a narrow menu tells five
-// sides apart. Names are made up here.
+// Long names of sides (design 6.32, 7.1): the header's "Filter by side" names the pick whole and lists every side by its full
+// name with a dot of its own color (the key to the sides' colors on the screens); the menu holds no side at all, neither a dot nor
+// a letter, with its labels or as the icon rail. Names are made up here.
 const PERSONAL = "PRJ-personal";
 const SIDES = [
   { project: "PRJ-a", kind: "job", name: "Harborview Community Support Partnership Incorporated" },
@@ -42,52 +42,34 @@ afterEach(() => {
   setSideChoice("all");
 });
 
-test("on a phone the side filter is one button that opens a sheet of choices, with every side by its full name", async () => {
-  // The strip became a button and a sheet on a phone (VP08, section 319); the sheet is where each long name is whole.
-  document.documentElement.setAttribute("data-narrow", "");
-  fakeApi(routes());
-  renderApp(<SideFilter />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /^Side: / }));
-  const sheet = await screen.findByRole("dialog");
-  const choices = within(sheet).getAllByRole("button").filter((b) => b.hasAttribute("data-side-option"));
-  expect(choices.map((b) => b.textContent)).toEqual(["All", "Personal", ...SIDES.map((s) => s.name)]);
-  await user.click(choices[4]);
-  expect(await screen.findByRole("button", { name: `Side: ${SIDES[2].name}` })).toBeInTheDocument();
-  expect(screen.queryByRole("radio")).toBeNull();
-});
-
-test("wide, long names are in one button's sheet, whole and wrapping, never cut chips in a row", async () => {
+test("Filter by side lists every side by its full name, each with a dot of its own colour, never the same one twice", async () => {
   const user = userEvent.setup();
   fakeApi(routes());
-  renderApp(<SideFilter />);
-  expect(screen.queryByRole("radio", { name: SIDES[0].name })).toBeNull();
-  await user.click(await screen.findByRole("button", { name: "Side: All" }));
-  expect(await screen.findByRole("button", { name: SIDES[0].name })).toBeInTheDocument();
-  expect(screen.queryByRole("combobox")).toBeNull();
-});
-
-test("the menu gives each side a dot of its own colour, never the same one twice, and the full name as a tooltip on focus", async () => {
-  fakeApi(routes());
-  renderApp(<Sidebar current="today" expanded onToggle={() => undefined} />);
-  const links = await screen.findAllByRole("link", { name: /Harborview|Harbor Light|Northfield|Lantern|Personal/ });
-  const marks = links.map((a) => a.querySelector('[data-mark="side"]')?.getAttribute("data-color") ?? "");
+  renderApp(<SideControl />);
+  expect(await sideChoices(user)).toEqual(["All", "Personal", ...SIDES.map((s) => s.name)]);
+  await user.click(await findSideControl());
+  const list = await screen.findByRole("radiogroup", { name: "Choose a side" });
+  const marks = within(list)
+    .getAllByRole("radio")
+    .map((r) => r.closest("label")?.querySelector('[data-mark="side"]')?.getAttribute("data-color") ?? "")
+    .filter(Boolean);
+  // Personal and the four sides each have their own colour; the name stands beside it, so a colour is never the only sign.
   expect(marks).toHaveLength(5);
-  // Two sides that begin alike are still told apart: each its own colour, and its full name as the link's name, never colour alone.
   expect(new Set(marks).size).toBe(5);
-  for (const s of SIDES) expect(screen.getByRole("link", { name: new RegExp(s.name) })).toBeInTheDocument();
-  expect(links.every((a) => a.querySelector("svg") === null)).toBe(true);
-  const harbor = links.find((a) => a.textContent?.includes("Harborview"))!;
-  const user = userEvent.setup();
-  while (document.activeElement !== harbor) await user.tab();
-  expect(await screen.findByRole("tooltip")).toHaveTextContent(SIDES[0].name);
+  await user.click(within(list).getByRole("radio", { name: SIDES[2].name }));
+  await user.click(screen.getByRole("button", { name: "Done" }));
+  expect(await findSideControl()).toHaveAccessibleName(`Filter by side: ${SIDES[2].name}`);
 });
 
-test("on the icon rail the dots tell the sides apart too, each named", async () => {
+test.each([
+  ["with its labels", true],
+  ["as the icon rail", false],
+])("the menu %s holds no side: no side's dot, no letter in a circle, and no group of sides", async (_how, expanded) => {
   fakeApi(routes());
-  renderApp(<Sidebar current="today" expanded={false} onToggle={() => undefined} />);
-  const links = await screen.findAllByRole("link", { name: /Harborview|Harbor Light|Northfield|Lantern|Personal/ });
-  expect(new Set(links.map((a) => a.querySelector('[data-mark="side"]')?.getAttribute("data-color"))).size).toBe(5);
-  // On the rail the name is the link's accessible name, so the colour is never the only sign.
-  for (const s of SIDES) expect(screen.getByRole("link", { name: new RegExp(s.name) })).toBeInTheDocument();
+  renderApp(<Sidebar current="today" expanded={expanded} onToggle={() => undefined} />);
+  const nav = await screen.findByRole("navigation");
+  await screen.findByRole("link", { name: "Projects" });
+  expect(nav.querySelector('[data-mark="side"], [data-initial], [data-side-entry]')).toBeNull();
+  for (const s of [...SIDES.map((x) => x.name), "Personal"]) expect(within(nav).queryByRole("link", { name: new RegExp(s) })).toBeNull();
+  expect(within(nav).queryByRole("group", { name: "Your sides" })).toBeNull();
 });

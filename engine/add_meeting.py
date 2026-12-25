@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from engine.entry_state import on_connected_calendar
 from engine.local_day import day_of
 from engine.records import entry_time
 from engine.storage import StoreError
@@ -75,7 +76,7 @@ def _duplicate(
 
     for entry in view.list("event"):
         data = entry.data
-        if not data.get("key") and not data.get("cancelled") and repeats(data["title"], data["start"]):
+        if not on_connected_calendar(data) and not data.get("cancelled") and repeats(data["title"], data["start"]):
             return "own", data["title"], entry.id
     for snap in view.list("snapshot"):
         event = snap.data.get("event")
@@ -126,8 +127,9 @@ def edit_entry(
     role: str | None,
 ) -> str | None:
     """Change the place, the repeat or the role of an entry the app keeps itself, as the person's own change with Undo
-    (design 5.1, 7.7): what is the same as it was is left alone, an empty place or repeat clears it, and a new repeat
-    starts with no moved or called-off dates, since those were dates of the old one. Returns the changeset's id, or None
+    (design 5.1, 7.7): what is the same as it was is left alone, an empty place or repeat clears it, and another
+    rhythm starts with no moved or called-off dates, since those were dates of the old one (a new last day alone keeps
+    them). Returns the changeset's id, or None
     when nothing differs. Raises StoreError, in plain words, for what can't be read, and when the entry changed since
     it was read."""
     from engine.applier import apply_as_person
@@ -135,7 +137,7 @@ def edit_entry(
     found = store.read().get("event", entry_id)
     if found is None:
         raise StoreError("There is no such calendar entry.")
-    if found.data.get("source") or found.data.get("key"):
+    if on_connected_calendar(found.data):
         raise StoreError("That entry is on a connected calendar.")
     if found.version != read_version:
         raise StoreError("That entry changed while you were looking at it. Open it again and try again.")
@@ -150,7 +152,8 @@ def edit_entry(
         fields["where"] = place
     if rule != found.data.get("repeat"):
         fields["repeat"] = rule
-        fields["exceptions"] = []
+        if (rule or {}).get("every") != (found.data.get("repeat") or {}).get("every"):
+            fields["exceptions"] = []
     chosen = _role(role)
     if chosen != found.data.get("role"):
         fields["role"] = chosen

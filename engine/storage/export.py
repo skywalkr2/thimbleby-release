@@ -4,6 +4,10 @@ The export writes every record, the id sequences and the ledger as deterministic
 folder, so it diffs cleanly in git. Import loads an export into an empty database. Exporting, importing and exporting
 again gives byte-identical files: that round trip is what makes git history a working recovery path.
 
+A password, a code or an account number a record holds is not in these files: a marker stands in its place, and a load
+says how many were left out. Import needs an empty database, so a marker never replaces a value that is there. The
+whole-workspace backups and the synced folder's locked copy hold everything.
+
 A folder of records with no ledger (a hand-written starting set) can be imported too: each record gets one ledger
 entry per field, as if it had been created by an import.
 
@@ -13,7 +17,9 @@ loaded back into the workspace's text store on import.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -22,7 +28,7 @@ from typing import Any
 
 from engine.records import REGISTRY
 from engine.state_file import write_whole
-from engine.storage.store import Store, Stored, StoreError, WriteContext, dumps, id_number
+from engine.storage.store import Store, Stored, StoreError, WriteContext, dumps, id_number, json_lines
 
 LEDGER_FILE = "ledger.jsonl"
 TEXTS_DIR = "texts"
@@ -41,16 +47,20 @@ def _json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
 
 
-def export_data(store: Store, data_dir: Path) -> list[Path]:
-    """Write the readable export. Returns the files written. One export runs at a time."""
+def export_data(store: Store, data_dir: Path, *, with_secrets: bool = False) -> list[Path]:
+    """Write the readable export. Returns the files written. One export runs at a time. A password, a code or an
+    account number a record holds is left out, with a marker in its place, unless `with_secrets`: the database and the
+    backups keep it."""
     with export_lock:
-        return _export_data(store, data_dir)
+        return _export_data(store, data_dir, with_secrets)
 
 
-def _export_data(store: Store, data_dir: Path) -> list[Path]:
+def _export_data(store: Store, data_dir: Path, with_secrets: bool) -> list[Path]:
     data_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     view = store.read()
+    entries = view.ledger()
+    cover = None if with_secrets else _Covered(store, view, entries)
     kinds = sorted(set(view.kinds()) | set(store.plugins.records), key=_kind_order)
     for kind in kinds:
         rows = view.list(kind, include_deleted=True)
@@ -59,16 +69,16 @@ def _export_data(store: Store, data_dir: Path) -> list[Path]:
             if path.exists():
                 path.unlink()
             continue
-        items = [_record_out(s) for s in rows]
+        items = [_record_out(cover.record(s) if cover else s) for s in rows]
         path.parent.mkdir(parents=True, exist_ok=True)
         write_whole(path, _json(items))
         written.append(path)
-    written += _export_texts(store, view, data_dir / TEXTS_DIR)
+    written += _export_texts(store, view, data_dir / TEXTS_DIR, cover)
     seq = data_dir / SEQUENCES_FILE
     write_whole(seq, _json(view.sequences()))
     written.append(seq)
     ledger = data_dir / LEDGER_FILE
-    write_whole(ledger, (dumps(entry) + "\n" for entry in view.ledger()))
+    write_whole(ledger, (dumps(cover.entry(e) if cover else e) + "\n" for e in entries))
     written.append(ledger)
     return written
 
@@ -109,9 +119,8 @@ def import_data(store: Store, data_dir: Path, *, leave_out_unloaded: bool = Fals
                     tx.create(kind, stored.data, _IMPORT, record_id=stored.id)
                 count += 1
         if has_ledger:
-            for line in ledger_path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    tx.restore_ledger(json.loads(line))
+            for line in json_lines(ledger_path.read_text(encoding="utf-8")):
+                tx.restore_ledger(json.loads(line))
         seq_path = data_dir / SEQUENCES_FILE
         if seq_path.exists():
             for kind, next_value in json.loads(seq_path.read_text(encoding="utf-8")).items():
@@ -120,16 +129,95 @@ def import_data(store: Store, data_dir: Path, *, leave_out_unloaded: bool = Fals
     return count
 
 
-def _export_texts(store: Store, view: Any, folder: Path) -> list[Path]:
+class _Covered:
+    """The records, the ledger and the long texts as the export shows them, with the marker where a value was
+    (`engine/secrets_readable.py`). A long text that changes by it is another file with another hash, so what names it
+    or a place in it follows, and the files load back as they are."""
+
+    def __init__(self, store: Store, view: Any, entries: list[dict[str, Any]]):
+        from engine import secrets_readable
+        from engine.texts import read_text
+
+        digests = {v.data["sha256"] for v in view.list("text_version", include_deleted=True)}
+        self.originals = {digest: read_text(store, digest) for digest in digests}
+        self.cover = secrets_readable.of(store, view, self.originals.values())
+        for entry in entries:
+            for value in (entry["before"], entry["after"], entry.get("evidence")):
+                self.cover.learn(value, entry["record_id"])
+        self.texts = {digest: self.cover.text(text) for digest, text in self.originals.items()}
+        changed = {digest: text for digest, text in self.texts.items() if text != self.originals[digest]}
+        self.digests = {digest: hashlib.sha256(text.encode()).hexdigest() for digest, text in changed.items()}
+        self.of_version = {
+            v.id: v.data["sha256"]
+            for v in view.list("text_version", include_deleted=True)
+            if v.data["sha256"] in self.digests
+        }
+
+    def _touches(self, value: Any) -> bool:
+        return self.cover.touches(value) or (bool(self.digests) and any(d in dumps(value) for d in self.digests))
+
+    def _value(self, kind: str, record_id: str, name: str | None, value: Any) -> Any:
+        if isinstance(value, str) and value in self.digests:
+            return self.digests[value]
+        return self.cover.field(kind, record_id, name, value)
+
+    def _spans(self, version: str, spans: Any) -> Any:
+        text = self.originals[self.of_version[version]]
+        places = {at: self.cover.moved(text, at) for s in spans or [] for at in (s["start"], s["end"])}
+        return [{**s, "start": places[s["start"]], "end": places[s["end"]]} for s in spans or []]
+
+    def record(self, stored: Stored) -> Stored:
+        numbered = (stored.kind, stored.id) in self.cover.unnumbered
+        if not numbered and not self.cover.marks_one(stored.kind) and not self._touches(stored.data):
+            return stored
+        data = {name: self._value(stored.kind, stored.id, name, value) for name, value in stored.data.items()}
+        if numbered:
+            data["numbers"] = []
+        if stored.kind == "text_version" and stored.id in self.of_version:
+            data["authorship"] = self._spans(stored.id, stored.data.get("authorship"))
+        return Stored(stored.kind, stored.id, stored.version, stored.deleted, data)
+
+    def entry(self, entry: dict[str, Any]) -> dict[str, Any]:
+        if entry["field"] == "numbers" and (entry["kind"], entry["record_id"]) in self.cover.unnumbered:
+            entry = {**entry, "before": entry["before"] and [], "after": entry["after"] and []}
+        kept = self.cover.marks_one(entry["kind"])
+        told = [n for n in ("before", "after", "evidence") if (kept and entry.get(n)) or self._touches(entry.get(n))]
+        if not told:
+            return entry
+        kind, record_id = entry["kind"], entry["record_id"]
+        field = {"before": entry["field"], "after": entry["field"], "evidence": None}
+        out = {**entry, **{n: self._value(kind, record_id, field[n], entry[n]) for n in told}}
+        if entry["kind"] == "text_version" and entry["record_id"] in self.of_version and entry["field"] == "authorship":
+            for name in ("before", "after"):
+                if entry[name]:
+                    out[name] = self._spans(entry["record_id"], entry[name])
+        return out
+
+
+def values_left_out(store: Store) -> int:
+    """How many places in the loaded records show that a value was left out of the files they came from."""
+    from engine.sides import word
+
+    marker, view = word(store.plugins.cfg, "secrets.in_file"), store.read()
+    return sum(
+        json.dumps(record.data, ensure_ascii=False).count(marker) for kind in view.kinds() for record in view.list(kind)
+    )
+
+
+def _export_texts(store: Store, view: Any, folder: Path, cover: _Covered | None) -> list[Path]:
     """Every distinct text a version holds, as a plain file named by its hash; files no version needs are removed."""
     from engine.texts import read_text
 
-    wanted = {v.data["sha256"] for v in view.list("text_version", include_deleted=True)}
+    texts = {v.data["sha256"]: None for v in view.list("text_version", include_deleted=True)}
+    if cover is not None:
+        texts = {cover.digests.get(digest, digest): text for digest, text in cover.texts.items()}
+    wanted = set(texts)
     written = []
     for digest in sorted(wanted):
         path = folder / f"{digest}.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_whole(path, read_text(store, digest))
+        text = texts[digest]
+        write_whole(path, read_text(store, digest) if text is None else text)
         written.append(path)
     if folder.exists():
         for stale in folder.glob("*.txt"):
@@ -147,13 +235,27 @@ def _import_texts(store: Store, folder: Path) -> None:
             raise StoreError(f"{TEXTS_DIR}/{path.name} doesn't match its name; it was changed after the export")
 
 
+#: How the app's own commits run: its own name, and none of the computer's signing or hooks, which may ask for a key,
+#: run other programs or refuse the commit.
+_GIT_OWN = [
+    "-c",
+    "user.name=Thimbleby",
+    "-c",
+    "user.email=thimbleby@localhost",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    f"core.hooksPath={os.devnull}",
+]
+
+
 def commit_export(workspace_root: Path, message: str, *, timeout: float = GIT_TIMEOUT_SECONDS) -> bool:
     """Commit config and the export to the workspace's git repository. Returns False when there was nothing to commit
     or the workspace isn't a git repository. Each git call is stopped after `timeout` seconds
     (`subprocess.TimeoutExpired`)."""
     if not (workspace_root / ".git").exists():
         return False
-    git = ["git", "-C", str(workspace_root), "-c", "user.name=Thimbleby", "-c", "user.email=thimbleby@localhost"]
+    git = ["git", "-C", str(workspace_root), *_GIT_OWN]
     paths = [name for name in ("config", "data", "plugin-data") if (workspace_root / name).exists()]
     if not paths:
         return False

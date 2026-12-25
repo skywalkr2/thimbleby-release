@@ -10,9 +10,8 @@ import pytest
 
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
-from engine.applier import ENDING_WAITS, Context, Inputs, apply_changeset, check, release
+from engine.applier import ENDING_WAITS, Context, Inputs, apply_changeset, check, release, undo
 from engine.dispatcher import process
-from engine.held_ask import describe
 from engine.intake import hand_in
 from engine.names import People
 from engine.ops import CHANGESET
@@ -459,12 +458,11 @@ def test_a_promise_that_looks_like_an_open_one_is_returned_once_naming_it_and_th
     assert f"This looks like the open promise {promise.id} 'Send the floor plan'" in returned
     assert f"action.move / action.news on {promise.id} instead of a new action" in returned
     assert moved["op"]["op"] == "action.move" and moved["op"]["id"] == promise.id
-    assert moved["status"] == "held" and ENDING_WAITS in moved["reason"]
-    shown = describe(store.read(), People(store, cfg), moved["op"])
-    assert (shown["quote"], shown["earlier"]) == (LATER, FIRST)
+    assert moved["status"] == "applied", "the words name the promise and give its new day"
     assert [a.id for a in floor_plans(store)] == [promise.id] and promise.data["due"] == "2026-10-13"
-    release(store, cfg, cs_id, 0)
     assert action(store, promise.id)["due"] == "2026-10-30"
+    assert undo(store, cs_id).restored == [0]
+    assert action(store, promise.id)["due"] == "2026-10-13"
 
 
 def test_a_promise_the_assistant_keeps_as_new_after_the_return_stands_beside_the_open_one(env):
@@ -570,7 +568,7 @@ def test_a_second_spelling_the_person_confirms_becomes_an_alias_so_one_person_ke
     said = f"{spelled} will send the floor plan."
     answer({"op": "action.add", "text": "Send the floor plan", "owners": [spelled], "evidence": {"quote": said}})
     (outcome,), cs_id = run(env, pasted=said)
-    assert outcome["status"] == "held"
+    assert outcome["status"] == "applied" and made_action(store, outcome)["owners"] == []
     release(store, cfg, cs_id, 0, person=known["id"])
     assert spelled in store.read().get("person", known["id"]).data["aliases"]
     answer({"op": "action.add", "text": "Send the cover file", "owners": [spelled], "evidence": {"quote": said}})

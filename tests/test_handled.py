@@ -4,6 +4,7 @@ grouped by kind, by reason or by sender, newest first, and searched; every row o
 and Always set aside mail like this, each recording a signal, and Treat as work or personal can be undone. There is
 no Keep set aside. Senders are made up."""
 
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -14,14 +15,15 @@ from engine import sides
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.dispatcher import process
+from engine.handled import registrable_domain
 from engine.watch import refresh
 from tests.test_pipeline import answers
 from tests.test_set_aside import mail, make, requests_in
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 CODES = "no-reply@codes.example.com"
-SHOP_LIST = "offers@lists.example.com"
-SHOP_LIST_TWO = "deals@promos.example.com"
+SHOP_LIST = "offers@lists.first-shop.example"
+SHOP_LIST_TWO = "deals@promos.other-shop.example"
 COLLEAGUE = "colleague@work.example.com"
 POWER = "billing@power.example.com"
 
@@ -38,8 +40,19 @@ def code_mail(n):
     )
 
 
-def promo(key, sender, hours):
-    return mail(key, sender, bulk=True, subject=f"Sale {key}", hours=hours)
+def called(item, name):
+    """The same mail, from a sender that gives this display name."""
+    sender = item["message"]["sender"].replace("Someone", name)
+    return {
+        **item,
+        "author": sender,
+        "text": item["text"].replace("Someone", name),
+        "message": {**item["message"], "sender": sender},
+    }
+
+
+def promo(key, sender, hours, name="First Shop"):
+    return called(mail(key, sender, bulk=True, subject=f"Sale {key}", hours=hours), name)
 
 
 def read_with_nothing(ws, cfg, store, request_ids):
@@ -76,7 +89,7 @@ def app(tmp_path):
         code_mail(1),
         promo("sale-a", SHOP_LIST, 2),
         promo("sale-b", SHOP_LIST, 3),
-        promo("sale-c", SHOP_LIST_TWO, 4),
+        promo("sale-c", SHOP_LIST_TWO, 4, "Other Shop"),
         mail("lunch", COLLEAGUE, subject="Lunch is moved", body="Lunch moves to one o'clock.", hours=5),
         mail("statement", POWER, subject="Your statement is ready", body="Amount due 64.20 by the 12th.", hours=6),
     ]
@@ -171,14 +184,28 @@ def test_every_row_says_what_kind_of_item_it_is_and_the_list_names_the_kinds_it_
     assert view["page_rows"] == cfg.ui.handled_rows_shown == 25
 
 
+def test_a_row_says_whether_anyone_known_has_the_senders_address(app):
+    """A name on a mail is whatever its writer typed, so the screen shows the address beside it unless a known person
+    has that address, in any case."""
+    ws, cfg, store, client, base = app
+    assert row(get(client, base, tab="read"), "Lunch is moved")["sender_known"] is False
+    made = client.post(
+        f"{base}/people", json={"full_name": "Robin Sample", "how_to_reach": {"email": [COLLEAGUE.upper()]}}
+    )
+    assert made.status_code == 200, made.text
+    assert row(get(client, base, tab="read"), "Lunch is moved")["sender_known"] is True
+    assert row(get(client, base, tab="set_aside"), "Sale sale-a")["sender_known"] is False
+
+
 def test_the_other_grouping_is_by_sender(app):
     ws, cfg, store, client, base = app
     view = get(client, base, tab="set_aside", group="sender")
     assert view["group"] == "sender"
     by_sender = {g["key"]: g for g in view["groups"]}
-    assert by_sender[SHOP_LIST]["count"] == 2 and by_sender[SHOP_LIST_TWO]["count"] == 1
-    assert by_sender[SHOP_LIST]["label"] == "Someone", "the sender's name as the message gave it"
-    assert [i["title"] for i in by_sender[SHOP_LIST]["items"]] == ["Sale sale-a", "Sale sale-b"]
+    first, second = registrable_domain(SHOP_LIST.partition("@")[2]), registrable_domain(SHOP_LIST_TWO.partition("@")[2])
+    assert by_sender[first]["count"] == 2 and by_sender[second]["count"] == 1
+    assert by_sender[first]["label"] == "First Shop", "the sender's name as the message gave it"
+    assert [i["title"] for i in by_sender[first]["items"]] == ["Sale sale-a", "Sale sale-b"]
 
 
 def test_the_account_grouping_is_by_the_source_a_row_came_in_on(app):
@@ -207,7 +234,7 @@ def test_the_settings_grouping_applies_when_none_is_asked_for(tmp_path):
 def test_a_search_narrows_by_sender_subject_and_kind_and_leaves_the_counts_alone(app):
     ws, cfg, store, client, base = app
     assert titles(get(client, base, tab="set_aside", q="sale-b")) == ["Sale sale-b"]
-    assert len(titles(get(client, base, tab="set_aside", q="PROMOS.example"))) == 1, "an address, in any case"
+    assert len(titles(get(client, base, tab="set_aside", q="PROMOS.other-shop"))) == 1, "an address, in any case"
     assert len(titles(get(client, base, tab="set_aside", q="sales"))) == 3, "a kind"
     assert len(titles(get(client, base, tab="set_aside", q="sale zebra"))) == 0, "every word must be found"
     none = get(client, base, tab="read", q="no such words")
@@ -220,7 +247,7 @@ def test_each_row_carries_what_its_choices_need(app):
     ws, cfg, store, client, base = app
     aside = row(get(client, base, tab="set_aside"), "Sale sale-a")
     assert aside["address"] == SHOP_LIST and aside["reason"] and aside["section"] == "sales"
-    assert "link" in aside and aside["domain"] == "lists.example.com"
+    assert "link" in aside and aside["domain"] == "lists.first-shop.example"
     read = row(get(client, base, tab="read"), "Lunch is moved")
     assert read["reason"] is None and read["request"] and read["saved"]
     assert read["section"] == cfg.watch.handled_rule_section == "notices"
@@ -271,6 +298,8 @@ def test_treat_as_work_on_set_aside_mail_hands_it_in_records_a_signal_and_undo_s
     item = row(get(client, base, tab="set_aside"), "Sale sale-a")
     stale = client.post(f"{base}/handled/{item['id']}/work", json={"read_version": item["version"] + 9})
     assert stale.status_code == 409
+    # The screen then says that nothing was saved and shows what it is now, never that the change is kept.
+    assert stale.headers["X-Cockpit-Needs"] == "look-again"
     done = client.post(f"{base}/handled/{item['id']}/work", json={"read_version": item["version"]})
     assert done.status_code == 200, done.text
     assert done.json()["request"] in {r.id for r in requests_in(store, "queued")}
@@ -559,7 +588,7 @@ def test_a_row_previews_the_kept_message_and_shows_it_whole_and_carries_the_sour
     own_link = "https" + "://mail.example.com/mail/u/1/#inbox/abc123"
     body = "First paragraph of the offer.\n\nSecond paragraph.\n\nThird paragraph.\n\nFourth paragraph."
     sale = {**promo("sale-x", SHOP_LIST, 2), "link": own_link}
-    plain = promo("sale-y", SHOP_LIST_TWO, 3)  # a message the source gave no link for
+    plain = promo("sale-y", SHOP_LIST_TWO, 3, "Other Shop")  # a message the source gave no link for
     sale["text"] = f"From: Someone <{SHOP_LIST}>\nSubject: Sale sale-x\n\n{body}"
     ws, cfg, store, client, base = start(tmp_path, [sale, plain])
     try:
@@ -702,3 +731,174 @@ def test_a_message_with_only_header_lines_says_it_is_empty_and_one_with_words_do
 
     assert preview_of("From: a@example.com\nReceived: today", 1) == []
     assert preview_of("From: a@example.com\n\nHello", 1) == ["Hello"]
+
+
+# ---- S-1265: a preview shows the sender's words, never a link's address ------------------------------------------
+
+
+WEB = "https" + "://"
+TRACKED = f"{WEB}click.mailer.shop.example/f/a/hHQWabcdefghijklmnopqrstuvwxyz0123456789?epic_creator_id=585f"
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        TRACKED,
+        f"[{TRACKED}]",
+        f"({TRACKED})",
+        f"<{TRACKED}>",
+        f"[{WEB}click.mailer.shop.example/f/a/hHQWabcdefghijklmnopqrstuvwxyz0123456789-\nabcdefghijklmnopqrstuvwxyz0123456789zz]",
+        f"[{WEB}click.mailer.shop.example/f/a/hHQWabcdefghijklmnopqrstuvwxyz0123\nshortend]",
+    ],
+)
+def test_a_preview_leaves_out_an_address_in_any_shape_and_a_row_of_only_addresses_has_none(shape):
+    from engine.handled import preview_of
+
+    assert preview_of(f"New spring range is in.\n{shape}\nFree shipping on every order.", 3) == [
+        "New spring range is in.",
+        "Free shipping on every order.",
+    ]
+    assert preview_of(shape, 3) == [], "a message of only addresses has no preview"
+
+
+def test_a_preview_keeps_the_words_around_an_address_and_drops_a_long_unbroken_run():
+    from engine.handled import preview_of
+
+    kept = f"Shop the sale ({TRACKED}) today\nabcdefghijklmnopqrstuvwxyz0123456789ABCDEF\nShort-code ok"
+    assert preview_of(kept, 5) == ["Shop the sale today", "Short-code ok"]
+    assert "http" not in " ".join(preview_of(f"See {TRACKED} and {WEB}other.shop.example/x now", 3))
+
+
+# ---- S-1266: a sender is the place mail comes from -----------------------------------------------------------------
+
+
+def place(cfg, *pairs):
+    """Rows (newest first) of mail from these (display name, address) pairs, grouped as the list groups them."""
+    from engine.handled import assign_senders
+
+    rows = [
+        {"item": "mail", "tab": "set_aside", "address": address, "sender": f"{name} <{address}>" if name else address}
+        for name, address in pairs
+    ]
+    assign_senders(rows, cfg)
+    return rows
+
+
+def test_several_addresses_of_one_shop_make_one_sender(app):
+    cfg = app[1]
+    rows = place(
+        cfg,
+        ("Corner Shop", "hello@news.corner-shop.example"),
+        ("Corner Shop", "deals@corner-shop.example"),
+        ("Corner Shop", "orders@mail.corner-shop.example"),
+        ("Hilltop Books", "hello@hilltop.example"),
+    )
+    assert len({r["sender_group"] for r in rows[:3]}) == 1 and rows[3]["sender_group"] != rows[0]["sender_group"]
+    assert rows[0]["sender_name"] == "Corner Shop"
+
+
+def test_one_display_name_never_joins_two_domains_so_a_look_alike_stays_apart(app):
+    cfg = app[1]
+    rows = place(
+        cfg,
+        ("Corner Shop", "hello@corner-shop.example"),
+        ("Corner Shop", "billing@secure-corner.example"),
+        ("Support", "help@book-barn.example"),
+        ("Support", "help@corner-shop.example"),
+    )
+    assert rows[0]["sender_group"] == rows[3]["sender_group"] == "corner-shop.example"
+    assert rows[1]["sender_group"] == "secure-corner.example"
+    assert rows[2]["sender_group"] == "book-barn.example"
+
+
+def test_two_people_at_a_free_mail_service_make_two_senders_even_under_one_name(app):
+    cfg = app[1]
+    from engine import set_aside
+
+    public = sorted(set_aside.shipped_public_domains())[0]
+    rows = place(
+        cfg, ("A Neighbor", f"first@{public}"), ("A Neighbor", f"second@{public}"), ("Another", f"third@{public}")
+    )
+    assert len({r["sender_group"] for r in rows}) == 3
+    assert rows[0]["sender_name"] == "A Neighbor"
+
+
+def test_a_workspaces_own_public_mail_service_is_kept_apart_too(app, monkeypatch):
+    cfg = app[1]
+    monkeypatch.setattr(cfg.watch, "public_mail_domains_extra", ["club-mail.example"])
+    rows = place(cfg, ("Ann", "ann@club-mail.example"), ("Ben", "ben@club-mail.example"))
+    assert rows[0]["sender_group"] != rows[1]["sender_group"]
+
+
+def test_a_country_ending_with_a_company_level_keeps_the_company_name(app):
+    from engine.handled import registrable_domain
+
+    assert registrable_domain("mail.corner-shop.co.uk") == "corner-shop.co.uk"
+    assert registrable_domain("news.corner-shop.example") == "corner-shop.example"
+    assert registrable_domain("corner-shop.example") == "corner-shop.example"
+
+
+def test_each_row_carries_its_sender_and_the_sender_grouping_uses_it(app):
+    ws, cfg, store, client, base = app
+    first = row(get(client, base, tab="set_aside"), "Sale sale-a")
+    assert first["sender_group"] == "first-shop.example" and first["sender_name"] == "First Shop"
+
+
+def test_the_reason_a_message_was_set_aside_names_the_assistant_by_its_name_or_says_your_assistant(app, monkeypatch):
+    from engine.watch import _sorted_reason
+
+    cfg = app[1]
+    named = cfg.workspace.assistant_name
+    assert named and _sorted_reason(cfg, "sales mail") == f"{named} sorted it as sales mail"
+    monkeypatch.setattr(cfg.workspace, "assistant_name", "")
+    assert _sorted_reason(cfg, "sales mail") == "your assistant sorted it as sales mail"
+
+
+def test_a_short_line_after_a_line_with_a_link_stays_in_the_preview():
+    from engine.handled import preview_of
+
+    assert preview_of(f"See {WEB}a.example/x for details\nThanks\nMore words here", 3) == [
+        "See for details",
+        "Thanks",
+        "More words here",
+    ]
+    assert preview_of(f"Your order: {WEB}shop.example/o/1\nYou're all set", 2) == [
+        "Your order:",
+        "You're all set",
+    ]
+
+
+def test_an_address_wrapped_at_the_end_of_a_long_line_still_goes_with_its_continuation():
+    from engine.handled import preview_of
+
+    head = f"Read the whole offer in your browser at {WEB}news.shop.example/campaign/2026/offer?id="
+    assert preview_of(head + "\nAbCdEf0123456789\nYour order is ready", 2) == [
+        "Read the whole offer in your browser at",
+        "Your order is ready",
+    ]
+
+
+def test_bringing_a_set_aside_mail_in_with_a_note_reads_the_note_as_the_persons_words_and_the_mail_as_outside(app):
+    """The person's line goes to the assistant as their own guidance; the mail it came with stays outside text."""
+    from engine.packet import build
+
+    ws, cfg, store, client, base = app
+    item = row(get(client, base, tab="set_aside"), "Sale sale-a")
+    words = "This is about the shop order, keep it."
+    done = client.post(f"{base}/handled/{item['id']}/work", json={"read_version": item["version"], "note": words})
+    assert done.status_code == 200, done.text
+    request = store.read().get("request", done.json()["request"])
+    assert request.data["person_note"] == words and request.data["origin"] == "input"
+    part = build(ws, store, cfg, request.id, datetime.now(UTC).date()).task.request
+    assert f'<note from="the person, on bringing this in">\n{words}\n</note>' in part
+    # The mail itself is still marked as coming from outside, and the person's words are not inside that block.
+    blocks = re.findall(r"<untrusted[^>]*>.*?</untrusted>", part, flags=re.S)
+    assert any("sale-a" in b.lower() for b in blocks) and not any(words in b for b in blocks)
+
+
+def test_bringing_a_set_aside_mail_in_without_a_note_adds_no_note(app):
+    ws, cfg, store, client, base = app
+    item = row(get(client, base, tab="set_aside"), "Sale sale-a")
+    done = client.post(f"{base}/handled/{item['id']}/work", json={"read_version": item["version"], "note": "  "})
+    assert done.status_code == 200, done.text
+    assert not store.read().get("request", done.json()["request"]).data.get("person_note")

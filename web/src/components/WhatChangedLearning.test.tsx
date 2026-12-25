@@ -62,23 +62,23 @@ function show(items: S["ChangeItem"][], extra: Routes = {}) {
 
 const posted = (calls: { route: string; body: unknown }[], route: string) => calls.find((c) => c.route === route)?.body;
 
-test("the Learned line shows under the card the correction was about, and Keep works from there", async () => {
+test("the Learned line shows under the card the correction was about, and That's wrong works from there", async () => {
   const user = userEvent.setup();
   const calls = show([change("REQ-1", {})], {
     "GET knowledge/learned": () => ({ lines: [learnedLine({ changeset: "CS-REQ-1" })] }),
-    "POST knowledge/LES-1/keep": () => ({ changeset: "CS-9" }),
+    "POST knowledge/LES-1/wrong": () => ({ changeset: "CS-9" }),
   });
   renderApp(<WhatChanged />);
   const row = (await screen.findByText("Email from the printer")).closest("li")!;
   expect(await within(row).findByText(/Interior files go to the editor before the printer/)).toBeInTheDocument();
-  await user.click(within(row).getByRole("button", { name: "Keep" }));
-  await waitFor(() => expect(posted(calls, "POST knowledge/LES-1/keep")).toEqual({ read_version: 3 }));
+  await user.click(within(row).getByRole("button", { name: /^That's wrong/ }));
+  await waitFor(() => expect(posted(calls, "POST knowledge/LES-1/wrong")).toEqual({ read_version: 3 }));
 });
 
 test("work redone after a send-back shows what is being learned from the send-back, even while the card is closed", async () => {
   show([change("REQ-2", null, { state: "queued", redoes: "CS-REQ-1" })], {
     "GET knowledge/learned": () => ({
-      lines: [learnedLine({ changeset: "CS-REQ-1", state: "learning", proposal: null, waiting: "With the assistant, starting now" })],
+      lines: [learnedLine({ changeset: "CS-REQ-1", state: "learning", entry: null, waiting: "With the assistant, starting now" })],
     }),
   });
   renderApp(<WhatChanged />);

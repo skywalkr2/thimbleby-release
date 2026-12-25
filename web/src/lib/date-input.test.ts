@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { addDay, dateOrder, parseDay, parseTime, timesOfDay } from "./date-input";
 
 const words = { today: "today", tomorrow: "tomorrow", yesterday: "yesterday" };
@@ -61,4 +63,20 @@ test("the times of a day at a step", () => {
 test("days are added across months and years", () => {
   expect(addDay("2026-12-31", 1)).toBe("2027-01-01");
   expect(addDay("2026-03-01", -1)).toBe("2026-02-28");
+});
+
+/** The examples the server's own readers are checked with too (`tests/test_add_todo.py`, `tests/test_todo_title.py`). */
+const shared = (name: string) => JSON.parse(readFileSync(join(__dirname, "../../../tests/shared", name), "utf-8")) as Array<Record<string, unknown>>;
+
+test("a day typed with no year is the one a reader takes, in every order, and the box and the server agree (S-2430)", () => {
+  for (const row of shared("days_without_a_year.json"))
+    for (const locale of ["en-US", "en-GB"])
+      for (const text of row[locale] as string[]) expect(parseDay(text, { today: String(row.today), locale, words }), `${text} on ${row.today}`).toBe(row.day);
+});
+
+test("a bare hour from 1 to 6 is the afternoon on a 12-hour clock, and is as written on a 24-hour one (S-2435)", () => {
+  for (const { typed, clock_12, clock_24 } of shared("typed_times.json")) {
+    expect(parseTime(String(typed), true), String(typed)).toBe(clock_12);
+    expect(parseTime(String(typed)), String(typed)).toBe(clock_24);
+  }
 });

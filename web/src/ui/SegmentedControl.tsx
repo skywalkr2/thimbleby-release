@@ -21,9 +21,12 @@ export function SegmentedControl<T extends string>(props: {
   /** Names the group for screen readers. */
   label: string;
   options: SegmentOption<T>[];
-  value: T;
+  /** The option that is on; none when nothing has been chosen and nothing is assumed. */
+  value: T | null;
   onChange: (value: T) => void;
   className?: string;
+  /** The choice can't be changed now (offline, locked). */
+  disabled?: boolean;
 }) {
   const inSheet = useInFilterSheet();
   const control = (
@@ -31,7 +34,8 @@ export function SegmentedControl<T extends string>(props: {
       aria-label={props.label}
       selectionMode="single"
       disallowEmptySelection
-      selectedKeys={[props.value]}
+      isDisabled={props.disabled}
+      selectedKeys={props.value === null ? [] : [props.value]}
       onSelectionChange={(keys) => {
         const next = [...keys][0];
         if (next !== undefined) props.onChange(String(next) as T);

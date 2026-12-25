@@ -39,6 +39,10 @@ _PROBLEMS = {
     "throttled": "The address asked to slow down. It is tried again by itself.",
     "outage": "The address didn't answer. It is tried again by itself.",
     "offline": "No connection to the address. It is tried again by itself.",
+    "certificate": (
+        "This computer doesn't trust the address's security certificate. If your company or your antivirus checks "
+        "secure connections, add its certificate to this computer's trusted certificates."
+    ),
 }
 _OTHER_PROBLEM = "The note could not be sent. It is tried again by itself."
 

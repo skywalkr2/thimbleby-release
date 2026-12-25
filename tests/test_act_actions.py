@@ -612,7 +612,8 @@ def test_the_api_shows_what_an_act_does_and_takes_back_a_sent_mailbox_act(api): 
 
     undone = api.post(f"/api/acts/{act_id}/undo").json()
     assert undone["status"] == "undone" and len(api.fake.undone) == 1
-    assert api.post(f"/api/acts/{act_id}/undo").status_code == 409
+    again = api.post(f"/api/acts/{act_id}/undo")  # pressed twice: nothing more is asked for
+    assert again.status_code == 200 and again.json()["status"] == "undone" and len(api.fake.undone) == 1
 
     # several states, and a limit
     other = apply_as_person(api.store, api.cfg, [op], "Drafted an act")

@@ -1,11 +1,11 @@
 import "@testing-library/jest-dom/vitest";
 import { setClockZone } from "../lib/dates";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { Act } from "../lib/acts";
 import { actFixture, actsAnswer, recipient } from "../lib/acts-fixtures";
-import { besidePane, fakeApi, Refuse, renderApp, type Routes } from "../test-utils";
+import { besidePane, fakeApi, Refuse, renderApp, type Routes, snapshotOf } from "../test-utils";
 import { FollowUps } from "./FollowUps";
 
 
@@ -94,6 +94,43 @@ describe("the detail", () => {
     expect(within(pane).getByText("To: The Organizer, organizer@example.com")).toBeInTheDocument();
   });
 
+  test("a reply that goes to another address than its message is from says both, and one that doesn't says nothing", async () => {
+    const asked = "front.desk@example.com";
+    show([actFixture({ action: "reply", recipients: [recipient({ name: asked, address: asked })], reply_from: "no-reply@example.com", reply_address: asked })]);
+    const pane = await screen.findByRole("complementary", { name: `Reply to ${asked}` });
+    expect(within(pane).getByText(`The message came from no-reply@example.com, and asks for replies at ${asked}.`)).toBeInTheDocument();
+  });
+
+  test("one approved with others whose turn failed says why, in the list and beside its content", async () => {
+    show([actFixture({ status: "approved", failure: { unclear: false, kind: "refused", reason: "Something went wrong in the app.", at: "2026-10-28T09:00:00Z" } })]);
+    const pane = await screen.findByRole("complementary");
+    expect(within(pane).getByRole("alert")).toHaveTextContent("It didn't go out: Something went wrong in the app.");
+    expect(screen.getAllByText(/It didn't go out: Something went wrong in the app\./)).toHaveLength(2);
+  });
+
+  test("a reminder the standing yes covers says when it goes by itself, and doesn't say it waits for approval", async () => {
+    show([actFixture({ goes_at: "2026-10-28T09:00:00Z" })]);
+    const pane = await screen.findByRole("complementary");
+    expect(within(pane).getByText(/Goes by itself on .*Oct 28/)).toBeInTheDocument();
+    expect(screen.queryByText(/Waiting for your approval/)).toBeNull();
+    expect(screen.queryByText("To approve")).toBeNull();
+  });
+
+  test("a reply to everyone names who it leaves out, and one that reaches them all says nothing", async () => {
+    show([actFixture({ action: "reply_all", left_out: ["Dana Cole <dana.cole>"] })]);
+    const pane = await screen.findByRole("complementary");
+    expect(within(pane).getByText(/The address couldn't be read for: Dana Cole <dana\.cole>/)).toBeInTheDocument();
+    cleanup();
+    show([actFixture({ action: "reply_all" })]);
+    expect(within(await screen.findByRole("complementary")).queryByText(/couldn't be read for/)).toBeNull();
+  });
+
+  test("a reply to the address its message is from says nothing of another", async () => {
+    show([actFixture({ action: "reply" })]);
+    const pane = await screen.findByRole("complementary", { name: "Reply to Ana Example" });
+    expect(within(pane).queryByText(/asks for replies at/)).toBeNull();
+  });
+
   test("an event the app creates shows its title, time and alarm", async () => {
     show([
       actFixture({
@@ -146,7 +183,6 @@ describe("the detail", () => {
       // Copy reads the yes back as it stands now before it copies.
       "GET acts/XACT-1": () => ({ ...copied, status: "approved" }),
     });
-    await tickReview();
     await user.click(await screen.findByRole("button", { name: "Copy" }));
     await waitFor(async () => expect(await navigator.clipboard.readText()).toContain("Archive 2 messages"));
     const text = await navigator.clipboard.readText();
@@ -234,7 +270,9 @@ describe("after a send", () => {
     });
     await send(user);
     await user.click(await screen.findByRole("button", { name: "Undo" }));
-    expect(await screen.findByText("It couldn't be taken back: The message is no longer in that folder.")).toBeInTheDocument();
+    // The toast's Undo stays, so it can be tried again.
+    expect(await screen.findByText("Couldn't undo this. The message is no longer in that folder.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
   });
 });
 
@@ -276,7 +314,7 @@ describe("what went out", () => {
 
   test("Take back says why when the service refuses, and a refusal kept on the act is shown on its line", async () => {
     const user = userEvent.setup();
-    show([went({ undoable: true, undo_failure: { at: "2026-10-22T10:00:00+00:00", kind: "refused", reason: "The folder is gone." } })], {
+    show([went({ undoable: true, undo_failure: { at: "2026-10-22T10:00:00+00:00", unclear: false, kind: "refused", reason: "The folder is gone." } })], {
       "POST acts/XACT-1/undo": () => ({ id: "XACT-1", status: "sent", reason: "The folder is gone.", changeset: null }),
     });
     const row = (await screen.findByRole("list", { name: "Went out" })).querySelector("li") as HTMLElement;
@@ -284,6 +322,19 @@ describe("what went out", () => {
     await user.click(within(row).getByRole("button", { name: /More actions for/ }));
     await user.click(await screen.findByRole("menuitem", { name: "Take back" }));
     expect((await screen.findAllByText(/It couldn't be taken back: The folder is gone\./)).length).toBeGreaterThan(1);
+  });
+
+  test("a take back without a clear answer is said as not certain, on its line and in the toast", async () => {
+    const user = userEvent.setup();
+    show([went({ undoable: true, undo_failure: { at: "2026-10-22T10:00:00+00:00", kind: "outage", reason: "No answer came.", unclear: true } })], {
+      "POST acts/XACT-1/undo": () => ({ id: "XACT-1", status: "sent", reason: "No answer came.", unclear: true, changeset: null }),
+    });
+    const row = (await screen.findByRole("list", { name: "Went out" })).querySelector("li") as HTMLElement;
+    expect(within(row).getByText(/It isn't certain that this was taken back: No answer came\./)).toBeInTheDocument();
+    await user.click(within(row).getByRole("button", { name: /More actions for/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "Take back" }));
+    expect((await screen.findAllByText(/It isn't certain that this was taken back: No answer came\./)).length).toBeGreaterThan(1);
+    expect(screen.queryByText(/couldn't be taken back/)).toBeNull();
   });
 
   test("nothing sent means no list of what went out", async () => {
@@ -346,5 +397,61 @@ describe("Copy on an approved act with the panel left open", () => {
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe("The proofs\n\nThe proofs ship on Monday.\n\nThanks."));
     expect(act.calls.some((c) => c.route === "GET acts/XACT-1")).toBe(true);
     expect(posts(act.calls)).toEqual([]);
+  });
+});
+
+describe("an Archive the mailbox had no folder for", () => {
+  const act = mailbox("archive", 1, {
+    status: "failed",
+    failure: { unclear: false, kind: "no_folder", reason: "this mailbox has no archive folder yet", at: "2026-10-01T09:00:00+00:00" },
+    pick_folder: { source: "work-mail", reading: "INBOX", chosen: null },
+  });
+  const folders = (names: string[]) => ({ folders: names, sent: null, taken: ["INBOX"], listed: true, spelled: {}, reason: null });
+
+  test("offers the mailbox's folders there, and the one picked files the message", async () => {
+    const calls = show([act], {
+      "GET watch/work-mail/folders": () => folders(["INBOX", "Projets terminés", "Later"]),
+      "POST acts/XACT-1/archive-folder": () => ({ id: "XACT-1", status: "sent", reason: null, changeset: "CS-1" }),
+      "GET acts/XACT-1": () => ({ ...act, status: "sent", undoable: true }),
+    });
+    const list = await screen.findByRole("combobox", { name: "Archive to" });
+    expect(within(await snapshotOf(list)).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a folder", "Projets terminés", "Later"]); // never the one it is in
+    expect(screen.getByRole("button", { name: "Archive there" })).toBeDisabled(); // nothing is chosen for the person
+    expect(screen.queryByRole("button", { name: "Approve the mail change" })).toBeNull(); // it would only be refused again
+    await userEvent.selectOptions(list, "Projets terminés");
+    expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Archive there" }));
+    expect(await screen.findByText("Archived to Projets terminés. The next one goes there too.")).toBeInTheDocument();
+    expect(calls.filter((c) => c.route.startsWith("POST")).map((c) => c.body)).toEqual([{ folder: "Projets terminés", fingerprint: "fp-1" }]);
+  });
+
+  test("a pick that is refused says why beside the list, which is read again", async () => {
+    let gone = false;
+    show([act], {
+      "GET watch/work-mail/folders": () => folders(gone ? ["INBOX", "Later"] : ["INBOX", "Projects", "Later"]),
+      "POST acts/XACT-1/archive-folder": () => {
+        gone = true;
+        return new Refuse(409, "Choose a folder from the list.");
+      },
+    });
+    await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Archive to" }), "Projects");
+    await userEvent.click(screen.getByRole("button", { name: "Archive there" }));
+    expect(await screen.findByText("Choose a folder from the list.")).toBeInTheDocument();
+    await waitFor(async () => expect(within(await snapshotOf(screen.getByRole("combobox", { name: "Archive to" }))).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a folder", "Later"]));
+    expect(screen.getByRole("button", { name: "Archive there" })).toBeDisabled();
+  });
+
+  test("a mailbox that can't be asked for its folders says so and offers to try again", async () => {
+    let offline = true;
+    show([act], {
+      "GET watch/work-mail/folders": () => {
+        if (offline) return new Refuse(409, "The mail server didn't answer.");
+        return folders(["INBOX", "Later"]);
+      },
+    });
+    expect(await screen.findByText("The mailbox's folders couldn't be read: The mail server didn't answer.")).toBeInTheDocument();
+    offline = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("combobox", { name: "Archive to" })).toBeInTheDocument();
   });
 });

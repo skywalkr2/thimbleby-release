@@ -109,3 +109,34 @@ test("Back from a moved-to screen that is kept open (unsaved text) puts the scre
   await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
   expect(window.location.hash).toBe("#people");
 });
+
+/** The browser steps back a moment after it is asked to, as a busy machine does; what the person opens meanwhile is a new entry. */
+const lateBack = () => {
+  const real = window.history.back.bind(window.history);
+  return vi.spyOn(window.history, "back").mockImplementation(() => void window.setTimeout(real, 20));
+};
+
+test("a page opened just as a drawer closes stays open, and nothing under the drawer closes", async () => {
+  window.location.hash = "#before";
+  const under = vi.fn();
+  const view = (open: boolean) => (
+    <>
+      <Open open onClose={under} />
+      <Open open={open} onClose={vi.fn()} />
+    </>
+  );
+  const { rerender } = render(view(true));
+  await settle();
+  const late = lateBack();
+  rerender(view(false));
+  window.location.hash = "#people";
+  await act(() => new Promise<void>((done) => window.setTimeout(done, 80)));
+  expect(late).toHaveBeenCalledTimes(1);
+  late.mockRestore();
+  await waitFor(() => expect(window.location.hash).toBe("#people"));
+  expect(under).not.toHaveBeenCalled();
+  // The page under it closes with Back, as it would have.
+  await back();
+  await waitFor(() => expect(under).toHaveBeenCalledTimes(1));
+  expect(window.location.hash).toBe("#people");
+});

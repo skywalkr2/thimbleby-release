@@ -98,8 +98,8 @@ def test_a_place_that_cannot_be_removed_is_reported_and_the_rest_still_goes(env,
     stuck = next(i.path for i in found.items if i.kind == erase.BACKUP)
     real = erase._remove
 
-    def remove(path):
-        return "it is in use" if str(path) == stuck else real(path)
+    def remove(path, held=None):
+        return "it is in use" if str(path) == stuck else real(path, held)
 
     monkeypatch.setattr(erase, "_remove", remove)
     result = erase.erase(ws, cfg, found.token)
@@ -133,6 +133,74 @@ def test_the_command_refuses_while_the_app_is_running_on_the_workspace(env, caps
         running.close()
 
 
+# ---- what the app can't reach is named, with why (S-1451, S-1603) ----------
+
+
+def test_a_backup_place_that_is_not_there_is_named_under_what_stays_and_nothing_is_passed_over(env, tmp_path):
+    """The drive is unplugged: the list names its folder, the rest still goes, and once it is back its copies are listed
+    to go like any other."""
+    ws, cfg, offsite, synced = env
+    drive = offsite.rename(tmp_path / "drive-in-a-drawer")
+    found = erase.plan(ws, cfg)
+    assert [(i.kind, i.path) for i in found.stays] == [(erase.AWAY, str(offsite)), (erase.SYNCED, str(synced))]
+    assert not [i for i in found.items if i.kind == erase.BACKUP]
+    drive.rename(offsite)
+    back = erase.plan(ws, cfg)
+    assert [i.kind for i in back.stays] == [erase.SYNCED]
+    assert sum(1 for i in back.items if i.kind == erase.BACKUP) == 2
+
+
+def test_a_backup_place_that_does_not_answer_is_named_like_one_that_is_not_there(env, monkeypatch):
+    ws, cfg, offsite, _ = env
+
+    def refuse(base, _ws):
+        raise PermissionError(f"not allowed: {base}")
+
+    monkeypatch.setattr(backup, "owned_copies", refuse)
+    assert (erase.AWAY, str(offsite)) in [(i.kind, i.path) for i in erase.plan(ws, cfg).stays]
+
+
+def test_places_used_earlier_are_named_while_they_hold_copies_or_cannot_be_read(env, tmp_path):
+    ws, _, offsite, _ = env
+    newer = tmp_path / "newer"
+    newer.mkdir()
+    path = ws.config_dir / "storage.yaml"
+    path.write_text(set_key(path.read_text(), ["backups", "targets"], [{"path": str(newer), "label": ""}]))
+    cfg = ws.config(env={})
+    backup.note_started(ws)  # as the app does at every start
+    backup.run_backup(ws, cfg)
+
+    def earlier():
+        return [(i.kind, i.path, i.files > 0) for i in erase.plan(ws, cfg).stays if i.kind != erase.SYNCED]
+
+    assert earlier() == [(erase.EARLIER, str(offsite), True)]
+    aside = offsite.rename(tmp_path / "elsewhere")
+    assert earlier() == [(erase.AWAY, str(offsite), False)]
+    offsite.mkdir()
+    assert earlier() == [], "an earlier place that holds none of this workspace's copies is not worth a line"
+    assert len(list(aside.iterdir())) == 2
+
+
+def test_a_workspace_set_aside_beside_this_one_is_named_and_a_folder_that_only_looks_alike_is_not(env, tmp_path):
+    from engine.startup_recovery import set_aside
+
+    ws, cfg, *_ = env
+    broken = init_workspace(tmp_path / "broken", template=DEMO_B)
+    left = set_aside(broken.root).rename(tmp_path / f"{NAME}-left-2026-01-02-030405")
+    (tmp_path / f"{NAME}-left-overs").mkdir()
+    found = [(i.kind, i.path) for i in erase.plan(ws, cfg).stays if i.kind == erase.LEFT]
+    assert found == [(erase.LEFT, str(left))]
+    result = erase.erase(ws, cfg, erase.plan(ws, cfg).token)
+    assert result.failed == [] and left.is_dir()
+
+
+def test_the_command_says_which_places_it_could_not_reach(env, tmp_path, capsys):
+    ws, _, offsite, _ = env
+    offsite.rename(tmp_path / "away")
+    assert main(["erase", "-w", str(ws.root)]) == 2
+    assert f"Not deleted: {offsite} can't be opened now" in capsys.readouterr().out
+
+
 # ---- the app's own route ----------
 
 TOKEN = "erase-token"
@@ -145,8 +213,8 @@ def api(env, tmp_path):
     from api.app import create_app
 
     ws, cfg, offsite, synced = env
-    stopped: list[bool] = []
-    app = create_app(ws, cfg, TOKEN, ui_dist=tmp_path / "no-ui", on_erased=lambda: stopped.append(True))
+    stopped: list[list[str]] = []
+    app = create_app(ws, cfg, TOKEN, ui_dist=tmp_path / "no-ui", on_erased=stopped.append)
     with TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}) as client:
         client.ws, client.offsite, client.synced, client.stopped = ws, offsite, synced, stopped
         yield client
@@ -163,8 +231,15 @@ def test_the_route_lists_what_goes_and_what_stays(api):
     assert {i["name"] for i in body["items"]} >= {"thimbleby.db", ".git", "data", "config"}
 
 
+def test_the_route_names_a_backup_place_that_is_not_there(api, tmp_path):
+    api.offsite.rename(tmp_path / "away")
+    stays = api.get("/api/erase").json()["stays"]
+    assert ("backup_place_away", str(api.offsite)) in [(i["kind"], i["path"]) for i in stays]
+
+
 def test_the_route_deletes_only_the_list_it_was_given_and_then_the_app_stops(api):
-    token = api.get("/api/erase").json()["token"]
+    listed = api.get("/api/erase").json()
+    token = listed["token"]
     assert api.post("/api/erase", json={"token": "not-it"}).status_code == 409
     assert api.ws.db_path.is_file() and api.stopped == []
     done = api.post("/api/erase", json={"token": token})
@@ -172,7 +247,8 @@ def test_the_route_deletes_only_the_list_it_was_given_and_then_the_app_stops(api
     assert done.json()["failed"] == [] and done.json()["removed"] >= 3
     assert not api.ws.root.exists() and list(api.offsite.iterdir()) == []
     assert (api.synced / "book.md").is_file()
-    assert api.stopped == [True]
+    [gone] = api.stopped  # the app stops, told what was to go
+    assert set(gone) >= {i["path"] for i in listed["items"]}
 
 
 def test_a_hosted_install_never_deletes_its_workspace_from_the_screen(env, tmp_path):

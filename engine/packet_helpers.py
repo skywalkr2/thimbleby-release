@@ -23,6 +23,7 @@ dispatcher: a caller gives `build` the in-process way to do the same work, which
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import importlib
 import logging
@@ -330,11 +331,12 @@ class PacketPool:
         args: tuple = (request_id, today)
         if cfg is not None or off:
             args += (cfg, dict(off) if off else None)
-        return self.run(BUILD_JOB, args, stamp, local)
+        return self.run(BUILD_JOB, args, stamp, local, cfg)
 
-    def run(self, job: str, args: tuple, stamp: str | None, local: Callable[[], Any]) -> Any:
+    def run(self, job: str, args: tuple, stamp: str | None, local: Callable[[], Any], cfg: Any = None) -> Any:
         """Run `job` ("module:function", called with the helper's state and `args`) in a helper and give its result. A
-        refusal (`PacketRefused`) comes back as itself. If no helper answers in time, the job runs through `local`."""
+        refusal (`PacketRefused`) comes back as itself. If no helper answers in time, the job runs through `local`,
+        held to the same time limit (`in_app`); `cfg` words the refusal when that runs over too."""
         if not self.in_use:
             return local()
         if stamp is None:
@@ -358,7 +360,34 @@ class PacketPool:
         if broken and helper.generation == self._generation:
             self.rebuild()
         self._failed(job, reason, broken)
-        return local()
+        return self.in_app(local, cfg)
+
+    def in_app(self, local: Callable[[], Any], cfg: Any = None) -> Any:
+        """`local` run in the caller's process in place of a helper, held to the helpers' time limit: it runs on a
+        thread of its own, and when it has not finished in time the caller gets a refusal for the person
+        (`input.too_slow`) and goes on with other work. A thread can't be stopped, so that run ends by itself and what
+        it built is dropped; building only reads, so nothing is left half done."""
+        finished = threading.Event()
+        outcome: dict[str, Any] = {}
+        context = contextvars.copy_context()
+
+        def work() -> None:
+            try:
+                outcome["value"] = context.run(local)
+            except BaseException as err:  # given to the caller as it was raised
+                outcome["error"] = err
+            finally:
+                finished.set()
+
+        threading.Thread(target=work, name="packet-in-app", daemon=True).start()
+        if not finished.wait(self.timeout):
+            from engine.sides import word
+
+            log.error("A packet built in the app ran over the helpers' time of %ss and was left", self.timeout)
+            raise PacketRefused(word(cfg, "input.too_slow").format(seconds=f"{self.timeout:g}"))
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["value"]
 
     def _answered(self) -> None:
         with self._lock:

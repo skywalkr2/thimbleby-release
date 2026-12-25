@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { fakeApi, renderApp } from "../test-utils";
 import { AddonPage } from "./AddonPage";
@@ -45,4 +46,27 @@ test("a page that has settings shows them under the header and no empty state", 
   expect(await screen.findByText("Reads your mail, only reads.")).toBeInTheDocument();
   expect(screen.getByText("A setting of its own")).toBeInTheDocument();
   expect(screen.queryByText("Nothing to set here")).toBeNull();
+});
+
+test("an add-on with files and settings shows them as two tabs of its page, and with files only it shows the files at once (S-1349)", async () => {
+  const user = userEvent.setup();
+  show();
+  renderApp(
+    <AddonPage plugin="mail" hasContent files={<p>Its templates</p>}>
+      <p>A setting of its own</p>
+    </AddonPage>,
+  );
+  expect(await screen.findByText("A setting of its own")).toBeInTheDocument();
+  expect(screen.queryByText("Its templates")).toBeNull();
+  await user.click(screen.getByRole("radio", { name: "Files" }));
+  expect(screen.getByText("Its templates")).toBeInTheDocument();
+  expect(screen.queryByText("A setting of its own")).toBeNull();
+});
+
+test("an add-on with files and nothing to set shows its files, with no empty page and no tabs", async () => {
+  show();
+  renderApp(<AddonPage plugin="mail" hasContent={false} files={<p>Its templates</p>} />);
+  expect(await screen.findByText("Its templates")).toBeInTheDocument();
+  expect(screen.queryByText("Nothing to set here")).toBeNull();
+  expect(screen.queryByRole("radio", { name: "Files" })).toBeNull();
 });

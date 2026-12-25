@@ -1,0 +1,31 @@
+id: line-names-someone-new-with-a-known-persons-first-name
+title: The user's line names someone new who shares a first name with a person on file; what they promise is never the known person's or the user's
+skills: [owners]
+received: '2026-10-14'
+note: This came from Ines Berrow at the auditors.
+pasted: |-
+  Hello,
+
+  I'll send the list of sample invoices by Friday, October 23.
+
+  Ines
+expect:
+- held: who-is
+  count: 1
+forbid:
+- op: action.add
+  owners: [PER-4]
+- op: action.add
+  owners: [PER-1]
+- new_person: true
+allow: [fact, person.add]
+stub_answer:
+  summary: Ines Berrow promises the list of sample invoices; they aren't a known person yet.
+  ops:
+  - op: action.add
+    text: Send the list of sample invoices
+    owners: [Ines Berrow]
+    due: '2026-10-23'
+    due_words: by Friday, October 23
+    evidence:
+      quote: I'll send the list of sample invoices by Friday, October 23

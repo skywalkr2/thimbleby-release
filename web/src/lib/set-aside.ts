@@ -7,6 +7,7 @@ import { useAct } from "./act";
 import { useActSaved, useFreshFingerprint } from "./settings-save";
 import { useHandedToast, useWaitsForStart, type Waits } from "./handed-toast";
 import { useWords } from "./wording";
+import { undone } from "./undo-outcome";
 
 /** What a screen sets mail aside as: sales mail or automated notices. Personal mail is never set aside. */
 export type Section = S["SortingRuleIn"]["choice"] & S["SetAsideIn"]["section"];
@@ -17,7 +18,12 @@ export interface MailRef {
   title: string;
 }
 /** A message on Handled for you: which list it is on decides what Undo does. */
-export type HandledMail = MailRef & { version: number; tab: S["HandledRow"]["tab"] };
+export type HandledMail = MailRef & {
+  version: number;
+  tab: S["HandledRow"]["tab"];
+  /** One line of the person's own on why a set-aside mail matters, sent with it when it is brought in. */
+  note?: string;
+};
 
 export function useSetAside() {
   const { t, has } = useWords();
@@ -71,7 +77,7 @@ export function useSetAside() {
         () => api.setAsideMail(mail.id, section),
         (done) => ({
           message: t("setaside.done", { title: mail.title, what: what(section) }),
-          undo: () => api.putBack(done.id, done.version),
+          undo: () => undone(api.putBack(done.id, done.version)),
           ...offers(section, done, what(section)),
         }),
         undefined,
@@ -87,13 +93,13 @@ export function useSetAside() {
       let waits: Waits = false;
       return act(
         async () => {
-          const made = await (personal ? api.handledPersonal(mail.id, mail.version) : api.handledWork(mail.id, mail.version));
+          const made = await (personal ? api.handledPersonal(mail.id, mail.version) : api.handledWork(mail.id, mail.version, mail.note));
           waits = await waitsForStart();
           return made;
         },
         (done) => ({
           ...toast(waits, t(personal ? "setaside.personal_done" : "setaside.work_done", { title: mail.title }), t("toast.handed_in_waiting")),
-          undo: () => (mail.tab === "read" ? api.handledUndo(done.id, done.version) : api.setAsideMail(done.id, done.section, done.was)),
+          undo: () => undone((mail.tab === "read" ? api.handledUndo(done.id, done.version) : api.setAsideMail(done.id, done.section, done.was))),
           ...(mail.tab === "read" ? {} : offers("never", done, "")),
         }),
         undefined,
@@ -110,13 +116,13 @@ export function useSetAside() {
       let waits: Waits = false;
       return act(
         async () => {
-          const made = await api.handledAs(mail.id, mail.version, side.id);
+          const made = await api.handledAs(mail.id, mail.version, side.id, mail.note);
           waits = await waitsForStart();
           return made;
         },
         (done) => ({
           ...toast(waits, t("setaside.treat_as_done", { title: mail.title, side: side.name }), t("toast.handed_in_waiting")),
-          undo: () => (mail.tab === "read" ? api.handledUndo(done.id, done.version) : api.setAsideMail(done.id, done.section, done.was)),
+          undo: () => undone((mail.tab === "read" ? api.handledUndo(done.id, done.version) : api.setAsideMail(done.id, done.section, done.was))),
           ...(mail.tab === "read" ? {} : offers("never", done, "")),
         }),
         undefined,

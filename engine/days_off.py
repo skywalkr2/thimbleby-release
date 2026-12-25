@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Any
 
+from engine import written_dates
 from engine.config.schema import WEEKDAYS
 from engine.due_phrases import Holiday, holiday_date, load_holidays
 
@@ -200,13 +201,24 @@ def non_working(view: Any, cfg: Any, person_id: str, start: date, end: date) -> 
     return [(day, ", ".join(found[day])) for day in sorted(found)]
 
 
+def not_worked(view: Any, cfg: Any, person_id: str | None, start: date, end: date) -> set[date]:
+    """The days from `start` to `end` (both included) the person using the app doesn't work: the workspace's holidays,
+    their teams' days off and their own away periods. Weekly rest days are the working week's to say."""
+    if end < start:
+        return set()
+    off = {day for day, _ in holidays_off(cfg, None, start, end)}
+    return off | ({day for day, _ in non_working(view, cfg, person_id, start, end)} if person_id else set())
+
+
 def off_on(view: Any, cfg: Any, person_id: str, day: date, name: str, side: Any = EVERY_SIDE) -> str | None:
     """Words saying why a person is off on a day ("Sam's team is off on Thu 11/26 (Thanksgiving)", "Sam is away on Thu
     11/26 (vacation)"), or None when they work that day. `name` is how the person is named in the words."""
     found = kinds(view, cfg, person_id, day, day, side)
     if not found:
         return None
-    when = f"{day.strftime('%a')} {day.month}/{day.day}"
+    when = f"{day.strftime('%a')} {day.month}/{day.day}" + (
+        "" if day.year == written_dates.present_day().year else f"/{day.year}"
+    )
     team = [r for _, whose, r in found if whose == "team"]
     own = [r for _, whose, r in found if whose == "own"]
     parts = []
@@ -299,6 +311,8 @@ def packet_section(view: Any, cfg: Any, today: date, people: Iterable[str], name
     """The days off ahead of the people an input names, for the request part of a packet; empty when the setting is
     zero or none of them has a day off in the next `steward.dates.days_off_weeks` weeks. The assistant reads it to give
     each to-do the working day that fits its owner; nothing here chooses a date."""
+    from engine.origin import marked_words, written_from_outside
+
     weeks = cfg.steward.dates.days_off_weeks
     if weeks <= 0:
         return ""
@@ -307,7 +321,11 @@ def packet_section(view: Any, cfg: Any, today: date, people: Iterable[str], name
     for pid in sorted(people):
         days = non_working(view, cfg, pid, today, last)
         if days:
-            lines.append(f"- {pid} {names.get(pid, pid)}: {said(_runs(days))}")
+            words = said(_runs(days))
+            person = view.get("person", pid)
+            if person is not None and written_from_outside(view, person, "away"):
+                words = marked_words(pid, words)  # an away period read from someone's mail: its words are outside
+            lines.append(f"- {pid} {names.get(pid, pid)}: {words}")
     if not lines:
         return ""
     head = (

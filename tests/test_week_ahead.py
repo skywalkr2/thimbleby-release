@@ -182,6 +182,20 @@ def test_the_week_runs_from_its_first_working_day_through_six_days_later(env):
     assert week_ahead.week_of(cfg, FIRST + timedelta(days=5))[0] == FIRST + timedelta(days=7)
 
 
+def test_on_a_saturday_and_a_sunday_the_card_is_next_weeks_so_the_screen_can_name_it_next_week(env):
+    """S-1301: the weekend belongs to the week that starts after it, so the card's first day is after today and after
+    the last day of the week the Schedule draws for today (the screen names such a card "Next week")."""
+    _, cfg, _ = env
+    for ahead in (5, 6):
+        today = FIRST + timedelta(days=ahead)
+        first, last = week_ahead.week_of(cfg, today)
+        assert first > today
+        assert (first, last) == (FIRST + timedelta(days=7), FIRST + timedelta(days=13))
+    # A weekday's week holds today, so it is "This week".
+    first, last = week_ahead.week_of(cfg, FIRST + timedelta(days=4))
+    assert first <= FIRST + timedelta(days=4) <= last
+
+
 # ---- Today is not repeated -------------------------------------------------------------------------------------------
 
 
@@ -242,6 +256,15 @@ def test_a_row_citing_a_record_outside_the_week_is_refused(env):
 def test_a_row_with_days_outside_the_week_is_refused(env):
     parcel = delivery(env[2], "Parcel", day(2))
     assert "outside the week" in problems(env, [R(parcel, 9)])[0]
+
+
+def test_a_row_whose_day_is_not_its_records_is_refused_with_the_day_the_record_has(env):
+    """S-2242: a day inside the week is not enough: it is the record's own."""
+    parcel = delivery(env[2], "Parcel", day(2))
+    offer = entry(env[2], "Offer window", day(1), day(4))
+    assert problems(env, [R(parcel, 3)]) == [f"{parcel} is on {day(2)}, not on the days its row gives"]
+    assert problems(env, [R(offer, 1)]) == [f"{offer} is on {day(1)} to {day(4)}, not on the days its row gives"]
+    assert problems(env, [R(parcel, 2), R(offer, 1, 4)]) == []
 
 
 def test_a_day_written_as_year_month_day_numbers_in_the_prose_is_returned(env):
@@ -364,6 +387,43 @@ def test_asking_again_while_the_assistant_has_one_in_hand_is_refused(env):
     week_ahead.read_again(store, cfg, NOW)
     with pytest.raises(StoreError, match="already"):
         week_ahead.read_again(store, cfg, NOW)
+
+
+def test_asking_again_shows_where_the_new_reading_stands_beside_the_reading_already_there(env):
+    """The reading the week has stays; the one asked for is told apart from it: with the assistant, waiting for the go,
+    or stopped with the reason. While one is in hand it can't be asked for again."""
+    ws, cfg, store = env
+    parcel = delivery(store, "Parcel", day(2))
+    set_responder(lambda task: answer([{"from_day": day(2), "words": "A parcel arrives", "source": parcel}]))
+    run(env, week_ahead.read_again(store, cfg, NOW))
+    kept = week_ahead.card_of(ws, store, cfg, NOW)
+    assert (kept.state, kept.asked, kept.can_ask) == ("read", None, True)
+
+    later = NOW + timedelta(minutes=1)
+    request = week_ahead.read_again(store, cfg, later)
+
+    def card():
+        found = week_ahead.card_of(ws, store, cfg, later)
+        assert (found.state, found.sentence, found.request) == ("read", kept.sentence, request)
+        return found
+
+    def put(**fields) -> None:
+        with store.transaction() as tx:
+            current = tx.get("request", request)
+            tx.update("request", request, fields, _W, read_version=current.version)
+
+    assert (card().asked, card().can_ask) == ("working", False)
+    put(state="running")
+    assert (card().asked, card().can_ask) == ("working", False)
+    put(state="needs_you", approval="required", estimate_usd=1.2)
+    assert (card().asked, card().estimate_usd, card().can_ask) == ("needs_go", 1.2, False)
+    put(state="needs_you", approval=None, waiting="No AI account can do this.")
+    assert (card().asked, card().waiting, card().can_ask) == ("stopped", "No AI account can do this.", False)
+    put(state="failed", waiting="The answer couldn't be read.")
+    assert (card().asked, card().waiting, card().can_ask) == ("stopped", "The answer couldn't be read.", True)
+    put(state="done", waiting=None)
+    finished = week_ahead.card_of(ws, store, cfg, later)
+    assert (finished.state, finished.asked, finished.can_ask) == ("read", None, True)
 
 
 # ---- once a week, never silently on every open -----------------------------------------------------------------------
@@ -517,6 +577,24 @@ def test_the_route_gives_the_card_and_each_row_names_the_record_to_open(client):
     assert body["state"] == "rules" and body["sentence"] is None and body["read_again"] is True
     row = next(r for r in body["rows"] if r["link"]["id"] == parcel)
     assert (row["words"], row["kind"], row["link"]["kind"]) == ("Parcel", "delivery", "event")
+
+
+def test_the_route_says_a_reading_asked_for_again_is_in_hand_and_offers_no_second_one(client):
+    http, store, app = client
+    now = app.state.worker.now()
+    cfg = store.plugins.cfg
+    first, _ = week_ahead.week_of(cfg, now.date())
+    delivery(store, "Parcel", (first + timedelta(days=2)).isoformat())
+    with store.transaction() as tx:
+        me = People(store, cfg).pm
+        kept = {"read_sentence": "One parcel.", "read_at": now.isoformat(), "read_rows": []}
+        tx.create("week_plan", {"person": me, "week": first.isoformat(), **kept}, _W)
+    before = http.get("/api/week-ahead").json()
+    assert (before["state"], before["asked"], before["read_again"]) == ("read", None, True)
+    assert http.post("/api/week-ahead/read").status_code == 200
+    after = http.get("/api/week-ahead").json()
+    assert (after["state"], after["asked"], after["read_again"]) == ("read", "working", False)
+    assert after["sentence"] == "One parcel."
 
 
 def test_not_this_week_and_its_undo_on_the_routes_and_read_again_is_one_request(client):
@@ -685,17 +763,229 @@ def test_on_the_last_working_day_the_week_ahead_is_the_weekend_alone(env):
     assert week_ahead.items(store, cfg, friday, FIRST + timedelta(days=7), FIRST + timedelta(days=6)) == []
 
 
-def test_only_a_change_to_the_week_aheads_own_request_names_its_card_for_the_live_stream(env):
-    ws, cfg, store = env
-    position, _ = store.read().changed_kinds(0)
+# ---- the days are the records' own (S-2242) --------------------------------------------------------------------------
+
+
+SENTENCE = "A light week with the review on Thursday."
+
+
+def read_with(env, *rows, sentence=SENTENCE):
+    """The assistant reads the week and answers with these rows: a source, its first day and its words."""
+    _, cfg, store = env
+    given = [{"from_day": day(n), "words": words, "source": source} for source, n, words in rows]
+    set_responder(lambda task: answer(given, sentence))
+    run(env, week_ahead.read_again(store, cfg, NOW))
+    assert plan_of(env).data["read_sentence"] == sentence
+
+
+def change(store, kind, record, **fields):
     with store.transaction() as tx:
-        other = tx.create(
-            "request", {"task": "extract", "origin": "pm", "state": "queued", "created_at": NOW.isoformat()}, _W
-        ).id
-    after, kinds = store.read().changed_kinds(position)
-    assert other and week_ahead.touched_families(store, position, kinds) == []
-    fact(store, "Tomorrow's thing", day(1))
-    week_ahead.read_again(store, cfg, NOW)
-    _, kinds = store.read().changed_kinds(after)
-    assert week_ahead.touched_families(store, after, kinds) == ["week-ahead"]
-    assert week_ahead.touched_families(store, after, ["fact"]) == []
+        tx.update(kind, record, fields, _W, read_version=tx.get(kind, record).version)
+
+
+def card(env, now=NOW):
+    ws, cfg, store = env
+    return week_ahead.card_of(ws, store, cfg, now)
+
+
+def shown(env, now=NOW):
+    return [(r.source, r.from_day.isoformat(), r.words) for r in card(env, now).rows]
+
+
+def at_ten(n):
+    return {"start": f"{day(n)}T10:00:00+00:00", "end": f"{day(n)}T11:00:00+00:00"}
+
+
+def test_a_meeting_moved_after_the_reading_shows_on_its_new_day_without_the_words_that_named_the_old_one(env):
+    _, cfg, store = env
+    review = entry(store, "Design review", **at_ten(3), attendees=[{"name": "Dana Fictional"}])
+    parcel = delivery(store, "Parcel", day(4))
+    read_with(env, (review, 3, "The review is on Thursday"), (parcel, 4, "A parcel of ink arrives"))
+    assert card(env).sentence == SENTENCE
+    change(store, "event", review, **at_ten(5))
+    assert shown(env) == [(parcel, day(4), "A parcel of ink arrives"), (review, day(5), "Design review")]
+    assert card(env).sentence is None
+    change(store, "event", review, **at_ten(3))  # moved back: what was said is so again
+    assert card(env).sentence == SENTENCE and shown(env)[0] == (review, day(3), "The review is on Thursday")
+
+
+def at_two(n):
+    return {"start": f"{day(n)}T14:00:00+00:00", "end": f"{day(n)}T15:00:00+00:00"}
+
+
+def test_a_change_that_is_not_of_the_day_leaves_the_assistants_words_that_hold_no_time(env):
+    _, _, store = env
+    review = entry(store, "Design review", **at_ten(3), attendees=[{"name": "Dana Fictional"}])
+    read_with(env, (review, 3, "The review is on Thursday"))
+    assert [r.at for r in card(env).rows] == ["10:00"]
+    change(store, "event", review, **at_two(3), where="Room 2")
+    assert shown(env) == [(review, day(3), "The review is on Thursday")] and card(env).sentence == SENTENCE
+    assert [r.at for r in card(env).rows] == ["14:00"], "the time beside them is the one the record has now"
+
+
+@pytest.mark.parametrize(
+    "words", ["The review is on Thursday at 10:00", "Review at ten with Dana", "Thursday morning is the review"]
+)
+def test_a_meeting_moved_within_its_day_shows_the_new_time_and_never_the_words_that_say_the_old_one(env, words):
+    _, _, store = env
+    review = entry(store, "Design review", **at_ten(3), attendees=[{"name": "Dana Fictional"}])
+    read_with(env, (review, 3, words), sentence="A light week with the review on Thursday at 10:00.")
+    (row,) = card(env).rows
+    assert (row.words, row.at) == (words, None), "the words say the time, so it isn't said twice"
+    change(store, "event", review, **at_two(3))
+    drawn = card(env)
+    assert [(r.words, r.at) for r in drawn.rows] == [("Design review", "14:00")] and drawn.sentence is None
+    change(store, "event", review, **at_ten(3))  # put back: what was said is so again
+    assert card(env).rows == (row,) and card(env).sentence is not None
+
+
+def test_a_reading_kept_without_its_times_shows_the_records_words_where_its_own_name_a_time(env):
+    _, _, store = env
+    review = entry(store, "Design review", **at_ten(3), attendees=[{"name": "Dana Fictional"}])
+    read_with(env, (review, 3, "The review is on Thursday at 10:00"))
+    change(store, "week_plan", plan_of(env).id, read_when=None)
+    assert [(r.words, r.at) for r in card(env).rows] == [("Design review", "10:00")]
+
+
+def test_the_time_of_a_meeting_kept_in_another_time_zone_is_the_persons_own(env):
+    _, _, store = env
+    entry(store, "Design review", f"{day(3)}T10:00:00-04:00", f"{day(3)}T11:00:00-04:00")
+    ws, cfg, _ = env
+    (item,) = week_ahead.candidates(ws, store, cfg, NOW)
+    assert (item.at, item.detail) == ("14:00", "at 14:00")
+    assert [(r.words, r.at) for r in card(env).rows] == [("Design review", "14:00")]
+
+
+def test_what_came_after_a_full_reading_is_counted_beside_the_card_and_never_dropped(env):
+    _, cfg, store = env
+    most = cfg.steward.week_ahead.max_rows
+    kept = [fact(store, f"Day {n}", day(3 + n % 3)) for n in range(most)]
+    read_with(env, *((f, 3 + n % 3, f"Matter {n}") for n, f in enumerate(kept)), sentence="A quiet start.")
+    assert card(env).more == () and card(env).sentence == "A quiet start."
+    late = fact(store, "The contract ends", day(2))
+    drawn = card(env)
+    assert len(drawn.rows) == most and late not in [r.source for r in drawn.rows]
+    assert [(r.source, r.words) for r in drawn.more] == [(late, "The contract ends")]
+    assert drawn.sentence is None, "the start isn't quiet any more"
+    week_ahead.set_aside(store, cfg, NOW, late)
+    assert card(env).more == () and card(env).sentence == "A quiet start."
+
+
+def test_a_reading_that_never_saw_what_today_held_keeps_its_sentence(env):
+    """What Today had a line for when the week was read was left out of what the assistant got, and came before it."""
+    _, cfg, store = env
+    due = due_today(store, cfg)
+    parcel = delivery(store, "Parcel", day(4))
+    assert due in week_ahead.on_today(env[0], store, cfg, NOW)
+    read_with(env, (parcel, 4, "A parcel of ink arrives"))
+    assert card(env).sentence == SENTENCE
+
+
+def test_the_sentence_goes_when_something_it_was_given_and_left_without_a_row_changes_its_day(env):
+    _, _, store = env
+    review = entry(store, "Design review", **at_ten(3), attendees=[{"name": "Dana Fictional"}])
+    parcel = delivery(store, "Parcel", day(4))
+    read_with(env, (parcel, 4, "A parcel of ink arrives"), sentence="A quiet start.")
+    change(store, "event", review, **at_ten(1))
+    assert card(env).sentence is None and [r.source for r in card(env).rows] == [parcel]
+
+
+@pytest.mark.parametrize("gone", [{"cancelled": True}, at_ten(12)], ids=["called off", "moved to a later week"])
+def test_a_meeting_that_left_the_week_takes_its_row_and_the_sentence_with_it(env, gone):
+    _, _, store = env
+    review = entry(store, "Design review", **at_ten(3), attendees=[{"name": "Dana Fictional"}])
+    parcel = delivery(store, "Parcel", day(4))
+    read_with(env, (review, 3, "The review is on Thursday"), (parcel, 4, "A parcel of ink arrives"))
+    change(store, "event", review, **gone)
+    assert shown(env) == [(parcel, day(4), "A parcel of ink arrives")] and card(env).sentence is None
+
+
+def test_a_to_do_finished_or_a_day_gone_by_leaves_the_sentence_as_it_was(env):
+    _, cfg, store = env
+    task = todo(store, cfg, "Send the notes", day(2))
+    parcel = delivery(store, "Parcel", day(4))
+    read_with(env, (task, 2, "The notes go out"), (parcel, 4, "A parcel of ink arrives"))
+    change(store, "action", task, status="done")
+    assert card(env).sentence == SENTENCE and [r[0] for r in shown(env)] == [parcel]
+    thursday = NOW + timedelta(days=3)
+    assert card(env, thursday).sentence == SENTENCE and [r[0] for r in shown(env, thursday)] == [parcel]
+
+
+def test_what_came_after_the_reading_has_a_row_by_rule_and_what_the_assistant_left_out_stays_out(env):
+    _, cfg, store = env
+    review = entry(store, "Design review", **at_ten(3), attendees=[{"name": "Dana Fictional"}])
+    left_out = fact(store, "The library card runs out", day(2))
+    read_with(env, (review, 3, "The review is on Thursday"))
+    late = fact(store, "The case reply is due", day(1))
+    assert shown(env) == [
+        (late, day(1), "The case reply is due"),
+        (review, day(3), "The review is on Thursday"),
+    ]
+    assert left_out not in [r[0] for r in shown(env)]
+    assert card(env).sentence is None, "it was said of a week without it"
+    week_ahead.set_aside(store, cfg, NOW, late)
+    assert [r[0] for r in shown(env)] == [review] and card(env).sentence == SENTENCE
+
+
+def test_rows_by_rule_come_after_the_assistants_when_the_most_rows_are_counted(env):
+    _, cfg, store = env
+    cfg.steward.week_ahead.max_rows = 2
+    review = entry(store, "Design review", **at_ten(5), attendees=[{"name": "Dana Fictional"}])
+    read_with(env, (review, 5, "The review is on Saturday"))
+    first, second = fact(store, "First", day(1)), fact(store, "Second", day(2))
+    assert [r[0] for r in shown(env)] == [first, review]
+    assert [r.source for r in card(env).more] == [second]
+
+
+def test_a_reading_kept_before_its_records_were_kept_adds_nothing(env):
+    """Nothing says what the assistant was shown for it, so nothing is claimed to be new."""
+    _, cfg, store = env
+    review = entry(store, "Design review", **at_ten(3), attendees=[{"name": "Dana Fictional"}])
+    read_with(env, (review, 3, "The review is on Thursday"))
+    change(store, "week_plan", plan_of(env).id, read_records=None, read_from=None)
+    fact(store, "The case reply is due", day(1))
+    assert [r[0] for r in shown(env)] == [review] and card(env).sentence == SENTENCE
+
+
+def test_the_card_says_when_the_week_was_read_and_drawing_it_asks_for_nothing_and_writes_nothing(env):
+    _, _, store = env
+    review = entry(store, "Design review", **at_ten(3), attendees=[{"name": "Dana Fictional"}])
+    assert card(env).read_at is None
+    read_with(env, (review, 3, "The review is on Thursday"))
+    change(store, "event", review, **at_ten(5))
+    fact(store, "The case reply is due", day(1))
+    set_responder(lambda task: pytest.fail("drawing the card ran the assistant"))
+    held = (len(store.read().list("request")), len(store.read().list("run")), len(store.read().ledger()))
+    assert card(env).read_at == datetime.fromisoformat(str(plan_of(env).data["read_at"]))
+    assert held == (len(store.read().list("request")), len(store.read().list("run")), len(store.read().ledger()))
+
+
+def test_a_meeting_of_a_real_calendar_moved_after_the_reading_shows_on_its_new_day(tmp_path):
+    from tests.repeating_calendar import Calendars, meeting
+
+    made = Calendars(tmp_path, "work")
+    monday = datetime(2030, 3, 11, 6, 0, tzinfo=UTC)
+    # A weekly one beside it: what repeats is not something the week is told of, before the move or after.
+    weekly = meeting(uid="weekly@calendar.example.com", title="Weekly call", rule="FREQ=WEEKLY;BYDAY=MO")
+    once = "once@calendar.example.com"
+    made.write("work", weekly, meeting(uid=once, start="20300313T090000Z", end="20300313T100000Z", rule=None))
+    made.read(monday - timedelta(days=4))
+    made.read(monday)
+    args = (made.ws, made.store, made.cfg, monday)
+    (before,) = week_ahead.card_of(*args).rows
+    assert before.from_day.isoformat() == "2030-03-13"
+    without_first_go(made.ws.config_dir)
+    made.cfg = made.ws.config(env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "UTC"})
+    row = {"from_day": "2030-03-13", "words": "The review is on Wednesday", "source": before.source}
+    set_responder(lambda task: answer([row], "One review, on Wednesday."))
+    request = week_ahead.read_again(made.store, made.cfg, monday)
+    process(made.ws, made.store, made.cfg, Router(made.cfg, made.store, env={}), request, now=monday)
+    set_responder(None)
+    assert week_ahead.card_of(made.ws, made.store, made.cfg, monday).sentence == "One review, on Wednesday."
+    made.write("work", weekly, meeting(uid=once, start="20300315T140000Z", end="20300315T150000Z", rule=None))
+    tuesday = monday + timedelta(days=1)
+    made.read(tuesday)
+    drawn = week_ahead.card_of(made.ws, made.store, made.cfg, tuesday)
+    assert [(r.from_day.isoformat(), r.words) for r in drawn.rows] == [("2030-03-15", "Harbor review")]
+    assert drawn.sentence is None
+    made.store.close()

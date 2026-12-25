@@ -3,6 +3,7 @@ second_move_days: 14   # a second move of the same date within this many days sh
 default_stance: alongside   # who a new person is to you until you say otherwise
 tracks: [dates, decisions]   # what you track: no question is drafted about anything else
 background_stuck_after_minutes: 10   # background work that has not checked in for this many minutes is shown as stuck
+background_failing_after: 5   # a step of background work that fails this many times in a row is a line on Today
 fetch_deadline_minutes: 5   # one fetch or import step over this many minutes is reported as over its time
 ai_step_deadline_minutes: 10   # one AI step over this many minutes is reported as over its time
 job_deadline_minutes: 30   # a pass of background work over this many minutes is noted as long; it is stuck only if it stops moving
@@ -41,7 +42,7 @@ brief:
   overnight_from: "18:00"   # what changed since this time on the last working day before today is what changed overnight
   weekly_day: monday   # the day the Monday briefing shows
   max_lines: 5   # the most lines one section shows; the rest become one line saying how many more
-  goals_min: 3   # the fewest goals for the week you confirm
+  goals_min: 1   # the fewest goals for the week you confirm
   goals_max: 5   # the most goals for the week
   offer_reminders: true   # the morning brief offers a reminder for a to-do with a day coming up and no reminder
   remind_within_days: 3   # a to-do's day can be up to this many days ahead for a reminder to be offered
@@ -76,6 +77,7 @@ attention:
   daily_cap: 5   # the most suggestions Today shows in a day; the rest wait for the morning brief
   threshold: 0.0   # a suggestion that matters less than this (0 to 1) is not shown
   quiet_after_dismissals: 3   # putting off the same kind of suggestion this many times keeps that kind for the morning brief; 0 is off
+  question_again_days: 2   # after Not now on a question, it stays off Today this many days, then comes back
   stop_after_dismissals: 0   # putting it off this many times stops that kind altogether; 0 never stops one
   learn_days: 30   # how many days back dismissals are counted
   keep_showing_days: 14   # after Keep showing, how many days before Today asks again about quieting or stopping a kind
@@ -85,8 +87,6 @@ attention:
     escalate: 0.8   # how much each kind of suggestion matters, from 0 to 1
     unfiled: 0.4
     stale: 0.4
-    learned: 0.3
-    catch_up: 0.2
     area: 0.3
     pattern: 0.5
 dates:
@@ -112,6 +112,7 @@ facts:
     other: 90   # any other fact
 areas:
   propose_after: 4   # items under the personal project sharing a word before an area is offered; 0 never offers one
+  declined_share: 0.5   # after an area is turned down, a later suggestion made at least this much (0 to 1) of the same senders or conversations is not made; 0 turns it off
 capture:
   audio_kbps: 64   # the bit rate assumed for a voice note, to estimate its length before it is turned into text
   max_audio_mb: 25   # the largest voice note handed in

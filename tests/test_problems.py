@@ -178,8 +178,9 @@ def test_the_days_and_the_most_bound_the_list(home):
     ws, cfg, account = home
     store = Store(ws.db_path, cfg=cfg)
     task = next(iter(cfg.ai.tasks))
-    for hours in (1, 2, 3, 30, 80):
-        make_run(store, NOW - timedelta(hours=hours), provider=account, task=task, detail=f"HTTP 500: down {hours}")
+    # Five different failures, since alike ones are one line (S-1843).
+    for hours, status in zip((1, 2, 3, 30, 80), (500, 502, 503, 504, 520), strict=True):
+        make_run(store, NOW - timedelta(hours=hours), provider=account, task=task, detail=f"HTTP {status}: down")
     base = {"storage.backups.automatic": False}
 
     def seen(**flags):
@@ -340,3 +341,118 @@ def test_a_stopped_request_shows_its_rounds_reasons_and_the_report_names_only_th
     assert "round 1: sent back by evidence, targets" in line["text"] and "round 2: sent back by cut-off" in line["text"]
     sent = json.dumps(lines)
     assert "Harbour lantern supper" not in sent and "Nothing cut off" not in sent and answer not in sent
+
+
+# --- a path with a space, and the known folders (S-1838) ------------------------------------------------------------
+
+WIN_WORK = "C:\\Users\\someone\\OneDrive - Employer Ltd\\Clients\\Client merger\\term sheet.docx"
+MAC_DOCS = "/Users/someone/Documents/Private papers/letter to counsel.pdf"
+MAC_SUPPORT = "/Users/someone/Library/Application Support/Thimbleby/Private plans/notes on it.md"
+UNC = "\\\\fileserver\\Client Share\\Private folder\\minutes of the board.docx"
+_PRIVATE_WORDS = ("Employer", "Client merger", "term sheet", "Private", "counsel", "notes on it", "board", "Share")
+
+
+@pytest.mark.parametrize("path", [WIN_WORK, MAC_DOCS, MAC_SUPPORT, UNC])
+@pytest.mark.parametrize("quoted", [True, False])
+def test_a_path_holding_a_space_is_masked_whole_quoted_or_not(path, quoted):
+    # Quoted as an OSError writes it: the path as Python shows a string, backslashes doubled.
+    text = str(PermissionError(13, "Permission denied", path)) if quoted else f"Couldn't write {path} just now"
+    masked = problems.mask(text)
+    for word in _PRIVATE_WORDS:
+        assert word not in masked, (word, masked)
+    assert problems.PATH in masked
+    assert masked.endswith("just now") if not quoted else masked.startswith("[Errno 13] Permission denied")
+
+
+def test_a_home_folder_whose_name_holds_a_space_is_swapped_before_the_path_rule_runs():
+    home = "C:\\Users\\Some Person"
+    error = FileNotFoundError(2, "No such file or directory", home + "\\Documents\\Private letters\\a referral.pdf")
+    masked = problems.Masker(folders=((home, problems.HOME),))(str(error))
+    for word in ("Some", "Person", "Private", "referral"):
+        assert word not in masked, (word, masked)
+    assert masked.startswith("[Errno 2] No such file or directory")
+
+
+def test_the_known_folders_are_named_and_what_is_under_them_masked(home):
+    ws, _cfg, _name = home
+    source = "/srv/shared/Team folder"
+    backup = "/Volumes/Backup Disk/Copies"
+    synced = "/srv/sync/Synced Work"
+    found = dict(problems.known_folders(ws, _with_folders(ws, source, backup, synced)))
+    assert found[source] == problems.SOURCE and found[backup] == problems.BACKUP and found[synced] == problems.SYNC
+    assert found[str(ws.root)] == problems.WORKSPACE
+    hide = problems.Masker(folders=tuple(found.items()))
+    for folder, label in ((source, "<source>"), (backup, "<backup>"), (synced, "<sync>")):
+        masked = hide(f"Couldn't read {folder}/Private plan for it.docx today")
+        assert masked == f"Couldn't read {label}/{problems.PATH} today", masked
+    assert hide(f"wrote {ws.root}") == "wrote <workspace>"
+
+
+def test_a_known_folder_under_a_name_that_looks_like_an_address_is_still_named():
+    folder = "/Users/sam@example.com/Library/Thimbleby"
+    hide = problems.Masker(folders=((folder, problems.WORKSPACE),))
+    assert hide(f"wrote {folder}") == "wrote <workspace>"
+    assert (
+        hide(f"wrote {folder}/data, sent to sam@example.com") == f"wrote <workspace>/{problems.PATH}, sent to <address>"
+    )
+
+
+def _with_folders(ws, source: str, backup: str, synced: str):
+    import yaml
+
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"sources": [{"id": "team", "connector": "folder", "settings": {"path": source}}]}),
+        encoding="utf-8",
+    )
+    storage = ws.config_dir / "storage.yaml"
+    data = yaml.safe_load(storage.read_text(encoding="utf-8")) if storage.exists() else {}
+    data = data or {}
+    data.setdefault("backups", {})["targets"] = [{"path": backup}]
+    data.setdefault("sync", {})["folder"] = synced
+    storage.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return ws.config(env={})
+
+
+def test_the_reports_details_hold_no_part_of_a_path_with_a_space():
+    from engine import report_send
+
+    try:
+        raise PermissionError(13, "Permission denied", WIN_WORK)
+    except PermissionError as err:
+        out = report_send.details_text(f"2026-01-01 ERROR engine.x: write failed for {MAC_DOCS}", error=err)
+    for word in _PRIVATE_WORDS:
+        assert word not in out, (word, out)
+
+
+# --- an error's type and a KeyError's key (S-1840) ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "sqlite3.OperationalError: database is locked",
+        "engine.storage.store.StoreError: the store is closed",
+        "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)",
+        "httpx.ConnectTimeout: timed out",
+        "KeyError: 'threadId'",
+    ],
+)
+def test_an_errors_type_and_a_missing_key_stay_readable(line):
+    assert problems.mask(line) == line
+
+
+def test_the_reports_hints_say_what_it_carries_and_never_promise_the_services_own_words():
+    """A problem line holds the error's kind and status, never the service's words (S-1842): the texts that describe
+    it say so, where the person decides whether to include it and in the setting that bounds it."""
+    from pathlib import Path
+
+    from engine.config.schema import UiFile
+
+    words = json.loads((Path(__file__).parent.parent / "web/src/wording/en.json").read_text(encoding="utf-8"))
+    for text in (
+        words["report.include_hint"],
+        words["feedback.problems_hint"],
+        UiFile.model_fields["feedback_problem_days"].description or "",
+    ):
+        assert "the error the service gave" not in text and "service's error text" not in text, text
+        assert "never the service's own words" in text, text

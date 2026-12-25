@@ -121,6 +121,49 @@ def test_a_promise_moved_enough_times_is_a_redated_pattern_not_a_moved_one(env):
     assert [f.subject for f in patterns.redated_promises(store, cfg)] == [made]
 
 
+def edit_day(client, store, record_id, day) -> str:
+    """The person moves the day on the to-do's own row, as its Edit does. Returns the change, which Undo takes back."""
+    body = {
+        "kind": "action",
+        "id": record_id,
+        "fields": {"due": day},
+        "read_version": store.read().get("action", record_id).version,
+    }
+    done = client.post("/api/records/edit", json=body)
+    assert done.status_code == 200, done.text
+    return done.json()["changeset"]
+
+
+def undo(client, changeset) -> None:
+    done = client.post(f"/api/changesets/{changeset}/undo", json={})
+    assert done.status_code == 200 and not done.json()["skipped"], done.text
+
+
+def test_a_move_taken_back_with_undo_and_the_undo_count_as_nothing(api):
+    client, store, cfg = api
+    assert cfg.steward.patterns.redated_times == 2  # so one move and its Undo would reach it, counted as two
+    made = add(store, "Send the cover", due="2026-11-02", promised_to=[OTHER], basis="said")
+    undo(client, edit_day(client, store, made, "2026-11-05"))
+    assert store.read().get("action", made).data["due"] == "2026-11-02"
+    assert patterns.date_moves(store.read()) == {}
+    assert lines(client) == []  # Today never says a promise moved twice when it never moved
+    # Moved again and kept: one move. A second one kept is the pattern, counted without the one taken back.
+    edit_day(client, store, made, "2026-11-06")
+    assert patterns.date_moves(store.read()) == {made: 1} and lines(client) == []
+    edit_day(client, store, made, "2026-11-09")
+    assert patterns.date_moves(store.read()) == {made: 2}
+    assert [line["state"] for line in lines(client)] == [patterns.REDATED]
+
+
+def test_an_undo_takes_back_only_its_own_move(api):
+    client, store, _ = api
+    made = add(store, "Send the cover", due="2026-11-02", promised_to=[OTHER], basis="said")
+    edit_day(client, store, made, "2026-11-05")
+    edit_day(client, store, made, "2026-11-06")
+    undo(client, edit_day(client, store, made, "2026-11-09"))
+    assert patterns.date_moves(store.read()) == {made: 2}
+
+
 def test_only_the_persons_own_open_to_dos_count_and_a_repeating_or_held_one_does_not(env):
     _, cfg, store = env
     needed = cfg.steward.patterns.moved_times

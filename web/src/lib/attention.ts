@@ -3,6 +3,7 @@
 import { api } from "./api";
 import { useAct } from "./act";
 import { useWords } from "./wording";
+import { undone } from "./undo-outcome";
 
 export function useAttention(): {
   kindWords: (kind: string) => string;
@@ -18,7 +19,7 @@ export function useAttention(): {
   const chosen = (kind: string, how: "quiet" | "stop", message: string) =>
     act(
       () => api.chooseAttention(kind, how),
-      () => ({ message: t(message, { kind: kindWords(kind) }), undo: () => api.chooseAttention(kind, "show") }),
+      () => ({ message: t(message, { kind: kindWords(kind) }), undo: () => undone(api.chooseAttention(kind, "show")) }),
     );
   return {
     kindWords,
@@ -27,12 +28,12 @@ export function useAttention(): {
     showAgain: (kind) =>
       act(
         () => api.chooseAttention(kind, "show"),
-        () => ({ message: t("brief.show_again.done", { kind: kindWords(kind) }), undo: () => api.chooseAttention(kind, "quiet") }),
+        () => ({ message: t("brief.show_again.done", { kind: kindWords(kind) }), undo: () => undone(api.chooseAttention(kind, "quiet")) }),
       ),
     keep: (kind) =>
       act(
         () => api.keepShowing(kind),
-        (put) => ({ message: t("queue.attention.keep_done", { kind: kindWords(kind) }), undo: () => api.undoNotNowSuggestion(put.signal) }),
+        (put) => ({ message: t("queue.attention.keep_done", { kind: kindWords(kind) }), undo: () => undone(api.undoNotNowSuggestion(put.signal)) }),
       ),
   };
 }

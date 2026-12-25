@@ -13,11 +13,11 @@ import pytest
 
 from engine.ai.adapters.cli_agent import CliAgentAdapter
 from engine.ai.adapters.stub import set_responder
-from engine.ai.pauses import Pauses, pauses_path, when_text
+from engine.ai.pauses import NO_RESET, Pauses, pauses_path, when_text
 from engine.ai.router import AccountPaused, NetworkOffline, Router
 from engine.ai.task import AiError, AiResult, AiTask
 from engine.config.schema import AgentSettings, ProviderSettings
-from engine.dispatcher import retry
+from engine.dispatcher import network_wait, retry
 from engine.intake import hand_in
 from engine.storage import Store, WriteContext
 from engine.today import zone
@@ -190,8 +190,6 @@ def test_a_fallback_account_takes_the_work_while_the_first_is_paused(env):
 def test_a_limit_with_no_reset_time_pauses_the_account_until_the_person_acts(env):
     """An account out of credit is never retried: it waits, with no end, until a check is answered or the accounts
     change (then the waiting work goes on by itself)."""
-    from engine.ai.pauses import NO_RESET
-
     _, cfg, store, clock = env
     router = Router(
         cfg,
@@ -435,7 +433,7 @@ def test_an_empty_answer_is_retried_with_a_growing_wait_then_goes_to_the_person_
     assert data(env, request)["state"] == "queued" and data(env, request)["retries"] == 0
 
 
-@pytest.mark.parametrize("kind", ["timeout", "provider_down", "other", "invalid_output", "no_output"])
+@pytest.mark.parametrize("kind", ["provider_down", "other", "invalid_output", "no_output"])
 def test_a_failed_call_that_another_try_may_clear_is_retried(env, kind):
     set_responder(Scripted(AiError(kind, "it went wrong")))
     request = hand(env)
@@ -444,7 +442,7 @@ def test_a_failed_call_that_another_try_may_clear_is_retried(env, kind):
     assert waiting["state"] == "queued" and waiting["retries"] == 1 and waiting["cause"]["kind"] == "retry"
 
 
-@pytest.mark.parametrize("kind", ["auth", "no_key", "refused"])
+@pytest.mark.parametrize("kind", ["refused"])
 def test_a_failure_another_try_cannot_clear_goes_to_the_person_at_once(env, kind):
     set_responder(Scripted(AiError(kind, "it went wrong")))
     request = hand(env)
@@ -523,17 +521,19 @@ def test_a_lost_network_waits_without_counting_a_try_and_runs_when_the_network_i
     assert datetime.fromisoformat(waiting["cause"]["until"]) == began + wait
     assert (
         waiting["waiting"].startswith("Waiting for an internet connection since ")
-        and "Checking again at" in waiting["waiting"]
+        and "Checking again by itself, at most 5 minutes apart." in waiting["waiting"]
     )
     # It is looked at again only after its wait, never in a loop, and more times than a failing service gets tries.
     assert worker.run_pending() == 0 and provider.calls == 1
-    for _ in range(cfg.dispatch.retries + 1):
-        clock.move(seconds=cfg.dispatch.offline_check_seconds)
+    for look in range(1, cfg.dispatch.retries + 2):
+        clock.move(seconds=network_wait(cfg, look).total_seconds() - 1)
+        assert worker.run_pending() == 0  # each look waits longer than the one before
+        clock.move(seconds=1)
         assert worker.run_pending() == 1
         again = data(env, request)
         assert again["state"] == "queued" and again["retries"] == 0
         assert datetime.fromisoformat(again["cause"]["since"]) == began
-    clock.move(seconds=cfg.dispatch.offline_check_seconds)
+    clock.move(seconds=network_wait(cfg, cfg.dispatch.retries + 2).total_seconds())
     assert worker.run_pending() == 1
     done = data(env, request)
     assert done["state"] == "review" and done["retries"] == 0 and done["cause"] is None
@@ -550,14 +550,13 @@ def test_a_wait_for_the_network_records_its_first_miss_only_not_one_run_per_look
         return [r for r in store.read().list("run") if r.data.get("error_kind") == kind]
 
     worker.run_pending()
-    for _ in range(2):
-        clock.move(seconds=cfg.dispatch.offline_check_seconds)
+    for look in (1, 2):
+        clock.move(seconds=network_wait(cfg, look).total_seconds())
         assert worker.run_pending() == 1
     assert data(env, request)["state"] == "queued" and len(runs("offline")) == 1
-    clock.move(seconds=cfg.dispatch.offline_check_seconds)
-    worker.run_pending()
-    clock.move(seconds=cfg.dispatch.offline_check_seconds)
-    worker.run_pending()
+    for look in (3, 4):
+        clock.move(seconds=network_wait(cfg, look).total_seconds())
+        worker.run_pending()
     assert data(env, request)["state"] == "review" and len(runs("offline")) == 1
     assert [r.data["outcome"] for r in store.read().list("run")].count("ok") == 1
 
@@ -804,15 +803,20 @@ def test_a_lost_network_never_makes_the_assistant_failing_or_hides_a_real_failur
     def call_with(provider, request_id):
         factory = adapters_by_account(cfg, {account: provider})
         clock.move(seconds=1)
-        with pytest.raises(AiError):
+        with pytest.raises((AiError, AccountPaused)):  # a refused key holds the account: the work waits on it
             Router(cfg, store, env={}, now=clock, adapter_factory=factory).call(TASK, request_id=request_id)
 
     for n in range(3):
         call_with(Scripted(offline()), f"REQ-{n}")
     assert [r.data["error_kind"] for r in store.read().list("run")] == ["offline"] * 3
     assert ai_state(ws, cfg, store)[0] == "untested", "runs that found no network make no failure"
-    # A key the account refused still shows after later runs found no network.
+    # A key the account refused still shows after later runs found no network. The refusal holds the account until
+    # its key is given again, so that is done before the run that finds no network.
+    from engine.ai.pauses import release_refused
+    from engine.legacy_names import private_dir
+
     call_with(Scripted(AiError("auth", "HTTP 401")), "REQ-4")
+    assert release_refused(private_dir(store.path.parent), account)
     call_with(Scripted(offline()), "REQ-5")
     assert ai_state(ws, cfg, store)[0] == "failing"
 
@@ -1101,15 +1105,16 @@ def test_an_unsupported_account_is_never_retried_falls_to_the_next_one_and_shows
     result, choice, _ = router.call(TASK, request_id="REQ-1")
     assert choice.provider == "second" and result.text == ANSWER
     assert refused.calls == 1, "it is tried once in the call, never again within it"
-    assert Pauses(pauses_path(store), clock).active() == {}, "no usage-limit pause: nothing says when it could work"
+    # It is held with no reset (nothing says when it could work), until a check passes or the accounts change.
+    assert Pauses(pauses_path(store), clock).active() == {first: NO_RESET}
     assert [r["error_kind"] for r in runs_of(env)] == ["unsupported", None]
-    # With no other account the call ends there, still after one try.
+    # With no other account the work waits on it, and the held account isn't called again.
     cfg.ai.tiers["routine"].fallback = []
     alone = Scripted(unsupported())
     router = Router(cfg, store, env={}, now=clock, adapter_factory=adapters_by_account(cfg, {first: alone}))
-    with pytest.raises(AiError) as stopped:
+    with pytest.raises(AccountPaused) as stopped:
         router.call(TASK, request_id="REQ-2")
-    assert stopped.value.kind == "unsupported" and alone.calls == 1
+    assert stopped.value.account == first and alone.calls == 0
     assert ai_state(ws, cfg, store)[0] == "failing", "the latest request ended with the service refusing the account"
 
 
@@ -1133,7 +1138,7 @@ def test_an_unsupported_account_says_its_own_words_never_the_sign_in_hint(agent_
     assert "unsupported" not in RETRIED
 
 
-@pytest.mark.parametrize("kind", ["timeout", "provider_down", "other", "invalid_output", "no_output"])
+@pytest.mark.parametrize("kind", ["provider_down", "other", "invalid_output", "no_output"])
 def test_a_request_that_used_all_its_tries_is_a_today_line_at_once_whatever_stopped_it(env, kind):
     """The person's path: the last try fails and the same moment Today has a line for the request, with why, never a
     quiet wait; the tries before it are waits with a time, not lines."""
@@ -1152,16 +1157,16 @@ def test_a_request_that_used_all_its_tries_is_a_today_line_at_once_whatever_stop
     assert line.waiting.startswith(f"Tried {cfg.dispatch.retries + 1} times")
 
 
-def test_a_slow_service_is_retried_in_place_and_each_wait_names_only_the_latest_attempts_error(env):
-    """The person's path: the service answers too slowly three times in a row with the network up. Each time the
-    request stays in line (no failed state, no Today line) saying only the latest try's error; after the last it is
-    the person's, with the last error only."""
+def test_a_failing_service_is_retried_in_place_and_each_wait_names_only_the_latest_attempts_error(env):
+    """The person's path: the service fails three times in a row with the network up. Each time the request stays
+    in line (no failed state, no Today line) saying only the latest try's error; after the last it is the person's,
+    with the last error only. (A slow answer is not retried: `test_a_slow_account_stops_once_saying_it_was_slow`.)"""
     ws, cfg, store, clock = env
     set_responder(
         Scripted(
-            AiError("timeout", "first slow answer"),
+            AiError("provider_down", "first slow answer"),
             AiError("provider_down", "second outage"),
-            AiError("timeout", "third slow answer"),
+            AiError("other", "third slow answer"),
         )
     )
     request = hand(env)

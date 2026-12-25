@@ -19,6 +19,17 @@ class ThreadCandidate:
     message_id: str | None = None
 
 
+#: What mail programs put before the subject of an answer; the marks of a forwarded message aren't among them.
+_ANSWER = re.compile(
+    r"^(?:\[(?:ext|external)\]\s*:?\s*)*\[?(?:re|aw|sv|vs|antw|回复|回覆|答复|答覆|返信)(?:\s*\[\d+\])?\s*[:：]", re.I
+)
+
+
+def is_answer(subject: str) -> bool:
+    """Whether a subject is marked as an answer to an earlier message."""
+    return _ANSWER.match(" ".join(subject.split())) is not None
+
+
 def normalize_subject(subject: str) -> str:
     """Remove only recognized leading transport tags and reply/forward prefixes.
 

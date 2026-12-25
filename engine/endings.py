@@ -39,7 +39,7 @@ def _plain(text: str) -> str:
     return " ".join(text.lower().replace("\u2019", "'").split())
 
 
-def _has(text: str, markers: Sequence[str]) -> bool:
+def has(text: str, markers: Sequence[str]) -> bool:
     """Whether a marker appears in the words, as whole words, ignoring case and the kind of apostrophe."""
     value = _plain(text)
     return any(
@@ -51,15 +51,15 @@ def reading(quote: str, settings: Any) -> Reading | None:
     """What the quoted words say about how it ended, by the language settings (delivery, called-off and closed
     words): `done` (delivery words alone), `called_off` (call-off words alone, even beside "closed"), `choice` (both
     kinds, or "closed" with neither: not one answer) or None when the words say nothing about an ending."""
-    delivered = _has(quote, language_words(settings, "delivery_words"))
-    called_off = _has(quote, language_words(settings, "called_off_words"))
+    delivered = has(quote, language_words(settings, "delivery_words"))
+    called_off = has(quote, language_words(settings, "called_off_words"))
     if delivered and called_off:
         return "choice"
     if delivered:
         return "done"
     if called_off:
         return "called_off"
-    return "choice" if _has(quote, language_words(settings, "closed_words")) else None
+    return "choice" if has(quote, language_words(settings, "closed_words")) else None
 
 
 def _reason(quote: str) -> str:
@@ -155,7 +155,7 @@ def moved_into(quote: str, ctx: Any, sides: frozenset[str] | None = None) -> dic
     one named."""
     from engine.agenda import named_meeting
 
-    if not _has(quote, language_words(ctx.cfg.language, "meeting_words")):
+    if not has(quote, language_words(ctx.cfg.language, "meeting_words")):
         return None
     found = named_meeting(ctx.store.read(), quote, _today(ctx), zone_of(ctx.cfg), sides, ctx.cfg)
     return {"series" if found[0] == "series" else "event": found[1]} if found is not None else None
@@ -274,11 +274,18 @@ def _hook_ops(ctx: Any, purpose: str, target: str, view: Any) -> list[Any]:
     return ctx.hook_calls[key]
 
 
+def _ended_item(name: str, item_id: Any) -> tuple[str, str] | None:
+    """The to-do or question an op of this name ends for good (done, answered or dropped), or None for any other op."""
+    kind = {"action.close": "action", "action.drop": "action", "question.done": "question", "question.drop": "question"}
+    return (kind[name], str(item_id)) if name in kind and item_id else None
+
+
 def wind_down(cs: Any, ctx: Any) -> Any:
     """Add to a changeset, for each project it ends, a drop of every open action (one waiting for an owner too, with
     its "Pick an owner" question) and every open or sent question filed about the project, all in one op group with
     the ending so one Undo takes them all back. The drops go at the end, so the positions of the ops already there
-    don't move. Dropped, not done: nobody is credited. A drop the changeset names already isn't added twice. The
+    don't move. Dropped, not done: nobody is credited. What the changeset itself closes, answers or drops gets no drop
+    beside it, whether that step comes in or waits for the person: work finished as its project ends stays finished. The
     person keeps an item by refusing its drop in the held proposal.
 
     The add-ons' own records join the same group: the ops each running add-on's project-ending hook returns for the
@@ -287,7 +294,7 @@ def wind_down(cs: Any, ctx: Any) -> Any:
     ops, whatever task the change came from, and hold them when the drop or ending is held."""
     view = ctx.store.read()
     ops = list(cs.ops)
-    named = {(o.op, o.id) for o in ops if isinstance(o, (ActionDropOp, QuestionDropOp))}
+    named = {ended for o in ops if (ended := _ended_item(o.op, getattr(o, "id", None))) is not None}
     present = {hook_key(o) for o in ops}
     extra: list[Any] = []
 
@@ -311,14 +318,14 @@ def wind_down(cs: Any, ctx: Any) -> Any:
             if (
                 action.data.get("project") == op.id
                 and action.data.get("status") in ("open", "held")
-                and ("action.drop", action.id) not in named
+                and ("action", action.id) not in named
             ):
                 extra.append(ActionDropOp(id=action.id, reason=PROJECT_ENDED, evidence=evidence, group=group))
         for question in view.list("question"):
             if (
                 op.id in (question.data.get("projects") or [])
                 and question.data.get("status") in ("open", "sent")
-                and ("question.drop", question.id) not in named
+                and ("question", question.id) not in named
             ):
                 extra.append(QuestionDropOp(id=question.id, reason=PROJECT_ENDED, evidence=evidence, group=group))
         join(_hook_ops(ctx, "ending", op.id, view), group, ENDING_HOOK)
@@ -355,12 +362,15 @@ class HeldItem:
 @dataclass(frozen=True)
 class HeldEnding:
     """A project ending that waits for the person, with the drops that wait beside it: `index` is the held op that moves
-    the project to its done status, `items` the drops it brought."""
+    the project to its done status, `items` the drops it brought. `settled` are the positions of drops with nothing left
+    to drop: the item ended since, or the same change says it is done or answered. They go when the ending is answered,
+    and never end anything."""
 
     changeset: str
     index: int
     project: str
     items: tuple[HeldItem, ...]
+    settled: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -376,6 +386,13 @@ class LeftOpen:
 def held_endings(view: Any, changeset_id: str, outcomes: list[dict[str, Any]]) -> list[HeldEnding]:
     """The project endings waiting in a change, each with the drops of the same op group that wait with it."""
     found = []
+    finished = {
+        ended
+        for outcome in outcomes
+        if outcome.get("status") in ("held", "applied")
+        and (raw := outcome.get("op") or {}).get("op") in ("action.close", "question.done")
+        and (ended := _ended_item(raw["op"], raw.get("id"))) is not None
+    }
     for outcome in outcomes:
         raw = outcome.get("op") or {}
         if outcome.get("status") != "held" or raw.get("op") != "record.set" or raw.get("kind") != "project":
@@ -386,7 +403,8 @@ def held_endings(view: Any, changeset_id: str, outcomes: list[dict[str, Any]]) -
             continue
         if not ends_project(view, op):
             continue
-        items = []
+        items: list[HeldItem] = []
+        settled: list[int] = []
         for other in outcomes:
             drop = other.get("op") or {}
             if (
@@ -397,6 +415,10 @@ def held_endings(view: Any, changeset_id: str, outcomes: list[dict[str, Any]]) -
             ):
                 kind = "action" if drop["op"] == "action.drop" else "question"
                 record = view.get(kind, drop.get("id", ""))
+                still_open = ("open", "held") if kind == "action" else ("open", "sent")
+                if (kind, drop.get("id")) in finished or (record and record.data.get("status") not in still_open):
+                    settled.append(other["index"])
+                    continue
                 text = (
                     " ".join(str(record.data.get("text") or record.data.get("title") or "").split()) if record else ""
                 )
@@ -408,7 +430,7 @@ def held_endings(view: Any, changeset_id: str, outcomes: list[dict[str, Any]]) -
                 and other["index"] != outcome["index"]
             ):
                 items.append(_hook_item(other))
-        found.append(HeldEnding(changeset_id, outcome["index"], op.id, tuple(items)))
+        found.append(HeldEnding(changeset_id, outcome["index"], op.id, tuple(items), tuple(settled)))
     return found
 
 
@@ -452,10 +474,12 @@ def finish_ending(
     ws: Any = None,
 ) -> list[str]:
     """Confirm a project ending that waits for the person: the items in `keep` stay open (each is declined, and the
-    choice is a signal), and the ending and every other drop apply, so one Undo of the change takes them back. With
+    choice is a signal), and the ending and every other drop apply in one write, all or none, so one Undo of the change
+    takes them back. A drop of an item that ended since, or that the same change says is done or answered, ends nothing
+    and leaves the list. With
     the workspace given, an ending that drops many records makes a backup first (`storage.backups`). Returns the ids of
     the actions it dropped."""
-    from engine.applier import decline_held_many, release
+    from engine.applier import decline_held_many, release_together
 
     ending = _held_ending(store, changeset_id, index)
     wanted = list(dict.fromkeys(keep))
@@ -468,8 +492,9 @@ def finish_ending(
         backup.backup_before_many(ws, backup.live(ws, cfg), 1 + len(named - set(wanted)), now)
     if wanted:
         decline_held_many(store, changeset_id, wanted, now=now)
-    for position in [ending.index, *(item.index for item in ending.items if item.index not in wanted)]:
-        release(store, cfg, changeset_id, position, now=now)
+    going = [ending.index, *(item.index for item in ending.items if item.index not in wanted)]
+    release_together(store, cfg, changeset_id, going, now=now or datetime.now(UTC))
+    _clear_settled(store, changeset_id, ending, now)
     return [item.id for item in ending.items if item.kind == "action" and item.index not in wanted]
 
 
@@ -479,6 +504,18 @@ def decline_ending(store: Any, changeset_id: str, index: int, *, now: datetime |
 
     ending = _held_ending(store, changeset_id, index)
     decline_held_many(store, changeset_id, [ending.index, *(item.index for item in ending.items)], now=now)
+    _clear_settled(store, changeset_id, ending, now)
+
+
+def _clear_settled(store: Any, changeset_id: str, ending: HeldEnding, now: datetime | None) -> None:
+    """The drops that had nothing left to drop leave the person's list with the ending: no answer of theirs, so no
+    signal."""
+    from engine import held_lapse
+    from engine.applier import decline_held_many
+
+    if ending.settled:
+        reason = held_lapse.SETTLED
+        decline_held_many(store, changeset_id, list(ending.settled), now=now, reason=reason, signals=False)
 
 
 def _held_ending(store: Any, changeset_id: str, index: int) -> HeldEnding:

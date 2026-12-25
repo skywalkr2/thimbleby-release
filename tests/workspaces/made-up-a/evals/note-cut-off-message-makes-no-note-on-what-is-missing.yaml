@@ -1,0 +1,19 @@
+# The first words arrived and the rest didn't. What the rest said is unknown, which is said once in the summary.
+id: note-cut-off-message-makes-no-note-on-what-is-missing
+title: A message cut off after its greeting makes no note saying the rest is unknown
+skills: [recording-only-what-matters]
+received: '2026-10-14'
+given_file: busy-portfolio.yaml
+pasted: |-
+  From: Riverside Clinic <frontdesk@example.com>
+  Subject: About your visit
+
+  Hello, thank you for calling us this morning. We looked into
+forbid:
+- op: note
+  attempted: true
+- op: action.add
+  attempted: true
+stub_answer:
+  summary: The clinic's message stops after its first line, so what it found isn't known.
+  ops: []

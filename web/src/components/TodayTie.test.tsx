@@ -12,7 +12,7 @@ type Line = S["QueueLineView"];
 
 const line = (kind: Line["kind"], over: Partial<Line> = {}): Line => ({
   key: kind,
-  group: kind === "stale" || kind === "learned" ? "review" : "risk",
+  group: kind === "stale" ? "review" : "risk",
   kind,
   count: 1,
   untrusted: false,

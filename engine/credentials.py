@@ -25,6 +25,7 @@ class Expiry:
     ends: date
     days_left: int
     places: list[str] = field(default_factory=list)
+    account: str | None = None  # a sign-in's account (its address), when it has more than one account to tell apart
 
 
 def same_credential(ref: str | None) -> str | None:
@@ -103,15 +104,29 @@ def expiring(ws: Any, cfg: Any, store: Any, now: datetime) -> list[Expiry]:
         found.append(Expiry("account", name, ends, (ends - today).days, [f"the AI account {name}", *others]))
     keys_root = private_dir(ws.root) / "keys"
     for sign_in in store.plugins.sign_ins().values():
-        tokens = flow.kept(keys_root / sign_in.plugin, sign_in) or {}
-        stamp = tokens.get("refresh_expires_at")
-        if not isinstance(stamp, (int, float)):
-            continue
-        ends = datetime.fromtimestamp(stamp, UTC).date()
-        if today < warning_starts(ends, window, tokens.get("signed_in_at")):
-            continue
-        reading = [s.label or s.id for s in cfg.watch.sources if s.connector.split("/", 1)[0] == sign_in.plugin]
-        found.append(
-            Expiry("sign_in", sign_in.name, ends, (ends - today).days, [f"the {sign_in.label} sign-in", *reading])
-        )
+        for account in flow.list_accounts(keys_root / sign_in.plugin, sign_in):
+            tokens = account.tokens
+            stamp = tokens.get("refresh_expires_at")
+            if not isinstance(stamp, (int, float)):
+                continue
+            ends = datetime.fromtimestamp(stamp, UTC).date()
+            if today < warning_starts(ends, window, tokens.get("signed_in_at")):
+                continue
+            reading = [
+                s.label or s.id
+                for s in cfg.watch.sources
+                if s.connector.split("/", 1)[0] == sign_in.plugin
+                and (not s.account or not account.address or flow.same_account(s.account, account.address))
+            ]
+            who = f" ({account.address})" if account.address else ""
+            found.append(
+                Expiry(
+                    "sign_in",
+                    sign_in.name,
+                    ends,
+                    (ends - today).days,
+                    [f"the {sign_in.label} sign-in{who}", *reading],
+                    account=account.address,
+                )
+            )
     return sorted(found, key=lambda e: (e.ends, e.name))

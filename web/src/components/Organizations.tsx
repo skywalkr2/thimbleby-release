@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, ApiError, type S } from "../lib/api";
 import { useAct } from "../lib/act";
+import { useFormSave } from "../lib/form-save";
 import { useFirstField } from "../lib/focus";
 import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
@@ -14,6 +15,7 @@ import { Button, ButtonLink } from "../ui/Button";
 import { DefinitionList, Definition } from "../ui/DefinitionList";
 import { Drawer } from "../ui/Drawer";
 import { ListDetail } from "../ui/ListDetail";
+import { NotSaved } from "../ui/NotSaved";
 import { ListState } from "../ui/ListState";
 import { RecordsTable, type TableColumn } from "../ui/RecordsTable";
 import { InRowActions } from "../ui/rowContext";
@@ -21,6 +23,10 @@ import { Field } from "./PersonForm";
 import { RowMenu, type MenuAction } from "./RowMenu";
 
 import { EmptyState } from "../ui/EmptyState";
+import { FilteredEmpty } from "../ui/FilteredEmpty";
+import { SearchField } from "../ui/SearchField";
+import { matchesTyped, textFilterShown } from "../lib/filterbar";
+import { undone } from "../lib/undo-outcome";
 
 /** The width the priority columns (name, people, side and the menu) need beside the pane. */
 const ORGS_FIT = 420;
@@ -34,14 +40,15 @@ const fact = (label: string, value: React.ReactNode) =>
     </Definition>
   ) : null;
 
-export function Organizations() {
+export function Organizations(props: { adding: boolean; onAddClose: () => void }) {
   const { t, tn } = useWords();
   const act = useAct();
   const orgs = useQuery({ queryKey: ["organizations"], queryFn: api.organizations });
-  const [adding, setAdding] = useState(false);
+  const [typed, setTyped] = useState("");
   const [renaming, setRenaming] = useState<S["OrganizationView"] | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
-  const rows = [...(orgs.data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const everyone = [...(orgs.data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const rows = everyone.filter((o) => matchesTyped(typed, o.name, o.aliases.join(" ")));
   const menu = (o: S["OrganizationView"]): MenuAction[] => [
     { id: "rename", label: t("setup.rename"), run: () => setRenaming(o) },
     {
@@ -52,14 +59,14 @@ export function Organizations() {
       run: () =>
         void act(
           () => api.removeOrganization(o.id),
-          () => ({ message: t("toast.org_removed", { name: o.name }), undo: () => api.restoreOrganization(o.id) }),
+          () => ({ message: t("toast.org_removed", { name: o.name }), undo: () => undone(api.restoreOrganization(o.id)) }),
         ),
     },
   ];
   const selected = rows.find((o) => o.id === chosen) ?? null;
   useRestoredRow(rows.map((o) => o.id), setChosen);
   const columns: TableColumn<S["OrganizationView"]>[] = [
-    { id: "people", header: t("orgs.col.people"), rank: 1, core: true, numeric: true, cell: (o) => (o.people > 0 ? o.people : "") },
+    { id: "people", header: t("orgs.col.people"), rank: 1, core: true, numeric: true, cell: (o) => o.people },
     { id: "side", header: t("orgs.col.side"), rank: 1, core: true, cell: (o) => (o.side ? t(o.side_kind === "job" ? "orgs.side.job" : "orgs.side.business") : "") },
     { id: "aliases", header: t("orgs.col.aliases"), rank: 2, weight: 2, cell: (o) => o.aliases.join(", ") },
   ];
@@ -67,9 +74,6 @@ export function Organizations() {
     <section className="panel-section" aria-labelledby="organizations-title">
       <div className="heading">
         <h2 id="organizations-title">{t("setup.organizations")}</h2>
-        <Button variant="quiet" onClick={() => setAdding(true)}>
-          {t("setup.add_organization")}
-        </Button>
       </div>
       <ListDetail
         title={selected?.name ?? ""}
@@ -96,9 +100,12 @@ export function Organizations() {
       >
         <ListState query={orgs} failed={t("orgs.load_failed")} rows={3} shape="table">
           {() =>
-            rows.length === 0 ? (
+            everyone.length === 0 ? (
               <EmptyState text={t("setup.no_organizations")} />
             ) : (
+              <>
+              {textFilterShown(everyone.length) && <SearchField id="organizations-filter" label={t("people.filter_orgs_text")} value={typed} onChange={setTyped} />}
+              {rows.length === 0 ? <FilteredEmpty text={t("orgs.none_here")} onClear={() => setTyped("")} /> : (
               <RecordsTable
                 label={t("setup.organizations")}
                 name={{
@@ -122,55 +129,80 @@ export function Organizations() {
                   </InRowActions.Provider>
                 )}
               />
+              )}
+              </>
             )
           }
         </ListState>
       </ListDetail>
-      {adding && <OrganizationDrawer onClose={() => setAdding(false)} />}
+      {props.adding && <OrganizationDrawer onClose={props.onAddClose} />}
       {renaming && <OrganizationDrawer org={renaming} onClose={() => setRenaming(null)} />}
     </section>
   );
 }
 
-function OrganizationDrawer(props: { org?: S["OrganizationView"]; onClose: () => void }) {
+export function OrganizationDrawer(props: { org?: S["OrganizationView"]; onClose: () => void }) {
   const { t } = useWords();
   const act = useAct();
-  const o = props.org;
+  const orgs = useQuery({ queryKey: ["organizations"], queryFn: api.organizations });
+  // The organization as the list holds it now, since who opened the form may still hand it the copy it was opened with.
+  const o = props.org && ((orgs.data ?? []).find((x) => x.id === props.org!.id) ?? props.org);
   const [name, setName] = useState(o?.name ?? "");
-  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
   // What the server asked when another organization already has the name: nothing is saved until the person answers.
   const [asking, setAsking] = useState<{ text: string; ask: boolean } | null>(null);
   const first = useFirstField<HTMLFormElement>();
   const formId = `organization-form-${o?.id ?? "new"}`;
+  const wanted = name.trim();
+  const form = useFormSave({
+    kind: "organization",
+    id: o?.id ?? "new",
+    version: o?.version ?? 1,
+    live: { name: o?.name ?? "" },
+    typed: { name: wanted },
+    take: (now) => {
+      if (now.name !== undefined) setName(now.name);
+    },
+    close: props.onClose,
+  });
+  const busy = adding || form.saving;
+  const sameName = (err: unknown) => err instanceof ApiError && err.needs === "same-name";
   const save = async (distinct = false) => {
-    const wanted = name.trim();
     if (!wanted || busy) return;
-    if (o && wanted === o.name) return props.onClose();
-    setBusy(true);
+    if (o && wanted === form.base.name) return props.onClose();
     setAsking(null);
+    if (o) {
+      await form.save(
+        async (version) => {
+          try {
+            return await api.editOrganization(o.id, { name: wanted, distinct, read_version: version });
+          } catch (err) {
+            if (sameName(err)) setAsking({ text: (err as ApiError).detail, ask: true });
+            throw err;
+          }
+        },
+        (done) => ({ message: t("toast.renamed", { name: wanted }), undo: done.changeset ? () => api.undo(done.changeset!) : undefined }),
+      );
+      return;
+    }
+    setAdding(true);
     const question = (err: unknown) => {
       const detail = err instanceof ApiError ? err.detail : "";
-      setAsking({ text: err instanceof ApiError && err.needs === "same-name" ? detail : t("error.failed", { detail }), ask: err instanceof ApiError && err.needs === "same-name" });
+      setAsking({ text: sameName(err) ? detail : t("error.failed", { detail }), ask: sameName(err) });
     };
-    const done = o
-      ? await act(
-          () => api.editOrganization(o.id, { name: wanted, distinct }),
-          () => ({ message: t("toast.renamed", { name: wanted }), undo: () => api.editOrganization(o.id, { name: o.name, distinct: true }) }),
-          distinct ? undefined : question,
-        )
-      : await act(
-          () => api.addOrganization({ name: wanted, distinct }),
-          (created) => ({ message: t("toast.added", { name: wanted }), undo: () => api.removeOrganization(created.id) }),
-          distinct ? undefined : question,
-        );
-    setBusy(false);
+    const done = await act(
+      () => api.addOrganization({ name: wanted, distinct }),
+      (created) => ({ message: t("toast.added", { name: wanted }), undo: () => undone(api.removeOrganization(created.id)) }),
+      distinct ? undefined : question,
+    );
+    setAdding(false);
     if (done) props.onClose();
   };
   return (
     <Drawer
       open
       title={t(o ? "organization.rename_title" : "organization.add_title")}
-      dirty={name !== (o?.name ?? "")}
+      dirty={wanted !== (o ? form.base.name : "")}
       onClose={props.onClose}
       footer={
         <>
@@ -210,6 +242,7 @@ function OrganizationDrawer(props: { org?: S["OrganizationView"]; onClose: () =>
             )}
           </div>
         )}
+        {!asking && form.problem && <NotSaved what={wanted || undefined} reason={form.problem} busy={busy} onRetry={() => void save()} />}
       </form>
     </Drawer>
   );

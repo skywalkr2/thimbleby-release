@@ -20,6 +20,7 @@ from engine.dispatcher import process
 from engine.storage import Store, StoreError, WriteContext
 from engine.tasks import task_kind
 from engine.texts import read_text, versions
+from engine.today_queue import queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, fixture_records, without_first_go
 from tests.test_knowledge_section import lesson
@@ -145,6 +146,22 @@ def test_an_action_already_with_the_assistant_is_not_handed_over_twice(env):
     assert len(requests_of(store)) == 1
 
 
+def test_work_whose_try_stopped_can_be_asked_for_again_and_the_new_request_takes_its_place(env):
+    _, _, store = env
+    action = make_action(store)
+    first = action_work.hand_over(store, action, note="Keep it to three lines.")
+    with store.transaction() as tx:
+        now = tx.get("request", first)
+        stopped = {"state": "needs_you", "waiting": "The answer couldn't be read."}
+        tx.update("request", first, stopped, _PM, read_version=now.version)
+    assert action_work.handed(store.read()) == []  # so the screen offers it again
+    again = action_work.hand_over(store, action)
+    by_id = {r.id: r.data for r in requests_of(store)}
+    assert (by_id[first]["state"], by_id[first]["superseded_by"]) == ("done", again)
+    assert (by_id[again]["state"], by_id[again]["note"]) == ("queued", "Keep it to three lines.")
+    assert [h.request for h in action_work.handed(store.read())] == [again]
+
+
 def test_the_persons_note_goes_with_the_request(env):
     _, _, store = env
     action = make_action(store)
@@ -202,6 +219,24 @@ def test_a_run_files_a_pending_draft_on_the_action_and_leaves_the_action_alone(e
     assert after.data.get("work") is None  # nothing is the action's text until the person accepts it
     assert store.read().get("request", request).data["state"] == "review"
     assert asked and asked[0].kind == action_work.TASK
+
+
+def test_a_draft_that_waits_is_one_line_on_today_until_it_is_used_or_dropped_or_the_to_do_ends(env):
+    ws, cfg, store = env
+
+    def on_today():
+        return [x for x in queue(ws, store, cfg, NOW) if x.kind == "work_draft" or draft.id in (x.draft or "")]
+
+    for answered in ("text.accept", "text.discard", "action.drop"):
+        action = make_action(store)
+        answer()
+        run(env, action_work.hand_over(store, action))
+        (draft,) = drafts(store, action)
+        (line,) = on_today()
+        assert (line.actions, line.draft, line.subject) == ([action], draft.id, WORDS)
+        op = {"op": answered, "version": draft.id, "read_version": draft.version}
+        person_does(env, {"op": answered, "id": action, "reason": "Not needed"} if answered == "action.drop" else op)
+        assert on_today() == []
 
 
 def test_a_run_writes_its_knowledge_log(env):
@@ -315,3 +350,33 @@ def test_an_action_with_a_draft_waiting_is_not_handed_over_again(env):
     drafted(env, action)
     with pytest.raises(StoreError, match="already"):
         action_work.hand_over(store, action)
+
+
+# ---- merged while the assistant has it -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("when", ("in line", "being written"))
+def test_work_handed_over_on_a_to_do_merged_away_is_filed_on_the_kept_one(env, when):
+    from engine.open_items import merge_actions
+
+    _, cfg, store = env
+    kept, other = make_action(store), make_action(store, text=f"{WORDS} today")
+
+    def merge():
+        found = [store.read().get("action", a).version for a in (kept, other)]
+        merge_actions(store, cfg, kept, other, *found)
+
+    def responder(task):
+        if when == "being written":
+            merge()
+        return DRAFT
+
+    set_responder(responder)
+    request = action_work.hand_over(store, other)
+    if when == "in line":
+        merge()
+    run(env, request)
+    (draft,) = drafts(store, kept)
+    assert draft.data["status"] == "pending" and not drafts(store, other)
+    (handed,) = action_work.handed(store.read())
+    assert (handed.action, handed.state, handed.draft) == (kept, "draft", draft.id)

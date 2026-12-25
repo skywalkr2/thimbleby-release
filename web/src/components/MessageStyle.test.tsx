@@ -137,3 +137,84 @@ test("once the person set their own opening, the note says it opens every messag
   expect(note).toHaveTextContent("This line opens every message you copy, to people at work and to people on your own life alike.");
   expect(note).not.toHaveTextContent("such as");
 });
+
+describe("a single value is saved on the value it was drawn from (S-2459)", () => {
+  const field = () => screen.getByLabelText("How your messages end, the pattern");
+  const start = async (hold?: () => Promise<unknown>) => {
+    const calls = fakeSettings(items(), {}, hold);
+    renderApp(<MessageStyle open onClose={() => undefined} />);
+    const user = userEvent.setup();
+    await screen.findByRole("dialog", { name: "How your messages start and end" });
+    await user.click(screen.getByRole("button", { name: /Edit the pattern.*How your messages end/ }));
+    return { calls, user };
+  };
+
+  test("the same line changed in another window meanwhile is refused, what was typed stays, and a second try goes through", async () => {
+    const { calls, user } = await start();
+    await user.clear(field());
+    await user.type(field(), "Cheers");
+    calls.elsewhere(CLOSING, "Best wishes");
+    await user.tab();
+    await user.tab();
+    expect(await screen.findByRole("alert")).toHaveTextContent("This was changed since you opened it.");
+    expect(calls.value(CLOSING)).toBe("Best wishes");
+    expect(screen.getByText("Cheers")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /Edit the pattern.*How your messages end/ }));
+    await user.tab();
+    await user.tab();
+    await waitFor(() => expect(calls.value(CLOSING)).toBe("Cheers"));
+  });
+
+  test("another setting changed meanwhile is no clash", async () => {
+    const { calls, user } = await start();
+    await user.clear(field());
+    await user.type(field(), "Cheers");
+    calls.elsewhere(GREETING, "Dear {first_name},");
+    await user.tab();
+    await user.tab();
+    await waitFor(() => expect(calls.value(CLOSING)).toBe("Cheers"));
+    expect(calls.value(GREETING)).toBe("Dear {first_name},");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("what is typed while a save runs stays, and going back to the old words then is saved too", async () => {
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    const { calls, user } = await start(() => held);
+    await user.clear(field());
+    await user.type(field(), "Cheers");
+    await user.tab();
+    await user.tab();
+    await waitFor(() => expect(posted(calls)).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: /Edit the pattern.*How your messages end/ }));
+    await user.clear(field());
+    await user.type(field(), "Thanks!");
+    answer();
+    await waitFor(() => expect(calls.value(CLOSING)).toBe("Cheers"));
+    expect(field()).toHaveValue("Thanks!");
+    await user.tab();
+    await user.tab();
+    await waitFor(() => expect(calls.value(CLOSING)).toBe("Thanks!"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+test("a pattern the app can't fill in is refused beside its box, with the words still there to put right", async () => {
+  const reason = "a greeting can only use {first_name}";
+  fakeApi({ "GET settings": () => ({ fingerprint: "fp-1", items: items() }), "POST settings": () => new Refuse(400, reason) });
+  renderApp(<MessageStyle open onClose={() => undefined} />);
+  const user = userEvent.setup();
+  await screen.findByRole("dialog", { name: "How your messages start and end" });
+  await user.click(screen.getByRole("button", { name: /Edit the pattern.*How your messages start/ }));
+  const box = screen.getByLabelText("How your messages start, the pattern");
+  await user.clear(box);
+  await user.type(box, "Hello {{nickname},");
+  await user.tab();
+  await user.tab();
+  expect(await screen.findByText(new RegExp(reason))).toBeVisible();
+  // Opened again, the box holds what was typed and is marked as the one to put right.
+  await user.click(screen.getByRole("button", { name: /Edit the pattern.*How your messages start/ }));
+  const again = screen.getByLabelText("How your messages start, the pattern");
+  expect(again).toHaveValue("Hello {nickname},");
+  expect(again).toHaveAttribute("aria-invalid", "true");
+});

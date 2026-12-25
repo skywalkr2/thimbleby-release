@@ -6,11 +6,13 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type S } from "../lib/api";
 import { useAccountNames } from "../lib/account-names";
+import { useReadiness } from "../lib/ai-ready";
 import { useTotal } from "../lib/money";
 import { useDebounced } from "../lib/use-debounced";
 import { levelBecause } from "../lib/level-because";
 import { useWords } from "../lib/wording";
 import { Button } from "./Button";
+import { AddAccountButton } from "./AddAccountButton";
 import { Definition, DefinitionList } from "./DefinitionList";
 
 export interface DisclosureAbout {
@@ -39,18 +41,34 @@ export type DisclosureStatus = "pending" | "ready" | "failed";
 export function useDisclosureGate() {
   const { t } = useWords();
   const [status, setStatus] = useState<DisclosureStatus>("pending");
+  // True once the line is shown and no AI account would take this work at all (not one that may not see its level).
+  const [noAccount, setNoAccount] = useState(false);
   const blocked = status !== "ready";
   return {
-    bind: { onStatus: setStatus },
+    bind: { onStatus: setStatus, onNoAccount: setNoAccount },
     blocked,
+    noAccount: !blocked && noAccount,
     reason: blocked ? t(status === "failed" ? "disclosure.reason_failed" : "disclosure.reason_pending") : undefined,
   };
 }
 
-export function SubmitDisclosure(props: DisclosureAbout & { onStatus?: (status: DisclosureStatus) => void }) {
+/** What a screen shows when no AI account would answer: the plain fact and the way to add one. The question is not accepted. */
+export function NoAccountNotice(props: { onAdd?: () => void }) {
+  const { t } = useWords();
+  return (
+    <div className="hint" data-no-account="" role="status">
+      <p>{t("disclosure.no_account.text")}</p>
+      <AddAccountButton onPress={props.onAdd} />
+    </div>
+  );
+}
+
+export function SubmitDisclosure(props: DisclosureAbout & { onStatus?: (status: DisclosureStatus) => void; onNoAccount?: (none: boolean) => void }) {
   const { t, tn } = useWords();
   const total = useTotal();
   const accountName = useAccountNames();
+  // With no AI account of the person's own (a practice assistant counts as none) nothing says an account answers: the work waits.
+  const noOwnAccount = useReadiness() === "none";
   const { kind, task, side, record, project, level, named = 0 } = props;
   const words = useDebounced((props.words ?? "").trim(), 400);
   // What decides where the work goes and at what level; the typed words only change a count.
@@ -68,6 +86,12 @@ export function SubmitDisclosure(props: DisclosureAbout & { onStatus?: (status: 
   useEffect(() => {
     onStatus?.(status);
   }, [status, onStatus]);
+  const shown = status === "ready" ? found.data?.view : undefined;
+  const none = !!shown && !shown.account && (shown.blocked_accounts ?? []).length === 0;
+  const { onNoAccount } = props;
+  useEffect(() => {
+    onNoAccount?.(none);
+  }, [none, onNoAccount]);
   if (found.isPending || stale) {
     return (
       <p className="hint" data-submit-disclosure="" role="status">
@@ -98,41 +122,58 @@ export function SubmitDisclosure(props: DisclosureAbout & { onStatus?: (status: 
         : d.parts > 0
           ? tn("disclosure.sends.ask_parts", d.parts)
           : t("disclosure.sends.ask");
+  const account = d.account ? accountName(d.account) : "";
+  const blockedLine = (d.blocked_accounts ?? []).length > 0
+    ? [t("disclosure.account.blocked", { account: accountName((d.blocked_accounts ?? [])[0]), level: t(`changes.level.${d.level}`) }), levelBecause(t, d.level, d.level_because, d.level_side_name)].filter(Boolean).join(" ")
+    : "";
+  // The one line: who answers and what it costs. Everything else is behind "What is sent".
+  const practice = noOwnAccount && !!d.account;
+  const line = !d.account
+    ? blockedLine || t("disclosure.account.none")
+    : practice
+      ? t("disclosure.account.waits")
+      : d.price_state === "flat"
+      ? t("disclosure.line.flat", { account })
+      : d.price_state === "priced"
+        ? t("disclosure.line.priced", { account, amount: total(d.confirm_above_usd) })
+        : t(d.go_needed ? "disclosure.line.unknown_go" : "disclosure.line.unknown", { account });
   return (
     <section aria-label={t("disclosure.title")} className="disclosure" data-submit-disclosure="">
-      <DefinitionList>
-        <Definition>
-          <dt>{t("disclosure.scope")}</dt>
-          <dd>{scope}</dd>
-        </Definition>
-        <Definition>
-          <dt>{t("disclosure.sends")}</dt>
-          <dd>
-            <span>{sends}</span>
-            {d.history_results > 0 && <span>{tn("disclosure.sends.history", d.history_results)}</span>}
-          </dd>
-        </Definition>
-        <Definition>
-          <dt>{t("disclosure.account")}</dt>
-          <dd>
-            {d.account
-              ? t("disclosure.account_line", { account: accountName(d.account), path: t(`disclosure.path.${d.data_path ?? "unknown"}`) })
-              : (d.blocked_accounts ?? []).length > 0
-                ? [t("disclosure.account.blocked", { account: accountName((d.blocked_accounts ?? [])[0]), level: t(`changes.level.${d.level}`) }), levelBecause(t, d.level, d.level_because, d.level_side_name)].filter(Boolean).join(" ")
-                : t("disclosure.account.none")}
-          </dd>
-        </Definition>
-        {d.price_state && (
+      <p className="hint" data-disclosure-line="">
+        {line}
+      </p>
+      <details data-disclosure-details="">
+        <summary>{t("disclosure.details")}</summary>
+        <DefinitionList>
           <Definition>
-            <dt>{t("disclosure.cost")}</dt>
+            <dt>{t("disclosure.scope")}</dt>
+            <dd>{scope}</dd>
+          </Definition>
+          <Definition>
+            <dt>{t("disclosure.sends")}</dt>
             <dd>
-              <span>{t(`disclosure.price.${d.price_state}`)}</span>
-              <span>{d.price_state === "flat" ? t("disclosure.limit_flat") : t("disclosure.limit", { amount: total(d.confirm_above_usd) })}</span>
-              {d.go_needed && <span>{t("disclosure.go_needed")}</span>}
+              <span>{sends}</span>
+              {d.history_results > 0 && <span>{tn("disclosure.sends.history", d.history_results)}</span>}
             </dd>
           </Definition>
-        )}
-      </DefinitionList>
+          {d.account && !practice && (
+            <Definition>
+              <dt>{t("disclosure.account")}</dt>
+              <dd>{t("disclosure.account_line", { account, path: t(`disclosure.path.${d.data_path ?? "unknown"}`) })}</dd>
+            </Definition>
+          )}
+          {d.price_state && !practice && (
+            <Definition>
+              <dt>{t("disclosure.cost")}</dt>
+              <dd>
+                <span>{t(`disclosure.price.${d.price_state}`)}</span>
+                <span>{d.price_state === "flat" ? t("disclosure.limit_flat") : t("disclosure.limit", { amount: total(d.confirm_above_usd) })}</span>
+                {d.go_needed && <span>{t("disclosure.go_needed")}</span>}
+              </dd>
+            </Definition>
+          )}
+        </DefinitionList>
+      </details>
     </section>
   );
 }

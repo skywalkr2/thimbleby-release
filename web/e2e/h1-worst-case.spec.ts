@@ -77,12 +77,14 @@ test("under a side's filter Today draws only that side's lines and the lines abo
   await page.evaluate(() => window.localStorage.removeItem("cockpit:side-filter"));
 });
 
-test("the Schedule's Work week and Week lists fit a 390px window: nothing reaches past its edge (H1-04)", async ({ page }) => {
+test("the Schedule's Week list, with and without its weekend, fits a 390px window: nothing reaches past its edge (H1-04)", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openScreen(page, "schedule");
-  for (const name of ["Work week", "Week"]) {
-    await page.getByRole("tab", { name }).first().click();
+  for (const name of ["Week", "Week and weekend"]) {
+    await page.getByRole("tab", { name: "Week", exact: true }).first().click();
     await expect(page.locator("main [data-schedule-list]")).toBeVisible();
+    const toggle = page.getByRole("switch", { name: "Show weekends" });
+    if ((await toggle.isChecked()) !== (name === "Week and weekend")) await toggle.click();
     const over = await page.evaluate(() => {
       const edge = window.innerWidth;
       return [...document.querySelectorAll("main *")]
@@ -98,7 +100,7 @@ test("the Schedule's Work week and Week lists fit a 390px window: nothing reache
   }
 });
 
-test("To-dos: Enter twice fast in the add form makes one to-do, and the menu's number is one the screen says (H1-05, H1-06)", async ({ page }) => {
+test("To-dos: Enter twice fast in the add row makes one to-do, and the menu's number is one the screen says (H1-05, H1-06)", async ({ page }) => {
   await openScreen(page, "work/open");
   const before = (await (await page.request.get("api/open-items", { headers: AUTH })).json()).actions.length as number;
   let adds = 0;
@@ -106,20 +108,16 @@ test("To-dos: Enter twice fast in the add form makes one to-do, and the menu's n
     if (request.method() === "POST" && request.url().endsWith("/api/todos")) adds += 1;
   });
   await page.getByRole("textbox", { name: "Add a to-do" }).fill("Dup test tomorrow");
-  await page.keyboard.press("Enter");
-  const form = page.getByRole("dialog");
-  await expect(form).toBeVisible();
-  await choose(form.getByRole("combobox", { name: /Where does it belong/ }), "PRJ-1");
-  // Add waits for the day to be read; then two presses, one straight after the other.
-  await expect(form.getByText(/^Due [A-Z][a-z]{2}, /)).toBeVisible();
-  await form.getByRole("textbox", { name: "What to do" }).focus();
+  // The day is read before Enter; then two presses, one straight after the other. With several sides and none picked it is filed
+  // on no side ("Not sure"), with no form in between.
+  await expect(page.getByText(/^Due [A-Z][a-z]{2}, /).first()).toBeVisible();
   await page.keyboard.press("Enter");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("region", { name: "Notifications" }).getByText(/^Added:/)).toBeVisible({ timeout: 20_000 });
   expect(adds).toBe(1);
   const after = (await (await page.request.get("api/open-items", { headers: AUTH })).json()).actions.length as number;
   expect(after).toBe(before + 1);
-  // The number beside To-dos in the menu is the rows of the page's two tabs together (S-0539, S-1242). The add reads the menu's counts and the page's list again as two reads, so the two are compared once both have
+  // The number beside To-dos in the menu is the rows of the page's two counted tabs together, To-dos and Questions for you (S-0539, S-1242, S-1663). The add reads the menu's counts and the page's list again as two reads, so the two are compared once both have
   // answered: equal within the page's load time, and the one added is in both.
   const numbers = async () => {
     const menu = await page.getByRole("navigation").getByRole("link", { name: /^To-dos/ }).first().getAttribute("aria-label");
@@ -139,14 +137,15 @@ test("every to-do with no owner is a Pick an owner line on Today (H1-07)", async
   await expect(page.locator('main [data-queue-line="owner"]').first()).toBeVisible();
 });
 
-test("a day alone in the add row is read as a day: the form opens with it and asks for the words (H1-10)", async ({ page }) => {
+test("a day in words that only the app's reader knows is read in the add row's day box (H1-10)", async ({ page }) => {
   await openScreen(page, "work/open");
-  await page.getByRole("textbox", { name: "Add a to-do" }).fill("next Tuesday");
-  await expect(page.getByText(/^Due [A-Z][a-z]{2}, /).first()).toBeVisible();
-  await page.keyboard.press("Enter");
-  const form = page.getByRole("dialog");
-  await expect(form.getByRole("textbox", { name: "What to do" })).toHaveValue("");
-  await expect(form.getByRole("textbox", { name: "Due (optional)" })).toHaveValue("next Tuesday");
+  await page.getByRole("textbox", { name: "Add a to-do" }).fill("Call the plumber");
+  await page.getByRole("button", { name: "More options" }).click();
+  const due = page.locator("[data-inline-more]").getByRole("textbox", { name: "Due (optional)" });
+  await due.fill("next Tuesday");
+  await due.press("Enter");
+  await expect(due).toHaveValue(/\d/, PAGE_LOAD);
+  await expect(page.getByText(/isn't a date this box can read/)).toHaveCount(0);
 });
 
 // The longest a burst's reads are held together (`BURST_HOLD_MS` in `src/lib/live.ts`), written out here because the app's bundle isn't imported.
@@ -219,7 +218,7 @@ test("an account's card says how often it is read, and Change picks another from
   // A value is picked from a list, never typed.
   const list = line.getByRole("combobox");
   await expect(list).toBeVisible();
-  expect((await choicesOf(list)).map((c) => c.value)).toEqual(["5", "10", "15", "30", "60"]);
+  expect((await choicesOf(list)).map((c) => c.value)).toEqual(["5", "10", "15", "30", "60", "240"]);
   await choose(list, String(next));
   await expect(line).toContainText(`Read every ${next} minutes`);
   // Saved on the connections of that account, and on no other.

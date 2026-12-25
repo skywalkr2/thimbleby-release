@@ -34,7 +34,7 @@ function SentRow(props: { act: Act }) {
   const title = actTitle(act, t);
   const titleId = `sent-${act.id}`;
   const menu: MenuAction[] = act.undoable ? [{ id: "take-back", label: t("outgoing.take_back"), run: () => void out.takeBack(act) }] : [];
-  const note = act.undo_failure ? t("outgoing.take_back.failed", { reason: act.undo_failure.reason }) : "";
+  const note = act.undo_failure ? t(act.undo_failure.unclear ? "outgoing.take_back.unclear" : "outgoing.take_back.failed", { reason: act.undo_failure.reason }) : "";
   const when = act.sent_at ? t("outgoing.sent.when", { when: dayAndTime(act.sent_at) }) : "";
   return (
     <Row

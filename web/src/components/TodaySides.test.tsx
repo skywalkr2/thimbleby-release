@@ -182,7 +182,7 @@ test("with nothing ticked Move is off and says so, and Keep leaves every item wh
   await waitFor(() => expect((calls.find((c) => c.route === "POST filing/keep")?.body as S["FilingMove"]).items).toHaveLength(3));
 });
 
-test("a rule proposed by a second move is said in the toast", async () => {
+test("a rule a second move added is said in the toast", async () => {
   const user = userEvent.setup();
   show(sortLine(3, FIRST.name), [FIRST], {
     "GET unfiled": () => unfiledView(),
@@ -192,7 +192,7 @@ test("a rule proposed by a second move is said in the toast", async () => {
   await user.click(within(await row(`These 3 items might be ${FIRST.name}'s. Move them there?`)).getByRole("button", { name: "Look" }));
   const question = await screen.findByLabelText(`These 3 items might be ${FIRST.name}'s. Move them there?`, { selector: "section" });
   await user.click(within(question).getByRole("button", { name: "Move" }));
-  expect(await screen.findByText(/a rule is waiting for you to keep or drop/)).toBeInTheDocument();
+  expect(await screen.findByText(/their mail goes there from now on. Undo takes that back too/)).toBeInTheDocument();
 });
 
 test("Keep leaves the items under Personal and changes nothing", async () => {
@@ -272,4 +272,21 @@ test("a side with nothing of its own says so, even while a line that belongs to 
   expect(label).toHaveTextContent("Not on any side");
   expect(empty.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(label.compareDocumentPosition(document.querySelector('[data-queue-line="backup"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test("a side with nothing says Nothing for that side, never that setup isn't finished, even with the whole queue empty (S-1323)", async () => {
+  setSideChoice(FIRST.project);
+  const calls = show(sortLine(0, null), [FIRST, SECOND], { "GET today/queue": () => [], "GET acts": () => ({ acts: [], next: null }), "GET status": () => statusFixture({}, { ai: { state: "none" } as never }) });
+  void calls;
+  const empty = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('[data-queue-empty="side"]');
+    if (!found) throw new Error("not yet");
+    return found;
+  });
+  expect(empty).toHaveTextContent("Orchard Press");
+  expect(document.querySelector('[data-queue-empty="setup"]')).toBeNull();
+  expect(document.querySelector('[data-queue-empty="connect"]')).toBeNull();
+  // The header says the same: the side, not the next step of setup.
+  expect(screen.getByText(/Nothing on the Orchard Press side needs you/)).toBeInTheDocument();
+  expect(screen.queryByText(/Next in setup/)).toBeNull();
 });

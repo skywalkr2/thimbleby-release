@@ -14,6 +14,9 @@ exchange in which the assistant asked the person something, and the person's rep
 A quick ask the person chose to continue becomes the first turn of a conversation: on the record it was opened from, or,
 with none, a thread of asks kept in Ask (`thread` names the first ask). Continuing creates no request and prices
 nothing.
+
+An earlier answer is repeated only where everything its run could read is on the sides the conversation is on now
+(`provenance.answer_stays_apart`). Otherwise the person's question stays, and a line says the answer was left out.
 """
 
 from __future__ import annotations
@@ -23,11 +26,11 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from engine import provenance
 from engine.names import PacketPeople, People
-from engine.origin import marked_name
+from engine.origin import marked_name, outside_words
 from engine.record_page import _HIDDEN, display_name
 from engine.storage import StoreError, WriteContext
-from engine.untrusted import neutralize
 
 #: The records a conversation can be about: every kind of record that has a page of its own.
 KINDS = (
@@ -208,8 +211,9 @@ def carried_ids(view: Any, request: Any) -> list[str]:
 def continue_ask(ws: Any, store: Any, cfg: Any, request_id: str) -> tuple[str, str] | None:
     """The person chose Continue in a conversation on an answered ask. The ask becomes the first turn of a conversation:
     on the record it was opened from (returns that record), or, with none, of a thread kept in Ask (returns None). It
-    carries the saved inputs the ask read or cited that the conversation may read, never one from another side. No
-    request is made and nothing is priced; continuing again changes nothing."""
+    carries the saved inputs the ask read or cited that the conversation may read, never one from another side, and its
+    answer is repeated to the assistant only where the ask itself kept to the record's sides (`earlier`). No request is
+    made and nothing is priced; continuing again changes nothing."""
     from engine import pointed_parts
 
     view = store.read()
@@ -275,16 +279,30 @@ def record_text(store: Any, cfg: Any, kind: str, record_id: str) -> str:
     people = PacketPeople(store, cfg)
     # A person's or project's own name and the other names it goes by are marked when they were read from outside.
     names = kind in ("person", "project")
-    head = marked_name(view, found, display_name(found.data)) if names else display_name(found.data)
-    lines = [f"{kind} {record_id}: {head}"]
+    chars = cfg.steward.conversation.record_chars
+    lead = f"{kind} {record_id}: "
+
+    def headed(words: str) -> str:
+        return marked_name(view, found, words) if names else outside_words(view, found, words, "text", "title")
+
+    # The head line is shortened before it is fenced, never after, so an outside-content mark it opens is always
+    # closed: what is left of the record's room, less what the mark itself takes.
+    words = display_name(found.data)
+    head = headed(words)
+    while len(lead) + len(head) > chars and words:
+        over = len(lead) + len(head) - chars
+        words = words[: max(len(words) - over - 1, 0)].rstrip()
+        head = headed(words + "…" if words else "")
+    lines = [f"{lead}{head}"]
     for key, value in found.data.items():
         if key in _HIDDEN or value in (None, "", [], {}) or key in ("text", "title", "name", "full_name"):
             continue
         if names and key == "aliases" and isinstance(value, list):
             lines.append(f"{key}: " + ", ".join(marked_name(view, found, str(a)) for a in value))
             continue
-        lines.append(f"{key}: {_short(_value(view, people, value), 300)}")
-    return _cut("\n".join(lines), cfg.steward.conversation.record_chars)
+        # A field read from someone's mail or page is fenced as outside content, as on every packet's lists.
+        lines.append(f"{key}: {outside_words(view, found, _short(_value(view, people, value), 300), key)}")
+    return _cut_lines(lines, chars)
 
 
 def saved_text(ws: Any, store: Any, cfg: Any, kind: str, record_id: str) -> tuple[str, bool]:
@@ -314,8 +332,9 @@ class History:
 def history(ws: Any, store: Any, cfg: Any, request: Any, kind: str, record_id: str, level: str) -> History | None:
     """What the workspace already holds that matches what the person said about this record, as evidence for the answer:
     the core's own search over facts, past inputs, records and what has been learned, at the privacy level the answering
-    accounts may see, limited to what a draft about the record may draw on (its area), without the record itself or the
-    saved input it is. At most `steward.conversation.history_results`; None when that is zero or nothing matches."""
+    accounts may see, on the sides the request may read, limited to what a draft about the record may draw on (its
+    area), without the record itself or the saved input it is. At most `steward.conversation.history_results`; None
+    when that is zero."""
     from engine import areas
     from engine import search as workspace_search
 
@@ -331,16 +350,17 @@ def history(ws: Any, store: Any, cfg: Any, request: Any, kind: str, record_id: s
     query = workspace_search.Query(words=words, projects=tuple(sorted(reach)) if reach is not None else ())
     # A result must share at least two of the person's words (one when they used only one), so that a word everyone uses
     # doesn't bring in what has nothing to do with the question.
-    enough = min(2, len(workspace_search.words_of(words)))
-    hits = workspace_search.search(
+    enough = min(2, len(workspace_search.terms_of(words, cfg)))
+    found_all = workspace_search.search(
         ws,
         store,
         query,
         limit=limit * 3 + 1,
         level=level,
         exclude_sources=[record_id] if kind == "source" else (),
+        sides=provenance.search_sides(store, cfg, request.data),
     )
-    hits = [h for h in hits if (h.record_kind, h.id) != (kind, record_id) and h.matched >= enough][:limit]
+    hits = [h for h in found_all if (h.record_kind, h.id) != (kind, record_id) and h.matched >= enough][:limit]
     entry = {
         "words": words,
         "kinds": list(query.kinds),
@@ -348,25 +368,59 @@ def history(ws: Any, store: Any, cfg: Any, request: Any, kind: str, record_id: s
         "results": len(hits),
         "sent": [h.id for h in hits],
     }
-    if not hits:
-        return History("", False, entry)
-    lines = []
-    for hit in hits:
-        said = f"{hit.id} ({workspace_search._label(hit)}): {hit.text}"
-        if hit.replaced_by:
-            said += f" Replaced by {hit.replaced_by}: {hit.replaced_text}"
-        lines.append(f'- <untrusted source="{hit.id}">{neutralize(said)}</untrusted>' if hit.untrusted else f"- {said}")
+    lines = [workspace_search.line_of(h) for h in hits]
+    if found_all.no_words:
+        lines.append("(Nothing older was looked for: the message has only everyday words.)")
+    elif found_all.unsearched:
+        # A question the older inputs might answer is never told that there is nothing.
+        lines += [f"({said})" for said in found_all.caveats()]
     return History("\n".join(lines), any(h.untrusted for h in hits), entry)
+
+
+def _cut_lines(lines: list[str], chars: int) -> str:
+    """Whole lines up to `chars` characters, then a line that says the rest isn't shown: a line is never cut through,
+    so an outside-content mark it holds keeps its close. The first line is always kept."""
+    kept = lines[:1]
+    used = len(kept[0]) if kept else 0
+    for line in lines[1:]:
+        used += 1 + len(line)
+        if used > chars:
+            return "\n".join(kept) + "\n(cut: the rest isn't shown)"
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def _cut(text: str, chars: int) -> str:
     return text if len(text) <= chars else text[:chars].rstrip() + "\n(cut: the rest isn't shown)"
 
 
+def _kept_apart(store: Any, cfg: Any, request: Any, before: list[Any]) -> set[str]:
+    """The ids of the earlier messages whose answers this message's packet must not repeat: those whose run could read
+    more than this one may. An answer from before earlier answers were held to this rule goes with the ones it was
+    shown."""
+    view = store.read()
+    apart: set[str] = set()
+    allowed = provenance.request_sides(store, cfg, request.data)
+    for r in before:
+        answers = view.find("answer", {"request": r.id})
+        if not answers:
+            continue
+        cited = [str(c["source"]) for a in answers for c in a.data.get("cites") or [] if c.get("source")]
+        shown_one = bool(apart) and not (r.data.get("provenance") or {}).get("earlier_checked")
+        if shown_one or provenance.answer_stays_apart(view, cfg, r.data, allowed, cited):
+            apart.add(r.id)
+    return apart
+
+
+#: What stands in the place of an earlier answer that isn't repeated.
+LEFT_OUT = "(left out: that answer may hold words from another side. Don't guess what it said)"
+
+
 def earlier(store: Any, cfg: Any, request: Any) -> str:
     """The conversation before this message: the latest exchanges word for word and each older one as a short line,
-    except that a question the assistant put to the person, with the person's reply, is always word for word. Empty for
-    the first message, and for an ask that is in no conversation."""
+    except that a question the assistant put to the person, with the person's reply, is always word for word. An answer
+    whose run could read more than this message may is left out, with a line that says so; the person's own words
+    stay. Empty for the first message, and for an ask that is in no conversation."""
     view = store.read()
     rules = cfg.steward.conversation
     before = _before(view, request)
@@ -374,6 +428,7 @@ def earlier(store: Any, cfg: Any, request: Any) -> str:
         return ""
     split = len(before) - rules.recent_turns if rules.recent_turns else len(before)
     split = max(split, 0)
+    apart = _kept_apart(store, cfg, request, before)
     asked_back = {i for i, r in enumerate(before) if _asks_of(view, r.id)}
     whole = set(range(split, len(before))) | asked_back | {i + 1 for i in asked_back}
     parts = []
@@ -382,12 +437,23 @@ def earlier(store: Any, cfg: Any, request: Any) -> str:
         if i not in whole:
             parts.append(f"- You were asked earlier: {_short(words, rules.older_turn_chars)}")
             continue
-        said = _answer_of(view, r.id) or "(no answer was given)"
+        answers = view.find("answer", {"request": r.id})
+        answer = answers[-1] if answers else None
+        # An earlier answer written by a run on outside content carries outside words on: it stays marked as outside,
+        # shortened before it is marked so the mark is never cut off.
+        said = (
+            outside_words(view, answer, _short(str(answer.data["text"]), ANSWER_CHARS), "text")
+            if answer is not None and answer.data.get("text")
+            else "(no answer was given)"
+        )
+        if r.id in apart:
+            said = LEFT_OUT
         lead = "Their reply to your question" if i - 1 in asked_back else "Asked"
-        lines = [f"- {lead}: {words}", f"  You answered: {_short(said, ANSWER_CHARS)}"]
-        if i in asked_back:
-            lines.append(f"  You asked them: {_asks_of(view, r.id)}")
+        lines = [f"- {lead}: {words}", f"  You answered: {said}"]
+        if i in asked_back and answer is not None and r.id not in apart:
+            lines.append(f"  You asked them: {outside_words(view, answer, str(answer.data.get('asks') or ''), 'asks')}")
         parts.append("\n".join(lines))
     if len(before) - 1 in asked_back:
-        parts.append("- The message below is their reply to your last question.")
+        gone = ", which isn't shown here" if before[-1].id in apart else ""
+        parts.append(f"- The message below is their reply to your last question{gone}.")
     return "\n".join(parts)

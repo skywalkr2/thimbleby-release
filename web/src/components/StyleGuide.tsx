@@ -6,7 +6,7 @@ import { addDays, todayOn } from "../lib/dates";
 import { applyTheme, useAppearance, type Theme } from "../lib/theme";
 import { useToasts } from "../lib/toasts";
 import { useWords } from "../lib/wording";
-import { Button } from "../ui/Button";
+import { Button, MenuTriggerButton } from "../ui/Button";
 import { Drawer } from "../ui/Drawer";
 import { EmptyState } from "../ui/EmptyState";
 import { ICON_NAMES, Icon } from "../ui/Icon";
@@ -349,7 +349,7 @@ export function StyleGuide() {
               { id: "drop", entries: [{ id: "c", label: t("styleguide.menu_danger"), danger: true }] },
               { id: "two", title: t("user.theme"), selected: "light", entries: [{ id: "light", label: t("user.theme.light"), icon: "sun" }, { id: "dark", label: t("user.theme.dark"), icon: "moon" }] },
             ]}
-            trigger={<Button icon="chevron-down">{t("styleguide.open_menu")}</Button>}
+            trigger={<MenuTriggerButton icon="chevron-down">{t("styleguide.open_menu")}</MenuTriggerButton>}
           />
           <Button id="styleguide-sheet" onClick={() => setSheet(true)}>
             {t("styleguide.open_sheet")}
@@ -371,18 +371,18 @@ export function StyleGuide() {
               </ul>
             </Popover>
           </DialogTrigger>
-          <Button onClick={() => push({ message: t("styleguide.toast"), undo: () => undefined })}>{t("styleguide.show_toast")}</Button>
+          <Button onClick={() => push({ message: t("styleguide.toast"), undo: async () => ({ undo: "done" }) })}>{t("styleguide.show_toast")}</Button>
           <Button onClick={() => push({ message: t("styleguide.toast_warn"), tone: "warn" })}>{t("styleguide.show_toast_warn")}</Button>
           <Button
             onClick={() => {
-              push({ message: t("styleguide.toast"), undo: () => undefined });
-              push({ message: t("styleguide.toast_b"), undo: () => undefined });
+              push({ message: t("styleguide.toast"), undo: async () => ({ undo: "done" }) });
+              push({ message: t("styleguide.toast_b"), undo: async () => ({ undo: "done" }) });
               // Several choices and an Undo: the buttons wrap under the words, which keep a width that reads.
               push({
                 message: t("styleguide.toast_c"),
                 action: { label: t("styleguide.toast_c_action"), run: () => undefined },
                 more: [{ label: t("styleguide.toast_c_more"), run: () => undefined }],
-                undo: () => undefined,
+                undo: async () => ({ undo: "done" }),
               });
             }}
           >

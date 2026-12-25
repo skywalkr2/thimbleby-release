@@ -72,7 +72,7 @@ WATCHER_SENTENCES = (
     "missing_connector",
     "plain_what",
     "advice_for",
-    "_problem",
+    "problem_text",
     "_maybe_ask",
     "_tell_unreadable",
     "record_crash",
@@ -205,8 +205,15 @@ def test_every_key_a_route_says_is_in_the_sheet_and_fills_its_places():
 
     sheet = yaml.safe_load((ROOT / "engine" / "defaults" / "route_words.yaml").read_text("utf-8"))
     source = "\n".join(path.read_text() for path in _route_files())
-    used = set(re.findall(r'said\(\s*"(routes\.[a-z0-9_]+)"', source))
+    used = set(re.findall(r'said\(\s*"((?:routes|secrets)\.[a-z0-9_]+)"', source))
     assert used and used <= set(sheet), used - set(sheet)
+    # The engine says some of them for a route: a failure code's sentence (`route_words.REFUSAL_KEYS`), or one more than
+    # one route refuses with. Every key named there is in the sheet too.
+    engine = "\n".join(path.read_text("utf-8") for path in sorted((ROOT / "engine").rglob("*.py")))
+    named = set(re.findall(r'"(routes\.[a-z0-9_]+)"', engine))
+    named |= set(re.findall(r'said\(\s*"(secrets\.[a-z0-9_]+)"', engine))
+    assert named and named <= set(sheet), named - set(sheet)
+    used |= named
     assert set(sheet) <= used, set(sheet) - used
     from engine.route_words import said
 

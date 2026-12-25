@@ -11,6 +11,8 @@
 #   recommended        the one service the setup guide offers first, with a "Recommended" tag (at most one entry)
 #   alternative        the one other service the guide offers beside it (at most one entry)
 #                      Every other entry is offered under "Something else".
+#   free_way           for a way that costs nothing: one line with its limits, shown over the choice of a service under
+#                      "No key yet?" and opening this entry in one click ("" for an entry that costs money)
 #   needs_key          whether a key is asked for
 #   local              a server on this computer: nothing leaves it, and the screen can look for it
 #   data_path          where a program's model runs, when it can be said: local, remote or unknown (the default for a
@@ -40,6 +42,8 @@
 #                      entry only once the service's own documentation confirms the parameter for it; an entry
 #                      without one records a tier's effort but never sends it.
 #   note               what it is, shown once the kind is chosen (and on its card when there is no summary)
+#   context_hint       for a program that runs the model on the person's computer: where in it they set how much the
+#                      model holds at once, as the start of a sentence that goes on "to 34,000 or more"
 #   summary            one short line for the kind's card, for an entry whose note is too long for a card; the card
 #                      shows the summary when there is one, else the note
 # Model ids are never listed here: the screen asks the service for its models with the person's key.
@@ -86,6 +90,7 @@ endpoints:
       auth_reasons: [API_KEY_INVALID]   # the reason code in an error body that says the key was refused
       key_refused_status_on_models: [400]   # it answers a refused key with a 400, never a 401
     note: Has a free tier with lower limits; check what it allows the service to keep.
+    free_way: A free key, up to a limit each day; after that, work waits for the next day. On the free tier the service may keep what you send and learn from it.
   - id: openrouter
     name: OpenRouter
     adapter: openai-compatible
@@ -101,6 +106,8 @@ endpoints:
     base_url: https://api.mistral.ai/v1
     key_url: https://console.mistral.ai/api-keys
     needs_key: true
+    settings:
+      stream_usage: false   # its documented request fields have no stream_options; its answer's last part carries the counts
     note: Pay as you go on your own Mistral account.
   - id: groq
     name: Groq
@@ -137,8 +144,11 @@ endpoints:
     local: true
     settings:
       effort_param: reasoning_effort
+      timeout_seconds: 300   # a model on this computer may load and read a long packet for minutes before its first word
     allowed_data: [open, internal, restricted]
     note: Runs on this computer. Start Ollama first, then press Check.
+    context_hint: In Ollama's settings, set the context length
+    free_way: A free program that runs the AI here, so nothing leaves this computer. It is slower (minutes for a long message) and makes more mistakes than a service.
   - id: lm-studio
     name: LM Studio on this computer
     adapter: openai-compatible
@@ -148,8 +158,10 @@ endpoints:
     local: true
     settings:
       json_mode: false   # its documented request fields have no JSON-object mode
+      timeout_seconds: 300   # a model on this computer may load and read a long packet for minutes before its first word
     allowed_data: [open, internal, restricted]
     note: Runs on this computer. Start LM Studio's server first, then press Check.
+    context_hint: In LM Studio, under My Models, open the model's settings (the gear) and set its context length
   - id: other
     name: Another service
     adapter: openai-compatible
@@ -245,6 +257,7 @@ endpoints:
     needs_key: false
     program: gemini
     model_optional: true
+    prove_lockdown: true   # it names no option that turns reading files and opening pages off, so it is held until its check shows it can't
     settings:
       timeout_seconds: 240   # the program's own start-up and sign-in check come before the first word, so 90 stopped a short note
       agent:
@@ -259,7 +272,7 @@ endpoints:
         home_files: [.gemini/oauth_creds.json, .gemini/google_accounts.json, .gemini/settings.json]  # the sign-in files only
         sign_in_hint: Open a terminal, run gemini and sign in, then press Test again.
     summary: Uses your Google account through the Gemini CLI. A key or a paid plan is needed.
-    note: Uses your Google account through the Gemini CLI. It refuses personal free Google accounts, so a key or a paid plan is needed. Its documentation says it asks before writing files or running commands; it names no option that stops it reading files or fetching pages.
+    note: Uses your Google account through the Gemini CLI. It refuses personal free Google accounts, so a key or a paid plan is needed. Its documentation says it asks before writing files or running commands; it names no option that stops it reading files or fetching pages, so the app doesn't use it until its check shows that it can't.
   - id: agent
     name: Another command-line agent signed in as you
     adapter: cli-agent

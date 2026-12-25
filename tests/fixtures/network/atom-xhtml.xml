@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Notes</title>
+<entry><id>urn:note-1</id><title>Tide tables</title>
+<link rel="replies" href="https://@@NEWS@@/note-1#comments"/>
+<link rel="alternate" type="text/html" href="https://@@NEWS@@/note-1"/>
+<updated>2030-03-04T09:00:00Z</updated>
+<content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>The spring tables are <b>out</b>.</p>
+<p>Print them before Friday.</p></div></content></entry>
+<entry><id>urn:note-2</id><title>Buoys</title>
+<link rel="enclosure" href="https://@@NEWS@@/buoys.pdf"/><link href="https://@@NEWS@@/note-2"/>
+<updated>2030-03-03T09:00:00Z</updated><summary>Two buoys moved.</summary></entry>
+</feed>

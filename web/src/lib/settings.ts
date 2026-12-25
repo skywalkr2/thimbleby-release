@@ -151,6 +151,8 @@ export function restartWhat(keys: string[], items: Item[], t: T, has: Has): stri
     if (!names.includes(name)) names.push(name);
   }
   if (!names.length) return "";
+  // An update alone is a whole sentence of its own: "Restart to use: an update to the app." reads as unfinished.
+  if (keys.length > 0 && keys.every((k) => k === "code")) return t("restart.for_update");
   const shown = names.slice(0, RESTART_SHOWN).join(", ");
   const list = names.length > RESTART_SHOWN ? t("restart.for_more", { list: shown, n: names.length - RESTART_SHOWN }) : shown;
   return t("restart.for", { what: trimEnd(list) });
@@ -188,6 +190,41 @@ export function undoBody(changes: S["SettingChangeView"][], fingerprint: string)
   for (const c of changes) {
     if (c.was_default) body.reset!.push(c.key);
     else body.changes![c.key] = c.before;
+  }
+  return body;
+}
+
+const said = (value: unknown) => JSON.stringify(value ?? null);
+
+/** A list as the person changed it, put onto the list as it is now: what they added is added and what they took out is taken out, and
+ * whatever else is there now stays. `was` is the list they changed, `mine` what they made of it. */
+export function mergeLists<X>(was: readonly X[], mine: readonly X[], now: readonly X[]): X[] {
+  if (said(was) === said(now)) return [...mine];
+  const held = new Set(was.map(said));
+  const kept = new Set(mine.map(said));
+  const here = new Set(now.map(said));
+  return [...now.filter((x) => kept.has(said(x)) || !held.has(said(x))), ...mine.filter((x) => !held.has(said(x)) && !here.has(said(x)))];
+}
+
+const isPlain = (list: unknown): list is unknown[] => Array.isArray(list) && list.every((x) => typeof x !== "object" || x === null || !("id" in x));
+const isMap = (value: unknown): value is Record<string, string> => typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every((x) => typeof x === "string");
+
+/** What puts back a save that changed only lists of plain things (words, links, a place for each site), worked out from what each holds now
+ * (`now`), so what was added or taken out since stays. None for any other save: a value is put back whole, and a list of records with
+ * ids is put back as it was. */
+export function undoLists(changes: S["SettingChangeView"][], now: (key: string) => unknown): { changes: Record<string, unknown>; reset: string[] } | null {
+  const body = { changes: {} as Record<string, unknown>, reset: [] as string[] };
+  for (const c of changes) {
+    const [before, after] = [c.before ?? (Array.isArray(c.after) ? [] : {}), c.after ?? (Array.isArray(c.before) ? [] : {})];
+    const current = now(c.key);
+    if (isPlain(before) && isPlain(after)) {
+      if (c.was_default && said(current) === said(after)) body.reset.push(c.key);
+      else body.changes[c.key] = mergeLists(after, before, isPlain(current) ? current : after);
+    } else if (isMap(before) && isMap(after)) {
+      const merged = mergeLists(Object.entries(after), Object.entries(before), Object.entries(isMap(current) ? current : after));
+      if (c.was_default && said(current) === said(after)) body.reset.push(c.key);
+      else body.changes[c.key] = Object.fromEntries(merged);
+    } else return null;
   }
   return body;
 }

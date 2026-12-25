@@ -22,6 +22,12 @@ from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
 
 
+@pytest.fixture(autouse=True)
+def named_places(monkeypatch):
+    """The variables these tests name as the place a password is kept: a name nothing is set under is refused."""
+    monkeypatch.setenv("UNUSED", "made-up-value")
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     place = tmp_path / "home"

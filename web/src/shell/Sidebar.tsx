@@ -1,7 +1,8 @@
 // The sidebar (design 7.1, 7.13): Today with its count, then Work, then Records, then Sources, Add-ons and Settings at the
 // bottom. Every entry is a real link, so it can be bookmarked, opened in a new tab and reached with Back. It is 232px with
-// labels from 1280px (below that the list would lose its width to the menu) and a 64px icon rail below that, where each side's dot carries its initial and each icon has a tooltip (on hover and on focus); the person can collapse or pin it at any
-// width, remembered on this device.
+// labels from 1280px (below that the list would lose its width to the menu) and a 64px icon rail below that, where each icon has a
+// tooltip with its whole name (on hover and on keyboard focus); the person can collapse or pin it at any width, remembered on this
+// device. It holds no side: the side the screens show is the header's "Filter by side", and each side's page is reached from Projects.
 import { useState } from "react";
 import { Link } from "react-aria-components";
 import { useMediaQuery } from "../lib/media";
@@ -10,10 +11,8 @@ import { useWords } from "../lib/wording";
 import { GroupLabel } from "../ui/GroupLabel";
 import { Icon } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
-import { MarkDot } from "../ui/MarkDot";
 import { Tooltip } from "../ui/Tooltip";
-import { useSideSlot } from "../lib/marks";
-import { useNav, type NavEntry } from "./nav";
+import { isCurrent, useNav, type NavEntry } from "./nav";
 import { NavCount, navName } from "./NavCount";
 import styles from "./Sidebar.module.css";
 
@@ -45,35 +44,25 @@ export function useSidebarMode(): { expanded: boolean; toggle: () => void } {
   return { expanded, toggle };
 }
 
-function Entry(props: { entry: NavEntry; current: View; rail: boolean; sub?: boolean }) {
+function Entry(props: { entry: NavEntry; current: View; sub?: boolean }) {
   const { entry } = props;
-  const slot = useSideSlot()(entry.side);
   const link = (
     <Link
       href={viewHref(entry.view)}
-      className={[styles.entry, props.sub ? styles.sub : ""].filter(Boolean).join(" ")}
-      aria-current={props.current === entry.view ? "page" : undefined}
+      className={[styles.entry, props.sub ? styles.sub : "", entry.count ? styles.counted : ""].filter(Boolean).join(" ")}
+      aria-current={isCurrent(entry, props.current) ? "page" : undefined}
       aria-label={entry.count ? navName(entry) : undefined}
       data-view={entry.view}
-      data-side-entry={slot !== null ? "" : undefined}
     >
-      {slot !== null ? (
-        <span className={styles.sideDot} aria-hidden="true" data-initial={props.rail ? "" : undefined}>
-          {props.rail ? <span className={styles.initial} data-mark="side" data-color={String(slot)}>{[...entry.label.trim()][0]?.toUpperCase()}</span> : <MarkDot kind="side" slot={slot} />}
-        </span>
-      ) : entry.icon ? (
-        <Icon name={entry.icon} />
-      ) : (
-        <span className={styles.glyph} aria-hidden="true">{entry.glyph}</span>
-      )}
+      {entry.icon ? <Icon name={entry.icon} size={20} /> : <span className={styles.glyph} aria-hidden="true">{entry.glyph}</span>}
       <span className={styles.label}>
         {entry.label}
       </span>
       <NavCount entry={entry} className={styles.count} />
     </Link>
   );
-  // The whole name, and what the count counts, shows in the shared tooltip on hover and on keyboard focus: a long label is cut short,
-  // on the icon rail the name is the only thing that tells the icons apart, and a sighted mouse user sees what a figure counts.
+  // The whole name, and what the count counts, shows in the shared tooltip on hover and on keyboard focus: a long label wraps onto a
+  // second line, on the icon rail the name is the only thing that tells the icons apart, and a sighted mouse user sees what a figure counts.
   return (
     <span className={styles.titled}>
       <Tooltip text={navName(entry)} placement="right">{link}</Tooltip>
@@ -85,7 +74,7 @@ export function Sidebar(props: { current: View; expanded: boolean; onToggle: () 
   const { t } = useWords();
   const nav = useNav();
   const rail = !props.expanded;
-  const entry = (e: NavEntry) => <Entry key={e.view} entry={e} current={props.current} rail={rail} sub={!!e.sub && !rail} />;
+  const entry = (e: NavEntry) => <Entry key={e.view} entry={e} current={props.current} sub={!!e.sub && !rail} />;
   return (
     <nav className={[styles.side, rail ? styles.rail : ""].filter(Boolean).join(" ")} aria-label={t("nav.label")}>
       <div className={styles.group}>
@@ -101,14 +90,6 @@ export function Sidebar(props: { current: View; expanded: boolean; onToggle: () 
         )}
         {nav.work.map(entry)}
       </div>
-      {nav.sides.length > 0 && (
-        <div className={styles.group} role="group" aria-labelledby="nav-sides">
-          <GroupLabel as="span" id="nav-sides" className={styles.title}>
-            {t("nav.sides")}
-          </GroupLabel>
-          {nav.sides.map(entry)}
-        </div>
-      )}
       <div className={styles.group} role="group" aria-labelledby="nav-records">
         <GroupLabel as="span" id="nav-records" className={styles.title}>
           {t("nav.records")}
@@ -118,9 +99,12 @@ export function Sidebar(props: { current: View; expanded: boolean; onToggle: () 
       <div className={styles.bottom}>
         {nav.bottom.map((e) => entry(e))}
         <div className={styles.toggle}>
+          {/* The toggle says which way it goes, and whether the menu is open; it never opens on hover. */}
           <IconButton
-            icon="panel-left"
+            icon={props.expanded ? "panel-left-close" : "panel-left-open"}
             label={t(props.expanded ? "nav.collapse" : "nav.expand")}
+            aria-expanded={props.expanded}
+            iconSize={20}
             onPress={props.onToggle}
             data-sidebar-toggle=""
           />

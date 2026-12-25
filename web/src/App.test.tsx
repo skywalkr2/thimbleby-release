@@ -7,10 +7,13 @@ import { setSideChoice } from "./lib/sides";
 import { person } from "./lib/records-fixtures";
 import { fakeApi, renderApp, setupView, statusFixture } from "./test-utils";
 import { App } from "./App";
+import { requestAsk } from "./lib/ask-request";
 import { reveal, useReveal } from "./lib/reveal";
 
 const rc = (extra: Partial<S["RuntimeConfig"]> = {}): S["RuntimeConfig"] => ({
   api_base: "api",
+  walkthrough_may_open: false,
+  browser_notices: false,
   assistant_name: "Helper",
   assistant_named: true,
   base_path: "",
@@ -21,6 +24,7 @@ const rc = (extra: Partial<S["RuntimeConfig"]> = {}): S["RuntimeConfig"] => ({
   logo: false,
   theme: "system",
   density: "comfortable",
+  text_size: "normal",
   language: "en-US",
   timezone: "UTC",
   pm: null,
@@ -43,15 +47,16 @@ const rc = (extra: Partial<S["RuntimeConfig"]> = {}): S["RuntimeConfig"] => ({
   ...extra,
 });
 
-test("the Help menu says the version and opens Write feedback, and focus comes back to the Help button", async () => {
+test("the Help menu says the version and opens Send feedback, whose first choice is an idea or a comment, and focus comes back to the Help button", async () => {
   fakeApi({ "GET panels": () => [], "GET asks": () => [] });
   renderApp(<App rc={rc()} />);
   const user = userEvent.setup();
   const help = screen.getByRole("button", { name: "Help" });
   await user.click(help);
-  expect(screen.getByRole("menuitem", { name: "Version 9.8.7, run from source, not an installed build" })).toHaveAttribute("aria-disabled", "true");
-  await user.click(screen.getByRole("menuitem", { name: "Write feedback" }));
-  const dialog = screen.getByRole("dialog", { name: "Write feedback" });
+  expect(screen.getByRole("menuitem", { name: "Version 9.8.7" })).toHaveAttribute("aria-disabled", "true");
+  await user.click(screen.getByRole("menuitem", { name: "Send feedback" }));
+  await user.click(await screen.findByRole("button", { name: "An idea or a comment" }));
+  const dialog = await screen.findByRole("dialog", { name: "Your idea or comment" });
   await user.type(screen.getByLabelText("What happened, or what would help?"), "Hello");
   // The preview is plain words; the app's version is under "Details for the makers".
   expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("Hello\n\nScreen: Today");
@@ -61,21 +66,56 @@ test("the Help menu says the version and opens Write feedback, and focus comes b
   await waitFor(() => expect(help).toHaveFocus());
 });
 
-test("Report a problem is in Help only when the app has an address for it, and focus comes back to Help when it closes", async () => {
+test("with a form to send to, an idea or a comment goes to it as a comment on Send, with no email to open; focus comes back to Help (S-1993)", async () => {
+  const calls = fakeApi({
+    "GET panels": () => [],
+    "GET asks": () => [],
+    "GET report/facts": () => ({ enabled: true, version: "9.8.7", system: "Example OS", reply_to: "" }),
+    "POST report/send": () => ({ ok: true, why: null }),
+  });
+  renderApp(<App rc={rc({ report_enabled: true })} />);
+  const user = userEvent.setup();
+  const help = screen.getByRole("button", { name: "Help" });
+  await user.click(help);
+  await user.click(screen.getByRole("menuitem", { name: "Send feedback" }));
+  await user.click(await screen.findByRole("button", { name: "An idea or a comment" }));
+  const dialog = await screen.findByRole("dialog", { name: "Your idea or comment" });
+  await user.type(screen.getByLabelText("What happened, or what would help?"), "Hello");
+  expect(screen.queryByRole("button", { name: "Open in your email app" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  expect(calls.filter((c) => c.route === "POST report/send").map((c) => c.body)).toEqual([expect.objectContaining({ kind: "comment", words: "Hello", problems: "", details: "" })]);
+  await waitFor(() => expect(help).toHaveFocus());
+});
+
+test("Send feedback offers a problem report only when the app has an address for it, and focus comes back to Help when it closes", async () => {
   fakeApi({ "GET panels": () => [], "GET asks": () => [], "GET report/facts": () => ({ enabled: true, version: "9.8.7", system: "Example OS", reply_to: "" }), "GET feedback/problems": () => ({ problems: [] }) });
   const first = renderApp(<App rc={rc()} />);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Help" }));
-  expect(screen.queryByRole("menuitem", { name: "Report a problem" })).toBeNull();
+  await user.click(screen.getByRole("menuitem", { name: "Send feedback" }));
+  expect(await screen.findByRole("button", { name: "An idea or a comment" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Something isn't working" })).toBeNull();
   first.unmount();
   renderApp(<App rc={rc({ report_enabled: true })} />);
   const help = screen.getByRole("button", { name: "Help" });
   await user.click(help);
-  await user.click(screen.getByRole("menuitem", { name: "Report a problem" }));
-  const dialog = screen.getByRole("dialog", { name: "Report a problem" });
+  await user.click(screen.getByRole("menuitem", { name: "Send feedback" }));
+  await user.click(await screen.findByRole("button", { name: "Something isn't working" }));
+  const dialog = await screen.findByRole("dialog", { name: "Report a problem" });
   await user.keyboard("{Escape}");
   await waitFor(() => expect(dialog).not.toBeInTheDocument());
   await waitFor(() => expect(help).toHaveFocus());
+});
+
+test("a screen that offers a fix opens Ask with the request already written, and each new request replaces the words", async () => {
+  fakeApi({ "GET panels": () => [], "GET asks": () => [] });
+  renderApp(<App rc={rc()} />);
+  await screen.findAllByRole("searchbox");
+  act(() => requestAsk("Draft a short note that I'll be late to the call."));
+  expect(await screen.findByDisplayValue("Draft a short note that I'll be late to the call.")).toBeInTheDocument();
+  act(() => requestAsk("A second request."));
+  expect(await screen.findByDisplayValue("A second request.")).toBeInTheDocument();
 });
 
 test("the Ask key comes from the configured shortcuts", async () => {
@@ -199,9 +239,8 @@ test.each(["#nonsense", "#settings/nonsense"])("an address nobody knows (%s) ope
   window.location.hash = hash;
   fakeApi(quiet);
   renderApp(<App rc={rc()} />);
-  expect(await screen.findByRole("heading", { level: 1, name: "This page has gone missing" })).toBeInTheDocument();
-  expect(screen.getByText(/This page isn't here any more/)).toBeInTheDocument();
-  await userEvent.setup().click(screen.getByRole("button", { name: "Go to Today" }));
+  expect(await screen.findByRole("heading", { level: 1, name: "This page isn't here any more: it was removed or its link is old." })).toBeInTheDocument();
+  await userEvent.setup().click(screen.getByRole("link", { name: "Back to Today" }));
   expect(await screen.findByRole("heading", { level: 1, name: /Today|Good/ })).toBeInTheDocument();
 });
 
@@ -217,7 +256,7 @@ test("the old address of Waiting to go out opens Follow-ups on its To send tab, 
   fakeApi({ ...quiet, "GET acts": () => ({ acts: [actFixture()] }) });
   renderApp(<App rc={rc()} />);
   expect(await screen.findByRole("heading", { level: 1, name: "Follow-ups" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "To send" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: /^To send/ })).toHaveAttribute("aria-pressed", "true");
   expect(await screen.findByRole("list", { name: "Waiting to go out" })).toBeInTheDocument();
   expect(window.location.hash).toBe("#work/followups");
   expect(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: "Follow-ups", current: "page" })).toBeInTheDocument();
@@ -460,10 +499,10 @@ test("Back after taking a side offer puts the cursor on the same control of its 
   await waitFor(() => expect(after.control).toHaveFocus());
 });
 
-// Following the Handled badge opens the list that holds the rows it counts; with no number it opens Work taken care of.
+// Following the Handled badge opens the list that holds the rows it counts; with no number it opens what the assistant did.
 describe("the Handled count and where it leads", () => {
   const handledRow = (id: string): S["HandledRow"] =>
-    ({ id, version: 1, tab: "read", kind: "other", title: `Statement ${id}`, sender: null, source: "Inbox", received: "2026-10-11T08:30:00+00:00", reason: null, link: null, preview: [], saved: null, address: "", domain: null, section: "notices", request: null, item: "mail", rule: null, change: null, older_version: false }) as S["HandledRow"];
+    ({ id, version: 1, tab: "read", kind: "other", title: `Statement ${id}`, sender: null, source: "Inbox", received: "2026-10-11T08:30:00+00:00", reason: null, link: null, preview: [], saved: null, address: "", domain: null, section: "notices", request: null, item: "mail", rule: null, change: null, older_version: false, sender_group: "", sender_name: "" }) as S["HandledRow"];
   const list = (tab: "set_aside" | "read", ids: string[]): S["HandledView"] => ({
     tab,
     group: "kind",
@@ -471,6 +510,7 @@ describe("the Handled count and where it leads", () => {
     item: null,
     kept_days: 30,
     page_rows: 25,
+    more_groups: 0,
     counts: { set_aside: 0, read: ids.length, work: 0 },
     kinds: [],
     groups: [{ key: "kind:other", label: null, count: ids.length, items: ids.map(handledRow) }],
@@ -489,14 +529,13 @@ describe("the Handled count and where it leads", () => {
       "GET silent-closes": () => ({ count: 0, closes: [], measure: { days: 14, since: "", until: "", total: 0, silent: 0, by_person: 0, approved: 0, rate: null, kinds: [] } }),
     });
     renderApp(<App rc={rc()} />);
-    const user = userEvent.setup();
-    const link = await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /Handled for you.*2/ });
-    await user.click(link);
-    expect(await screen.findByRole("heading", { level: 1, name: "Handled for you" })).toBeInTheDocument();
+    await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /^What .+ did, 2 things/ });
+    window.location.hash = "#work/handled";
+    expect(await screen.findByRole("heading", { level: 1, name: /^What .+ did$/ })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /^Read\b/ })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: /^Work taken care of/ })).toHaveAttribute("aria-pressed", "false");
+    expect(within(screen.getByRole("group", { name: "Which list" })).getByRole("button", { name: /^What .+ did/ })).toHaveAttribute("aria-pressed", "false");
     await waitFor(() => expect(calls.some((c) => c.route.startsWith("GET handled?tab=read"))).toBe(true));
-    expect(calls.some((c) => c.route.startsWith("GET handled/work"))).toBe(false);
+    expect(calls.some((c) => c.route.startsWith("GET handled/work") && !c.route.startsWith("GET handled/work/new"))).toBe(false);
   });
 
   test("one new Set aside row and one new Read row: the badge says 2, the screen opens on Set aside and the Read tab says one is new", async () => {
@@ -516,7 +555,8 @@ describe("the Handled count and where it leads", () => {
     });
     const { client } = renderApp(<App rc={rc()} />);
     const user = userEvent.setup();
-    await user.click(await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /Handled for you.*2/ }));
+    await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /^What .+ did, 2 things/ });
+    window.location.hash = "#work/handled";
     const aside = await screen.findByRole("button", { name: /^Set aside/ });
     expect(aside).toHaveAttribute("aria-pressed", "true");
     expect(aside).toHaveAccessibleName(/1 new/);
@@ -527,9 +567,9 @@ describe("the Handled count and where it leads", () => {
     window.dispatchEvent(new Event("pagehide"));
     await waitFor(() => expect(looked).toBe(true));
     await act(() => client.invalidateQueries({ queryKey: ["waiting"] }));
-    await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Views" })).queryByRole("link", { name: /Handled for you.*2/ })).toBeNull());
-    expect(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: /Handled for you/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^Work taken care of.*new/ })).toBeNull();
+    await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Views" })).queryByRole("link", { name: /^What .+ did, 2 things/ })).toBeNull());
+    expect(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: /^What .+ did/ })).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "Which list" })).queryByRole("button", { name: /^What .+ did.*new/ })).toBeNull();
     await user.click(read);
     expect(read).toHaveAttribute("aria-pressed", "true");
     // The visit has marked everything seen, yet the tabs keep saying what was new when it opened.
@@ -571,7 +611,8 @@ describe("the Handled count and where it leads", () => {
     });
     const { client } = renderApp(<App rc={rc()} />);
     const user = userEvent.setup();
-    await user.click(await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /Handled for you.*2/ }));
+    await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /^What .+ did, 2 things/ });
+    window.location.hash = "#work/handled";
     const read = await screen.findByRole("button", { name: /^Read\b/ });
     expect(read).toHaveAttribute("aria-pressed", "true");
     expect(read).toHaveAccessibleName(/1 new/);
@@ -595,16 +636,16 @@ describe("the Handled count and where it leads", () => {
     setSideChoice("all");
   });
 
-  test("with no number on the badge it opens Work taken care of", async () => {
+  test("with no number on the badge it opens what the assistant did", async () => {
     window.location.hash = "#today";
     fakeApi({ ...quiet, "GET waiting": () => waitingWith({ total: 0, sides: [] }), "GET handled/work": () => work });
     renderApp(<App rc={rc()} />);
-    const user = userEvent.setup();
-    await user.click(await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /Handled for you/ }));
-    expect(await screen.findByRole("button", { name: /^Work taken care of/ })).toHaveAttribute("aria-pressed", "true");
+    await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /^What .+ did/ });
+    window.location.hash = "#work/handled";
+    expect(await within(await screen.findByRole("group", { name: "Which list" })).findByRole("button", { name: /^What .+ did/ })).toHaveAttribute("aria-pressed", "true");
   });
 
-  test("opened straight onto the screen before the count is known, it stays on Work taken care of when the count arrives", async () => {
+  test("opened straight onto the screen before the count is known, it stays on what the assistant did when the count arrives", async () => {
     window.location.hash = "#work/handled";
     let answer: (() => void) | null = null;
     fakeApi({
@@ -614,12 +655,12 @@ describe("the Handled count and where it leads", () => {
       "GET handled/work": () => work,
     });
     renderApp(<App rc={rc()} />);
-    const workTab = await screen.findByRole("button", { name: /^Work taken care of/ });
+    const workTab = await within(await screen.findByRole("group", { name: "Which list" })).findByRole("button", { name: /^What .+ did/ });
     expect(workTab).toHaveAttribute("aria-pressed", "true");
     await waitFor(() => expect(answer).not.toBeNull());
     await act(async () => answer!());
-    await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /Handled for you.*2/ });
-    expect(screen.getByRole("button", { name: /^Work taken care of/ })).toHaveAttribute("aria-pressed", "true");
+    await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /^What .+ did, 2 things/ });
+    expect(within(screen.getByRole("group", { name: "Which list" })).getByRole("button", { name: /^What .+ did/ })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: /^Set aside/ })).toHaveAttribute("aria-pressed", "false");
   });
 });

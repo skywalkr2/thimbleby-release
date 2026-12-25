@@ -3,6 +3,7 @@
 // catalogs to read, and the access keys for private downloads. A key is only ever a place it is kept, never the key itself.
 // Each is saved as it is changed, with the same read-back and Undo as on Settings.
 import { useId, useState } from "react";
+import { clearIfUnchanged } from "../lib/clear-if-unchanged";
 import { asReference } from "../lib/secret-ref";
 import { isOff, switchOf, type Item } from "../lib/settings";
 import { useSettingEdits } from "../lib/use-setting-edits";
@@ -52,6 +53,9 @@ export function DeveloperSettings() {
   );
 }
 
+/** Where the key for each site is kept, as the setting holds it. */
+const placesIn = (value: unknown) => (value && typeof value === "object" ? value : {}) as Record<string, string>;
+
 /** The access keys for hosts that keep private downloads: each host with where its key is kept, and a way to add or remove one. */
 function ReleaseTokens(props: { item: Item; edit: ReturnType<typeof useSettingEdits> }) {
   const { t } = useWords();
@@ -60,7 +64,7 @@ function ReleaseTokens(props: { item: Item; edit: ReturnType<typeof useSettingEd
   const [where, setWhere] = useState("");
   const [problem, setProblem] = useState("");
   const id = useId();
-  const held = (item.value && typeof item.value === "object" ? item.value : {}) as Record<string, string>;
+  const held = placesIn(item.value);
   const words = (reference: string) =>
     reference.startsWith("env:")
       ? t("secret.read_from_env", { name: reference.slice(4) })
@@ -73,14 +77,13 @@ function ReleaseTokens(props: { item: Item; edit: ReturnType<typeof useSettingEd
     if (!name || /[\s/]/.test(name)) return setProblem(t("addons.dev.tokens.host_bad"));
     if (!/^(env|file):\S/.test(reference)) return setProblem(t("addons.dev.tokens.where_bad"));
     setProblem("");
-    if (await edit.save(item.key, { changes: { [item.key]: { ...held, [name]: reference } } }, t("addons.dev.tokens.saved", { host: name }))) {
-      setHost("");
-      setWhere("");
+    if (await edit.change(item.key, (now) => ({ ...placesIn(now), [name]: reference }), t("addons.dev.tokens.saved", { host: name }))) {
+      clearIfUnchanged(setHost, host);
+      clearIfUnchanged(setWhere, where);
     }
   };
   const remove = (name: string) => {
-    const rest = Object.fromEntries(Object.entries(held).filter(([host]) => host !== name));
-    void edit.save(item.key, { changes: { [item.key]: rest } }, t("addons.dev.tokens.removed", { host: name }));
+    void edit.change(item.key, (now) => Object.fromEntries(Object.entries(placesIn(now)).filter(([host]) => host !== name)), t("addons.dev.tokens.removed", { host: name }));
   };
   const shown = problem || edit.problems[item.key];
   return (

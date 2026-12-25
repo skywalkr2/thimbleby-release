@@ -127,12 +127,12 @@ def test_two_exports_at_once_never_overlap(workspace, monkeypatch):
     inside, worst, guard = [0], [0], threading.Lock()
     real = export_module._export_data
 
-    def slow(store, data_dir):
+    def slow(*args):
         with guard:
             inside[0] += 1
             worst[0] = max(worst[0], inside[0])
         try:
-            return real(store, data_dir)
+            return real(*args)
         finally:
             with guard:
                 inside[0] -= 1

@@ -31,10 +31,3 @@ export function useCameInWindow(): CameInWindow | null {
     () => current,
   );
 }
-
-/** Whether a message was received inside the window; with no window every message is. */
-export function inCameInWindow(received: string, window: CameInWindow | null): boolean {
-  if (!window) return true;
-  const at = Date.parse(received);
-  return at >= Date.parse(window.from) && at <= Date.parse(window.to);
-}

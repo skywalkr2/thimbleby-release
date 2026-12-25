@@ -2,6 +2,9 @@
 // that already applies to named projects can only be limited to those, never widened here.
 import { useEffect, useId, useRef, useState } from "react";
 import type { S } from "../lib/api";
+import { useKnowledgeActs, type Target } from "../lib/knowledge-acts";
+import { staleWords, useOpenedVersion } from "../lib/opened-version";
+import { problemText } from "../lib/problem";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import styles from "./Knowledge.module.css";
@@ -14,6 +17,9 @@ export function NarrowForm(props: {
   projects: S["ProjectView"][];
   onSave: (scope: S["Scope"]) => void;
   onCancel: () => void;
+  /** Why the last save didn't happen, said in the form. */
+  problem?: string | null;
+  saving?: boolean;
 }) {
   const { t } = useWords();
   const { scope } = props;
@@ -25,14 +31,20 @@ export function NarrowForm(props: {
   useEffect(() => first.current?.focus(), []);
   // A rule limited to named projects can only be limited further, to some of those.
   const choices = named ? props.projects.filter((p) => (scope.projects ?? []).includes(p.id)) : props.projects;
+  // What can be left out or picked follows what it applies to now: a project no longer offered is never saved unseen.
+  const picked = chosen.filter((id) => choices.some((p) => p.id === id));
+  if (named && mode === "workspace") {
+    setMode("projects");
+    setChosen([]);
+  }
   const switchTo = (next: Mode) => {
     setMode(next);
     setChosen([]);
   };
   const toggle = (id: string) => setChosen((now) => (now.includes(id) ? now.filter((x) => x !== id) : [...now, id]));
   const save = () =>
-    props.onSave({ ...scope, scope: mode, projects: mode === "projects" ? chosen : [], except: mode === "workspace" ? chosen : [] });
-  const none = chosen.length === 0;
+    props.onSave({ ...scope, scope: mode, projects: mode === "projects" ? picked : [], except: mode === "workspace" ? picked : [] });
+  const none = picked.length === 0;
   return (
     <CheckboxGroup legend={t("knowledge.narrow.title")} className={styles.narrow} onKeyDown={(event) => {
         if (event.key === "Escape") {
@@ -60,8 +72,13 @@ export function NarrowForm(props: {
           </li>
         ))}
       </ul>
+      {props.problem && (
+        <p className="problem-note" role="alert">
+          {props.problem}
+        </p>
+      )}
       <div className={styles.buttons}>
-        <Button variant="primary" size="sm" disabled={none} reason={t("knowledge.narrow.choose")} onClick={save}>
+        <Button variant="primary" size="sm" disabled={none || props.saving} reason={none ? t("knowledge.narrow.choose") : t("text.saving")} onClick={save}>
           {t("knowledge.narrow.save")}
         </Button>
         <Button size="sm" onClick={props.onCancel}>
@@ -70,4 +87,24 @@ export function NarrowForm(props: {
       </div>
     </CheckboxGroup>
   );
+}
+
+/** The same form for something in use, saved as it is opened: it rests on the version the person opened it on, and stays open with what
+ * they picked, saying why, when the same thing changed meanwhile. It closes when it was saved. */
+export function LimitForm(props: { item: Target & { kind: string }; scope: S["Scope"]; projects: S["ProjectView"][]; onCancel: () => void; onSaved: () => void }) {
+  const { t } = useWords();
+  const acts = useKnowledgeActs();
+  const opened = useOpenedVersion(props.item.version, props.item.kind);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const save = async (scope: S["Scope"]) => {
+    if (saving) return;
+    setSaving(true);
+    setProblem(null);
+    const done = await acts.narrow({ id: props.item.id, version: opened.version }, scope, false, (err) => setProblem(opened.refused(err) ? t(staleWords(err, "entry.edit.stale")) : problemText(err, t)));
+    if (done === undefined) await opened.caughtUp();
+    setSaving(false);
+    if (done !== undefined) props.onSaved();
+  };
+  return <NarrowForm scope={props.scope} projects={props.projects} problem={problem} saving={saving} onCancel={props.onCancel} onSave={(scope) => void save(scope)} />;
 }

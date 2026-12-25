@@ -18,6 +18,9 @@ from engine.packet import build
 from engine.storage import WriteContext
 from tests import test_corrections
 from tests.test_corrections import PROJECT, other_of
+from tests.test_sides import base  # noqa: F401
+from tests.trust_fixture import TOKENS, four  # noqa: F401
+from tests.trust_fixture import make as make_one
 
 env = test_corrections.env  # the corrections tests' workspace fixture
 
@@ -159,3 +162,70 @@ def test_the_assistants_answer_that_changes_two_questions_is_one_change_naming_e
     assert store.read().get("question", made["unrelated"]).data["status"] == "open"
     undo_changeset(store, cs_id)
     assert store.read().get("question", made["same_person"]).data["status"] == "open"
+
+
+# ---- only the side of what was corrected ----------------------------
+
+
+def corrected_packet(four, side, kind="action", note="These are not mine to do"):  # noqa: F811
+    """What the assistant is given when the person asks for a change to one of a side's items, on its own row."""
+    item = getattr(four.held[side], kind)
+    request, _ = request_change(four.ws, four.store, four.cfg, kind, item, note)
+    return build(four.ws, four.store, four.cfg, request, TODAY).task.request
+
+
+def test_correcting_a_to_do_of_one_side_never_lists_another_sides_or_an_unplaced_private_one(four):  # noqa: F811
+    store = four.store
+    # Every one of these is the person's own, so "the same person" is them. One of the job's is from the same project.
+    mine = {"owners": [{"person": four.me}]}
+    make_one(store, "action", text="Book the dentist", **mine)
+    make_one(store, "question", to=four.me, title="Which day is the dentist?", projects=[])
+    make_one(store, "action", text="Send the rota round", project=four.ids["job"], **mine)
+    for kind in ("action", "question"):
+        packet = corrected_packet(four, "job", kind)
+        reached = packet[packet.index('source="reach"') :]
+        assert "Send the rota round" in reached  # its own side's still come
+        for side, token in TOKENS.items():
+            assert side == "job" or token not in packet, (kind, side)
+        assert "dentist" not in packet
+
+
+def test_another_persons_items_on_another_side_are_left_out_and_on_the_same_side_kept(four):  # noqa: F811
+    store = four.store
+    pat = make_one(store, "person", full_name="Robin Shared", name_verified=True)
+    to_pat = {"owners": [{"person": pat}]}
+    first = make_one(store, "action", text="Order the paper", project=four.ids["job"], **to_pat)
+    make_one(store, "action", text="Order the ink", project=four.ids["job"], **to_pat)
+    make_one(store, "action", text="Collect the bike", project=four.ids["personal"], **to_pat)
+    make_one(store, "action", text="Call them back", **to_pat)  # on no side anyone can tell
+    draft = {
+        "channel": "copy",
+        "status": "draft",
+        "target": {"kind": "message", "recipients": [{"person": pat, "address": "robin@example.com"}]},
+    }
+    make_one(store, "act", parts={"body": "About the ink"}, project=four.ids["job"], **draft)
+    make_one(store, "act", parts={"body": "About the bike"}, project=four.ids["personal"], **draft)
+    make_one(store, "act", parts={"body": "About nothing placed"}, **draft)
+    shown = [store.read().get(k, i).data for k, i in reach(store, "action", first, 20)]
+    said = {d.get("text") or (d.get("parts") or {}).get("body") for d in shown}
+    assert {"Order the ink", "About the ink"} <= said
+    assert not said & {"Collect the bike", "Call them back", "About the bike", "About nothing placed"}
+
+
+def test_correcting_an_item_on_no_side_reaches_only_others_on_no_side(four):  # noqa: F811
+    store = four.store
+    pat = make_one(store, "person", full_name="Robin Shared", name_verified=True)
+    to_pat = {"owners": [{"person": pat}]}
+    first = make_one(store, "action", text="Call them back", **to_pat)
+    second = make_one(store, "action", text="Write to them", **to_pat)
+    make_one(store, "action", text="Order the paper", project=four.ids["job"], **to_pat)
+    assert reach(store, "action", first, 20) == [("action", second)]
+
+
+def test_the_person_is_never_the_person_items_share(env):
+    """With one side too: everything on the person's list is theirs, which is no reason a rule would reach it."""
+    _, cfg, store = env
+    me = {"owners": [{"person": cfg.workspace.user.person}]}
+    first = make_one(store, "action", text="Water the plants", **me)
+    make_one(store, "action", text="Pay the window cleaner", **me)
+    assert reach(store, "action", first, 20) == []

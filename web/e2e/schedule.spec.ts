@@ -1,5 +1,5 @@
-// The calendar page (design 7.7): Day, Work week, Week and Month, never wider than the window at any of them, with a long
-// unbroken title in an entry. Week and Work week fall back to Day in a space too narrow for their columns; an entry's details
+// The calendar page (design 7.7): Day, Week (with its Show weekends switch), Month and Timeline, never wider than the window at any of them,
+// with a long unbroken title in an entry. Week falls back to Day in a space too narrow for its columns; an entry's details
 // open beside the calendar and Escape returns the cursor to the entry. It shares the root server with the acceptance scenario
 // and runs after it.
 import AxeBuilder from "@axe-core/playwright";
@@ -8,19 +8,20 @@ import { momentAt } from "./clock";
 import { openScreen } from "./open-screen";
 import { test } from "./test";
 
-// The work week is the working days, or the whole week when the run's day is a day off (a weekend), so the default view always
+// The week is the working days, or the whole week when the run's day is a day off (a weekend), so the default view always
 // holds today and skips no day. The test workspaces work Monday to Friday, on UTC.
 const WORK = [0, 6].includes(new Date(momentAt).getUTCDay()) ? 7 : 5;
 
-// The days shown after pressing 2 and then 3. Below 1100px the Week view is the working days; on a phone the week is a list by
-// day (a section for each day, not a lane).
+// The days shown in Week, without and with the weekend (the Show weekends switch). Without room for seven columns the weekend is left out
+// and the week says so; on a phone the week is a list by day (a section for each day, not a lane).
 const SIZES = [
-  // On a phone a day with entries is a section and the days with nothing are one line: the seeded day and that line.
-  { width: 390, height: 844, lanes: { work_week: 2, week: 2 }, list: true },
-  { width: 768, height: 900, lanes: { work_week: WORK, week: WORK } },
-  { width: 1024, height: 900, lanes: { work_week: WORK, week: WORK } },
-  { width: 1440, height: 900, lanes: { work_week: WORK, week: 7 } },
-  { width: 2000, height: 1100, lanes: { work_week: WORK, week: 7 } },
+  // On a phone a day with entries is a section and the days with nothing are one line: the seeded day, the next working day and that line.
+  // With the weekend off and today a day off, the seeded day is not in the week at all, so one section and the line are left.
+  { width: 390, height: 844, lanes: { first: 3, off: WORK === 7 ? 2 : 3, on: 3 }, list: true },
+  { width: 768, height: 900, lanes: { first: WORK, off: 5, on: 5 } },
+  { width: 1024, height: 900, lanes: { first: WORK, off: 5, on: 7 } },
+  { width: 1440, height: 900, lanes: { first: WORK, off: 5, on: 7 } },
+  { width: 2000, height: 1100, lanes: { first: WORK, off: 5, on: 7 } },
 ];
 
 /** A screen that loads on its first visit may draw after more than a screen's own wait when other projects' tests run beside this one. */
@@ -54,18 +55,29 @@ async function open(page: Page) {
 
 /** Picks a view with its key, which works while the cursor is on no control. */
 async function pick(page: Page, key: "1" | "2" | "3" | "4") {
+  // 1 Day, 2 Week, 3 Month, 4 Timeline. A key does nothing while the cursor is on a control such as the weekend switch, so it is taken off first.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.locator("body").press(key);
   // The view's range is read when it is picked, and a busy computer takes longer than an assertion's own wait for what it draws.
   await expect(page.locator("main [data-skeleton]")).toHaveCount(0, { timeout: 15_000 });
 }
 
+/** Sets the Show weekends switch to `on` (it is a switch in the view row, remembered on this browser). */
+async function weekends(page: Page, on: boolean) {
+  const toggle = page.getByRole("switch", { name: "Show weekends" });
+  await expect(toggle).toBeVisible(LOADED);
+  if ((await toggle.isChecked()) !== on) await toggle.click();
+  await expect(page.locator("main [data-skeleton]")).toHaveCount(0, { timeout: 15_000 });
+}
+
 /**
- * Waits until what a view draws has stopped moving: in the Work week and Week views the week ahead card arrives after the grid is first
+ * Waits until what a view draws has stopped moving: in the Week view the week line arrives after the grid is first
  * drawn and pushes it down, and the grid measures its own boxes again when its frame changes size. Settled is the grid, its lanes and their
  * entries keeping the same boxes for 12 frames in a row (frames, never a time, so a busy computer takes as long as it needs).
  */
 async function settled(page: Page, weekCard: boolean) {
-  if (weekCard) await expect(page.locator("main [data-week-ahead]")).toBeVisible(LOADED);
+  // The week's one line is drawn only when it has something to say, so there is nothing of it to wait for.
+  void weekCard;
   await page.waitForFunction(
     () => {
       const w = window as unknown as { __still?: { sig: string; frames: number } };
@@ -106,19 +118,25 @@ async function measure(page: Page) {
 
 test.describe("the calendar page", () => {
   for (const size of SIZES) {
-    test(`at ${size.width}px every view fits the window; the week has ${size.list ? "a list by day" : size.lanes.week + " days"}`, async ({ page }) => {
+    test(`at ${size.width}px every view fits the window; the week has ${size.list ? "a list by day" : size.lanes.off + " days, and " + size.lanes.on + " with the weekend"}`, async ({ page }) => {
       await page.setViewportSize({ width: size.width, height: size.height });
-      await seed(page);
+      const today = await seed(page);
+      // A working day with an entry, so the working week is drawn as lanes (a week with nothing in it is a list) when the run's day is a day off.
+      const at = new Date(`${today}T12:00:00Z`);
+      do at.setUTCDate(at.getUTCDate() + 1);
+      while ([0, 6].includes(at.getUTCDay()));
+      expect((await page.request.post("api/calendar/meetings", { data: { what: "Weekday sync", day: at.toISOString().slice(0, 10), time: "11:00" } })).ok()).toBe(true);
       await open(page);
       const days = (key: string) => (size.list && key !== "1" ? page.locator("main [data-schedule-list] section[data-day], main [data-schedule-list] [data-nothing-on]") : page.locator("main ul[data-day]"));
-      // The default view is the work week: its days, or a list by day on a phone.
-      await expect(days("2")).toHaveCount(size.lanes.work_week, LOADED);
-      for (const [key, count] of [
-        ["1", 1],
-        ["2", size.lanes.work_week],
-        ["3", size.lanes.week],
+      // The default view is the week: its working days, or a list by day on a phone.
+      await expect(days("2")).toHaveCount(size.lanes.first, LOADED);
+      for (const [key, count, weekend] of [
+        ["1", 1, false],
+        ["2", size.lanes.off, false],
+        ["2", size.lanes.on, true],
       ] as const) {
         await pick(page, key);
+        if (key === "2") await weekends(page, weekend);
         await expect(days(key)).toHaveCount(count, LOADED); // a new view reads its range first
         const found = await measure(page);
         expect(found.page).toBeLessThanOrEqual(found.window);
@@ -133,7 +151,7 @@ test.describe("the calendar page", () => {
           expect(found.days[1].left).toBeGreaterThan(found.days[0].left);
         }
       }
-      await pick(page, "4");
+      await pick(page, "3");
       await expect(page.locator("main section[data-day]")).toHaveCount(42);
       const month = await measure(page);
       expect(month.page).toBeLessThanOrEqual(month.window);
@@ -153,56 +171,67 @@ test.describe("the calendar page", () => {
     });
   }
 
-  test("the week ahead card is at the top of the Week and Work week views, above the calendar, and not in Day or Month", async ({ page }) => {
+  test("the week's one line is above the calendar when it has something to say, and is not in Day or Month", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await seed(page);
     await open(page);
-    for (const key of ["2", "3"] as const) {
-      await pick(page, key);
-      const card = page.locator("main [data-week-ahead]");
-      await expect(card).toBeVisible(LOADED);
-      await expect(card.getByRole("heading", { name: "This week" })).toBeVisible();
-      const [cardBox, gridBox] = await Promise.all([card.boundingBox(), page.locator("main [data-grid]").first().boundingBox()]);
-      expect(cardBox).not.toBeNull();
-      expect(gridBox).not.toBeNull();
-      expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(gridBox!.y + 1); // the card is above the week's days
-      const found = await measure(page);
-      expect(found.page).toBeLessThanOrEqual(found.window);
-    }
-    for (const key of ["1", "4"] as const) {
-      await pick(page, key);
-      await expect(page.locator("main [data-week-ahead]")).toHaveCount(0);
-    }
-  });
-
-  test("S-1135: with entries today the week's card never says nothing is dated, and the work week's tab names the days it shows", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await seed(page);
-    await open(page);
-    for (const key of ["2", "3"] as const) {
-      await pick(page, key);
-      const card = page.locator("main [data-week-ahead]");
-      await expect(card).toBeVisible(LOADED);
-      await expect(card).not.toContainText("Nothing dated this week.");
-      await expect(page.locator("main ul[data-day]")).toHaveCount(key === "2" ? WORK : 7, LOADED);
-    }
     await pick(page, "2");
-    await expect(page.getByRole("tab", { selected: true })).toHaveText(WORK === 7 ? "Work week and weekend" : "Work week");
+    await expect(page.locator("main [data-grid]").first()).toBeVisible(LOADED);
+    // Drawn only when the week has days off or things worth a look; when it is drawn it stands above the days, in one line.
+    const line = page.locator("main [data-week-ahead-line]");
+    if ((await line.count()) > 0) {
+      const [lineBox, gridBox] = await Promise.all([line.boundingBox(), page.locator("main [data-grid]").first().boundingBox()]);
+      expect(lineBox!.y + lineBox!.height).toBeLessThanOrEqual(gridBox!.y + 1);
+      expect(lineBox!.height).toBeLessThanOrEqual(64);
+    }
+    const found = await measure(page);
+    expect(found.page).toBeLessThanOrEqual(found.window);
+    for (const key of ["1", "3"] as const) {
+      await pick(page, key);
+      await expect(page.locator("main [data-week-ahead], main [data-week-ahead-line]")).toHaveCount(0);
+    }
   });
 
-  test("below 1100px the Week view is the working days and says so; at 1100px and over it is the whole week", async ({ page }) => {
+  test("S-1135: with entries today the week never says nothing is dated, and the weekend switch is on only when the week shows its weekend", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     await seed(page);
-    await page.setViewportSize({ width: 1024, height: 900 });
     await open(page);
-    await pick(page, "3");
-    await expect(page.locator("main ul[data-day]")).toHaveCount(WORK);
+    await pick(page, "2");
+    const toggle = page.getByRole("switch", { name: "Show weekends" });
+    await expect(page.locator("main ul[data-day]")).toHaveCount(WORK, LOADED);
+    await expect(page.locator("main")).not.toContainText("Nothing dated this week.");
+    // On a day off the week holds all seven days, so the switch reads as on; otherwise it is off until pressed.
+    if (WORK === 7) await expect(toggle).toBeChecked();
+    else await expect(toggle).not.toBeChecked();
+    await weekends(page, true);
+    await expect(page.locator("main ul[data-day]")).toHaveCount(7, LOADED);
+    await expect(page.locator("main")).not.toContainText("Nothing dated this week.");
+  });
+
+  test("S-1381: the Show weekends switch is remembered on this browser, and below the room seven days need the week says it is weekdays only", async ({ page }) => {
+    await seed(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await open(page);
+    await pick(page, "2");
+    // On a day off the week already shows the weekend with no choice made; a choice is made by turning it off and on.
+    await weekends(page, false);
+    await weekends(page, true);
+    await expect(page.locator("main ul[data-day]")).toHaveCount(7, LOADED);
+    await page.reload();
+    await expect(page.locator("main ul[data-day]")).toHaveCount(7, LOADED);
+    await expect(page.getByRole("switch", { name: "Show weekends" })).toBeChecked();
+    // One Week tab, no Work week.
+    await expect(page.getByRole("tab", { name: "Week", exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: /^Work week/ })).toHaveCount(0);
+    await page.setViewportSize({ width: 700, height: 900 });
+    await expect(page.locator("main ul[data-day]")).toHaveCount(5, LOADED);
     await expect(page.locator("main [data-weekdays-only]")).toBeVisible();
     // The tab still says Week; nothing is wider than the window.
     await expect(page.getByRole("tab", { name: "Week", exact: true })).toHaveAttribute("aria-selected", "true");
     const narrow = await measure(page);
     expect(narrow.page).toBeLessThanOrEqual(narrow.window);
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await expect(page.locator("main ul[data-day]")).toHaveCount(7);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(page.locator("main ul[data-day]")).toHaveCount(7, LOADED);
     await expect(page.locator("main [data-weekdays-only]")).toHaveCount(0);
   });
 
@@ -210,7 +239,7 @@ test.describe("the calendar page", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     const today = await seed(page);
     await open(page);
-    await pick(page, "3");
+    await pick(page, "2");
     const list = page.locator("main [data-schedule-list]");
     await expect(list).toBeVisible();
     await expect(page.locator("main [data-grid]")).toHaveCount(0);
@@ -227,7 +256,7 @@ test.describe("the calendar page", () => {
       await page.setViewportSize({ width, height: 900 });
       await seed(page);
       await open(page);
-      for (const key of ["1", "3", "4"] as const) {
+      for (const key of ["1", "2", "3"] as const) {
         await pick(page, key);
         await drawn(page);
         const found = await measure(page);
@@ -246,7 +275,7 @@ test.describe("the calendar page", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await seed(page);
     await open(page);
-    for (const key of ["1", "2", "3", "4"] as const) {
+    for (const key of ["1", "2", "3"] as const) {
       await pick(page, key);
       await drawn(page, "main [data-grid], main [data-month]");
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -278,7 +307,8 @@ test.describe("the calendar page", () => {
     await expect(onToday).toHaveCount(0);
     await page.getByRole("button", { name: "Today" }).click();
     await expect(onToday).toHaveCount(1);
-    await pick(page, "3");
+    await pick(page, "2");
+    await weekends(page, true);
     await expect(page.locator("main ul[data-day]")).toHaveCount(7);
     await page.getByRole("button", { name: "Next week" }).click();
     await expect(page.locator(`main ul[data-day="${today}"]`)).toHaveCount(0);
@@ -342,7 +372,7 @@ test.describe("the calendar page", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await seed(page);
     await open(page);
-    await pick(page, "3");
+    await pick(page, "2");
     const card = page.getByRole("button", { name: /Walk through the proofs/ }).first();
     await card.scrollIntoViewIfNeeded();
     await card.click();
@@ -367,7 +397,7 @@ test.describe("the calendar page", () => {
     await seed(page);
     await open(page);
     await page.getByRole("button", { name: "Add to schedule" }).first().click();
-    const drawer = page.getByRole("dialog", { name: "Add a meeting" });
+    const drawer = page.getByRole("dialog", { name: "Add entry" });
     await expect(drawer).toBeVisible();
     const found = await page.evaluate(() => {
       const luminance = (css: string) => {
@@ -394,7 +424,7 @@ test.describe("the calendar page", () => {
       const dayList = "main [data-grid] ul[data-day], main [data-agenda] li[data-day]";
       const ahead = async (list = dayList) => {
         await open(page);
-        await pick(page, "3");
+        await pick(page, "2");
         for (let i = 0; i < 10; i++) {
           await page.locator("body").press("ArrowRight");
           await expect(page.locator("main [data-skeleton]")).toHaveCount(0, { timeout: 15_000 });
@@ -483,17 +513,22 @@ test.describe("the calendar page", () => {
     await expect(entry).toBeFocused();
   });
 
-  test("at a wide window the calendars are one button on the views' row, so the toolbar is two rows and nothing is cut at the edge", async ({ page }) => {
+  test("at a wide window the header is one row: the views, the weekend switch and the one Showing button share it, and nothing is cut at the edge", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await seed(page);
     await open(page);
-    await pick(page, "1");
+    await pick(page, "2");
     const views = await page.getByRole("tab", { name: "Day", exact: true }).boundingBox();
-    const button = page.getByRole("button", { name: /^Calendars \(\d+\)/ });
+    const toggle = await page.getByRole("switch", { name: "Show weekends" }).boundingBox();
+    expect(Math.abs(toggle!.y - views!.y)).toBeLessThanOrEqual(24);
+    const button = page.getByRole("button", { name: /^Showing: / });
     if ((await button.count()) > 0) {
       const box = await button.boundingBox();
-      expect(Math.abs(box!.y - views!.y)).toBeLessThanOrEqual(12);
+      expect(Math.abs(box!.y - views!.y)).toBeLessThanOrEqual(24);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(1440);
     }
+    // There is no row of calendar chips, and no separate key row.
+    await expect(page.locator("main [data-schedule-legend], main [data-side-key]")).toHaveCount(0);
     const found = await measure(page);
     expect(found.page).toBeLessThanOrEqual(found.window);
   });
@@ -548,7 +583,115 @@ test.describe("the calendar page", () => {
     expect(label.right).toBeGreaterThanOrEqual(8);
   });
 
-  test("Show all hours draws the whole day in the same grid, and Show fewer hours goes back", async ({ page }) => {
+  // S-1371: the hour's height is the room left under the header divided by the hours, never under 44 px, so the working day is seen
+  // without scrolling at the windows people have.
+  // At a window too short for twelve hours of 44 px under the header, the hour stays 44 px and the page scrolls for the rest.
+  async function dayHours(page: Page, width: number, height: number, fits: boolean) {
+    await page.setViewportSize({ width, height });
+    await seed(page);
+    await open(page);
+    await pick(page, "1");
+    await expect(page.locator("main [data-grid] [data-hour]").first()).toBeVisible(LOADED);
+    await settled(page, false);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const found = await page.evaluate(() => {
+      const labels = Array.from(document.querySelectorAll<HTMLElement>("main [data-grid] [data-hour]"));
+      const last = labels[labels.length - 1].getBoundingClientRect();
+      // The first label is nudged down to stay inside the frame, so the hour is measured between the second and the third.
+      const step = labels.length > 2 ? labels[2].getBoundingClientRect().top - labels[1].getBoundingClientRect().top : 0;
+      return { lastBottom: last.bottom, step, window: window.innerHeight, hours: labels.length, scrolls: document.documentElement.scrollHeight - window.innerHeight };
+    });
+    expect(found.step, JSON.stringify(found)).toBeGreaterThanOrEqual(43);
+    if (fits) expect(found.lastBottom, JSON.stringify(found)).toBeLessThanOrEqual(found.window + 1);
+    else expect(found.step, JSON.stringify(found)).toBeLessThanOrEqual(45);
+  }
+  test("S-1371: at 1440x900 the Day's working hours all fit the window, each hour at least 44 px, with no scroll to reach the last", async ({ page }) => dayHours(page, 1440, 900, true));
+  test("S-1371: at 1024x768 the Day's working hours are each 44 px, never squeezed under it, and the page scrolls to the last", async ({ page }) => dayHours(page, 1024, 768, false));
+
+  // S-1372: the entry's panel is always inside the window, in each view, at a short window.
+  test("S-1372: at 1024x768 an entry's panel is inside the window in Day, Week and Month, naming its calendar once, with a link out", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await seed(page);
+    await open(page);
+    for (const key of ["1", "2"] as const) {
+      await pick(page, key);
+      const entry = page.getByRole("button", { name: /Walk through the proofs/ }).first();
+      await entry.scrollIntoViewIfNeeded();
+      await entry.click();
+      const pane = page.locator("[data-detail-pane]");
+      await expect(pane).toBeVisible(LOADED);
+      const box = await pane.boundingBox();
+      expect(box!.y).toBeGreaterThanOrEqual(0);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(768 + 1);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(1024 + 1);
+      // The calendar is said once: one row, never "Calendar" and then "Side" saying the same.
+      await expect(pane.getByText("Side", { exact: true })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(pane).toHaveCount(0);
+    }
+    await pick(page, "3");
+    // A tile lists its first entries; the day's first one is on it whatever the day holds.
+    const tile = page.locator("main [data-month] section[data-day]").getByRole("button", { name: /Pick up the print order/ }).first();
+    await tile.scrollIntoViewIfNeeded();
+    await tile.click();
+    const pane = page.locator("[data-detail-pane], [role=dialog]").first();
+    await expect(pane).toBeVisible(LOADED);
+    const box = await pane.boundingBox();
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(768 + 1);
+  });
+
+  // S-1373: an empty place on a day starts an entry there.
+  test("S-1373: pressing an empty place on the Day opens Add entry on that day, with the start filled and the calendar left in view", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const today = await seed(page);
+    await open(page);
+    await pick(page, "1");
+    const lane = page.locator(`main ul[data-day="${today}"]`);
+    await expect(lane).toBeVisible(LOADED);
+    const box = (await lane.boundingBox())!;
+    // The lane's bottom hour: no seeded entry is there (the seeded ones are at 09:30 and 14:00).
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height - 8);
+    const drawer = page.getByRole("dialog", { name: "Add entry" });
+    await expect(drawer).toBeVisible(LOADED);
+    const start = drawer.getByRole("combobox", { name: /^Starts at/ });
+    await expect(start).toBeVisible();
+    expect(((await start.inputValue()) || (await start.textContent()) || "").trim()).not.toBe("");
+    // Not dimmed: the calendar behind it is still the colour it was.
+    const dim = await page.evaluate(() => {
+      // The dimming is on the frame around the drawer, the drawer's parent.
+      const overlay = document.querySelector<HTMLElement>("[data-overlay]")?.parentElement;
+      return overlay ? getComputedStyle(overlay).backgroundColor : "none";
+    });
+    expect(dim === "none" || /rgba\(0, 0, 0, 0\)|transparent/.test(dim)).toBe(true);
+    await page.keyboard.press("Escape");
+  });
+
+  // S-1301: on a Saturday or Sunday the card is the week that starts after today, so it is named for it and counts nothing of the days drawn.
+  // The server's card for such a day is answered here (the clock of the run is not a weekend); `shown` is the week the grid draws.
+  test("S-1301: a week card that starts after the days drawn is named Next week and says nothing of the days beside it", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seed(page);
+    await page.route("**/api/week-ahead", async (route) => {
+      const real = (await (await route.fetch()).json()) as { first: string; last: string };
+      const shift = (day: string) => new Date(new Date(`${day}T12:00:00Z`).getTime() + 14 * 86_400_000).toISOString().slice(0, 10);
+      const first = shift(real.first);
+      await route.fulfill({
+        json: { first, last: shift(real.last), state: "rules", sentence: null, rows: [], read_again: true, days_off: [{ day: first, reason: "Founders Day" }], working_days: 4 },
+      });
+    });
+    await open(page);
+    await pick(page, "2");
+    const line = page.locator("main [data-week-ahead-line]");
+    await expect(line).toBeVisible(LOADED);
+    await expect(line).toHaveAttribute("data-week-ahead-week", "next");
+    await expect(line).toContainText("Next week");
+    await expect(line).toContainText("4 working days");
+    await expect(line).not.toContainText("left");
+    await expect(page.locator("main")).not.toContainText("entries this week");
+  });
+
+  test("Earlier draws the whole day in the same grid, and Hide early and late hours goes back", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await seed(page);
     await open(page);
@@ -557,13 +700,13 @@ test.describe("the calendar page", () => {
     // The day's answer may still be on its way (a placeholder stands in the grid's place): count the hours of the grid itself.
     await expect(hours.first()).toBeVisible();
     const some = await hours.count();
-    await page.getByRole("button", { name: "Show all hours" }).click();
+    await page.getByRole("button", { name: "Earlier" }).click();
     await expect(hours).toHaveCount(24);
     // The grid grows to the hours; it does not scroll inside itself.
     expect(await page.getByRole("region", { name: "Hours of the day" }).evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
     const found = await measure(page);
     expect(found.page).toBeLessThanOrEqual(found.window);
-    await page.getByRole("button", { name: "Show fewer hours" }).click();
+    await page.getByRole("button", { name: "Hide early and late hours" }).click();
     await expect(hours).toHaveCount(some);
   });
 
@@ -573,7 +716,7 @@ test.describe("the calendar page", () => {
     await open(page);
     await pick(page, "1");
     await page.getByRole("button", { name: /Walk through the proofs/ }).click();
-    const open_ = page.getByRole("dialog").getByRole("link", { name: "Open the event" });
+    const open_ = page.getByRole("dialog").getByRole("link", { name: "Open the entry" });
     const box = await open_.boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(44);
     expect(box!.width).toBeGreaterThan(200);
@@ -586,7 +729,7 @@ test.describe("the calendar page", () => {
     await seed(page);
     await open(page);
     await page.getByRole("button", { name: "Add to schedule" }).first().click();
-    const drawer = page.getByRole("dialog", { name: "Add a meeting" });
+    const drawer = page.getByRole("dialog", { name: "Add entry" });
     await drawer.getByRole("textbox", { name: "What", exact: true }).fill(`${LONG} and then some more words that make the title longer than the field`);
     const start = drawer.getByRole("combobox", { name: /^Starts at/ });
     await start.fill("10:00");
@@ -596,19 +739,25 @@ test.describe("the calendar page", () => {
     await end.press("Tab");
     await expect(drawer.getByRole("alert").filter({ hasText: "It has to end after it starts." })).toBeVisible();
     await expect(end).toHaveAttribute("aria-invalid", "true");
-    await expect(drawer.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
+    // Add is never disabled: pressing it puts the cursor on the end field, which says why.
+    const add = drawer.getByRole("button", { name: "Add entry", exact: true });
+    await expect(add).toBeEnabled();
+    await add.click();
+    await expect(end).toBeFocused();
     const found = await drawer.evaluate((el) => ({ box: el.scrollWidth, shown: el.clientWidth }));
     expect(found.box).toBeLessThanOrEqual(found.shown);
   });
 
-  // A calendar that shows the wrong time is broken data: every timed entry the server sends for a day is drawn in Day, Work week and Week, at
+  // A calendar that shows the wrong time is broken data: every timed entry the server sends for a day is drawn in Day and Week (with and without its weekend), at
   // its true start and for its true length (a pixel or two of tolerance), naming its own start, and the person can see it (nothing sits over it).
-  test("every entry of the days shown is drawn at its true time, in the Day, Work week and Week views", async ({ page }) => {
+  test("every entry of the days shown is drawn at its true time, in the Day and Week views, with and without the weekend", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await seed(page);
     await open(page);
     await pick(page, "2");
-    const weekday = (await page.locator("main ul[data-day]").first().getAttribute("data-day")) as string;
+    // A working day of the week shown (the week holds the whole week when the run's day is a day off, and its first lane can be that day).
+    const lanesShown = await page.locator("main ul[data-day]").evaluateAll((els) => els.map((e) => e.getAttribute("data-day") as string));
+    const weekday = lanesShown.find((d) => ![0, 6].includes(new Date(`${d}T12:00:00Z`).getUTCDay()))!;
     const today = ((await (await page.request.get("api/schedule")).json()) as { today: string }).today;
     // Four meetings that run into one another, and one before them, on a weekday of the week shown (and on today).
     for (const day of new Set([weekday, today])) {
@@ -623,13 +772,14 @@ test.describe("the calendar page", () => {
         expect(made.ok()).toBe(true);
       }
     }
-    for (const [key, name] of [
-      ["1", "Day"],
-      ["2", "Work week"],
-      ["3", "Week"],
+    for (const [key, name, weekend] of [
+      ["1", "Day", false],
+      ["2", "Week", false],
+      ["2", "Week and weekend", true],
     ] as const) {
       await open(page);
       await pick(page, key);
+      if (key === "2") await weekends(page, weekend);
       await expect(page.locator("main [data-grid] ul[data-day]").first()).toBeVisible();
       await settled(page, key !== "1");
       const dates = await page.locator("main ul[data-day]").evaluateAll((els) => els.map((e) => e.getAttribute("data-day") as string));
@@ -701,8 +851,10 @@ test.describe("the calendar page", () => {
                 if (card(b)) return true;
                 const r = b.getBoundingClientRect();
                 const top = laneBox.top + ((start - from) / 60) * hourPx;
-                const height = Math.max(32, ((Math.max(end, start + 30) - start) / 60) * hourPx);
-                return Math.abs(r.top - top) <= 3 && Math.abs(r.height - height) <= 3;
+                const height = Math.max(Math.min(32, hourPx / 2), ((Math.max(end, start + 30) - start) / 60) * hourPx);
+                // A box starts at its time and is at least as long as the meeting; one whose title and time need more room than that grows
+                // downward to hold them whole (it is never cut), so a length over the meeting's is allowed when nothing in it is cut off.
+                return Math.abs(r.top - top) <= 3 && r.height >= height - 3 && (Math.abs(r.height - height) <= 3 || b.scrollHeight <= b.clientHeight + 1);
               });
               if (!exact) {
                 const r = candidates[0].getBoundingClientRect();
@@ -730,9 +882,9 @@ test.describe("the calendar page", () => {
     }
   });
 
-  // Day view at the full width of the content, with no gutter beside it; the empty day is the shared card, centred in the content and capped
-  // at 32rem, and neither moves the toolbar.
-  test("the Day grid spans the content width, an empty day keeps its place with no notice over it, and the toolbar does not move between them", async ({ page }) => {
+  // Day view at the full width of the content, with no gutter beside it; an empty day keeps the grid and adds one line with an Add above it,
+  // and neither moves the toolbar.
+  test("the Day grid spans the content width, an empty day keeps its place with one line and an Add above it, and the toolbar does not move between them", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await seed(page);
     await open(page);
@@ -746,12 +898,20 @@ test.describe("the calendar page", () => {
     const grid = (await page.locator("main [data-grid]").boundingBox())!;
     expect(grid.x).toBeLessThanOrEqual(full.left + 2);
     expect(grid.x + grid.width).toBeGreaterThanOrEqual(full.right - 2);
-    await page.getByRole("button", { name: "Next day" }).click();
+    // The days after today can hold entries other tests added; walk forward to one with nothing on it.
+    for (let n = 0; n < 12; n += 1) {
+      await page.getByRole("button", { name: "Next day" }).click();
+      await expect(page.locator("main [data-skeleton]")).toHaveCount(0, { timeout: 15_000 });
+      if ((await page.locator("main [data-empty-day]").count()) > 0) break;
+    }
     // A day with nothing on it is the same grid, with no notice over it, and the page keeps its shape (S-0525).
     await expect(page.locator("main [data-schedule-empty]")).toHaveCount(0);
     await expect(page.locator("main [data-grid]")).toBeVisible();
     await expect(page.getByText(/^Nothing on this day/)).toHaveCount(0);
     await expect(page.getByRole("button", { name: /^Look at / })).toHaveCount(0);
+    // The one line says the day is empty and offers the add where the person is looking.
+    await expect(page.locator("main [data-empty-day]")).toContainText(/^Nothing on /);
+    await expect(page.locator("main [data-empty-day]").getByRole("button", { name: "Add" })).toBeVisible();
     const after = (await page.locator("main [data-grid]").boundingBox())!;
     expect(Math.abs(after.x - grid.x)).toBeLessThanOrEqual(2);
     expect(Math.abs(after.width - grid.width)).toBeLessThanOrEqual(2);
@@ -785,14 +945,23 @@ test.describe("the calendar page", () => {
   });
 
   // The month: every title is shown whole, a week with nothing in it is no taller than a day needs, and the cells of a week are one height.
-  test("the Month shows each title whole, and an empty week is not a tall void", async ({ page }) => {
+  test("the Month shows each title whole where its day has room, one line each on a full day with the whole title in its name, and its weeks share the window's height", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await seed(page);
     await open(page);
-    await pick(page, "4");
+    await pick(page, "3");
     const found = await page.evaluate(() => {
       const cells = Array.from(document.querySelectorAll<HTMLElement>("main [data-month] section[data-day]"));
-      const cut = Array.from(document.querySelectorAll<HTMLElement>("main [data-month] ul > li [class*='name']")).filter((n) => n.scrollHeight > n.clientHeight + 1).map((n) => n.textContent);
+      const names = Array.from(document.querySelectorAll<HTMLElement>("main [data-month] ul > li [class*='name']"));
+      // A day with room shows each title whole; a full day lists its entries one line each, the whole title in the entry's name and hover text.
+      const cut = names.filter((n) => !n.closest("section[data-full]") && n.scrollHeight > n.clientHeight + 1).map((n) => n.textContent);
+      const unnamed = names
+        .filter((n) => n.closest("section[data-full]"))
+        .filter((n) => {
+          const button = n.closest("button");
+          return !button || !(button.getAttribute("aria-label") ?? button.textContent ?? "").includes(n.textContent ?? "");
+        })
+        .map((n) => n.textContent);
       const rows = new Map<number, { height: number; entries: number }[]>();
       for (const cell of cells) {
         const top = Math.round(cell.getBoundingClientRect().top);
@@ -801,14 +970,21 @@ test.describe("the calendar page", () => {
       const weeks = Array.from(rows.values());
       return {
         cut,
+        unnamed,
         uneven: weeks.filter((w) => new Set(w.map((c) => c.height)).size > 1).length,
-        voids: weeks.filter((w) => w.every((c) => c.entries === 0)).map((w) => w[0].height),
-        unit: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        heights: weeks.map((w) => w[0].height),
+        bottom: Math.max(...cells.map((c) => c.getBoundingClientRect().bottom)) + window.scrollY,
+        window: window.innerHeight,
+        grown: !!document.querySelector("main [data-month] [data-grown]"),
       };
     });
     expect(found.cut).toEqual([]);
+    expect(found.unnamed).toEqual([]);
     expect(found.uneven).toBe(0);
-    for (const height of found.voids) expect(height).toBeLessThanOrEqual(6.5 * found.unit + 2);
+    // The weeks share what the window leaves under the weekdays: all one height, an empty one no taller than the others, ending in the window
+    // (or, where that share is less than a full day's fewest entries need, all grown together to that, and said so).
+    for (const height of found.heights) expect(Math.abs(height - found.heights[0])).toBeLessThanOrEqual(2);
+    expect(found.bottom <= found.window || found.grown, `the month ends at ${found.bottom}, the window at ${found.window}`).toBe(true);
   });
 
   // Last in the file: its long entry stays on the shared server, and the Month's whole-title test above reads a clean month.
@@ -816,13 +992,16 @@ test.describe("the calendar page", () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await seed(page);
     await open(page);
-    await pick(page, "3");
+    await pick(page, "2");
+    await weekends(page, true);
     const lanes = page.locator("main ul[data-day]");
     await expect(lanes).toHaveCount(7, LOADED);
     const days = await lanes.evaluateAll((els) => els.map((el) => el.getAttribute("data-day") ?? ""));
     const weekday = (day: string) => new Date(`${day}T12:00:00Z`).getUTCDay();
-    const sunday = days.find((day) => weekday(day) === 0)!;
     const today = ((await (await page.request.get("api/schedule")).json()) as { today: string }).today;
+    // The week's Sunday, or its last day when the run's day is the Sunday (today's strip already holds the seeded entries and folds the rest into "more").
+    const sunday = days.find((day) => weekday(day) === 0 && day !== today) ?? days.filter((day) => day !== today).at(-1)!;
+    const short = new Date(`${sunday}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
     const other = days.find((day) => weekday(day) !== 0 && day !== today)!;
     // A title longer than a Month tile holds, made here: nothing in it is a real event.
     const LONG_OWN = "Review the whole plan for the harbor print run with the shop";
@@ -832,7 +1011,8 @@ test.describe("the calendar page", () => {
       { what: `Call the printer ${unique}`, day: other, time: "10:15" },
     ]) expect((await page.request.post("api/calendar/meetings", { data: body })).ok()).toBe(true);
     await open(page);
-    await pick(page, "3");
+    await pick(page, "2");
+    await weekends(page, true);
     await expect(lanes).toHaveCount(7, LOADED);
 
     // The week holds every entry of every kind on every day shown, the Sunday one and the timed one among them. The total the card
@@ -847,13 +1027,18 @@ test.describe("the calendar page", () => {
     expect(everyEntry.some((e) => e.title.includes(unique) && e.title.startsWith("Review the whole plan"))).toBe(true);
     const total = new Set(everyEntry.map((e) => `${e.kind}|${e.snapshot}`)).size;
     expect(total).toBeGreaterThanOrEqual(5); // the three seeded for today and these two
-    const card = page.locator("main [data-week-ahead]");
-    await expect(card).toBeVisible(LOADED);
-    await expect(card).not.toContainText("Nothing dated this week.");
-    await expect(card).toContainText(total === 1 ? "1 entry this week, listed by day below." : `${total} entries this week, listed by day below.`);
-    // Both entries are on the week the card counts: the all-day one is its own button in its day's all-day strip (never only "+1 more"),
+    // The week's one line counts what the grid shows, each entry once: the meetings (timed, not called off) and the all-day entries (S-1306).
+    const once = (list: Entry[]) => new Set(list.map((e) => `${e.kind}|${e.snapshot}`)).size;
+    const meetings = once(week.days.flatMap((d) => d.timed).filter((e) => e.kind !== "due" && e.kind !== "delivery"));
+    const allDayCount = once(week.days.flatMap((d) => d.all_day).filter((e) => e.kind !== "due" && e.kind !== "delivery"));
+    const summary = page.locator("main [data-meetings]");
+    await expect(summary).toBeVisible(LOADED);
+    await expect(summary).toContainText(meetings === 1 ? "1 entry" : `${meetings} entries`);
+    if (allDayCount > 0) await expect(summary).toContainText(`${allDayCount} all day`);
+    await expect(page.locator("main")).not.toContainText("Nothing dated this week.");
+    // Both entries are on the week shown: the all-day one is its own button in its day's all-day strip (never only "+1 more"),
     // the timed one in its day's lane.
-    const strip = page.getByRole("list", { name: /^All day, Sun/ });
+    const strip = page.getByRole("list", { name: new RegExp(`^All day, ${short}`) });
     const lone = strip.getByRole("button", { name: new RegExp(`${LONG_OWN} ${unique}`) });
     await expect(lone).toBeVisible(LOADED);
     await expect(strip.getByRole("button", { name: /more all-day entries/ })).toHaveCount(0);
@@ -869,7 +1054,7 @@ test.describe("the calendar page", () => {
     await expect(page.locator(`main ul[data-day="${other}"]`)).toContainText(`Call the printer ${unique}`);
 
     // The Month tile clips the long title; its button's accessible name is the whole title, and hovering it shows the whole title.
-    await pick(page, "4");
+    await pick(page, "3");
     await expect(page.locator("main section[data-day]")).toHaveCount(42, LOADED);
     const tile = page.locator(`main section[data-day="${sunday}"]`).getByRole("button", { name: new RegExp(`${LONG_OWN} ${unique}`) });
     await expect(tile).toBeVisible(LOADED);

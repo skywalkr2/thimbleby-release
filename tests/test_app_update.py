@@ -411,6 +411,20 @@ def test_the_hand_over_on_windows_runs_powershell_with_the_setup_program(ws, tmp
     assert f"$Sha = '{SHA}'" in text and f"$Attempt = '{app_update.read_plan(ws)['attempt']}'" in text
 
 
+def test_the_windows_script_is_written_with_a_byte_order_mark_and_a_home_folder_with_an_accent_round_trips(
+    ws, tmp_path
+):
+    install = windows_install(tmp_path)
+    setup = tmp_path / "Zoë Müller" / "setup.exe"
+    script = app_update.hand_over(
+        ws, install, setup, from_version="0.1.0", version="0.2.0", page=None, notes=[], settings=SETTINGS,
+        spawn=lambda _argv: None, pid=7, now=NOW, sha256=SHA,
+    )  # fmt: skip
+    raw = script.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")  # the mark Windows PowerShell 5.1 needs to read the rest as UTF-8
+    assert f"$Setup = '{setup}'" in raw.decode("utf-8-sig")
+
+
 def test_nothing_is_handed_over_without_what_the_script_checks_it_against(ws, tmp_path):
     """H5-28, H1: a new Mac app whose files were never checked, and a setup with no checksum, start no script."""
     started = []
@@ -651,16 +665,20 @@ def test_a_result_the_windows_script_wrote_with_a_byte_order_mark_still_reads(ws
     assert app_update.read_result(ws)["reason"] == "install"
 
 
-def test_a_plan_no_result_ever_followed_is_dropped_only_once_it_is_too_old_for_its_script_to_be_running(ws, tmp_path):
+def test_a_plan_no_result_ever_followed_is_dropped_by_the_old_version_only_once_its_script_can_not_be_running(
+    ws, tmp_path
+):
     hand_over_windows(ws, tmp_path)
-    assert app_update.drop_stale_plan(ws, NOW + timedelta(minutes=5)) is False
-    assert app_update.drop_stale_plan(ws, NOW + timedelta(hours=1)) is True
+    assert app_update.drop_stale_plan(ws, "0.1.0", NOW + timedelta(minutes=5)) is False
+    # The version the plan is for never drops it: the computer slept in the hand-over, and its script goes on waiting.
+    assert app_update.drop_stale_plan(ws, "0.2.0", NOW + timedelta(hours=9)) is False
+    assert app_update.drop_stale_plan(ws, "0.1.0", NOW + timedelta(hours=1)) is True
     assert app_update.read_plan(ws) is None
     # A plan only another version ever answered is dropped the same way, with that answer.
     hand_over_windows(ws, tmp_path)
     assert app_update.record_started(ws, "0.1.0", NOW) is False
-    assert app_update.drop_stale_plan(ws, NOW + timedelta(minutes=5)) is False
-    assert app_update.drop_stale_plan(ws, NOW + timedelta(hours=1)) is True
+    assert app_update.drop_stale_plan(ws, "0.1.0", NOW + timedelta(minutes=5)) is False
+    assert app_update.drop_stale_plan(ws, "0.1.0", NOW + timedelta(hours=1)) is True
     assert app_update.read_plan(ws) is None and app_update.read_result(ws) is None
 
 

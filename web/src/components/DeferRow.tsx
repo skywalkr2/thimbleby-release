@@ -4,13 +4,14 @@
 import { useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { PUT_OFF_WRITES, useAct } from "../lib/act";
-import { day, localDate } from "../lib/dates";
+import { day, tomorrowOn } from "../lib/dates";
 import { useWords } from "../lib/wording";
 import type { MenuAction } from "./RowMenu";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 import { DateField } from "../ui/DateField";
 import { Actions } from "../ui/Actions";
+import { undone } from "../lib/undo-outcome";
 
 const OWN = "own";
 
@@ -23,11 +24,7 @@ export function useDefer(
   const [asking, setAsking] = useState(false);
   const [choice, setChoice] = useState(days[0]?.on ?? OWN);
   const [date, setDate] = useState("");
-  const tomorrow = (() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return localDate(d);
-  })();
+  const tomorrow = tomorrowOn(new Date());
   const until = choice === OWN ? date : choice;
   const save = async () => {
     if (!until) return;
@@ -35,7 +32,7 @@ export function useDefer(
       () => (row.kind === "question" ? api.deferQuestion(row.id, until) : api.deferAction(row.id, until)),
       (result) => ({
         message: t("toast.deferred", { date: day(until) }),
-        undo: () => api.undoNotNowSuggestion(result.signal),
+        undo: () => undone(api.undoNotNowSuggestion(result.signal)),
       }),
       undefined,
       PUT_OFF_WRITES,

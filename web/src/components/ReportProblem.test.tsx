@@ -13,6 +13,7 @@ const PROBLEM: Problem = {
   service: null,
   adapter: null,
   program_version: null,
+  count: 1,
   params: {},
   status: null,
   error_kind: "outage",
@@ -78,6 +79,7 @@ test("Send posts exactly the words, the address and the lines shown, once, says 
   const [only] = sends(calls);
   expect(sends(calls)).toHaveLength(1);
   const body = only.body as { words: string; reply_to: string; problems: string };
+  expect(only.body).toMatchObject({ kind: "problem" });
   expect(body.words).toBe("It broke");
   expect(body.reply_to).toBe("own@example.com");
   expect(body.problems.startsWith("Recent problems")).toBe(true);
@@ -124,6 +126,34 @@ test("a server that cannot be reached at all is told as the form not answering",
   await waitFor(() => expect(screen.getByRole("button", { name: "Send to the makers" })).toBeEnabled());
   await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("isn't answering right now");
+});
+
+async function refusedWith(status: number, reason: string) {
+  const { user } = open({ send: () => new Refuse(status, reason) });
+  await user.type(words(), "It broke");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send to the makers" })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
+  const said = await screen.findByRole("alert");
+  expect(said).toHaveTextContent(reason);
+  expect(said).not.toHaveTextContent("isn't answering");
+}
+
+test("a report the app itself finds too long says the app's own reason, never that the form isn't answering", async () => {
+  await refusedWith(422, "The details are longer than the form takes.");
+});
+
+test("a report whose answer changed says the app's own reason, never that the form isn't answering", async () => {
+  await refusedWith(409, "The answer shown is no longer the one kept. Open the report again.");
+});
+
+test("the words take no more than the form does, and near the limit a counter says how many are left", async () => {
+  const { user } = open({ facts: { words_max: 50 } as Partial<typeof FACTS> });
+  await waitFor(() => expect(words()).toHaveAttribute("maxLength", "50"));
+  await user.type(words(), "x".repeat(40));
+  expect(screen.queryByText(/characters? left/)).not.toBeInTheDocument();
+  await user.type(words(), "y".repeat(20));
+  expect(words()).toHaveValue("x".repeat(40) + "y".repeat(10));
+  expect(screen.getByText("0 characters left")).toBeInTheDocument();
 });
 
 test("the technical details are on by default and sent as shown", async () => {
@@ -289,4 +319,84 @@ test("with nothing removed there is no note", async () => {
   open();
   await waitFor(() => expect(detailsBox()?.value).toBe(DETAILS));
   expect(screen.queryByText(/marked removed/)).not.toBeInTheDocument();
+});
+
+// ---- an idea or a comment, and the numbers a person shares (S-1993) ---------------------------------------------------
+
+/** The form as "An idea or a comment" opens it, on an app that has problems, log lines, a kept answer and a slow screen to offer. */
+function openIdea(over: { send?: () => unknown; facts?: Partial<typeof FACTS> } = {}) {
+  const calls = fakeApi({
+    "GET report/facts": () => ({ ...FACTS, answer: ANSWER, slow_screens: [SLOW], ...over.facts }),
+    "GET feedback/problems": () => ({ problems: [PROBLEM] }),
+    "POST report/send": over.send ?? (() => ({ ok: true, why: null })),
+  });
+  const onClose = vi.fn();
+  renderApp(<ReportProblem kind="comment" onClose={onClose} />);
+  return { calls, onClose, user: userEvent.setup() };
+}
+const idea = () => screen.getByLabelText("What happened, or what would help?");
+
+test("an idea shows exactly what goes, offers no problem or log lines, and is sent as a comment (S-1993)", async () => {
+  const { calls, onClose, user } = openIdea();
+  expect(screen.getByRole("dialog", { name: "Your idea or comment" })).toBeInTheDocument();
+  expect(idea()).toHaveFocus();
+  await waitFor(() => expect(screen.getByLabelText(/Your email address/)).toHaveValue("own@example.com"));
+  await user.type(idea(), "A weekly view would help");
+  expect(preview().value).toBe("A weekly view would help\n\nReply to: own@example.com\nApp version: 9.8.7\nSystem: Example OS 1");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(detailsBox()).toBeNull();
+  // Nothing of the problems was even asked for, and the facts were asked for as an idea's.
+  expect(calls.map((c) => c.route)).toEqual(["GET report/facts?kind=comment"]);
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(sends(calls)).toHaveLength(1);
+  expect(sends(calls)[0].body).toEqual({
+    kind: "comment",
+    words: "A weekly view would help",
+    reply_to: "own@example.com",
+    problems: "",
+    details: "",
+    include_details: false,
+    answer_block: "",
+    include_answer: false,
+    slow: [],
+  });
+  expect(await screen.findByText("Sent. Thank you: the makers have your message.")).toBeInTheDocument();
+});
+
+test.each([
+  ["offline", "Your message did not go: this computer isn't connected to the internet. Nothing was sent."],
+  ["busy", "Your message did not go: the makers' form asked to wait. Try again in a minute. Nothing was sent."],
+  ["refused", "Your message did not go: the makers' form did not accept it. Nothing was sent."],
+  ["unavailable", "Your message did not go: the makers' form isn't answering right now. Nothing was sent."],
+])("an idea that did not go (%s) says why, keeps what was typed, and can be copied or sent again", async (why, said) => {
+  let answer: unknown = { ok: false, why };
+  const { calls, onClose, user } = openIdea({ send: () => answer });
+  await user.type(idea(), "A weekly view would help");
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(said);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(idea()).toHaveValue("A weekly view would help");
+  const dialog = within(screen.getByRole("dialog"));
+  await user.click(dialog.getByRole("button", { name: "Copy the message" }));
+  expect(await navigator.clipboard.readText()).toBe(`Idea or comment on Thimbleby 9.8.7\n\n${preview().value}`);
+  answer = { ok: true, why: null };
+  await user.click(dialog.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(sends(calls)).toHaveLength(2);
+});
+
+test("an idea the app itself finds too long says so, keeps what was typed, and a second press while it goes sends nothing more", async () => {
+  let finish: (answer: unknown) => void = () => undefined;
+  const { calls, user } = openIdea({ facts: { words_max: 30 } as Partial<typeof FACTS>, send: () => new Promise((done) => (finish = done)) });
+  await waitFor(() => expect(idea()).toHaveAttribute("maxLength", "30"));
+  await user.type(idea(), "x".repeat(40));
+  expect(idea()).toHaveValue("x".repeat(30));
+  expect(screen.getByText("0 characters left")).toBeInTheDocument();
+  await user.dblClick(screen.getByRole("button", { name: "Send to the makers" }));
+  await waitFor(() => expect(sends(calls)).toHaveLength(1));
+  finish(new Refuse(422, "The words are longer than the form takes."));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your message did not go: The words are longer than the form takes. Nothing was sent.");
+  expect(idea()).toHaveValue("x".repeat(30));
+  expect(sends(calls)).toHaveLength(1);
 });

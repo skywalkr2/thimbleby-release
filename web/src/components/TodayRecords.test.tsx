@@ -113,7 +113,7 @@ test("the other answer keeps things as they are, says so with Undo, and records 
   await user.click(within(await rowOf("Close 'Send two spine options'?")).getByRole("button", { name: "Keep it open" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/decline")).toBe(true));
   expect(calls.some((c) => c.route.includes("/release"))).toBe(false);
-  expect(await screen.findByText("Kept as it was: 'Send two spine options'")).toBeInTheDocument();
+  expect(await screen.findByText("Left as it was: 'Send two spine options'")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/undecline")).toBe(true));
 });
@@ -148,11 +148,11 @@ test("a note reaches the held decline API with Keep it open", async () => {
 });
 
 test.each([
-  [{ ask: "date", item: "Book a photographer", value: "2026-11-05", from_value: "2026-10-30", told: [] } as S["HeldAsk"], "Change the due date of 'Book a photographer' to " + day("2026-11-05") + "?", "Change it to " + day("2026-11-05"), "Keep " + day("2026-10-30")],
+  [{ ask: "date", item: "Book a photographer", value: "2026-11-05", from_value: "2026-10-30", told: [] } as S["HeldAsk"], "Change the due date of 'Book a photographer' to " + day("2026-11-05") + "?", "Move it to " + day("2026-11-05"), "Leave it on " + day("2026-10-30")],
   [{ ask: "owner", item: "Book a photographer", to_name: "Robin Sample", from_value: "Ana Person", told: [] } as S["HeldAsk"], "Give 'Book a photographer' to Robin Sample?", "Give it to Robin", "Keep Ana"],
   [{ ask: "routing", item: "Which bio?", to_name: "Jordan Pike", from_value: "Ana Person", told: [] } as S["HeldAsk"], "Send 'Which bio?' to Jordan Pike instead?", "Send it to Jordan", "Keep it with Ana"],
   [{ ask: "drop", item: "Agree the trim size with the printer", told: [] } as S["HeldAsk"], "Drop 'Agree the trim size with the printer'?", "Drop it", "Keep it"],
-  [{ ask: "owner", item: "Book a photographer", to_name: "Robin Sample", told: [] } as S["HeldAsk"], "Give 'Book a photographer' to Robin Sample?", "Give it to Robin", "Keep it as it is"],
+  [{ ask: "owner", item: "Book a photographer", to_name: "Robin Sample", told: [] } as S["HeldAsk"], "Give 'Book a photographer' to Robin Sample?", "Give it to Robin", "Leave it as it is"],
 ])("a held %# is titled as a question and its buttons name the result", async (ask, title, primary, other) => {
   show([held(ask)]);
   const row = await rowOf(title);
@@ -207,8 +207,8 @@ test("a drop nobody was told about is just Drop it, with no note to tell anyone"
 test.each([
   [{ ask: "close", item: "Send two spine options", record: "ACT-1", owners: ["Robin Sample"] } as S["HeldAsk"], "Close 'Send two spine options'?", "Close it", "Keep it open"],
   [{ ask: "drop", item: "Confirm the seating plan", record: "ACT-1", owners: ["Robin Sample"], told: [] } as S["HeldAsk"], "Drop 'Confirm the seating plan'?", "Drop it", "Keep it"],
-  [{ ask: "move", item: "Send the proof", record: "ACT-1", due_words: "next Tuesday", from_value: "2026-10-20" } as S["HeldAsk"], "Move 'Send the proof' to next Tuesday?", "Move it", "Keep " + day("2026-10-20")],
-  [{ ask: "move", item: "Send the proof", record: "ACT-1", value: "2026-11-03" } as S["HeldAsk"], "Move 'Send the proof' to " + day("2026-11-03") + "?", "Move it", "Keep the date"],
+  [{ ask: "move", item: "Send the proof", record: "ACT-1", due_words: "next Tuesday", from_value: "2026-10-20" } as S["HeldAsk"], "Move 'Send the proof' to next Tuesday?", "Move it to next Tuesday", "Leave it on " + day("2026-10-20")],
+  [{ ask: "move", item: "Send the proof", record: "ACT-1", value: "2026-11-03" } as S["HeldAsk"], "Move 'Send the proof' to " + day("2026-11-03") + "?", "Move it to " + day("2026-11-03"), "Leave the date"],
   [{ ask: "part", item: "Send the proof", record: "ACT-1", delivered: "the draft", left: "the final" } as S["HeldAsk"], "Mark part of 'Send the proof' as delivered?", "Mark it part delivered", "Keep it open"],
 ])("an ending read from an input (%#) is asked the same way: a question, and the two buttons that name the result", async (ask, title, primary, other) => {
   show([held(ask)]);
@@ -220,10 +220,10 @@ test.each([
   expect(row).not.toHaveTextContent(/^Keep:/);
 });
 
-test("a held item the engine doesn't shape as a question is still shown by its label, as before", async () => {
+test("a held item with no question left to it is titled by its label, never as only a change to review", async () => {
   show([line("held", { key: "held:CS-2:0", changeset: "CS-2", op: 0, text: "Add a way to reach Jordan", waiting: "A way to reach someone waits for your confirmation." })]);
-  const row = await rowOf("Review a waiting change");
-  expect(row).toHaveTextContent("Add a way to reach Jordan");
+  const row = await rowOf("Add a way to reach Jordan");
+  expect(row).toHaveTextContent("waits for your confirmation");
   expect(within(row).getByRole("button", { name: "Decide" })).toBeInTheDocument();
 });
 

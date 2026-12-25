@@ -9,7 +9,7 @@ const SIDE = "PRJ-side";
 const business = () => ({ business: true, name: "Side one", personal: "PRJ-personal", sides: [{ project: SIDE, kind: "job", name: "Side one" }] });
 
 function member(id: string, name: string, over: Partial<S["SidePerson"]> = {}): S["SidePerson"] {
-  return { id, name, roles: [], stance: null, org: null, org_name: null, team: null, team_name: null, why_they_matter: null, track_only: false, since: null, dates: [], ...over };
+  return { id, version: 1, name, roles: [], stance: null, org: null, org_name: null, team: null, team_name: null, why_they_matter: null, track_only: false, since: null, dates: [], ...over };
 }
 
 function api(people: S["SidePerson"][], addable: { id: string; name: string }[] = [], extra: Routes = {}) {
@@ -34,10 +34,10 @@ test("a person on the side is one row with their roles, stance, organization and
   expect(row).toHaveTextContent("Team one");
 });
 
-test("a side nobody is on says so, and still offers the saved people to add", async () => {
+test("a side with only the person says no one else, and still offers the saved people to add", async () => {
   api([], [{ id: "P-9", name: "Zed Saved" }]);
   renderApp(<SidePeople side={SIDE} />);
-  expect(await screen.findByText("No one is on this side yet.")).toBeInTheDocument();
+  expect(await screen.findByText("No one else is on this side yet.")).toBeInTheDocument();
   expect(screen.getByRole("combobox", { name: "Add someone" })).toBeInTheDocument();
 });
 
@@ -78,18 +78,18 @@ test("Edit saves only the fields that changed, with the roles as a list, and Und
   await user.click(within(form).getByRole("button", { name: "Add a role" }));
   await user.type(within(form).getByRole("textbox", { name: "Role 2" }), "beta tester");
   await user.click(within(form).getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(calls.find((c) => c.route === `POST sides/${SIDE}/people/P-1`)?.body).toEqual({ roles: [{ name: "beta reader", note: null }, { name: "beta tester", note: null }] }));
+  await waitFor(() => expect(calls.find((c) => c.route === `POST sides/${SIDE}/people/P-1`)?.body).toEqual({ roles: [{ name: "beta reader", note: null }, { name: "beta tester", note: null }], read_version: 1 }));
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/undo")).toBe(true));
 });
 
-test("Back closes the form and sends nothing", async () => {
+test("Cancel closes the form and sends nothing", async () => {
   const user = userEvent.setup();
   const calls = api([member("P-1", "Ana Person")]);
   renderApp(<SidePeople side={SIDE} />);
   await user.click(await screen.findByRole("button", { name: /More actions for Ana Person/ }));
   await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
-  await user.click(await screen.findByRole("button", { name: "Back" }));
+  await user.click(await screen.findByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("form")).toBeNull();
   expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
 });

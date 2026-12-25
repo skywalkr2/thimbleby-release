@@ -80,6 +80,15 @@ def _member_values(member: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def shown(data: Mapping[str, Any], field: str) -> Any:
+    """A person's role or organization as the list of people and their form show it: their only membership's when it
+    holds one, else the flat value. On several sides it is each side's own, shown there."""
+    held = memberships(data)
+    if len(held) == 1 and (own := _member_values(held[0]).get(field)):
+        return own
+    return data.get(field)
+
+
 _EMPTY: dict[str, Any] = {**{f: None for f in FIELDS}, "track_only": False}
 
 

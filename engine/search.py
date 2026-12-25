@@ -5,9 +5,12 @@ A run asks for a search with a request (words, ids, a project, the kinds to look
 `search` and puts the rendered results in front of the run again. The same functions back the check that a question or
 a report is not about something the workspace already answers (`known_answer`).
 
-Ranking is by overlap with the words and the ids. A word shared by many entries counts for less than a rare one, so no
-list of common words is needed. Only active knowledge is searched. A fact that a later fact replaced is included and
-marked with what replaced it.
+Ranking is by overlap with the words and the ids. Words are letters and digits of any script, compared through
+`engine/fold.py`; the language's plainest words ("the", "what") are left out, and a word shared by many entries counts
+for less than a rare one. Only active knowledge is searched. A fact that a later fact replaced is included and marked
+with what replaced it, and every to-do, question and calendar entry says its state.
+
+Every caller says which sides it may look on (`sides`): the ones its work is about, or None for every side on purpose.
 """
 
 from __future__ import annotations
@@ -15,15 +18,15 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from engine import proposals, provenance
+from engine import document_author, fold, proposals, provenance
 from engine.ai.router import LEVELS
-from engine.cleaning import normalize
 from engine.knowledge import KINDS as KNOWLEDGE_KINDS
+from engine.language_words import language_words, shipped
 from engine.local_day import day_of, zone_of
-from engine.origin import name_from_outside
+from engine.origin import from_outside, name_from_outside
 from engine.storage import Store
 from engine.untrusted import neutralize
 from engine.workspace import Workspace
@@ -41,7 +44,10 @@ ASKING_OPS: dict[str, Callable[[Any], str]] = {
 #: The record kinds the "records" place covers.
 RECORD_KINDS: tuple[str, ...] = ("action", "question", "event", "note", "project")
 
-#: Words shorter than this are not matched.
+#: The fewest characters a word of a search has.
+SHORTEST = 2
+#: The fewest a word has when a question is checked against what is already known (`known_answer`), which can refuse
+#: the question: short words agree by chance. A script written without spaces is compared in pairs of letters.
 MIN_WORD = 4
 #: The most past inputs read for one search, newest first.
 MAX_INPUTS = 500
@@ -49,8 +55,11 @@ MAX_INPUTS = 500
 PASSAGE_CHARS = 400
 #: The longest text of any other result shown, in characters.
 TEXT_CHARS = 300
+#: The most separate pieces of one text a result shows, when the words that matched stand far apart.
+PIECES = 3
+#: How much of a text's beginning is shown before a piece from further on, in characters: it says what the item is.
+HEAD_CHARS = 90
 
-_WORD = re.compile(r"[a-z0-9]+")
 _ID = re.compile(r"[A-Za-z]+-[0-9]+")
 
 
@@ -81,6 +90,31 @@ class Hit:
     replaced_by: str | None = None  # for a fact a later one replaced, the newest fact that replaced it
     replaced_text: str | None = None
     discarded: str | None = None  # for an input whose proposal the person discarded: what was discarded, and the day
+    state: str | None = None  # for a to-do, a question or a calendar entry, how it stands, with its owner and its day
+
+
+class Found(list[Hit]):
+    """The results of a search, best first, with what the reader must know to trust that there is nothing else."""
+
+    def __init__(self, hits: Iterable[Hit] = (), *, unsearched: int = 0, no_words: bool = False):
+        super().__init__(hits)
+        #: How many older past inputs, among those the search may look in, were not looked through.
+        self.unsearched = unsearched
+        #: Whether the request held no word to search by, only the language's plainest ones, and no id.
+        self.no_words = no_words
+
+    def caveats(self) -> list[str]:
+        """What to say with the results, or instead of "nothing matches": each a sentence."""
+        said = []
+        if self.no_words:
+            said.append("Nothing was searched: the words asked for are only everyday ones. Use a name or a topic.")
+        if self.unsearched:
+            older = f"{self.unsearched} older one{'s were' if self.unsearched != 1 else ' was'}"
+            said.append(
+                f"Not everything was searched: only the newest {MAX_INPUTS} past inputs were looked through, and "
+                f"{older} not. Say so rather than that there is nothing."
+            )
+        return said
 
 
 @dataclass
@@ -89,7 +123,7 @@ class _Doc:
     record_kind: str
     id: str
     text: str  # what is matched
-    shown: str  # what a result shows
+    shown: str  # what a result shows, whole: it is cut around what matched when it is shown
     project: str | None
     untrusted: bool
     level: str
@@ -97,6 +131,7 @@ class _Doc:
     replaced_text: str | None = None
     discarded: str | None = None
     words: set[str] = field(default_factory=set)
+    stored: Any = None
 
 
 def query_from(value: Any) -> Query | None:
@@ -123,8 +158,22 @@ def query_from(value: Any) -> Query | None:
     )
 
 
+def terms_of(text: str, cfg: Any = None) -> dict[str, frozenset[str]]:
+    """The words of a text that are searched for, each with the forms that match it: those of two characters or more,
+    in any script, without the language's plainest words. Two forms of one word count once."""
+    language = getattr(cfg, "language", None)
+
+    def listed(name: str) -> Any:
+        return language_words(language, name) if language is not None else shipped(name)
+
+    plain = [*listed("quote_skip_words"), *listed("asking_words"), *(listed("limiting_words").get("no") or [])]
+    skip = fold.words(" ".join(str(w) for w in plain), SHORTEST)
+    return {word: forms for word, forms in fold.terms(text, SHORTEST).items() if not forms & skip}
+
+
 def words_of(text: str) -> set[str]:
-    return {w for w in _WORD.findall(normalize(text)) if len(w) >= MIN_WORD}
+    """The words a question is compared with what is known by: `MIN_WORD` characters or more, in any script."""
+    return {w for w in fold.words(text, joined=False) if len(w) >= MIN_WORD or (len(w) > 1 and fold.unspaced(w))}
 
 
 def _fold(word: str) -> str:
@@ -155,20 +204,81 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def around(text: str, terms: Iterable[frozenset[str]], limit: int) -> str:
+    """A text cut to about `limit` characters around the words that matched (each the forms of one word): the shortest
+    set of pieces, at most `PIECES`, that shows as many of those words as can be shown, after the beginning of the
+    text, which says what it is. A text that fits is whole; one with no matching word in it is cut at its end."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    of_form = {form: n for n, forms in enumerate(terms) for form in forms}
+    spans = [(start, end, of_form[form]) for start, end, form in fold.places(text, frozenset(of_form))]
+    spans.sort()
+    if not spans or {n for _, end, n in spans if end < limit} == {n for _, _, n in spans}:
+        return _cut(text, limit)
+    head = _cut(text, HEAD_CHARS)
+    room = limit - len(head)
+    best: list[tuple[int, int]] = []
+    shown = 0
+    everything = len({n for _, _, n in spans})
+    for pieces in range(1, PIECES + 1):
+        chosen, seen = _pieces(spans, pieces, room // pieces)
+        if len(seen) > shown:
+            best, shown = chosen, len(seen)
+        if shown == everything:
+            break
+    size = room // len(best)
+    out = head.removesuffix("…")
+    reached = len(out)
+    for first, last in sorted(best):
+        spare = max(size - (last - first), 0)
+        start = max(first - spare // 3, 0)
+        end = min(start + max(size, last - first), len(text))
+        if start > 0 and start > reached:
+            start = min(text.find(" ", start) + 1 or start, first)
+        if end < len(text):
+            end = max(text.rfind(" ", start, end), last)
+        if start <= reached:
+            out += text[reached:end] if end > reached else ""
+        else:
+            out = out.rstrip() + " … " + text[start:end]
+        reached = max(reached, end)
+    return out.rstrip() + ("…" if reached < len(text) else "")
+
+
+def _pieces(spans: list[tuple[int, int, int]], count: int, size: int) -> tuple[list[tuple[int, int]], set[int]]:
+    """Up to `count` stretches of at most `size` characters, each the one that holds the most words not shown yet."""
+    seen: set[int] = set()
+    chosen: list[tuple[int, int]] = []
+    for _ in range(count):
+        held: dict[int, int] = {}
+        left = most = 0
+        found: tuple[int, int] | None = None
+        for right, (_start, end, word) in enumerate(spans):
+            held[word] = held.get(word, 0) + 1
+            while left < right and end - spans[left][0] > size:
+                gone = spans[left][2]
+                held[gone] -= 1
+                if not held[gone]:
+                    del held[gone]
+                left += 1
+            fresh = len(held.keys() - seen)
+            if fresh > most:
+                most, found = fresh, (left, right)
+        if found is None:
+            break
+        first, last = found
+        seen |= {word for _, _, word in spans[first : last + 1]}
+        chosen.append((spans[first][0], spans[last][1]))
+    return chosen, seen
+
+
 def _allowed(level: str, ceiling: str) -> bool:
     return level not in LEVELS or ceiling not in LEVELS or LEVELS.index(level) <= LEVELS.index(ceiling)
 
 
 def _kind_level(store: Store, kind: str) -> str:
     return getattr(store.plugins.records.get(kind), "data_level", "internal")
-
-
-def _source_trust(view: Any, data: dict[str, Any]) -> bool:
-    """Whether a record rests on an outside input: it says so, or the source it came from is not the person's own."""
-    if data.get("trust") == "untrusted":
-        return True
-    source = view.get("source", data["source"]) if isinstance(data.get("source"), str) else None
-    return source is not None and source.data["trust"] != "trusted"
 
 
 def _highest(*levels: str) -> str:
@@ -193,12 +303,13 @@ def _fact_docs(store: Store, view: Any) -> list[_Doc]:
                 "fact",
                 fact.id,
                 fact.data["text"],
-                _cut(fact.data["text"], TEXT_CHARS),
+                fact.data["text"],
                 fact.data.get("project"),
-                _source_trust(view, fact.data),
+                from_outside(view, fact),
                 level,
                 replacement.id if replacement is not None else None,
                 _cut(replacement.data["text"], TEXT_CHARS) if replacement is not None else None,
+                stored=fact,
             )
         )
     return docs
@@ -231,10 +342,11 @@ def _knowledge_docs(store: Store, view: Any) -> list[_Doc]:
                     kind,
                     entry.id,
                     text,
-                    _cut(text, TEXT_CHARS),
+                    text,
                     project,
                     entry.data.get("trust") == "untrusted",
                     _kind_level(store, kind),
+                    stored=entry,
                 )
             )
     return docs
@@ -263,8 +375,13 @@ def _record_docs(store: Store, view: Any) -> list[_Doc]:
             if project is None and data.get("projects"):
                 project = data["projects"][0]
             # A project's name read from outside mail is outside content, so a result that shows it says so.
-            outside = _source_trust(view, data) or (kind == "project" and name_from_outside(view, record))
-            docs.append(_Doc("records", kind, record.id, text, _cut(text, TEXT_CHARS), project, outside, level))
+            # So does a question about whose words a document holds: it quotes the document's own fields.
+            outside = (
+                from_outside(view, record)
+                or (kind == "project" and name_from_outside(view, record))
+                or (kind == "question" and document_author.is_about_author(data))
+            )
+            docs.append(_Doc("records", kind, record.id, text, text, project, outside, level, stored=record))
     return docs
 
 
@@ -273,149 +390,148 @@ def _passages(text: str) -> list[str]:
     return [p for p in parts if p]
 
 
-def _input_docs(ws: Workspace, store: Store, view: Any, exclude: Iterable[str]) -> list[_Doc]:
+def _input_docs(
+    ws: Workspace,
+    store: Store,
+    view: Any,
+    exclude: Iterable[str],
+    may: Callable[[_Doc], bool],
+) -> tuple[list[_Doc], int]:
+    """The passages of the newest past inputs the search may look in, and how many older ones were left unread. Which
+    inputs those are is settled first (`may`), so one side's mail never uses up another's share."""
     skip = set(exclude)
-    sources = sorted((s for s in view.list("source") if s.id not in skip), key=lambda s: s.data["received_at"])
+    kept: list[_Doc] = []
+    for source in sorted((s for s in view.list("source") if s.id not in skip), key=lambda s: s.data["received_at"]):
+        projects = source.data.get("projects") or []
+        level = _highest(source.data.get("sensitivity", "internal"))
+        outside = source.data["trust"] != "trusted"
+        project = projects[0] if projects else None
+        doc = _Doc("inputs", "source", source.id, "", "", project, outside, level, stored=source)
+        if may(doc):
+            kept.append(doc)
     discards = proposals.discarded_inputs(view)
     docs = []
-    for source in sources[-MAX_INPUTS:]:
-        path = ws.sources_dir / f"{source.data['content_hash']}.txt"
+    for doc in kept[-MAX_INPUTS:]:
+        path = ws.sources_dir / f"{doc.stored.data['content_hash']}.txt"
         if not path.exists():
             continue
-        level = _highest(source.data.get("sensitivity", "internal"))
-        projects = source.data.get("projects") or []
-        discarded = None
-        if source.id in discards:
-            kind, day = discards[source.id]
-            on = day_of(day, zone_of(getattr(getattr(store, "plugins", None), "cfg", None))).isoformat()
-            discarded = f"{proposals.DISCARDED_WORDS[kind]} proposal discarded on {on}"
+        if doc.id in discards:
+            kind, day = discards[doc.id]
+            on = day_of(day, zone_of(_cfg_of(store))).isoformat()
+            doc.discarded = f"{proposals.DISCARDED_WORDS[kind]} turned down on {on}"
         for passage in _passages(path.read_text(encoding="utf-8")):
-            docs.append(
-                _Doc(
-                    "inputs",
-                    "source",
-                    source.id,
-                    f"{source.data['title']} {passage}",
-                    _cut(passage, PASSAGE_CHARS),
-                    projects[0] if projects else None,
-                    source.data["trust"] != "trusted",
-                    level,
-                    discarded=discarded,
-                )
-            )
-    return docs
+            docs.append(replace(doc, text=f"{doc.stored.data['title']} {passage}", shown=passage))
+    return docs, max(len(kept) - MAX_INPUTS, 0)
 
 
-def _weights(docs: list[_Doc], wanted: set[str]) -> dict[str, float]:
+def _cfg_of(store: Store) -> Any:
+    return getattr(getattr(store, "plugins", None), "cfg", None)
+
+
+def _weights(docs: list[_Doc], wanted: dict[str, frozenset[str]]) -> dict[str, float]:
     """How much each wanted word counts: less the more of the entries hold it."""
-    held = dict.fromkeys(wanted, 0)
-    for doc in docs:
-        for word in doc.words & wanted:
-            held[word] += 1
+    held = {word: sum(1 for doc in docs if not forms.isdisjoint(doc.words)) for word, forms in wanted.items()}
     return {word: math.log(1 + (len(docs) + 1) / (count + 1)) for word, count in held.items()}
 
 
 def _rank(
     docs: list[_Doc],
-    query: Query,
-    subject: str | None = None,
-    words: Callable[[str], set[str]] = words_of,
-) -> list[Hit]:
-    """The docs that hold some of the query's words or ids, best first. The subject, when given, replaces the query's
-    words (a question's own title). `words` reads the words of the subject and of each doc."""
-    wanted = words(subject if subject is not None else query.words)
-    ids = {i.lower() for i in query.ids}
+    ids: Iterable[str],
+    wanted: dict[str, frozenset[str]],
+    words: Callable[[str], set[str]],
+) -> list[tuple[Hit, _Doc]]:
+    """The docs that hold some of the wanted words (each with the forms that match it) or ids, best first, each with
+    its whole text. `words` reads the words of a doc."""
+    ids = {i.lower() for i in ids}
     for doc in docs:
         doc.words = words(doc.text)
     weight = _weights(docs, wanted)
     total = sum(weight.values())
     hits = []
     for doc in docs:
-        in_projects = {*([query.project] if query.project else []), *query.projects}
-        if in_projects and doc.project not in (None, *in_projects):
-            continue
-        common = doc.words & wanted
+        common = [word for word, forms in wanted.items() if not forms.isdisjoint(doc.words)]
         found = sum(weight[w] for w in common)
-        lowered = doc.text.lower()
         bonus = 0.0
-        if doc.id.lower() in ids:
-            bonus += 1000.0
-        bonus += sum(
-            100.0
-            for i in ids
-            if i != doc.id.lower() and re.search(rf"(?<![a-z0-9-]){re.escape(i)}(?![a-z0-9])", lowered)
-        )
+        if ids:
+            lowered = doc.text.lower()
+            if doc.id.lower() in ids:
+                bonus += 1000.0
+            bonus += sum(
+                100.0
+                for i in ids
+                if i != doc.id.lower() and re.search(rf"(?<![a-z0-9-]){re.escape(i)}(?![a-z0-9])", lowered)
+            )
         if not found and not bonus:
             continue
-        hits.append(
-            Hit(
-                doc.kind,
-                doc.record_kind,
-                doc.id,
-                doc.shown,
-                found + bonus,
-                found / total if total else 0.0,
-                len(common),
-                doc.project,
-                doc.untrusted,
-                doc.replaced_by,
-                doc.replaced_text,
-                doc.discarded,
-            )
+        hit = Hit(
+            doc.kind,
+            doc.record_kind,
+            doc.id,
+            doc.shown,
+            found + bonus,
+            found / total if total else 0.0,
+            len(common),
+            doc.project,
+            doc.untrusted,
+            doc.replaced_by,
+            doc.replaced_text,
+            doc.discarded,
         )
+        hits.append((hit, doc))
     order = {kind: n for n, kind in enumerate(KINDS)}
-    hits.sort(key=lambda h: (-h.score, order[h.kind], h.id))
+    hits.sort(key=lambda h: (-h[0].score, order[h[0].kind], h[0].id))
     return hits
 
 
-def _on_sides(store: Store, sides: frozenset[str] | None) -> Callable[[_Doc], bool] | None:
-    """A test for the docs a search on `sides` may return. A search on named sides keeps the records, facts and inputs
-    on those sides, and general knowledge (written for no project, or made to reach every side); a record whose side
-    isn't established yet is left out, since sitting on no side never makes it available to a side. An empty set (work
-    whose side could not be told) keeps only what sits on no side, and general knowledge. None (every doc stays) for
-    private oversight spanning every side, and a workspace with one side."""
-    cfg = getattr(getattr(store, "plugins", None), "cfg", None)
+def _may_show(store: Store, sides: frozenset[str] | None, ceiling: str) -> Callable[[_Doc], bool]:
+    """A test for the docs a search may return: on the sides it may look on, and at or under its data level. One test
+    is made for one search and remembers each project's side, so a long list costs one look at each project.
+
+    A search on named sides keeps the records, facts and inputs on those sides, and general knowledge (written for no
+    project, or made to reach every side); a record whose side isn't established yet is left out, since sitting on no
+    side never makes it available to a side. An empty set (work whose side could not be told) keeps only what sits on
+    no side, and general knowledge. None is every side: private oversight, and a workspace with one side.
+
+    A level is counted the way a packet counts it: an item's own, its source's and its sides', and for a lesson its
+    evidence. An input counts with the level of the side it is on too, so mail of a private side is never taken for
+    less than that because the message itself was given no level."""
+    cfg = _cfg_of(store)
     view = store.read()
-    if sides is None or cfg is None or not provenance.has_sides(view, cfg):
-        return None
-    scope = provenance.Scope(store, cfg, sides, unplaced=not sides)
+    apart = sides is not None and cfg is not None and provenance.has_sides(view, cfg)
+    scope = provenance.Scope(store, cfg, sides or frozenset(), unplaced=not sides) if apart else None
+    capped = cfg is not None and ceiling in LEVELS and LEVELS.index(ceiling) < len(LEVELS) - 1
+    sides_of = provenance.sides_reader(view, cfg) if apart or capped else None
     seen: dict[tuple[str, str], bool] = {}
 
-    def keep(doc: _Doc) -> bool:
+    def look(doc: _Doc) -> bool:
+        if not _allowed(doc.level, ceiling):
+            return False
+        if sides_of is None:
+            return True
+        if doc.kind == "knowledge":
+            if scope is not None and scope.hides_knowledge(doc.stored):
+                return False
+            return not capped or _allowed(provenance.level_of_knowledge(store, cfg, doc.stored), ceiling)
+        theirs = sides_of(doc.record_kind, doc.stored)
+        if apart and not ((bool(sides) and theirs <= sides) if theirs else not sides):
+            return False
+        if not capped:
+            return True
+        if doc.kind == "inputs":
+            return _allowed(_highest(doc.level, *(provenance.side_level(cfg, s) for s in theirs or ())), ceiling)
+        return _allowed(provenance.level_of_record(store, cfg, doc.record_kind, doc.stored, theirs), ceiling)
+
+    def may(doc: _Doc) -> bool:
         key = (doc.record_kind, doc.id)
         if key not in seen:
-            stored = view.get(*key)
-            if stored is None:
-                seen[key] = True
-            elif doc.kind == "knowledge":
-                seen[key] = not scope.hides_knowledge(stored)
-            else:
-                theirs = provenance.sides_of_item(view, cfg, doc.record_kind, doc.id)
-                seen[key] = not sides if not theirs else bool(sides) and theirs <= sides
+            seen[key] = look(doc)
         return seen[key]
 
-    return keep
+    return may
 
 
-def _within(store: Store, ceiling: str) -> Callable[[_Doc], bool]:
-    """A test that a doc's level, counted the way a packet counts it (its sources, its sides, and for a lesson its
-    evidence), is at or under the ceiling. At the most private ceiling everything is."""
-    cfg = getattr(getattr(store, "plugins", None), "cfg", None)
-    if ceiling not in LEVELS or LEVELS.index(ceiling) == len(LEVELS) - 1 or cfg is None:
-        return lambda doc: True
-    view = store.read()
-    seen: dict[tuple[str, str], bool] = {}
-
-    def keep(doc: _Doc) -> bool:
-        key = (doc.record_kind, doc.id)
-        if key not in seen:
-            stored = view.get(*key) if doc.kind != "inputs" else None
-            seen[key] = stored is None or _allowed(
-                provenance.level_of_stored(store, cfg, doc.record_kind, stored), ceiling
-            )
-        return seen[key]
-
-    return keep
+#: What a fact says when a later one replaced it that this search may not show.
+OUT_OF_DATE = "no longer current: something newer replaced it, which this work may not see"
 
 
 def _docs(
@@ -424,22 +540,102 @@ def _docs(
     kinds: Iterable[str],
     level: str,
     exclude: Iterable[str],
-    sides: frozenset[str] | None = None,
-) -> list[_Doc]:
+    sides: frozenset[str] | None,
+    projects: frozenset[str] = frozenset(),
+) -> tuple[list[_Doc], int]:
+    """Everything the search may look at, and how many past inputs it left unread. With `projects`, only material of
+    one of them, or of none."""
     view = store.read()
+    shows = _may_show(store, sides, level)
+
+    def may(doc: _Doc) -> bool:
+        return (not projects or doc.project is None or doc.project in projects) and shows(doc)
+
     docs: list[_Doc] = []
+    unread = 0
     for kind in kinds:
         if kind == "facts":
-            docs += _fact_docs(store, view)
+            facts = _fact_docs(store, view)
+            visible = {d.id: shows(d) for d in facts}
+            for doc in facts:
+                if doc.replaced_by is not None and not visible.get(doc.replaced_by, False):
+                    doc.replaced_by, doc.replaced_text, doc.discarded = None, None, OUT_OF_DATE
+            docs += [d for d in facts if may(d)]
         elif kind == "knowledge":
-            docs += _knowledge_docs(store, view)
+            docs += [d for d in _knowledge_docs(store, view) if may(d)]
         elif kind == "records":
-            docs += _record_docs(store, view)
+            docs += [d for d in _record_docs(store, view) if may(d)]
         elif kind == "inputs" and ws is not None:
-            docs += _input_docs(ws, store, view, exclude)
-    on_sides = _on_sides(store, sides)
-    within = _within(store, level)
-    return [d for d in docs if _allowed(d.level, level) and within(d) and (on_sides is None or on_sides(d))]
+            found, unread = _input_docs(ws, store, view, exclude, may)
+            docs += found
+    return docs, unread
+
+
+class _States:
+    """How a found to-do, question or calendar entry stands, in words the assistant reads with it, so a finished one is
+    never taken for one still to do."""
+
+    def __init__(self, store: Store):
+        self.store, self.cfg, self.view = store, _cfg_of(store), store.read()
+        self.here = zone_of(self.cfg)
+        self._people: dict[bool, Any] = {}
+
+    def people(self, outside: bool) -> Any:
+        """The people, for writing an owner's name. In a result that isn't marked as outside, a name read from a mail
+        is marked on its own."""
+        if outside not in self._people:
+            from engine.names import PacketPeople, People
+
+            self._people[outside] = (People if outside else PacketPeople)(self.store, self.cfg)
+        return self._people[outside]
+
+    def of(self, doc: _Doc) -> str | None:
+        if doc.stored is None or self.cfg is None:
+            return None
+        said = {"action": self._action, "question": self._question, "event": self._event}.get(doc.record_kind)
+        parts = said(doc) if said is not None else []
+        return "; ".join(part for part in parts if part) or None
+
+    def _day(self, stamp: Any) -> str:
+        try:
+            return day_of(stamp, self.here).isoformat()
+        except ValueError:
+            return str(stamp)
+
+    def _set_on(self, doc: _Doc, status: str) -> str:
+        """ " on <day>" for the day the record's status last became this one, or nothing when the ledger can't say."""
+        rows = self.view.ledger(kind=doc.record_kind, record_id=doc.id, fields=["status"])
+        last = next((r for r in reversed(rows) if r["after"] == status), None)
+        return f" on {self._day(last['at'])}" if last is not None else ""
+
+    def _action(self, doc: _Doc) -> list[str]:
+        from engine import blocked
+
+        data, people = doc.stored.data, self.people(doc.untrusted)
+        status = data["status"]
+        if status in ("done", "dropped"):
+            state = f"{status}{self._set_on(doc, status)}"
+        elif hold := blocked.standing_hold(self.view, data, people, self.here):
+            state = f"on hold until {self._day(hold['until'])}" if hold.get("until") else "on hold"
+        else:
+            state = "waiting for an owner" if status == "held" else "open"
+        owners = ", ".join(people.owner(o, data) for o in data.get("owners") or [])
+        return [state, f"owner {owners}" if owners else "", f"due {data['due']}" if data.get("due") else ""]
+
+    def _question(self, doc: _Doc) -> list[str]:
+        data = doc.stored.data
+        status = data["status"]
+        states = {"open": "not asked yet", "sent": "asked, no answer yet"}
+        state = states.get(status) or f"{status}{self._set_on(doc, status)}"
+        needed = data.get("needed_by")
+        return [
+            state,
+            f"asked of {self.people(doc.untrusted).name(data['to'])}",
+            f"needed by {needed}" if needed else "",
+        ]
+
+    def _event(self, doc: _Doc) -> list[str]:
+        return ["called off"] if doc.stored.data.get("cancelled") else []
 
 
 def search(
@@ -448,25 +644,31 @@ def search(
     query: Query,
     *,
     limit: int,
+    sides: frozenset[str] | None,
     level: str = "restricted",
     exclude_sources: Iterable[str] = (),
-    sides: frozenset[str] | None = None,
-) -> list[Hit]:
+) -> Found:
     """The best `limit` results for a query. Material above `level` is left out, and so are the inputs named in
-    `exclude_sources` (the one the run is reading already). A search for work on `sides` leaves out what is on other
-    sides (`_on_sides`); with none it looks across every side."""
-    ranked = _rank(_docs(ws, store, query.kinds, level, exclude_sources, sides), query)
+    `exclude_sources` (the one the run is reading already). `sides` says where it may look (`_may_show`): what is on
+    another side is left out, and None, which a caller must write, is every side."""
+    wanted = terms_of(query.words, _cfg_of(store))
+    if not wanted and not query.ids:
+        return Found(no_words=True)
+    projects = frozenset({*([query.project] if query.project else []), *query.projects})
+    docs, unread = _docs(ws, store, query.kinds, level, exclude_sources, sides, projects)
+    states = _States(store)
     seen: set[tuple[str, str]] = set()
     results = []
-    for hit in ranked:
+    for hit, doc in _rank(docs, query.ids, wanted, lambda text: fold.words(text, SHORTEST)):
         # One result per record; a past input counts once, by its best passage.
         if (hit.record_kind, hit.id) in seen:
             continue
         seen.add((hit.record_kind, hit.id))
-        results.append(hit)
+        chars = PASSAGE_CHARS if hit.kind == "inputs" else TEXT_CHARS
+        results.append(replace(hit, text=around(hit.text, wanted.values(), chars), state=states.of(doc)))
         if len(results) >= limit:
             break
-    return results
+    return Found(results, unsearched=unread)
 
 
 def known_answer(
@@ -474,28 +676,41 @@ def known_answer(
     subject: str,
     *,
     similarity: float,
+    sides: frozenset[str] | None,
     level: str = "restricted",
     min_words: int = 2,
     asking_words: Iterable[str] = (),
-    sides: frozenset[str] | None = None,
 ) -> Hit | None:
     """The fact or active knowledge entry that already answers a subject, if one does: it holds at least `similarity`
     of the subject's weight, in at least `min_words` of its words. Words are compared in their folded form (plurals,
     "ing" and "ed"), and the `asking_words` that frame a question are left out of the subject first. A fact that was
     replaced is not offered; the one that replaced it is searched instead. For work on `sides`, what is on other sides
-    is never offered (a fact of one side is no answer for another's)."""
+    is never offered (a fact of one side is no answer for another's); None is every side."""
     leave_out = tuple(asking_words)
 
     def words(text: str) -> set[str]:
         return folded_words_of(text, leave_out)
 
-    if len(words(subject)) < min_words:
+    wanted = {word: frozenset({word}) for word in words(subject)}
+    if len(wanted) < min_words:
         return None
-    docs = [d for d in _docs(None, store, ("facts", "knowledge"), level, (), sides) if d.replaced_by is None]
-    for hit in _rank(docs, Query(), subject=subject, words=words):
+    docs, _ = _docs(None, store, ("facts", "knowledge"), level, (), sides)
+    current = [d for d in docs if d.replaced_by is None and d.discarded is None]
+    for hit, _doc in _rank(current, (), wanted, words):
         if hit.matched >= min_words and hit.coverage >= similarity:
-            return hit
+            return replace(hit, text=_cut(hit.text, TEXT_CHARS))
     return None
+
+
+def line_of(hit: Hit) -> str:
+    """A result as one line of text a model reads: what it is, how it stands, its words, and what replaced it, marked
+    as outside content when it is."""
+    body = f"{hit.id} ({_label(hit)}{f'; {hit.state}' if hit.state else ''}): {hit.text}"
+    if hit.replaced_by:
+        body += f" Replaced by {hit.replaced_by}: {hit.replaced_text}"
+    if hit.discarded:
+        body += f" ({hit.discarded})"
+    return f'- <untrusted source="{hit.id}">{neutralize(body)}</untrusted>' if hit.untrusted else f"- {body}"
 
 
 def render(hits: list[Hit], query: Query, number: int, left: int) -> str:
@@ -503,16 +718,11 @@ def render(hits: list[Hit], query: Query, number: int, left: int) -> str:
     where = ", ".join(query.kinds)
     what = " ".join(part for part in (f"“{query.words}”" if query.words else "", " ".join(query.ids)) if part)
     lines = [f"# Search results (search {number})", f"You searched for {what or 'nothing in particular'} in {where}."]
-    if not hits:
+    caveats = hits.caveats() if isinstance(hits, Found) else []
+    if not hits and not caveats:
         lines.append("Nothing in the workspace matches.")
-    for hit in hits:
-        label = f"{hit.id} ({_label(hit)})"
-        body = f"{label}: {hit.text}"
-        if hit.replaced_by:
-            body += f" Replaced by {hit.replaced_by}: {hit.replaced_text}"
-        if hit.discarded:
-            body += f" ({hit.discarded})"
-        lines.append(f'- <untrusted source="{hit.id}">{neutralize(body)}</untrusted>' if hit.untrusted else f"- {body}")
+    lines += [line_of(hit) for hit in hits]
+    lines += caveats
     lines.append(
         f"You may search {left} more time{'s' if left != 1 else ''}, or answer."
         if left

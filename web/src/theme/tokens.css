@@ -137,6 +137,7 @@
 
   --focus-gap: var(--surface);
   --focus-ring: var(--accent);
+  --focus-outline: 2px solid transparent;   /* beside every ring drawn as a shadow: a contrast theme (forced colors) drops shadows and draws this instead */
   --overlay: rgb(23 23 23 / 0.40);
 
   /* ---------- 3. Component tokens ---------- */
@@ -144,6 +145,7 @@
   --input-h: 40px;
   --row-h: 48px;
   --row-lead-w: var(--target-min);   /* a row's leading slot: always this wide, whatever it holds (a check, an icon, a dot), so titles share one edge */
+  --row-words-min: calc(50% + var(--row-px));   /* the least of a row its words may get, half of it with its padding: with less, the row's buttons go under them */
   --row-lead-nudge: calc((var(--row-lh-title) - var(--row-lead-w)) / 2);   /* how far a row's lead sits above its slot's top so its centre is the title's line's centre */
   /* What density changes in a repeated row (design 7.14, Density): the padding above and below, the gap between the title and its
      meta line, and each line's height. Type size never changes; Compact's line heights stay at or above 1.3 times the size. */
@@ -276,6 +278,6 @@
 @media (prefers-reduced-motion: reduce) { :root { --dur-fast: 0ms; --dur-base: 0ms; --dur-slow: 0ms; --dur-mark: 0ms; } }
 
 :focus-visible {
-  outline: none;
+  outline: var(--focus-outline);
   box-shadow: 0 0 0 2px var(--focus-gap), 0 0 0 4px var(--focus-ring);   /* visible on primary buttons too */
 }

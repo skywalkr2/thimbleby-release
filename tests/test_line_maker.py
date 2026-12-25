@@ -17,6 +17,7 @@ from engine import line_maker, outward
 from engine.storage import Store, WriteContext
 from engine.storage.export import export_data
 from engine.workspace import init_workspace
+from tests.batch_lines import listed
 from tests.conftest import DEMO_B, fixture_records
 from tests.test_today_queue import api as queue_api  # noqa: F401
 from tests.test_today_queue import hand_in
@@ -258,7 +259,7 @@ ATTRIBUTION = [SHEET[k] for k in SHEET if k.startswith("made_by.") and k.endswit
 def handed_in(client, base, worker):
     for case_id in ("no-owner", "production-checkin", "decision-for-pm", "shared-first-name"):
         hand_in(client, base, worker, case_id)
-    return client.get(f"{base}/today/queue").json() + client.get(f"{base}/handled/batches").json()
+    return listed(client, base)
 
 
 def test_the_queue_carries_the_maker_only_on_lines_about_one_item(served):

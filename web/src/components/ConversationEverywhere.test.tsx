@@ -18,7 +18,7 @@ import { SeriesPage } from "./SeriesPage";
 afterEach(() => vi.unstubAllGlobals());
 
 const none = (kind: string, id: string) => ({ [`GET records/${kind}/${id}/conversation`]: () => ({ kind, id, turns: [] }) });
-const box = () => screen.findByRole("heading", { name: "Talk to Helper" });
+const box = () => screen.findByRole("heading", { name: /^Ask Helper about this/ });
 
 test("the kinds the box is offered for are every kind of record that has a page, the engine's own list", () => {
   expect([...CONVERSATION_KINDS].sort()).toEqual(
@@ -54,7 +54,7 @@ describe("a record's page", () => {
     page("run", "RUN-1", { task: "notes" });
     renderApp(<RecordPage kind="run" id="RUN-1" onBack={() => {}} />);
     await screen.findByRole("heading", { level: 1 });
-    expect(screen.queryByRole("heading", { name: "Talk to Helper" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /^Ask Helper about this/ })).toBeNull();
   });
 });
 

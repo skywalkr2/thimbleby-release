@@ -7,16 +7,19 @@ The holder id starts with the process id, so this computer can tell a stopped co
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
 import socket
+import sqlite3
 import sys
 import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from engine.storage.store import Store, StoreError
@@ -45,8 +48,10 @@ def holder_pid(holder: str) -> int | None:
 
 def process_running(pid: int) -> bool | None:
     """Whether a process with this id is running on this computer; None when this computer can't tell."""
-    if pid <= 0 or sys.platform == "win32":
+    if pid <= 0:
         return None
+    if sys.platform == "win32":
+        return _running_on_windows(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -56,6 +61,32 @@ def process_running(pid: int) -> bool | None:
     except OSError:
         return None
     return True
+
+
+#: What Windows answers: the right to wait for a process, the wait that found it still running, and why it couldn't be
+#: opened (no such process, or one this account may not touch, which is running all the same).
+_SYNCHRONIZE, _STILL_RUNNING, _NO_SUCH, _DENIED = 0x00100000, 0x102, 87, 5
+
+
+def _running_on_windows(pid: int, kernel32: Any = None, last_error: Callable[[], int] | None = None) -> bool | None:
+    import ctypes
+
+    if kernel32 is None or last_error is None:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        last_error = ctypes.get_last_error  # type: ignore[attr-defined]
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    process = kernel32.OpenProcess(_SYNCHRONIZE, False, pid)
+    if not process:
+        return {_NO_SUCH: False, _DENIED: True}.get(last_error())
+    try:
+        # An ended process can still be opened while something holds it; it is over when the wait finds it ended.
+        return {0: False, _STILL_RUNNING: True}.get(kernel32.WaitForSingleObject(process, 0))
+    finally:
+        kernel32.CloseHandle(process)
 
 
 def process_running_for(holder: str) -> bool:
@@ -69,7 +100,8 @@ class LeaseHeld(Exception):
 
     def __init__(self, info: LeaseInfo):
         self.info = info
-        this_computer = info.host == socket.gethostname()
+        #: Whether a copy on this computer holds it, rather than one on another.
+        self.here = this_computer = info.host == socket.gethostname()
         if this_computer and process_running_for(info.holder):
             text = "It is already open in another window on this computer. Close it there."
         else:
@@ -79,6 +111,20 @@ class LeaseHeld(Exception):
                 "If that copy has stopped without closing, run `thimbleby takeover` to open it here."
             )
         super().__init__(text)
+
+
+def wait_out(info: LeaseInfo, database: Path, stop: threading.Event, *, pause: float = 1.0) -> None:
+    """Wait for a lease another copy left to run out. It returns sooner when the lease changes: that copy closed and
+    gave it back, or renewed it, so it is alive and waiting longer would be for nothing. `stop` ends the wait."""
+    until = datetime.fromisoformat(info.expires)
+    while (left := (until - _now()).total_seconds()) > 0 and not stop.wait(min(pause, left)):
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as db:
+                row = db.execute("SELECT holder, heartbeat FROM leases WHERE name=?", (info.name,)).fetchone()
+        except sqlite3.Error:
+            continue  # it can't be read this moment; the time it runs out is known
+        if row != (info.holder, info.heartbeat):
+            return
 
 
 class LeaseLost(StoreError):
@@ -172,16 +218,30 @@ class Lease:
             tx.sql("DELETE FROM leases WHERE name=? AND holder=?", (self.name, self.holder))
 
     def keep_alive(self, on_lost: Callable[[], None] | None = None) -> None:
-        """Heartbeat in the background every third of the lease time until released."""
+        """Heartbeat in the background every third of the lease time until released. A renewal that fails (the database
+        busy, the disk away for a moment) says nothing about who holds the lease: it is tried again soon, and as often
+        as it takes. Only a lease found in another copy's name ends it."""
         interval = self.ttl.total_seconds() / 3
         self.guard_writes()
 
         def run() -> None:
-            while not self._stop.wait(interval):
-                if not self.heartbeat():
+            wait = interval
+            while not self._stop.wait(wait):
+                try:
+                    kept = self.heartbeat()
+                except Exception:
+                    if self._stop.is_set():
+                        return
+                    log.warning("Couldn't renew the hold on this workspace; trying again", exc_info=True)
+                    wait = interval / 4
+                    continue
+                if self._stop.is_set():
+                    return  # given back while the renewal waited its turn: closed, not taken
+                if not kept:
                     if on_lost:
                         on_lost()
                     return
+                wait = interval
 
         self._thread = threading.Thread(target=run, name=f"lease-{self.name}", daemon=True)
         self._thread.start()

@@ -103,7 +103,7 @@ export function SidePeople(props: { side: string }) {
                 title={<a href={viewHref(recordView("person", p.id))}>{p.name}</a>}
                 metaLines={[...lines(p), ...(personal ? dateLines(p) : [])]}
                 primary={
-                  personal ? (
+                  personal && editing === null ? (
                     <Button
                       size="sm"
                       aria-label={t("side.dates.add_for", { name: p.name })}

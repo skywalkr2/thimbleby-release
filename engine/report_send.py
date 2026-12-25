@@ -1,21 +1,20 @@
-"""Report a problem (design 7, Help): the person's own words, the app's version and system, and the masked recent
-problem lines go to the maintainers' web form, once, when the person presses Send on the exact content shown.
+"""What a person sends the maintainers (design 7, Help): a problem report, an idea or a comment, or the alpha's numbers.
+Each goes to the maintainers' web form, once, when the person presses Send on the exact content shown.
 
-The request is one JSON body with `words`, `reply_to` (the person's address, when they gave one), `version`, `system`
-and `problems` (the lines the person was shown), and, when the person left them in, `details` (the app's recent log
-lines, scrubbed, as shown), and nothing else: no workspace, folder, host name, account or record text. No part is
-longer than the form's limit (`defaults/report_limits.json`, a copy of the form's own); one that is over is never sent.
-It goes through the core's web client, limited to the one host of the configured
-address. The address is the setting `ui.report_to`, else the build's fact `report_to`; with neither, the report is
-not offered.
+The request is one JSON body with `kind` (`problem`, `comment` or `numbers`), `words`, `reply_to` (the person's address,
+when they gave one), `version`, `system` and `problems` (the masked problem lines the person was shown), and, when the
+person left them in, `details` (the app's recent log lines, scrubbed, as shown), and nothing else: no workspace, folder,
+host name, account or record text. Only a problem carries problem lines or details; for the other kinds `problems` is
+empty and there are no details, whatever was handed in. No part is longer than the form's limit
+(`defaults/report_limits.json`, a copy of the form's own); one that is over is never sent.
+It goes through the core's web client, limited to the one host of the configured address. The address is the setting
+`ui.report_to`, else the build's fact `report_to`; with neither, nothing can be sent.
 """
 
 from __future__ import annotations
 
 import json
-import platform
 import re
-import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,10 +36,19 @@ LIMITS = _limits()
 
 #: The packages whose code places an exception's frames are kept for.
 OWN_PACKAGES = ("engine/", "api/")
-_ADDRESS = re.compile(r"[^\s@<>\"']+@[^\s@<>\"']+\.[A-Za-z]{2,}")
+_ADDRESS = re.compile(r"(?<![^\s@<>\"'])[^\s@<>\"']++@[^\s@<>\"']+\.[A-Za-z]{2,}")
 
-Why = Literal["offline", "busy", "refused", "unavailable"]
-_WHY: dict[str, Why] = {"offline": "offline", "throttled": "busy", "auth": "refused", "no_access": "refused"}
+#: What is sent, as the form names it.
+Kind = Literal["problem", "comment", "numbers"]
+
+Why = Literal["offline", "busy", "refused", "unavailable", "certificate"]
+_WHY: dict[str, Why] = {
+    "offline": "offline",
+    "certificate": "certificate",
+    "throttled": "busy",
+    "auth": "refused",
+    "no_access": "refused",
+}
 
 
 @dataclass(frozen=True)
@@ -63,33 +71,45 @@ def address(chosen: str = "", facts: dict[str, Any] | None = None) -> str | None
 
 
 def system_text() -> str:
-    """The operating system and its release, such as "Windows 11": no computer name and no user."""
-    return f"{platform.system()} {platform.release()}".strip()[: LIMITS["system"]]
+    """The operating system with its real version and the processor type, such as "macOS 15.2 arm64": no computer
+    name and no user (`run_record.system_text`)."""
+    from engine.run_record import system_text as said
+
+    return said()[: LIMITS["system"]]
 
 
-def exception_lines(error: BaseException) -> list[str]:
+#: The most characters of an exception's message a report carries.
+MESSAGE_MAX = 2000
+
+
+def exception_lines(
+    error: BaseException, *, masker: Callable[[str | None], str] | None = None, folders: dict[str, str] | None = None
+) -> list[str]:
     """An exception as its type, its message and one line per frame inside the app's own packages, as
-    `file:line in function`: never a variable's value and never the code's text."""
-    from engine.app_log import short_path
+    `file:line in function`: never a variable's value and never the code's text. The type and the places are code and
+    stay as they are; the message is masked, with each value it quotes hidden unless it is a word of the code."""
+    from engine.app_log import error_type, own_frames
 
-    found = [f"{type(error).__name__}: {error}"]
-    for frame in traceback.extract_tb(error.__traceback__):
-        place = short_path(frame.filename)
-        if place.startswith(OWN_PACKAGES):
-            found.append(f"  {place}:{frame.lineno} in {frame.name}")
-    return found
+    def hide(text: str | None) -> str:
+        return scrub(text or "", masker=masker, folders=folders)
+
+    kind = type(error).__name__
+    said = problems_mod.hide_message(
+        error_type(error), problems_mod.cut_first(str(error), MESSAGE_MAX), hide, problems_mod.code_words(error)
+    )
+    if len(said) > MESSAGE_MAX:
+        said = said[: MESSAGE_MAX - 1] + "…"
+    return [f"{kind}: {said}", *(f"  {place}" for place in own_frames(error, OWN_PACKAGES))]
 
 
 def scrub(
     text: str, *, masker: Callable[[str | None], str] | None = None, folders: dict[str, str] | None = None
 ) -> str:
-    """The text with what must not leave replaced: secrets, hosts and the person's own names (the core's mask), then
-    each folder of `folders` (the home folder as "~", the workspace as "<workspace>"), then any email address left."""
+    """The text with what must not leave replaced: first each folder of `folders` by its name (the home folder as "~",
+    the workspace as "<workspace>"), so a folder whose name holds a space is taken whole, then secrets, paths, hosts
+    and the person's own names (the core's mask), then any email address left."""
     hide = masker or problems_mod.mask
-    text = hide(text)
-    for folder, name in sorted((folders or {}).items(), key=lambda kv: -len(kv[0])):
-        if folder:
-            text = text.replace(folder, name).replace(folder.replace("\\", "/"), name)
+    text = hide(problems_mod.swap_folders(text, (folders or {}).items()))
     return _ADDRESS.sub(problems_mod.ADDRESS, text)
 
 
@@ -120,6 +140,19 @@ def fit(text: str, limit: int) -> str:
     return "\n".join(reversed(kept))
 
 
+def _newest(text: str, most: int) -> str:
+    """The end of a text, from the start of a line (of a word, in a line longer than that): all a report can show of it
+    once it is masked, so a log of any size is masked in the same short time."""
+    if len(text) <= most:
+        return text
+    text = text[-most:]
+    line = text.find("\n")
+    if line >= 0:
+        return text[line + 1 :]
+    word = re.search(r"\s", text)
+    return text[word.end() :] if word is not None else text
+
+
 def details_text(
     log_text: str,
     *,
@@ -131,8 +164,8 @@ def details_text(
     """The technical details: the exception (when there is one) then the last lines of the app's log, scrubbed and
     trimmed to the form's limit with the oldest log lines dropped first. No AI: the same input gives the same text."""
     limit = LIMITS["details"] if limit is None else limit
-    head = scrub("\n".join(exception_lines(error)), masker=masker, folders=folders) if error else ""
-    tail = scrub(log_text.strip("\n"), masker=masker, folders=folders)
+    head = "\n".join(exception_lines(error, masker=masker, folders=folders)) if error else ""
+    tail = scrub(_newest(log_text.strip("\n"), limit * problems_mod.READ_FACTOR), masker=masker, folders=folders)
     room = max(0, limit - units(head) - (1 if head and tail else 0))
     return fit("\n".join(part for part in (head, fit(tail, room) if tail else "") if part), limit)
 
@@ -229,19 +262,23 @@ def send(
     version: str,
     problems: str,
     details: str = "",
+    kind: Kind = "problem",
     web_for: Callable[[str], Any] | None = None,
 ) -> Outcome:
-    """Post the report. Never raises: the outcome says why it did not go, as a kind the screen puts in words."""
+    """Post it, named as what it is. Only a problem carries the problem lines and the details. Never raises: the outcome
+    says why it did not go, as a reason the screen puts in words."""
     from engine.connectors import ConnectorError
 
+    if kind != "problem":
+        problems = details = ""
     body = {"words": words, "reply_to": reply_to, "version": version, "system": system_text(), "problems": problems}
     if details:
         body["details"] = details
-    if any(units(str(value)) > LIMITS[key] for key, value in body.items()):
+    if any(units(value) > LIMITS[key] for key, value in body.items()):
         return Outcome(False, "refused")  # the form would refuse it: nothing is sent
     client = web_for(to) if web_for else WebClient([urlsplit(to).hostname or ""])
     try:
-        response = client.post(to, json=body, headers={"Accept": "application/json"})
+        response = client.post(to, json={"kind": kind, **body}, headers={"Accept": "application/json"})
     except ConnectorError as err:
         return Outcome(False, _WHY.get(err.kind, "unavailable"))
     finally:

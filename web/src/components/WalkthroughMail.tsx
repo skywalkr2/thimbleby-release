@@ -10,7 +10,7 @@
 import { screeningHintKey, useAssistantState } from "../lib/assistant-state";
 import { useSortingCostWords } from "../lib/sorting-cost";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { api, ApiError, type S } from "../lib/api";
 import { stillReading } from "../lib/olderRead";
 import { serviceReachLines, waitsForRestart } from "../lib/packs";
@@ -23,13 +23,13 @@ import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Drawer";
 import { EmptyState } from "../ui/EmptyState";
 import { Skeleton } from "../ui/Skeleton";
-import { SIGNED_OUT_READS, useAct } from "../lib/act";
+import { useSignOut } from "../lib/sign-out";
 import { addonOfSignIn, SignOutConfirm } from "./SignIns";
 import { Icon } from "../ui/Icon";
 import { SetupAccountRow } from "./SetupAccountRow";
 import { accountStates } from "../lib/connections";
-import { MailServiceConnect, OTHER_MAILBOX } from "./MailServiceConnect";
-import { useRemoveSource } from "./Sources";
+import { CalendarOffer, type MailboxTyped, mailboxHolds, MailServiceConnect, NO_MAILBOX_TYPED, OTHER_MAILBOX } from "./MailServiceConnect";
+import { partKind, useRemoveSource } from "./Sources";
 import { ReadToken } from "./ReadToken";
 import { FormBlock } from "../ui/FormBlock";
 import { useContinue } from "../lib/walkthrough-continue";
@@ -58,6 +58,8 @@ export interface Service {
   summary: string;
   /** Who made it, when the catalog says; empty for an add-on that is here but not listed. */
   publisher: string;
+  /** Made by the app's own maintainers: the product, not the publisher's account, is named as its maker. */
+  maintainers: boolean;
   reads: Array<"mail" | "calendar">;
   state: ServiceState;
   /** Why an add-on that is on isn't running, in the app's words. */
@@ -91,6 +93,7 @@ export function servicesFrom(available: Pack[], installed: Installed[]): Service
       name: pack.name,
       summary: pack.summary,
       publisher: pack.publisher,
+      maintainers: pack.maintainers,
       reads: pack.what.reads ?? [],
       ...stateOf(here),
       installable: !!pack.installable,
@@ -105,6 +108,7 @@ export function servicesFrom(available: Pack[], installed: Installed[]): Service
       name: item.name,
       summary: item.description,
       publisher: "",
+      maintainers: false,
       reads: item.what.reads ?? [],
       ...stateOf(item),
       installable: false,
@@ -127,7 +131,7 @@ const WATCH_EVERY_MS = 4000;
 
 /** Whether the assistant sorts what the rules can't, from sender, subject and category only: a setting the running app
  *  takes in at once, saved like any other, with its read-back and Undo. */
-function SortingSwitch(props: { estimate?: boolean }) {
+function SortingSwitch(props: { estimate?: boolean; /** The privacy sentence sits behind "What it can access", as on each service's card. */ folded?: boolean }) {
   const { t } = useWords();
   const afterSave = useAfterSave();
   const fresh = useFreshFingerprint();
@@ -155,7 +159,14 @@ function SortingSwitch(props: { estimate?: boolean }) {
         <input type="checkbox" checked={on} disabled={settings.isPending} onChange={(e) => void change(e.target.checked)} />
         <span>{t("walkthrough.mail.sorting")}</span>
       </label>
-      <p className="hint">{t(screeningHintKey(assistant))}</p>
+      {props.folded ? (
+        <details className="more-options" data-sorting-privacy="">
+          <summary>{t("walkthrough.mail.reaches")}</summary>
+          <p className="hint">{t(screeningHintKey(assistant))}</p>
+        </details>
+      ) : (
+        <p className="hint">{t(screeningHintKey(assistant))}</p>
+      )}
       {cost && <p className="hint" data-sorting-cost="">{cost}</p>}
       {problem && (
         <div className="problem-note" role="alert">
@@ -199,8 +210,26 @@ function SetAsideLine() {
   );
 }
 
+/** A mailbox connected on this visit whose service has steps for its calendar: the offer belongs to the step, not to the form that
+ * connected the mailbox, which goes once the account is listed. It shows under that account's row until it is answered or the
+ * step is left. `typed` is what its box holds. */
+export type CalendarOffered = { service: S["MailServiceView"]; address: string; typed: string };
+
+/** Whether an offer's box holds something its person can still add or clear: the offer shows under its mailbox's row, so one whose
+ * mailbox was removed holds nothing back (and is there again when the removal is undone). */
+export const calendarHolds = (calendars: CalendarOffered[], sources: S["WatchSourceView"][] | undefined) =>
+  calendars.some((c) => c.typed.trim() !== "" && (sources ?? []).some((s) => s.enabled && s.connector === "mailbox" && s.label === c.address));
+
 export function WalkthroughMail(props: {
+  /** The app runs on the person's own computer, where Settings offers Delete everything. */
+  local: boolean;
   onChooseSource: (plugin: string | null, kind?: string) => void;
+  /** The calendars offered for the mailboxes connected on this visit, held by the walkthrough so that they outlive a form opened here. */
+  calendars: CalendarOffered[];
+  onCalendars: Dispatch<SetStateAction<CalendarOffered[]>>;
+  /** What is typed for a mailbox and not connected yet, held by the walkthrough for the same reason. */
+  typed: MailboxTyped;
+  onTyped: Dispatch<SetStateAction<MailboxTyped>>;
   onOpenAddons: () => void;
 }) {
   const { t } = useWords();
@@ -215,11 +244,13 @@ export function WalkthroughMail(props: {
   const mailServices = useQuery({ queryKey: ["mail-services"], queryFn: api.mailServices });
   const setupView = useQuery({ queryKey: ["setup"], queryFn: api.setup });
   // What happens to the mail once read depends on whether there is an AI account to read it.
-  const firstGo = t(setupView.data?.steps.find((s) => s.id === "ai")?.done ? "walkthrough.mail.first_go" : "walkthrough.mail.first_go_no_ai");
+  const aiReady = !!setupView.data?.steps.find((s) => s.id === "ai")?.done;
+  const firstGo = t(aiReady ? "walkthrough.mail.first_go" : "walkthrough.mail.first_go_no_ai");
   const hasMailGuide = (mailServices.data?.length ?? 0) > 0;
   // Once an account is connected the ways to add another are in one panel over the step, opened by "Connect another account".
   const [panel, setPanel] = useState(false);
-  const [mailbox, setMailbox] = useState(false);
+  const holds = mailboxHolds(props.typed);
+  const [mailbox, setMailbox] = useState(holds);
   const addButton = useRef<HTMLButtonElement>(null);
   const known = useRef<number | null>(null);
   const result = useRef<HTMLDivElement>(null);
@@ -231,6 +262,19 @@ export function WalkthroughMail(props: {
   }, [restart.phase, client]);
 
   const services = packs.data ? servicesFrom(packs.data.available, packs.data.installed) : [];
+  // A list of add-ons that couldn't be read is not one without a mail add-on: the step says so. The app asks for it again by itself.
+  const unread = packs.data?.enabled ? packs.data.feeds.find((feed) => feed.error)?.error : undefined;
+  const [asking, setAsking] = useState(false);
+  const askAgain = async () => {
+    setAsking(true);
+    try {
+      client.setQueryData(["packs"], await api.refreshPacks());
+    } catch {
+      // The step goes on saying why the list isn't there.
+    } finally {
+      setAsking(false);
+    }
+  };
   const read = (sources.data ?? []).filter((s) => s.enabled && (s.reads ?? []).length > 0);
   // A connected service: running, with every sign-in of it signed in. What it reads is the sources of its add-on.
   // The sign-ins and the sources are two reads that land one after the other, so right after a sign-in the sources can be known
@@ -268,16 +312,23 @@ export function WalkthroughMail(props: {
   const stopped = (s: Source) => s.account_state === "signed_out" || s.account_state === "expired";
   const loose = read.filter((s) => !covered.has(s.id));
   const others = loose.filter((s) => !stopped(s));
+  // A mailbox and the connection that reads its sent mail are one mailbox to the person: one row, one question, one Remove.
+  const partsOf = (source: Source) => others.filter((s) => s.mailbox === source.id);
+  const isPart = (s: Source) => !!s.mailbox && others.some((o) => o.id === s.mailbox);
+  const mailboxes = others.filter((s) => !isPart(s));
+  // Connections added here that read neither mail nor a calendar (a folder, a feed): listed with the rest, each with Remove.
+  const besides = (sources.data ?? []).filter((s) => s.enabled && (s.reads ?? []).length === 0);
   const hasResult = connected.length > 0;
-  // Something is connected: an add-on's account, or a mailbox connected another way. The accounts then lead the step.
-  const any = hasResult || others.length > 0;
+  // Something is connected: an add-on's account, a mailbox connected another way, or a folder or feed. The step then lists them
+  // and goes on with Continue.
+  const any = hasResult || others.length > 0 || besides.length > 0;
   // The accounts signed in or read, by the address the person knows them by: from the sign-ins and from the sources, so a list
   // that arrives a moment before the other never makes an account look new.
   const names = [
     ...new Set([
       ...(signIns.data ?? []).flatMap((s) => (s.several ? (s.accounts ?? []).filter((a) => a.status === "signed_in").map((a) => a.address) : s.status === "signed_in" && s.account ? [s.account] : [])),
       ...read.filter((s) => s.account && !stopped(s)).map((s) => s.account as string),
-      ...others.filter((s) => !s.account).map((s) => labelOf(s)),
+      ...mailboxes.filter((s) => !s.account).map((s) => labelOf(s)),
     ]),
   ].filter((n) => !!n);
   // How many accounts are signed in or read, one with no address known counted too: when it grows while the panel is open, the sign-in
@@ -287,6 +338,15 @@ export function WalkthroughMail(props: {
   const [added, setAdded] = useState<string[]>([]);
   const knownNames = useRef<string[]>([]);
   const namesKey = names.join("\n");
+  const { calendars, onCalendars } = props;
+  const calendarFor = (source: Source) => (source.connector === "mailbox" ? calendars.find((c) => c.address === source.label) : undefined);
+  const onMailbox = (service: S["MailServiceView"], address: string) => onCalendars((was) => [...was.filter((c) => c.address !== address), { service, address, typed: "" }]);
+  const calendarTyped = calendarHolds(calendars, sources.data);
+  // The mailbox's boxes are in the panel once something is connected: with something typed in them it stays open, or opens when they
+  // move there, so what was typed is never out of sight.
+  useEffect(() => {
+    if (any && holds) setPanel(true);
+  }, [any, holds]);
   // "I'll say later", once confirmed, is kept with the setup's other answers (not in this screen), so Back and Continue keep it.
   const later = setupView.data?.sides_later ?? false;
   useEffect(() => {
@@ -300,19 +360,25 @@ export function WalkthroughMail(props: {
       knownNames.current = namesKey ? namesKey.split("\n") : [];
     } else if (count > known.current) {
       setAdded(namesKey.split("\n").filter((n) => n && !knownNames.current.includes(n)));
-      setPanel(false);
+      if (holds) known.current = count;
+      else setPanel(false);
       // An account signed in after the answer was left for later has not been left: it is asked.
       if (later) void api.reopenStep(SIDES_LATER).then(() => client.invalidateQueries({ queryKey: ["setup"] }));
     }
-  }, [panel, count, namesKey, later, client]);
+  }, [panel, count, namesKey, later, client, holds]);
 
   // Continue is the walkthrough's own, in the footer on the column's edge like every other step's: it comes once something is
   // connected (or the step was done or left for later), so this step draws none of its own and only says that it can be pressed.
   // With a side beside Personal, an account is asked what it is for, and the step goes on only once each is answered; the step's own
   // Skip (confirmed) is the way to leave it, and the account then stays not assigned.
   const sideIds = [...(business.data?.personal ? [business.data.personal] : []), ...(business.data?.sides ?? []).map((x) => x.project)];
-  const askedFor = (business.data?.sides ?? []).length > 0 ? [...connected.flatMap((c) => c.reads), ...others].map((x) => x.account ?? x.id).filter((a, i, all) => all.indexOf(a) === i) : [];
+  const askedFor = (business.data?.sides ?? []).length > 0 ? [...connected.flatMap((c) => c.reads), ...others].filter((x) => !x.mailbox).map((x) => x.account ?? x.id).filter((a, i, all) => all.indexOf(a) === i) : [];
   const unanswered = askedFor.filter((account) => !accountAnswered([...connected.flatMap((c) => c.reads), ...others].filter((x) => (x.account ?? x.id) === account), sideIds));
+  // An account is known by its address; a mailbox with none is named as its row is, never by its id.
+  const nameOf = (account: string) => {
+    const source = others.find((s) => !s.account && s.id === account);
+    return source ? labelOf(source) : account;
+  };
   const [askingLater, setAskingLater] = useState(false);
   const leaveLater = async () => {
     setAskingLater(false);
@@ -320,11 +386,14 @@ export function WalkthroughMail(props: {
     await client.invalidateQueries({ queryKey: ["setup"] });
   };
   const waitingOnSides = unanswered.length > 0 && !later;
-  // While anything is still being read the mail keeps coming in, and the next screen shows where it is; an account whose "Read in full from"
+  // While mail or a calendar is still being read it keeps coming in, and with an AI account the next screen shows where it is (a
+  // folder or a feed never brings the line, and without an AI account no screen waits for the reading); an account whose "Read in full from"
   // is still unanswered makes Continue ask first, so going on is never the same as skipping the question by accident.
-  const readingOn = stillReading(sources.data ?? []);
+  const comingIn = read.filter((s) => stillReading([s]));
+  const comesIn = t(comingIn.some((s) => (s.reads ?? []).includes("mail")) ? "walkthrough.mail.keeps_coming" : "walkthrough.mail.keeps_coming_calendar");
+  const comingNote = comingIn.length === 0 ? undefined : aiReady ? `${comesIn} ${t("walkthrough.mail.keeps_coming_next")}` : comesIn;
   const unansweredRead = (sources.data ?? []).some((s) => s.full_read_open);
-  useContinue(any ? { run: async () => true, note: readingOn ? t("walkthrough.mail.keeps_coming") : undefined, confirmFirst: unansweredRead && !waitingOnSides ? "mail_full_read" : undefined, disabled: waitingOnSides, why: waitingOnSides ? t(unanswered.length === 1 ? "walkthrough.mail.account_for.needed_one" : "walkthrough.mail.account_for.needed_other", { account: unanswered[0], n: unanswered.length }) : undefined } : null);
+  useContinue(any ? { run: async () => true, note: comingNote, confirmFirst: unansweredRead && !waitingOnSides ? "mail_full_read" : undefined, disabled: waitingOnSides || calendarTyped, why: waitingOnSides ? t(unanswered.length === 1 ? "walkthrough.mail.account_for.needed_one" : "walkthrough.mail.account_for.needed_other", { account: nameOf(unanswered[0]), n: unanswered.length }) : calendarTyped ? t("walkthrough.mail.calendar_typed") : undefined } : null);
   // A result that appears while the screen is open (the sign-in just finished) takes the cursor to its first field.
   useEffect(() => {
     const was = shown.current;
@@ -365,9 +434,29 @@ export function WalkthroughMail(props: {
       )}
     </div>
   );
-  const openOther = () => {
+  const calendarOffer = (source: Source) => {
+    const offer = calendarFor(source);
+    if (!offer) return undefined;
+    return (
+      <CalendarOffer
+        service={offer.service}
+        address={offer.typed}
+        covered={panel}
+        onDone={() => onCalendars((was) => was.filter((c) => c.address !== offer.address))}
+        onAddress={(typed) => onCalendars((was) => was.map((c) => (c.address === offer.address ? { ...c, typed } : c)))}
+      />
+    );
+  };
+  /** The panel closed by the person: what was typed there and not connected was said to be discarded. */
+  const closePanel = () => {
     setPanel(false);
-    props.onChooseSource(null);
+    props.onTyped(NO_MAILBOX_TYPED);
+  };
+  const mailboxForm = { selectId: MAIL_GUIDE_PICK, onMailbox, typed: props.typed, onTyped: props.onTyped };
+  // From the panel: Another mailbox goes straight to the mailbox's own fields, anything else to the list of kinds.
+  const openOther = (kind?: string) => {
+    setPanel(false);
+    props.onChooseSource(null, kind);
   };
   // The services that can still take an account: not yet on, not yet signed in, or able to hold more than one account.
   const addable = services.filter((service) => {
@@ -375,6 +464,9 @@ export function WalkthroughMail(props: {
     return service.state !== "ready" || mine.length === 0 || mine.some((s) => s.status !== "signed_in" || s.several);
   });
   const mailAt = props.onChooseSource;
+  // What the lists are called: accounts that are being read, or, with no AI account to read them (or for a folder or a feed
+  // alone), only what is connected.
+  const listName = (accounts: boolean) => t(aiReady && accounts ? "walkthrough.mail.accounts_label" : "walkthrough.mail.connected_label");
 
   return (
     <div className="mail-step">
@@ -397,11 +489,11 @@ export function WalkthroughMail(props: {
                   ) : (
                     <strong>{t("walkthrough.mail.result.some", { service: title, ok: groups.length - needing, n: groups.length })}</strong>
                   )}
-                  {reads.length > 0 && needing === 0 && several && <> {t(grouped ? "walkthrough.mail.result.accounts_private" : "walkthrough.mail.result.accounts", { n: groups.length })}</>}
+                  {reads.length > 0 && needing === 0 && several && <> {t(!aiReady ? "walkthrough.mail.result.accounts_waiting" : grouped ? "walkthrough.mail.result.accounts_private" : "walkthrough.mail.result.accounts", { n: groups.length })}</>}
                 </p>
                 {reads.length > 0 && <p className="hint">{firstGo}</p>}
                 {/* One row for each account: its address, what is read there, how it stands and who it is for. */}
-                <ul className="account-rows" aria-label={t("walkthrough.mail.accounts_label")} data-account-rows="">
+                <ul className="account-rows" aria-label={listName(true)} data-account-rows="">
                   {groups.map((account) => {
                     const mine = reads.filter((s) => (s.account ?? "") === account);
                     // An account the service no longer lets in says since when and offers Sign in again, in the same row.
@@ -417,7 +509,7 @@ export function WalkthroughMail(props: {
                         need={need}
                         below={
                           <>
-                            <OlderReadWaiting sources={mine} />
+                            <OlderReadWaiting sources={mine} leaveRestart />
                             <FullReadChoice sources={mine} account={account} />
                           </>
                         }
@@ -434,28 +526,40 @@ export function WalkthroughMail(props: {
               </FormBlock>
             );
           })}
-          {others.length > 0 && (
-            // A mailbox connected another way is one row too, with its own Remove.
+          {others.length + besides.length > 0 && (
+            // A mailbox connected another way is one row too, with its own Remove, and so is a folder or feed added here.
             <FormBlock data-reading="">
-              <ul className="account-rows" aria-label={t("walkthrough.mail.accounts_label")} data-account-rows="">
-                {others.map((source) => (
+              <ul className="account-rows" aria-label={listName(others.length > 0)} data-account-rows="">
+                {[...mailboxes, ...besides].map((source) => (
                   <SetupAccountRow
                     key={source.id}
                     address=""
                     service={labelOf(source)}
-                    reads=""
+                    reads={partsOf(source).some((s) => partKind(s) === "sent") ? t("walkthrough.mail.with_sent") : ""}
                     grouped
-                    sources={[source]}
+                    sources={[source, ...partsOf(source)]}
+                    below={
+                      <>
+                        <OlderReadWaiting sources={[source, ...partsOf(source)]} leaveRestart />
+                        <FullReadChoice sources={[source, ...partsOf(source)]} account={labelOf(source)} />
+                        {calendarOffer(source)}
+                      </>
+                    }
                     action={
                       <Button variant="quiet" onClick={() => removal.remove(source)}>
                         {t("sources.remove")} <span className="sr">{labelOf(source)}</span>
                       </Button>
                     }
-                    question={hasSides ? <AccountSideQuestion sources={[source]} account={labelOf(source)} later={later} personal={business.data?.personal ?? null} sides={business.data?.sides ?? []} /> : undefined}
+                    question={hasSides && others.includes(source) ? <AccountSideQuestion sources={[source]} account={labelOf(source)} later={later} personal={business.data?.personal ?? null} sides={business.data?.sides ?? []} /> : undefined}
                   />
                 ))}
               </ul>
-              {!hasResult && <p className="hint">{firstGo}</p>}
+              {!hasResult && others.length > 0 && <p className="hint">{firstGo}</p>}
+              {!hasResult && others.length === 0 && !aiReady && (
+                <p className="hint" data-besides-wait="">
+                  {t("walkthrough.mail.besides_no_ai")}
+                </p>
+              )}
               {removal.dialog}
             </FormBlock>
           )}
@@ -494,9 +598,14 @@ export function WalkthroughMail(props: {
           </div>
         </FormBlock>
       )}
-      {any && <SetAsideLine />}
+      {any && (sources.data ?? []).some((s) => s.reading?.phase === "held" && s.reading.why === "restart") && (
+        <p className="hint" role="status" data-restart-once="">
+          {t("walkthrough.mail.restart_after_setup")}
+        </p>
+      )}
+      {(hasResult || others.length > 0) && <SetAsideLine />}
       {any && (
-        <Drawer open={panel} title={t("walkthrough.mail.panel.title")} onClose={() => setPanel(false)}>
+        <Drawer open={panel} title={t("walkthrough.mail.panel.title")} dirty={holds} onClose={closePanel}>
           {panel && (
             <div className="mail-panel" data-mail-panel="">
               {addable.length > 0 && (
@@ -523,10 +632,10 @@ export function WalkthroughMail(props: {
                 </>
               )}
               {restartNote}
-              <MailServiceConnect selectId={MAIL_GUIDE_PICK} onConnected={() => setPanel(false)} onPick={(id) => id === OTHER_MAILBOX && openOther()} />
+              <MailServiceConnect {...mailboxForm} onConnected={() => setPanel(false)} onPick={(id) => id === OTHER_MAILBOX && openOther("mailbox")} />
               <FormBlock>
                 <Actions align="end">
-                  <Button variant="quiet" onClick={openOther}>
+                  <Button variant="quiet" onClick={() => openOther()}>
                     {t("walkthrough.mail.other")}
                   </Button>
                 </Actions>
@@ -570,13 +679,18 @@ export function WalkthroughMail(props: {
                 title={packs.isError ? undefined : t("walkthrough.mail.none_title")}
                 text={
                   <span className={packs.isError ? "problem-note" : undefined} id="mail-none">
-                    {t(packs.isError ? "walkthrough.mail.load_failed" : "walkthrough.mail.none")}
+                    {packs.isError ? t("walkthrough.mail.load_failed") : unread ? t("walkthrough.mail.unread", { reason: unread }) : t("walkthrough.mail.none")}
                   </span>
                 }
               >
                 <Button icon="plus" aria-describedby="mail-none" onClick={() => mailAt(null)}>
                   {t("walkthrough.mail.connect_one")}
                 </Button>
+                {unread && (
+                  <Button variant="quiet" disabled={asking} aria-describedby="mail-none" onClick={() => void askAgain()}>
+                    {t("action.try_again")}
+                  </Button>
+                )}
               </EmptyState>
             </FormBlock>
           )}
@@ -586,7 +700,7 @@ export function WalkthroughMail(props: {
           {services.length > 0 && (
             <details className="more-options" data-mailbox-choice="" open={mailbox} onToggle={(e) => setMailbox(e.currentTarget.open)}>
               <summary>{t("walkthrough.mail.mailbox_instead")}</summary>
-              <MailServiceConnect selectId={MAIL_GUIDE_PICK} onPick={(id) => id === OTHER_MAILBOX && mailAt(null, "mailbox")} />
+              <MailServiceConnect {...mailboxForm} onPick={(id) => id === OTHER_MAILBOX && mailAt(null, "mailbox")} />
               <FormBlock>
                 <Actions align="end">
                   <Button variant="quiet" onClick={() => mailAt(null)}>
@@ -598,14 +712,18 @@ export function WalkthroughMail(props: {
           )}
         </div>
       )}
-      {!any && services.length === 0 && <MailServiceConnect selectId={MAIL_GUIDE_PICK} onPick={(id) => id === OTHER_MAILBOX && mailAt(null, "mailbox")} />}
+      {!any && services.length === 0 && <MailServiceConnect {...mailboxForm} onPick={(id) => id === OTHER_MAILBOX && mailAt(null, "mailbox")} />}
+      <p className="hint" data-mail-kept="">
+        {t("walkthrough.mail.kept")}
+        {props.local ? ` ${t("walkthrough.mail.kept_delete")}` : ""}
+      </p>
       {!any && !nothingYet && (
         <>
           <p className="hint" data-set-aside="">
             {t("walkthrough.mail.set_aside")}
           </p>
           {/* Nothing is connected, so there is no day of mail to estimate. */}
-          <SortingSwitch estimate={false} />
+          <SortingSwitch estimate={false} folded />
         </>
       )}
     </div>
@@ -615,7 +733,7 @@ export function WalkthroughMail(props: {
 /** Sign out of one account, on its row: asked about first, and the call is for that account only. */
 function AccountSignOut(props: { item: SignIn; address: string }) {
   const { t } = useWords();
-  const act = useAct();
+  const signOut = useSignOut();
   const [leaving, setLeaving] = useState(false);
   const { item } = props;
   const key = item.several ? ((item.accounts ?? []).find((a) => a.address === props.address)?.key ?? null) : null;
@@ -633,12 +751,7 @@ function AccountSignOut(props: { item: SignIn; address: string }) {
           onCancel={() => setLeaving(false)}
           onConfirm={() => {
             setLeaving(false);
-            void act(
-              () => (key ? api.signOut(item.name, key) : api.signOut(item.name)),
-              () => ({ message: t("sign_in.signed_out_account_toast", { account: who, label: item.label }) }),
-              undefined,
-              SIGNED_OUT_READS,
-            );
+            void signOut({ name: item.name, service: item.label, key, account: who });
           }}
         />
       )}
@@ -713,7 +826,8 @@ function ServiceRow(props: { service: Service; title: string; plain: boolean; pa
   // Who it signs in to is the service as the person knows it: the add-on's display name, never a sign-in's id.
   const signsInTo = props.title;
   // The publisher and what it reaches are under "What it can access", with the number of keys it needs.
-  const reaches = [...(service.publisher ? [t("walkthrough.mail.publisher", { publisher: service.publisher })] : []), ...serviceReachLines(service.what.reaches, t, tn)];
+  const maker = service.maintainers ? t("app.name") : service.publisher;
+  const reaches = [...(maker ? [t("walkthrough.mail.publisher", { publisher: maker })] : []), ...serviceReachLines(service.what.reaches, t, tn)];
   const oneLine = (state === "not_installed" && service.installable) || state === "off";
   // Once the person has signed in, the row says so and what is read, and offers no Sign in.
   const signedIn = state === "ready" && props.signIns.length > 0 && props.signIns.every((item) => item.status === "signed_in");
@@ -851,7 +965,7 @@ function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: b
   const { item } = props;
   const { start, cancel, phase, text, refreshed, away } = useSignInWindow(item.name);
   const [leaving, setLeaving] = useState<{ key: string | null; who: string } | null>(null);
-  const act = useAct();
+  const signOut = useSignOut();
   const button = useRef<HTMLButtonElement>(null);
   const resumed = props.resumed && item.status !== "signed_in" ? props.resumed : undefined;
   useEffect(() => {
@@ -899,12 +1013,7 @@ function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: b
               onConfirm={() => {
                 const { key, who } = leaving;
                 setLeaving(null);
-                void act(
-                  () => (key ? api.signOut(item.name, key) : api.signOut(item.name)),
-                  () => ({ message: t("sign_in.signed_out_account_toast", { account: who, label: item.label }) }),
-                  undefined,
-                  SIGNED_OUT_READS,
-                );
+                void signOut({ name: item.name, service: item.label, key, account: who });
               }}
             />
           )}

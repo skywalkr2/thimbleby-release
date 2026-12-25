@@ -22,3 +22,18 @@ export function filterBarShown(holds: number, filterOn: boolean): boolean {
 export function filterCanChange(distinct: number, on: boolean): boolean {
   return distinct >= 2 || on;
 }
+
+/** A table with more rows than this has a filter box above it (a short one is read at a glance). */
+export const TEXT_FILTER_OVER = 10;
+
+/** Whether a table of `holds` rows draws its filter box. */
+export function textFilterShown(holds: number): boolean {
+  return holds > TEXT_FILTER_OVER;
+}
+
+/** Whether `text` holds every word of what was typed, ignoring case; nothing typed holds everything. */
+export function matchesTyped(typed: string, ...texts: string[]): boolean {
+  const words = typed.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const hay = texts.join(" ").toLocaleLowerCase();
+  return words.every((w) => hay.includes(w));
+}

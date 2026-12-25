@@ -8,6 +8,7 @@ import { Button as AriaButton, DialogTrigger } from "react-aria-components";
 import { Popover } from "../ui/Popover";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
+import { useOpenedVersion } from "../lib/opened-version";
 import { day } from "../lib/dates";
 import { plainDates } from "../lib/read";
 import { useWords } from "../lib/wording";
@@ -16,6 +17,8 @@ import { Skeleton } from "../ui/Skeleton";
 import { OriginLink } from "./Origin";
 import styles from "./PromiseWhy.module.css";
 import { Select } from "../ui/Select";
+import { FormField } from "../ui/FormField";
+import { WhosePart } from "./WhosePart";
 import { DateField } from "../ui/DateField";
 import { Actions } from "../ui/Actions";
 import { ItemList } from "../ui/ItemList";
@@ -27,15 +30,25 @@ type Field = "owner" | "to" | "due" | "basis";
 /** Whether the action says anything a promise carries; a plain to-do with none of it has no "why" to show. */
 export const carriesPromise = (v: View): boolean => !!v.quote || !!v.basis || v.promised_to.length > 0 || !!v.due_words || v.news.length > 0;
 
-/** The one correction a promise takes, with the toast that says so and Undo. */
-export function useCorrectPromise(action: string) {
+/** The one correction a promise takes, with the toast that says so and Undo. It rests on the version its box opened on (`opened`), so a
+ * change made elsewhere meanwhile is refused and said. The same correction pressed twice is sent once; a different one made while the
+ * first is out is sent after it, so the server's answer about it is said and never lost. */
+function useCorrectPromise(action: string, opened: ReturnType<typeof useOpenedVersion>) {
   const { t } = useWords();
   const act = useAct();
-  return (body: Omit<S["PromiseCorrection"], "read_version">, readVersion: number) =>
+  return (body: Omit<S["PromiseCorrection"], "read_version">) =>
     act(
-      () => api.correctPromise(action, { ...body, read_version: readVersion }),
+      () => api.correctPromise(action, { ...body, read_version: opened.version }),
       (done) => ({ message: t("promise.corrected"), undo: () => api.undo(done.changeset) }),
+      undefined,
+      { once: `promise:${action}:${JSON.stringify(body)}`, key: `todo:${action}`, changed: opened.changed },
     );
+}
+
+/** A promise's new day, in a place that shows only that (a line of Today's). */
+export function NewPromiseDate(props: { view: View; label: string; onClose: () => void }) {
+  const correct = useCorrectPromise(props.view.action, useOpenedVersion(props.view.version, "action"));
+  return <NewDate label={props.label} value={props.view.due ?? ""} onSave={(due) => void correct({ due }).then((ok) => ok !== undefined && props.onClose())} onCancel={props.onClose} />;
 }
 
 /** The promise's why block. `quiet` leaves a plain to-do alone; `omitQuote` and `omitOrigin` are for a place that already
@@ -45,13 +58,18 @@ export function PromiseWhy(props: { action: string; quiet?: boolean; omitQuote?:
   const { t } = useWords();
   const found = useQuery({ queryKey: ["promise", props.action], queryFn: () => api.promise(props.action) });
   const people = useQuery({ queryKey: ["people"], queryFn: api.people });
-  const [editing, setEditing] = useState<Field | null>(null);
-  const correct = useCorrectPromise(props.action);
+  const [editing, setField] = useState<Field | null>(null);
   const view = found.data;
+  const opened = useOpenedVersion(view?.version ?? 0, "action");
+  const correct = useCorrectPromise(props.action, opened);
+  const setEditing = (field: Field | null) => {
+    if (field) opened.open();
+    setField(field);
+  };
   if (found.isPending) return <Skeleton />;
   if (!view || (props.quiet && !carriesPromise(view))) return null;
   const done = async (body: Omit<S["PromiseCorrection"], "read_version">) => {
-    if ((await correct(body, view.version)) !== undefined) setEditing(null);
+    if ((await correct(body)) !== undefined) setEditing(null);
   };
   const names = people.data ?? [];
   // A to-do the person made for themselves, with no one it is promised to, has no "promised to" to say; the words are not said again
@@ -94,7 +112,7 @@ export function PromiseWhy(props: { action: string; quiet?: boolean; omitQuote?:
           <Definition>
             <dt>{t("promise.words")}</dt>
             <dd>
-              <q>{plainDates(view.quote)}</q>
+              <q>{view.quote}</q>
               {!props.omitOrigin && <OriginLink origin={view.origin} />}
             </dd>
           </Definition>
@@ -103,26 +121,13 @@ export function PromiseWhy(props: { action: string; quiet?: boolean; omitQuote?:
           "owner",
           t("promise.owner"),
           view.owners.map((o) => o.name).join(", "),
-          <PickPerson
-            label={t("promise.owner")}
-            value={view.owners[0]?.id ?? ""}
-            people={names}
-            onPick={(person) => void done({ owner: person })}
-            onCancel={() => setEditing(null)}
-          />,
+          <PickOwner view={view} people={names} done={done} onCancel={() => setEditing(null)} />,
         )}
         {!ownTodo && row(
           "to",
           t("promise.to"),
           view.promised_to.length > 0 ? view.promised_to.map((p) => p.name).join(", ") : t("promise.no_one"),
-          <PickPerson
-            label={t("promise.to")}
-            value={view.promised_to[0]?.id ?? ""}
-            people={names}
-            none={t("promise.no_one")}
-            onPick={(person) => void done({ promised_to: person ? [person] : [] })}
-            onCancel={() => setEditing(null)}
-          />,
+          <PickPromisedTo view={view} people={names} done={done} onCancel={() => setEditing(null)} />,
         )}
         {!props.skip?.includes("due") && row(
           "due",
@@ -200,7 +205,7 @@ function PromiseMeta(props: {
   const owner = view.owners.length > 0 ? view.owners.map((o) => o.name).join(", ") : t("promise.line.no_owner");
   const parts: ReactNode[] = [
     <MetaPart key="owner" label={t("promise.owner")} text={owner} open={editing === "owner"} onOpenChange={toggle("owner")}>
-      <PickPerson label={t("promise.owner")} value={view.owners[0]?.id ?? ""} people={props.people} onPick={(person) => void done({ owner: person })} onCancel={close} />
+      <PickOwner view={view} people={props.people} done={done} onCancel={close} />
     </MetaPart>,
     <MetaPart
       key="due"
@@ -219,14 +224,7 @@ function PromiseMeta(props: {
       open={editing === "to"}
       onOpenChange={toggle("to")}
     >
-      <PickPerson
-        label={t("promise.to")}
-        value={view.promised_to[0]?.id ?? ""}
-        people={props.people}
-        none={t("promise.no_one")}
-        onPick={(person) => void done({ promised_to: person ? [person] : [] })}
-        onCancel={close}
-      />
+      <PickPromisedTo view={view} people={props.people} done={done} onCancel={close} />
     </MetaPart>,
   ];
   if (view.basis) {
@@ -269,6 +267,104 @@ export function PromiseNews(props: { news: View["news"] }) {
           </li>
         ))}
       </ItemList>
+    </div>
+  );
+}
+
+type Correct = (body: Omit<S["PromiseCorrection"], "read_version">) => Promise<void>;
+
+/** Who owes it: with one owner the person picked takes over; with several, whose part they take is asked too, and the others stay. */
+function PickOwner(props: { view: View; people: S["PersonView"][]; done: Correct; onCancel: () => void }) {
+  const { t } = useWords();
+  const { view, people, done, onCancel } = props;
+  if (view.owners.length > 1) {
+    return (
+      <PickInPlaceOf
+        label={t("promise.owner")}
+        current={view.owners}
+        people={people}
+        ask={(name) => t("open.reassign.whose", { name })}
+        onPick={(owner, part) => void done({ owner, part })}
+        onCancel={onCancel}
+      />
+    );
+  }
+  return <PickPerson label={t("promise.owner")} value={view.owners[0]?.id ?? ""} people={people} onPick={(owner) => void done({ owner })} onCancel={onCancel} />;
+}
+
+/** Who it was promised to, the same way: one of several is changed, or with "No one" taken off, and the others stay. */
+function PickPromisedTo(props: { view: View; people: S["PersonView"][]; done: Correct; onCancel: () => void }) {
+  const { t } = useWords();
+  const { view, people, done, onCancel } = props;
+  if (view.promised_to.length > 1) {
+    return (
+      <PickInPlaceOf
+        label={t("promise.to")}
+        partLabel={t("promise.in_place_of")}
+        current={view.promised_to}
+        people={people}
+        none={t("promise.no_one")}
+        ask={(name) => (name ? t("promise.in_place_of.ask", { name }) : t("promise.in_place_of.ask_none"))}
+        onPick={(person, part) => void done({ promised_to: [...new Set(view.promised_to.flatMap((p) => (p.id !== part ? [p.id] : person ? [person] : [])))] })}
+        onCancel={onCancel}
+      />
+    );
+  }
+  return <PickPerson label={t("promise.to")} value={view.promised_to[0]?.id ?? ""} people={people} none={t("promise.no_one")} onPick={(person) => void done({ promised_to: person ? [person] : [] })} onCancel={onCancel} />;
+}
+
+/** The choice that puts nobody in the place of the person who goes; no person id can look like it. */
+const NOBODY = "\u0001none";
+
+/** One of several people changed for another: who goes, who comes, in either order, and it applies once both are picked. Escape or Cancel leaves it. */
+function PickInPlaceOf(props: {
+  label: string;
+  partLabel?: string;
+  current: View["owners"];
+  people: S["PersonView"][];
+  /** Offers taking the person off with nobody in their place, in these words; `onPick` then gets an empty person. */
+  none?: string;
+  /** The question while a person is picked and who goes is not; the name is empty when nobody comes. */
+  ask: (name: string) => string;
+  onPick: (person: string, part: string) => void;
+  onCancel: () => void;
+}) {
+  const { t } = useWords();
+  const id = useId();
+  const [part, setPart] = useState("");
+  const [person, setPerson] = useState("");
+  const choose = (who: string, whose: string) => {
+    setPerson(who);
+    setPart(whose);
+    if (who && whose && who !== whose) props.onPick(who === NOBODY ? "" : who, whose);
+  };
+  return (
+    <div className="answer-form" onKeyDown={(e) => e.key === "Escape" && props.onCancel()}>
+      <WhosePart
+        id={`${id}-part`}
+        label={props.partLabel}
+        autoFocus
+        owners={props.current.map((p) => ({ person: p.id, name: p.name }))}
+        value={part}
+        onChange={(whose) => choose(person, whose)}
+        ask={person && !part ? props.ask(props.people.find((p) => p.id === person)?.name ?? "") : null}
+      />
+      <FormField id={`${id}-who`} label={props.label}>
+        <Select id={`${id}-who`} value={person} onChange={(e) => choose(e.target.value, part)}>
+          <option value="">{t("person.choose")}</option>
+          {props.none !== undefined && <option value={NOBODY}>{props.none}</option>}
+          {props.people.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </Select>
+      </FormField>
+      <Actions align="end">
+        <Button variant="quiet" onClick={props.onCancel}>
+          {t("action.cancel")}
+        </Button>
+      </Actions>
     </div>
   );
 }
@@ -318,7 +414,7 @@ function PickBasis(props: { value: "said" | "inferred"; onPick: (basis: "said" |
 }
 
 /** A date picker and Save; the cursor starts in the picker. */
-export function NewDate(props: { label: string; value: string; onSave: (due: string) => void; onCancel: () => void }) {
+function NewDate(props: { label: string; value: string; onSave: (due: string) => void; onCancel: () => void }) {
   const { t } = useWords();
   const id = useId();
   const [value, setValue] = useState(props.value);

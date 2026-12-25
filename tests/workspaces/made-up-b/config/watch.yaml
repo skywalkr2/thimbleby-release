@@ -91,10 +91,14 @@ gate_recover_factor: 1.5   # what a slowed pace is multiplied by each time it is
 check_reading_headers: 20   # the newest headers the Check reading button asks an account for, to show its requests, refusals and waits
 arrival_reads_per_day: 2   # how many times a day a parcel with no arrival day has its carrier's page read
 arrival_max_parcels: 10   # the most parcels whose carrier page is read in one pass
+arrival_weeks: 4   # for how many weeks a parcel with no arrival day is looked up
 arrival_page_max_chars: 6000   # the most characters of a carrier's page the assistant reads
 arrival_page_min_chars: 40   # a page with less text than this (one that only works with scripts) is not sent to the assistant
 burst_items: 5   # more changed items than this from one read of a page, feed or tracker are filed as one input per project
+settle_after_seconds: 60   # after a send with no clear answer, how long before the service is asked whether it went out (doubling each time)
+settle_tries: 5   # how many times it is asked before the message shows as possibly sent
 failures_before_asking: 3
+crash_wait_max_hours: 24   # after reads that stop with an unexpected error, the longest wait before the next one
 mail_read_minutes: 15   # how often every mail source is read, whichever add-on made it; a source set by hand keeps its own
 calendar_read_minutes: 30   # how often every calendar source is read
 unread_gap_factor: 2   # a failing source becomes a line on Today after this many of its own read intervals
@@ -109,6 +113,7 @@ sorting: ai   # a low-cost run sorts the mail the rules cannot place, from sende
 versions:   # copies of one document in a watched folder: only the newest counts
   enabled: true
   ignore_words: [FOR REVIEW, DRAFT, FINAL, ARCHIVE, ARCHIVED, COPY, SUPERSEDED]
+  final_words: [FINAL]
   archive_folders: [Archive, Old, Superseded]
   same_document: []   # files said by hand to be one document: [{source: <folder id>, files: [<path>, <path>]}]
   not_same: {}   # files said not to belong to the name's document, by folder id
@@ -125,13 +130,14 @@ mail_kinds:   # bills, orders and deliveries are tracked for the Personal projec
   order: {senders: [orders, receipts], subject_words: [order confirmation, thank you for your order], words: [order number]}
   shipping: {senders: [shipping, tracking], subject_words: [has shipped, out for delivery, has been delivered, tracking number], words: [estimated delivery]}
 sorting_batch: 25   # messages covered by one sorting run
+estimate_message_chars: 4000   # how long a message is counted as in the most a read could cost, before any is read
 estimate_kept_share: 0.5   # the share of messages counted as read in full in a read's cost until enough mail is sorted to count it
 sorting_typical_day: 60   # messages a day the sorting's cost is shown for until enough mail has been read
 set_aside_keep_seconds: 60   # how long a confirmed message's copy is kept so Undo can bring it back
 folders_cache_minutes: 5   # how long an account's list of folders and labels is kept before the service is asked again
 folders_timeout_seconds: 10   # how long to wait for an account's service to list its folders and labels, then the name is typed
 handled_rule_section: notices   # where Always set aside goes for mail the assistant already read: sales or notices
-handled_keep_days: 30   # how many days an item stays listed on Handled for you, then it leaves the list
+handled_keep_days: 30   # how many days an item stays listed on Handled for you, then it leaves the list and the copy of set-aside mail is deleted
 public_mail_domains_extra: [mail.example.net]   # more free mail domains, so no rule is offered for the whole domain
 triage:
   - name: Spacing only

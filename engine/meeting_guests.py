@@ -10,6 +10,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from engine import entry_rules
+from engine.entry_state import stands
 from engine.records import entry_time
 
 
@@ -77,6 +78,6 @@ def with_others(view: Any, cfg: Any, entry: Any, *, mine: tuple[set[str], set[st
     """The guests of an entry that is on with other people: none for a cancelled entry, one the person declined, or one
     nobody else is on."""
     data = entry.data
-    if data.get("cancelled") or str(data.get("response") or "").strip().casefold() == "declined":
+    if not stands(data):
         return []
     return guests(view, cfg, data, mine=mine)

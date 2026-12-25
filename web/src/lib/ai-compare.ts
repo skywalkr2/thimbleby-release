@@ -34,6 +34,12 @@ export interface Column {
   /** Where a measuring the person asked for stands, if one is asked for. */
   measure: S["AiModelSkills"]["measure"];
   measure_why: S["AiModelSkills"]["measure_why"];
+  /** How many of its runs are finished, of how many, and what it cost so far (none on an account that costs nothing by the call). */
+  done: number;
+  total: number;
+  spent: number | null;
+  /** What it cost can't be said: its model has no known price. */
+  costUnknown: boolean;
   skills: SkillCell[];
 }
 
@@ -43,7 +49,7 @@ export function gridOf(order: string[], accounts: S["AiAccountSkills"][]): { col
   for (const name of order) {
     const found = accounts.find((a) => a.name === name);
     for (const model of found?.models ?? []) {
-      columns.push({ account: name, model: model.model, measure: model.measure, measure_why: model.measure_why, skills: model.skills });
+      columns.push({ account: name, model: model.model, measure: model.measure, measure_why: model.measure_why, done: model.measure_done ?? 0, total: model.measure_total ?? 0, spent: model.measure_spent_usd ?? null, costUnknown: model.measure_cost_unknown ?? false, skills: model.skills });
     }
   }
   const rows: { id: string; label: string; description: string }[] = [];

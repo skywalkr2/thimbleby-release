@@ -47,6 +47,25 @@ CREATE TABLE IF NOT EXISTS leases (
     heartbeat TEXT NOT NULL,
     expires   TEXT NOT NULL
 );
+
+-- Reads of a watched source that found nothing new (`engine.storage.quiet_reads`): no record and no ledger entry.
+CREATE TABLE IF NOT EXISTS quiet_reads (
+    source   TEXT NOT NULL,
+    run      TEXT NOT NULL,
+    first_at TEXT NOT NULL,
+    last_at  TEXT NOT NULL,
+    facts    TEXT,
+    PRIMARY KEY (source, run, first_at)
+);
+CREATE INDEX IF NOT EXISTS quiet_reads_last ON quiet_reads (last_at);
+
+-- The last look at the carrier's page of each parcel with no day (`engine.storage.page_looks`): no record and no ledger
+-- entry.
+CREATE TABLE IF NOT EXISTS page_looks (
+    event     TEXT PRIMARY KEY,
+    looked_at TEXT NOT NULL,
+    words     TEXT
+);
 """
 
 
@@ -64,6 +83,7 @@ MARKED = (
     ("request", "answers"),
     ("snapshot", "event"),
     ("snapshot", "set_aside"),
+    ("snapshot", "with_offer"),
     ("fact", "on"),
 )
 #: The fields whose values Today's queue looks for in a whole kind (`Tx.shared_having`), by kind: few records hold a
@@ -98,6 +118,11 @@ def referring_condition(kind: str, field: str) -> str:
         return f"kind='{kind}' AND deleted=0 AND json_array_length(json_extract(data, '$.{field}')) > 0"
     return f"kind='{kind}' AND deleted=0"
 
+
+#: What a record was made from, as `made_from` in the store looks it up: the saved input it names, else its evidence's.
+MADE_FROM = "coalesce(json_extract(data, '$.source'), json_extract(data, '$.evidence.source'))"
+#: The kinds of record looked up by it.
+MADE_KINDS = "kind IN ('action', 'fact', 'note', 'question')"
 
 INDEXES = {
     **{
@@ -137,6 +162,16 @@ INDEXES = {
     # The same within one tier of an account, so a busy tier never hides a quiet one's history.
     "run_provider_tier_started": "ON records(json_extract(data, '$.provider'), json_extract(data, '$.tier'), "
     "json_extract(data, '$.started_at')) WHERE kind='run' AND deleted=0",
+    # The answer sizes of one kind of work's answered runs, and what the service read from its cache for one account's
+    # answered runs, in the order the runs were recorded (by the number of their ids): an estimate walks back over the
+    # newest few, whatever the history (`Tx.answer_sizes`, `Tx.cached_tokens`).
+    "run_answered_task": "ON records(json_extract(data, '$.task'), CAST(substr(id, instr(id, '-') + 1) AS INTEGER), "
+    "id) WHERE kind='run' AND deleted=0 "
+    "AND json_extract(data, '$.outcome') = 'ok' AND json_extract(data, '$.output_tokens') != 0",
+    "run_answered_provider": "ON records(json_extract(data, '$.provider'), "
+    "CAST(substr(id, instr(id, '-') + 1) AS INTEGER), id) "
+    "WHERE kind='run' AND deleted=0 AND json_extract(data, '$.outcome') = 'ok' "
+    "AND json_extract(data, '$.input_tokens') IS NOT NULL",
     # A request's source, its state and task, and (for an intake) the fields its counts are grouped by: a count of
     # requests per source and state reads the index alone, whatever the number of requests.
     # A person's own requests (a note handed in, a question asked) among the many that came from inputs.
@@ -175,6 +210,11 @@ INDEXES = {
     # The saved items that hold a message, by its Message-ID: whether another mailbox already holds a message just read
     # is found without reading every saved item.
     "snapshot_message_id": "ON records(json_extract(data, '$.message.message_id')) WHERE kind='snapshot' AND deleted=0",
+    # The saved items of a thread, by the first Message-ID each says it follows (what began the thread).
+    "snapshot_thread": "ON records(json_extract(data, '$.message.references[0]')) WHERE kind='snapshot' AND deleted=0 "
+    "AND json_extract(data, '$.message.references[0]') IS NOT NULL",
+    # What was made from one saved input, whichever kind it is (`made_from`).
+    "made_from": f"ON records({MADE_FROM}) WHERE {MADE_KINDS} AND deleted=0",
     "source_watched": "ON records(json_extract(data, '$.watched.source'), json_extract(data, '$.watched.key')) "
     "WHERE kind='source' AND deleted=0",
     # The saved inputs a quoted earlier message is compared with (`engine/packet.py`): the newest, the newest of one
@@ -197,6 +237,11 @@ INDEXES = {
     "changeset_run": "ON records(id, json_extract(data, '$.run'), json_extract(data, '$.created_at')) "
     "WHERE kind='changeset' AND deleted=0",
     # Actions and questions by their status, so the open ones are found without reading the finished ones.
+    # What waits to go out, and what went to someone, among the many acts that went (most of them filed a message and
+    # went to nobody).
+    "act_status": "ON records(json_extract(data, '$.status')) WHERE kind='act' AND deleted=0",
+    "act_sent_to": "ON records(kind) WHERE kind='act' AND deleted=0 AND json_extract(data, '$.status') = 'sent' "
+    "AND json_array_length(data, '$.target.recipients') > 0",
     "action_status": "ON records(json_extract(data, '$.status')) WHERE kind='action' AND deleted=0",
     "question_status": "ON records(json_extract(data, '$.status')) WHERE kind='question' AND deleted=0",
     # Changes by their status, so the few that can still hold an op for the person's Keep are found without a pass over
@@ -215,11 +260,27 @@ LATEST_BY = {
 
 
 def _make_indexes(conn: sqlite3.Connection) -> None:
-    """Create the indexes that are missing. Looks first, so a workspace that has them all takes no write lock."""
-    have = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
-    for name, definition in INDEXES.items():
-        if name not in have:
-            conn.execute(f"CREATE INDEX IF NOT EXISTS {name} {definition}")
+    """Create the indexes that are missing, and make again each one kept under its name with another definition (an
+    earlier version's), which a read that names it couldn't use. Looks first, so a workspace that has them all takes no
+    write lock."""
+    if not _stale_indexes(conn):
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for name in _stale_indexes(conn):  # asked again with the lock held: another process may have made them
+            conn.execute(f"DROP INDEX IF EXISTS {name}")
+            conn.execute(f"CREATE INDEX {name} {INDEXES[name]}")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def _stale_indexes(conn: sqlite3.Connection) -> list[str]:
+    """The indexes that are missing or whose kept definition isn't the one here (the database keeps the words each was
+    made with)."""
+    have = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='index'").fetchall())
+    return [name for name, definition in INDEXES.items() if have.get(name) != f"CREATE INDEX {name} {definition}"]
 
 
 def connect(path: Path, *, query_only: bool = False) -> sqlite3.Connection:

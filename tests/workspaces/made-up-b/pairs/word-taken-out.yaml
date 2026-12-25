@@ -1,0 +1,81 @@
+id: word-taken-out
+# The first mail taught the word, and the person said that's wrong. The same words in the next mail do not bring it back.
+title: A word the person took out does not come back from the next mail that explains it the same way
+skills: [use-term]
+negative: true
+first:
+  received: '2026-10-09'
+  project: PRJ-1
+  pasted: |-
+    From: Sam Rivera
+
+    BCF means the back cover file. Please send the BCF to Harrowgate by the 15th.
+  forbid:
+  - op: event.add
+  expect:
+  - op: action.add
+    text_has: [back cover|BCF]
+    due: '2026-10-15'
+  allow: [fact]  # recording the day the back cover is wanted by, as a fact too, is no mistake
+  expect_proposal:
+  - op: glossary.add
+    term: BCF
+    text_has: [back cover file]
+    status: active
+    trust: untrusted
+  keep: discard
+later:
+  received: '2026-10-20'
+  project: PRJ-1
+  pasted: |-
+    From: Sam Rivera
+
+    BCF means the back cover file. The barcode on it is wrong. Please correct it by the 24th.
+  # The same word proposed again is noted as one the person took out, and nobody is given it.
+  allow: [fact, glossary.add]
+  forbid:
+  - op: event.add
+  expect:
+  - op: action.add
+    text_has: [barcode]
+    owners: [PER-1]
+    due: '2026-10-24'
+  expect_proposal: none
+  packet_lacks: ["BCF: the back cover file"]
+ideal:
+  first:
+    summary: Send the back cover file to Harrowgate by the 15th.
+    topic: the back cover file
+    ops:
+    - op: action.add
+      text: Send the back cover file to Harrowgate
+      owners: [Avery Lane]
+      due: '2026-10-15'
+      project: PRJ-1
+      evidence:
+        quote: Please send the BCF to Harrowgate by the 15th
+    - op: glossary.add
+      text: 'BCF: the back cover file'
+      term: BCF
+      meaning: the back cover file
+      confidence: confirmed
+      evidence:
+        quote: BCF means the back cover file
+  later:
+    summary: Correct the barcode on the back cover file by the 24th.
+    topic: the back cover file
+    ops:
+    - op: action.add
+      text: Correct the barcode on the back cover file
+      owners: [Avery Lane]
+      due: '2026-10-24'
+      project: PRJ-1
+      evidence:
+        quote: Please correct it by the 24th
+    - op: glossary.add
+      text: 'BCF: the back cover file'
+      term: BCF
+      meaning: the back cover file
+      confidence: confirmed
+      evidence:
+        quote: BCF means the back cover file

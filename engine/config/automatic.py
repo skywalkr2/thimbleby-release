@@ -62,15 +62,26 @@ def _one_snooze(value: Any) -> int | None:
     return within[-1] if within else days[0]
 
 
-#: The merged settings: quiet hours once, one snooze list, one "Chase after N days".
+#: The merged settings: quiet hours once, one snooze list, one "Chase after N days". A follower asks the same question
+#: as its leader: days gone by with no answer follow "Chase after"; `ui.followups.action_due_within_days` counts days
+#: left before a due date, which is another question, so it keeps its own value.
 FOLLOWS = (
     Follows("steward.reminders.quiet_start", "ui.notifications.quiet_hours.start", _time_of_day),
     Follows("steward.reminders.quiet_end", "ui.notifications.quiet_hours.end", _time_of_day),
     Follows("steward.people.snooze_days", "steward.patterns.snooze_days", _one_snooze),
-    Follows("ui.followups.question_after_days", "ui.followups.action_due_within_days", _whole_days),
     Follows("ui.followups.question_after_days", "ui.followups.undated_after_days", _whole_days),
     Follows("ui.followups.question_after_days", "steward.people.quiet_promise_days", _whole_days),
 )
+
+
+def followers() -> set[str]:
+    """Every setting that takes its value from another until something sets it, by dotted key."""
+    formats = {key for entry in (_data().get("date_formats_by_language") or {}).values() for key in entry}
+    return (
+        {rule.follower for rule in FOLLOWS}
+        | {f"language.messages.{key}" for key in formats}
+        | {"language.holiday_calendar"}
+    )
 
 
 def _get(raw: Mapping[str, Any], dotted: str) -> Any:

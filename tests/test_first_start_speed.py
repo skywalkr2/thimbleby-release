@@ -179,6 +179,59 @@ def test_events_say_which_screens_a_change_touched_and_an_unnamed_change_touches
     assert events.touched_since(events.version) == set()
 
 
+class _Written:
+    """A store whose ledger says a to-do and a request were written, as the worker's own writes do."""
+
+    def read(self):
+        return self
+
+    def changed_kinds(self, position):
+        return position + 1, ["action", "request"]
+
+    def changed_ids(self, after, kind):
+        return []
+
+    def changed_fields(self, after, kinds):
+        return []
+
+    def get_many(self, kind, ids):
+        return {}
+
+    def list(self, kind):
+        return []
+
+    @property
+    def plugins(self):
+        return self  # no add-on is enabled
+
+    def asked_of_code(self):
+        return set()
+
+
+def test_a_change_that_named_nothing_reads_everything_even_beside_a_write():
+    """A new version served, a setting or a restore names nothing; when the worker writes a record at the same moment,
+    the event still tells the screen to read everything, never only what the worker wrote."""
+    from api.routes import change_news
+
+    events = Events()
+    seen = events.version
+    events.changed("today")
+    events.changed()
+    news, position = change_news(events, _Written(), seen, events.version, 0)
+    assert news == {"version": events.version, "kinds": [], "position": 1}
+    assert position == 1
+
+
+def test_a_change_that_named_its_screens_reads_those_and_the_kinds_written():
+    from api.routes import change_news
+
+    events = Events()
+    seen = events.version
+    events.changed("setup")
+    news, _ = change_news(events, _Written(), seen, events.version, 0)
+    assert news["kinds"] == ["action", "request"] and news["families"] == ["setup"]
+
+
 def test_a_setup_skip_tells_every_screen_to_read_again(tmp_path):
     """A step of setup changes what several screens show (the step list, its recap, Today's setup line), and the
     walkthrough reads its own steps from the stream: naming only some screens left the recap on "Skipped" where "No one

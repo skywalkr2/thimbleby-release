@@ -5,11 +5,13 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type S } from "../lib/api";
 import { clockDay, day, wallTime } from "../lib/dates";
 import { useQueue } from "../lib/today";
+import { viewHref, type View } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { ClashDetail } from "./ClashDetail";
 import { Skeleton } from "../ui/Skeleton";
 import { Attendees } from "./Attendees";
 import { domainOf } from "./SafeText";
+import { AddressText } from "../ui/AddressText";
 import { ButtonLink } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { PageHeader } from "../ui/PageHeader";
@@ -38,7 +40,7 @@ function whenText(event: S["ConnectedEventView"], t: T): string {
   });
 }
 
-export function ConnectedEventPage(props: { id: string; onBack: () => void }) {
+export function ConnectedEventPage(props: { id: string; onBack: () => void; backView?: View; backLabel?: string }) {
   const { t } = useWords();
   const { snapshot, start } = split(props.id);
   const found = useQuery({ queryKey: ["schedule-event", snapshot, start ?? ""], queryFn: () => api.scheduleEvent(snapshot, start), retry: false });
@@ -47,6 +49,15 @@ export function ConnectedEventPage(props: { id: string; onBack: () => void }) {
   // A clash line of Today that names this event: what it clashes with is shown here, so the page opened from it has something to decide on.
   const queue = useQueue();
   const clash = (queue.data ?? []).find((l) => l.kind === "clash" && (l.event_page === props.id || l.other_event_page === props.id || (l.items ?? []).some((part) => part.event_page === props.id)));
+  // An event that is gone keeps the name the clash line gave it, so the page still says which meeting it was.
+  const named = clash
+    ? clash.event_page === props.id
+      ? clash.text
+      : clash.other_event_page === props.id
+        ? clash.other
+        : (clash.items ?? []).find((part) => part.event_page === props.id)?.text
+    : undefined;
+  const goneAt = found.isError && start ? t("schedule.event.day_and_time", { date: day(start), time: wallTime(start) }) : "";
   const calendar = event ? ((watch.data ?? []).find((s) => s.id === event.source)?.label ?? t("schedule.event.calendar_unknown")) : "";
   const rows: Array<{ name: string; label: string; value: string }> = event
     ? [
@@ -61,7 +72,7 @@ export function ConnectedEventPage(props: { id: string; onBack: () => void }) {
     <section className="panel-section record-page" aria-labelledby="record-title">
       <PageHeader
         id="record-title"
-        title={event?.title ?? t("schedule.event.kind")}
+        title={event?.title ?? (found.isError && named ? named : t("schedule.event.kind"))}
         subtitle={
           event ? (
             <>
@@ -69,7 +80,7 @@ export function ConnectedEventPage(props: { id: string; onBack: () => void }) {
             </>
           ) : undefined
         }
-        back={{ label: t("record.back"), onClick: props.onBack }}
+        back={{ label: (props.backLabel ?? t("nav.home")), name: t("record.back_named", { where: (props.backLabel ?? t("nav.home")) }), href: viewHref(props.backView ?? "today"), onClick: props.onBack }}
         primary={
           event?.link && domainOf(event.link) ? (
             <span className="link">
@@ -82,7 +93,7 @@ export function ConnectedEventPage(props: { id: string; onBack: () => void }) {
         }
       />
       {found.isPending && <Skeleton />}
-      {found.isError && <EmptyState text={t("schedule.event.gone")} />}
+      {found.isError && <EmptyState text={goneAt ? t("schedule.event.gone_at", { when: goneAt }) : t("schedule.event.gone")} />}
       {event && (
         <div className="record-main">
           <section aria-labelledby="record-details">
@@ -93,7 +104,7 @@ export function ConnectedEventPage(props: { id: string; onBack: () => void }) {
               {rows.map((row) => (
                 <Definition key={row.name} data-detail={row.name}>
                   <dt>{row.label}</dt>
-                  <dd>{row.value}</dd>
+                  <dd><AddressText text={row.value} /></dd>
                 </Definition>
               ))}
             </DefinitionList>

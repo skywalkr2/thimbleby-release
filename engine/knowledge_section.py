@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date
 from typing import Any, NamedTuple
 
-from engine import person_facts, sides
+from engine import knowledge, person_facts, provenance, sides
 from engine.config.schema import KnowledgeSettings
 from engine.language_words import language_words, shipped
 from engine.local_day import day_of
@@ -31,7 +31,7 @@ HEADINGS = {
     "input_rules": "# Standing rules for this input",
     "input_lessons": "# Lessons for this input",
     "ranked_lessons": "# More lessons that match this input",
-    "guesses": "# Learned from the user's corrections, not yet kept\n"
+    "guesses": "# Learned from the user's corrections, applied as a guess\n"
     "Apply these as guesses unless the input names someone else for the work.",
     "routing": "# Who answers what",
     "style": "# How to write for them",
@@ -75,7 +75,9 @@ def _active(view: Any, kind: str) -> list[Any]:
 
 
 def _all_active(view: Any, kind: str) -> list[Any]:
-    return sorted((s for s in view.list(kind) if s.data.get("status") == "active"), key=_key)
+    return sorted(
+        (s for s in view.list(kind) if s.data.get("status") == "active" and not knowledge.is_guess(s.data)), key=_key
+    )
 
 
 def _scope(stored: Any) -> Scope:
@@ -177,8 +179,13 @@ def _said_as_names(
     ordinary = ordinary or set()
 
     def starts(i: int) -> bool:
-        before = text[: tokens[i].start()].rstrip()
-        return not before or before[-1] in ".!?:;\n\"'(" or text[tokens[i].start() - 1 : tokens[i].start()] == "\n"
+        # Looks back from the word over the spaces before it only, never at a copy of the text, so a long input is
+        # read in time that grows with its length.
+        at = tokens[i].start()
+        back = at - 1
+        while back >= 0 and text[back].isspace():
+            back -= 1
+        return back < 0 or text[back] in ".!?:;\n\"'(" or text[at - 1 : at] == "\n"
 
     for i, token in enumerate(tokens):
         word = token.group(0)
@@ -336,10 +343,10 @@ def _entry_line(stored: Any) -> str:
 
 
 def _guess_line(stored: Any, view: Any = None) -> str:
-    """A learned entry not yet kept, led by what it decides: for an entry that names a person and a kind of work, that
-    such work is theirs ("what goes out for the gala is <name>'s work"), so the cheapest model reads it for the next
-    item of that kind and not only for the one it was learned on; then the person's own words, and that whatever it
-    decides is only a guess the run names."""
+    """An entry applied as a guess (`knowledge.is_guess`), led by what it decides: for an entry that names a person and
+    a kind of work, that such work is theirs ("what goes out for the gala is <name>'s work"), so the cheapest model
+    reads it for the next item of that kind and not only for the one it was learned on; then the person's own words, and
+    that whatever it decides is only a guess the run names."""
     kind = " ".join(str(stored.data.get("kind_of_work") or "").split())
     who = stored.data.get("person")
     found = view.get("person", who) if view is not None and who else None
@@ -347,12 +354,12 @@ def _guess_line(stored: Any, view: Any = None) -> str:
     mark = f'name each step it decides in "by_kind" ({{"op": <its index>, "entry": "{stored.id}"}})'
     if kind and name:
         return (
-            f"- {stored.id}: {kind[0].upper() + kind[1:]} is {name}'s work. Not yet kept: give each to-do of that kind "
+            f"- {stored.id}: {kind[0].upper() + kind[1:]} is {name}'s work. Give each to-do of that kind "
             f"to {name} ({who}) as a guess unless the input names someone else, and {mark}. Learned from: "
             f"{stored.data['text']}"
         )
     reach = f" (and for {kind})" if kind else ""
-    return f"- {stored.id}: {stored.data['text']}{reach}. Not yet kept: apply it only as a guess, and {mark}."
+    return f"- {stored.id}: {stored.data['text']}{reach}. Apply it only as a guess, and {mark}."
 
 
 def _term_line(stored: Any) -> str:
@@ -490,9 +497,12 @@ def all_guidance(
 ) -> tuple[str, list[str], list[str]]:
     """Every active rule and lesson, whatever it applies to, for work that judges the guidance itself: the text (rules
     first, then lessons, by id, with no dates or counts), the ids it holds, and the ids of the rules among them. With a
-    `focus` and `settings`, every rule is given and the lessons are chosen within `lessons_budget`."""
-    rules = _active(view, "rule")
-    lessons = _active(view, "lesson")
+    `focus` and `settings`, every rule is given and the lessons are chosen within `lessons_budget`. Work bound to one
+    side reads the general ones and that side's."""
+    scope = provenance.current()
+    rules, lessons = (
+        [e for e in _active(view, kind) if scope is None or not scope.hides_knowledge(e)] for kind in ("rule", "lesson")
+    )
     if focus is not None and settings is not None:
         chosen = _chosen_lessons(lessons, focus, settings, today)
         lessons = chosen.kept
@@ -595,13 +605,13 @@ def per_input_section(
             sections.append(rendered)
             ids.extend(stored.id for stored, _ in lines)
 
-    # What the person's corrections taught that waits for their Keep comes first, so the cheapest model sees it before
+    # What the person's corrections taught about a kind of work comes first, so the cheapest model sees it before
     # anything else it might weigh: given as a guess, every step it decides marked.
     guesses = []
     for kind in ("lesson", "routing_entry"):
         for entry in sorted(view.list(kind), key=_key):
             data = entry.data
-            if data.get("status") != "proposed" or not data.get("guess_until_kept"):
+            if not knowledge.is_guess(data):
                 continue
             if keep is not None and not keep(entry):
                 continue

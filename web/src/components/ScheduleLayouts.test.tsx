@@ -50,24 +50,43 @@ async function open(view: string) {
   await waitFor(() => expect(document.querySelector(`[data-day="${TODAY}"]`)).not.toBeNull());
 }
 
-beforeEach(() => window.localStorage.clear());
+// The hours a day shows reach the hour it is now, so every test here is at three in the afternoon, whenever it runs.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(`${TODAY}T15:00:00`));
+  window.localStorage.clear();
+});
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   document.documentElement.removeAttribute("data-narrow");
 });
 
 const lanes = () => Array.from(document.querySelectorAll("ul[data-day]")).map((el) => el.getAttribute("data-day"));
 
-test("wide, the Week view has seven days; below 1100px it is the working days, and it says so", async () => {
+const WIDTH = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+afterEach(() => {
+  if (WIDTH) Object.defineProperty(Element.prototype, "clientWidth", WIDTH);
+});
+
+test("the Week view has the working days, and its Show weekends switch adds the weekend; below the room seven days need it says the weekend is left out", async () => {
+  const user = userEvent.setup();
   window_({ wide: true });
   await open("week");
-  expect(lanes()).toHaveLength(7);
+  expect(lanes()).toEqual([0, 1, 2, 3, 4].map((n) => addDays("2026-10-26", n)));
+  expect(document.querySelector("[data-weekdays-only]")).toBeNull();
+  await user.click(screen.getByRole("switch", { name: "Show weekends" }));
+  await waitFor(() => expect(lanes()).toHaveLength(7));
   expect(document.querySelector("[data-weekdays-only]")).toBeNull();
   document.body.innerHTML = "";
+  Object.defineProperty(Element.prototype, "clientWidth", { configurable: true, get: () => 600 });
   window_({ wide: false });
   await open("week");
   expect(lanes()).toEqual([0, 1, 2, 3, 4].map((n) => addDays("2026-10-26", n)));
-  expect(screen.getByText("Weekdays only at this width. Widen the window to see the weekend.")).toBeInTheDocument();
+  const note = screen.getByText("Weekdays only at this width. Widen the window to see the weekend.");
+  expect(note).toBeInTheDocument();
+  // Said above the days, where it is seen before them.
+  expect(note.compareDocumentPosition(document.querySelector("[data-grid]") as Element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   // The tab still says Week: the person did not pick another view.
   expect(screen.getByRole("tab", { name: "Week" })).toHaveAttribute("aria-selected", "true");
 });
@@ -82,39 +101,47 @@ test("on a phone the week is a list by day: each day a heading, a day with nothi
   // The days with nothing on them are one line, not a row each.
   expect(within(list).getByText(/^Nothing on Tuesday, /)).toBeInTheDocument();
   const review = within(list).getByRole("button", { name: /Quarterly review/ });
-  expect(review).toHaveTextContent("In 2 calendars");
+  // The other calendar it is in is said in the pane's "Also in", never on the row.
+  expect(review).not.toHaveTextContent(/In 2 calendars|Clinic calendar/);
   await user.click(review);
-  expect(await screen.findByText("Quarterly review", { selector: "h2, h3" })).toBeInTheDocument();
+  const heading = await screen.findByText("Quarterly review", { selector: "h2, h3" });
+  expect(heading.closest("[data-pane], [role='dialog'], aside")).toHaveTextContent(/Also in\s*Clinic calendar/);
 });
 
 test("meetings that overlap are one row naming them, with how long they overlap, and one card in the grid", async () => {
   window_({ phone: true });
-  await open("work_week");
+  await open("week");
   const group = await screen.findByRole("group", { name: /^Clash: 3 things overlap, .+ to .+$/ });
-  expect(within(group).getByText("Clash · 3 at once, they overlap by 30 min")).toBeInTheDocument();
-  expect(within(group).getAllByRole("button")).toHaveLength(3);
+  expect(within(group).getByText("Clash · 3 entries, they overlap by 30 min")).toBeInTheDocument();
+  // The three meetings, and the heading that opens the clash.
+  expect(within(group).getAllByRole("button")).toHaveLength(4);
   document.body.innerHTML = "";
   window_({ wide: true });
   await open("day");
   const card = await screen.findByRole("group", { name: /^Clash: / });
   // A clash card says Clash and its reason in words; how many meetings and when is its tooltip, and each meeting has its own row.
-  expect(within(card).getByText(/^Clash · (\d+ at once, )?they overlap by \d+ min$/)).toBeInTheDocument();
-  expect(card.querySelector("p")).toHaveAttribute("title", expect.stringMatching(/^3 at once · /));
+  expect(within(card).getByText(/^Clash · (\d+ entries, )?they overlap by \d+ min$/)).toBeInTheDocument();
+  expect(card.querySelector("[data-clash-open]")).toHaveAttribute("title", expect.stringMatching(/^3 overlap · /));
 });
 
-test("an entry held in two calendars is shown once, and says so in words", async () => {
+test("an entry held in two calendars is shown once; the other calendar is in its name and the pane's Also in, not on the block", async () => {
+  const user = userEvent.setup();
   window_({ wide: true });
   await open("day");
   const blocks = screen.getAllByRole("button", { name: /Quarterly review/ });
   expect(blocks).toHaveLength(1);
-  expect(blocks[0]).toHaveTextContent("In 2 calendars");
+  expect(blocks[0]).toHaveAccessibleName(/also in Clinic calendar/);
+  expect(blocks[0]).not.toHaveTextContent(/In 2 calendars/);
+  await user.click(blocks[0]);
+  const pane = await screen.findByRole("heading", { name: "Quarterly review" });
+  expect(pane.closest("[data-pane], [role='dialog'], aside")).toHaveTextContent(/Also in\s*Clinic calendar/);
 });
 
 test("the calendars are toggles with their color: pressing one hides its entries and says Hidden in words, pressing it again shows them", async () => {
   const user = userEvent.setup();
   window_({ wide: true });
   await open("day");
-  await user.click(await screen.findByRole("button", { name: "Calendars (2)" }));
+  await user.click(await screen.findByRole("button", { name: /^Showing: / }));
   const home = within(await screen.findByRole("list", { name: "Calendars" })).getByRole("button", { name: /Home calendar/ });
   expect(home).toHaveAttribute("aria-pressed", "true");
   expect(home.querySelector("[data-color]")).toHaveAttribute("data-color", "blue");
@@ -131,7 +158,7 @@ test("a block says its title, then its time and its calendar on a line under it"
   window_({ wide: true });
   await open("day");
   const block = screen.getByRole("button", { name: /Quarterly review/ });
-  expect(block.querySelector("[data-entry-line]")).toHaveTextContent(/^10:00 AM · In 2 calendars$/);
+  expect(block.querySelector("[data-entry-line]")).toHaveTextContent(/^10:00 AM$/);
   expect(block).toHaveAttribute("data-color", "blue");
 });
 
@@ -144,7 +171,7 @@ test("a calendar whose account needs signing in again is named in one line over 
   const line = await screen.findByRole("list", { name: "Calendars that need you to sign in" });
   // The line names the calendar (its side's name or the person's name for it) and says when it was last updated; the account's address is
   // nowhere on the page (it is on Connections).
-  expect(line).toHaveTextContent(/^Home calendar isn't up to date\. Last updated /);
+  expect(line).toHaveTextContent(/^Home calendar isn't up to date because its sign-in ended\. Last updated /);
   expect(line).not.toHaveTextContent("robin@example.com");
   expect(line.innerHTML).not.toContain("robin");
   expect(await within(line).findByRole("button", { name: "Sign in again for Home calendar" })).toBeInTheDocument();
@@ -153,6 +180,9 @@ test("a calendar whose account needs signing in again is named in one line over 
   expect(venue_).toHaveAttribute("data-stale");
   expect(venue_).toHaveTextContent("Not up to date: its calendar needs you to sign in again.");
   expect(screen.getByRole("button", { name: /Budget check-in/ })).not.toHaveAttribute("data-stale");
+  // Opened, the entry says when its calendar was last read and what to do.
+  await userEvent.setup().click(venue_);
+  expect(await screen.findByText(/^Last checked .+\. Its calendar needs you to sign in again to update\.$/)).toBeInTheDocument();
 });
 
 test("on a phone the header is the title and a menu, and the moves and a short range are one row", async () => {
@@ -163,10 +193,10 @@ test("on a phone the header is the title and a menu, and the moves and a short r
   expect(screen.queryByRole("button", { name: "Add to schedule" })).toBeNull();
   const row = document.querySelector("[data-nav-row]") as HTMLElement;
   expect(within(row).getByRole("button", { name: "Today" })).toBeInTheDocument();
-  expect(within(row).getByRole("heading", { level: 2 })).toHaveTextContent(/^Oct 26 – Nov 1$/);
+  expect(within(row).getByRole("heading", { level: 2 })).toHaveTextContent(/^Oct 26 – 30$/);
   await user.click(screen.getByRole("button", { name: "More actions for Schedule" }));
   await user.click(await screen.findByRole("menuitem", { name: "Add to schedule" }));
-  expect(await screen.findByRole("dialog", { name: "Add a meeting" })).toBeInTheDocument();
+  expect(await screen.findByRole("dialog", { name: "Add entry" })).toBeInTheDocument();
 });
 
 test("wide, Add to schedule is the header's button and the range is written out", async () => {
@@ -176,7 +206,9 @@ test("wide, Add to schedule is the header's button and the range is written out"
   expect(screen.queryByRole("button", { name: "More actions for Schedule" })).toBeNull();
   // The moves and the range are on the title's row, in the page header; there is no row of their own.
   expect(document.querySelector("[data-nav-row]")).toBeNull();
-  expect(within(document.querySelector("[data-page-header]") as HTMLElement).getByRole("heading", { level: 2 })).toHaveTextContent("Oct 26 – Nov 1");
+  expect(within(document.querySelector("[data-page-header]") as HTMLElement).getByRole("heading", { level: 2 })).toHaveTextContent("Oct 26 – 30");
+  await userEvent.setup().click(screen.getByRole("switch", { name: "Show weekends" }));
+  await waitFor(() => expect(within(document.querySelector("[data-page-header]") as HTMLElement).getByRole("heading", { level: 2 })).toHaveTextContent("Oct 26 – Nov 1"));
 });
 
 describe("the grid opens on what matters", () => {
@@ -214,7 +246,7 @@ describe("the grid opens on what matters", () => {
 
   test("the line that names the clashes is a button that goes to the first clash", async () => {
     window_({ wide: true });
-    await open("day");
+    await open("week");
     const jump = document.querySelector<HTMLButtonElement>("[data-clash-jump]")!;
     expect(jump).not.toBeNull();
     const scroll = vi.fn();
@@ -258,7 +290,8 @@ test("identical all-day entries of a day are one with a count, and a day with no
   const strip = await screen.findByRole("list", { name: /^All day, Today/ });
   const buttons = within(strip).getAllByRole("button");
   expect(buttons).toHaveLength(2);
-  expect(within(strip).getByRole("button", { name: /Public holiday.*3 identical entries/ })).toHaveTextContent("×3");
+  // Three in one calendar are "3 copies" in words, never "×3".
+  expect(within(strip).getByRole("button", { name: /Public holiday\s*·\s*3 copies/ })).not.toHaveTextContent("×");
   await user.click(buttons[0]);
   expect(await screen.findByRole("heading", { name: "Public holiday" })).toBeInTheDocument();
 });
@@ -267,9 +300,9 @@ test("the count is by kind from what is drawn: meetings, all day, due; a kind wi
   window_({ wide: true });
   window.localStorage.setItem("cockpit:schedule-view", "week");
   const todo = { ...venue, title: "Send the quote", kind: "due" as const, slot: "all_day" as const, begins: null, ends: null };
-  fakeApi(scheduleRoutes((date) => (date === TODAY ? { timed: [venue, { ...venue, title: "Called off", cancelled: true }], all_day: [todo, { ...todo, title: "Another quote" }] } : {}), {}, { "GET watch": () => CALENDARS }));
+  fakeApi(scheduleRoutes((date) => (date === TODAY ? { timed: [venue, { ...venue, title: "Called off", cancelled: true }], all_day: [todo, { ...todo, title: "Another quote", snapshot: "due-2" }] } : {}), {}, { "GET watch": () => CALENDARS }));
   renderApp(<Schedule />);
-  await waitFor(() => expect(document.querySelector("[data-meetings]")).toHaveTextContent(/^1 meeting · 2 due$/));
+  await waitFor(() => expect(document.querySelector("[data-meetings]")).toHaveTextContent(/^1 entry · 2 due$/));
 });
 
 test("a week with no all-day entries draws no all-day row", async () => {
@@ -296,9 +329,12 @@ test("the controls above the grid are one row with the calendars among them, and
   // Before any day has arrived the page already has its title's buttons and its one row.
   expect(await screen.findByRole("button", { name: "Add to schedule" })).toBeInTheDocument();
   expect(document.querySelectorAll("[data-bar-row]")).toHaveLength(1);
-  await waitFor(() => expect(document.querySelector("[data-schedule-legend]")).not.toBeNull());
-  const rows = Array.from(document.querySelectorAll("[data-bar-row]"));
-  expect(rows[0].contains(document.querySelector("[data-schedule-legend]"))).toBe(true);
+  // The views, the weekend switch and the one Showing menu (sides and calendars) are all in the page header, and no other bar is drawn.
+  const header = document.querySelector("[data-page-header]") as HTMLElement;
+  await waitFor(() => expect(header.querySelector("[data-showing]")).not.toBeNull());
+  expect(header.querySelector("[data-bar-row]")).not.toBeNull();
+  expect(within(header).getByRole("switch", { name: "Show weekends" })).toBeInTheDocument();
+  expect(document.querySelector("[data-schedule-legend]")).toBeNull();
 });
 
 test("the week says its so-what in one line: the clashes and how many meetings there are", async () => {
@@ -308,19 +344,19 @@ test("the week says its so-what in one line: the clashes and how many meetings t
   // The clash count is plain words with a small "Show it" beside it, then the counts as one piece.
   expect(sub?.querySelector("[data-clash-count]")).toHaveTextContent("1 clash this week");
   expect(sub?.querySelector("[data-clash-jump]")).toHaveTextContent("Show it");
-  expect(sub?.querySelector("[data-meetings]")).toHaveTextContent("4 meetings · 1 all day");
+  expect(sub?.querySelector("[data-meetings]")).toHaveTextContent("4 entries · 1 all day");
 });
 
-test("Show all hours draws the whole day, and Show fewer hours goes back", async () => {
+test("Earlier and Later draw the whole day, and Hide early and late hours goes back", async () => {
   const user = userEvent.setup();
   window_({ wide: true });
   await open("day");
   const hours = () => document.querySelectorAll("[data-hour]").length;
   const some = hours();
   expect(some).toBeLessThan(24);
-  await user.click(screen.getByRole("button", { name: "Show all hours" }));
+  await user.click(screen.getByRole("button", { name: "Earlier" }));
   expect(hours()).toBe(24);
-  await user.click(screen.getByRole("button", { name: "Show fewer hours" }));
+  await user.click(screen.getByRole("button", { name: "Hide early and late hours" }));
   expect(hours()).toBe(some);
 });
 
@@ -328,23 +364,18 @@ test("a month says its so-what too, and a day's dots are inside the day's one bu
   window_({ wide: true });
   await open("month");
   expect(document.querySelector("[data-clash-count]")).toHaveTextContent("1 clash this month");
-  expect(document.querySelector("[data-meetings]")).toHaveTextContent("4 meetings · 1 all day");
+  expect(document.querySelector("[data-meetings]")).toHaveTextContent("4 entries · 1 all day");
   const cell = document.querySelector(`section[data-day="${TODAY}"]`)!;
   const button = within(cell as HTMLElement).getAllByRole("button")[0];
   expect(button.querySelector("[class*='dots']")).not.toBeNull();
 });
 
-test("the calendars are always one \"Calendars (2)\" button that opens the list, never a row of chips", async () => {
+test("the calendars are one Showing button that opens the menu with the list, never a row of chips", async () => {
   window_({ wide: true });
   await open("week");
-  const legend = await waitFor(() => {
-    const found = document.querySelector<HTMLElement>("[data-schedule-legend]");
-    expect(found).not.toBeNull();
-    return found!;
-  });
-  expect(within(legend).getAllByRole("button")).toHaveLength(1);
-  const user = userEvent.setup();
-  await user.click(within(legend).getByRole("button", { name: "Calendars (2)" }));
+  const showing = await screen.findByRole("button", { name: /^Showing: / });
+  expect(within(document.querySelector("[data-showing]") as HTMLElement).getAllByRole("button")).toHaveLength(1);
+  await userEvent.setup().click(showing);
   const list = await screen.findByRole("list", { name: "Calendars" });
   expect(within(list).getAllByRole("button")).toHaveLength(2);
 });
@@ -352,8 +383,8 @@ test("the calendars are always one \"Calendars (2)\" button that opens the list,
 test("on a phone the calendars live in one Filter sheet, so the bar is the moves and the views only", async () => {
   const user = userEvent.setup();
   window_({ phone: true });
-  await open("work_week");
-  expect(document.querySelector("[data-schedule-legend]")).toBeNull();
+  await open("week");
+  expect(document.querySelector("[data-showing]")).toBeNull();
   await user.click(await screen.findByRole("button", { name: "Filter" }));
   const sheet = await screen.findByRole("dialog", { name: "Filter" });
   const list = within(sheet).getByRole("list", { name: "Calendars" });
@@ -365,14 +396,17 @@ test("on a phone the calendars live in one Filter sheet, so the bar is the moves
 
 // The pass that brought the calendar up to its mockup: what each of these protects is named in its title.
 describe("the calendar's finishing", () => {
-  test("a phone's Week lists all seven days, Saturday and Sunday too, so it is not the Weekdays list", async () => {
+  test("a phone's Week lists the working days, and Saturday and Sunday join them with the Show weekends switch", async () => {
     window_({ phone: true });
     window.localStorage.setItem("cockpit:schedule-view", "week");
     fakeApi(scheduleRoutes((date) => (date === TODAY ? { timed: [venue] } : {}), {}, { "GET watch": () => CALENDARS }));
     renderApp(<Schedule />);
-    // The day with an entry is a section; the six with nothing are one line naming them, Saturday and Sunday among them.
+    // The day with an entry is a section; the four working days with nothing are one line naming them, and the weekend joins them with its switch.
+    await waitFor(() => expect(document.querySelector("[data-schedule-list] [data-nothing-on]")?.textContent).toMatch(/Thursday, Friday$/));
+    // The entry's day is drawn once the server's today has answered, which may follow the first drawing of the week.
+    await waitFor(() => expect(document.querySelectorAll("[data-schedule-list] section[data-day]")).toHaveLength(1));
+    await userEvent.setup().click(screen.getByRole("switch", { name: "Show weekends" }));
     await waitFor(() => expect(document.querySelector("[data-schedule-list] [data-nothing-on]")?.textContent).toMatch(/Saturday, Sunday$/));
-    expect(document.querySelectorAll("[data-schedule-list] section[data-day]")).toHaveLength(1);
   });
 
   test("on a phone the identical all-day entries of a day are one row with a count, as on a wide window", async () => {
@@ -383,14 +417,14 @@ describe("the calendar's finishing", () => {
     renderApp(<Schedule />);
     const rows = await screen.findAllByRole("button", { name: /Public holiday/ });
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toHaveTextContent("×3");
+    expect(rows[0]).toHaveTextContent("Public holiday · 3 copies");
   });
 
-  test("a block's second line is its time (and that it is in several calendars), and its calendar is in its tooltip, so a narrow column never cuts it to nonsense", async () => {
+  test("a block's second line is its time, and its calendar is in its tooltip, so a narrow column never cuts it to nonsense", async () => {
     window_({ wide: true });
     await open("day");
-    // A meeting held in one calendar has its time and no calendar name on its line; the one held in two says so.
-    expect(screen.getByRole("button", { name: /Quarterly review/ }).querySelector("[data-entry-line]")).toHaveTextContent(/^10:00 AM · In 2 calendars$/);
+    // A meeting has its time and no calendar name on its line, even one held in two calendars (the pane says "Also in").
+    expect(screen.getByRole("button", { name: /Quarterly review/ }).querySelector("[data-entry-line]")).toHaveTextContent(/^10:00 AM$/);
     expect(screen.getByRole("button", { name: /Quarterly review/ })).toHaveAttribute("title", expect.stringContaining("Quarterly review"));
   });
 

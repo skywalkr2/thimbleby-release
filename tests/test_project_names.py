@@ -164,13 +164,16 @@ def test_an_unrelated_edit_of_a_legacy_pair_in_one_side_applies_and_keeps_the_id
     assert store.read().get("project", a).data["summary"] == "Edited"
 
 
-# ---- people: never refused by name ----------------------------------------------------------------------------------
+# ---- people: a name on file is asked about ---------------------------------------------------------------------------
 
 
 def test_two_people_of_one_name_on_one_side_are_both_added(tmp_path):
+    """The second is told whose name it is, and is added once the person says it is someone else."""
     _, c, job, _ = _two_sides(tmp_path)
     first = c.post("/api/people", json={"full_name": "Pat Example", "side": "personal"})
-    second = c.post("/api/people", json={"full_name": "pat example", "side": "personal"})
+    asked = c.post("/api/people", json={"full_name": "pat example", "side": "personal"})
+    assert asked.status_code == 409 and "Pat Example is saved already" in asked.json()["detail"]
+    second = c.post("/api/people", json={"full_name": "pat example", "side": "personal", "distinct": True})
     assert first.status_code == 200 and second.status_code == 200, second.text
     assert first.json()["id"] != second.json()["id"]
     renamed = c.post(f"/api/people/{second.json()['id']}", json={"full_name": "Pat Example"})
@@ -332,6 +335,38 @@ def test_the_same_one_answer_links_the_existing_organization_and_makes_none(four
     changeset = _set_org(four, who)
     release(four.store, four.cfg, changeset, 0, organization=org)
     assert four.store.read().get("person", who).data["org"] == org
+    assert _orgs(four) == [org]
+
+
+def test_a_new_project_or_person_whose_organization_is_not_sure_is_made_and_one_question_asks_about_it(
+    four, monkeypatch
+):
+    """The part nobody can settle is left open; it never keeps the project or the person from being there."""
+    from engine import contact_tally
+
+    org, store, cfg = _summit(four), four.store, four.cfg
+    pat = contact_tally.Contact(f"pat@{ELSEWHERE}", "Pat Lee", "Pat Lee", 3, 2, None, None)
+    monkeypatch.setattr(contact_tally, "tally", lambda store, cfg: [pat])
+    person = {"op": "person.add", "full_name": "Pat Lee", "org": ORG_NAME}
+    note = "The Autumn Fair is work for them, and Pat Lee joins it"
+    project = {"op": "project.add", "name": "Autumn Fair", "parent": four.ids["job"], "organization": ORG_NAME}
+    for op, own_words in ((person, False), (project, True)):
+        cs = CHANGESET.validate_python({"ops": [op]}, context={"op_models": store.plugins.ops})
+        if own_words:
+            inputs = Inputs(request_of(four, "pm", project=four.ids["job"], note=note), None, "", note, "trusted")
+        else:
+            source = four.held["job"].source
+            inputs = Inputs(request_of(four, "input", source=source), source, note, "", "untrusted")
+        ctx = Context(store, cfg, People(store, cfg), (op["op"],), inputs, actor="assistant")
+        changeset = apply_changeset(cs, check(cs, ctx), ctx, run=None)
+        made, asked = store.read().get("changeset", changeset).data["ops"]
+        assert (made["status"], asked["status"]) == ("applied", "held"), (made["reason"], asked["reason"])
+        ((kind, record),) = [(r["kind"], r["id"]) for r in made["records"]]
+        field = {"person": "org", "project": "organization"}[kind]
+        assert store.read().get(kind, record).data.get(field) is None
+        assert asked["op"]["field"] == field and asked["asks"]["candidates"] == [org]
+        release(store, cfg, changeset, 1, organization=org)
+        assert store.read().get(kind, record).data[field] == org
     assert _orgs(four) == [org]
 
 

@@ -94,7 +94,9 @@ def fetch(url: str, *, client: Any = None, limit: int = MAX_BYTES) -> bytes:
     if not address_ok(url):
         raise ValueError("the release names a file at an address that may not be fetched")
     own = client is None
-    client = client or httpx.Client(timeout=httpx.Timeout(30.0), follow_redirects=False)
+    from engine.tls import trusted
+
+    client = client or httpx.Client(timeout=httpx.Timeout(30.0), follow_redirects=False, verify=trusted())
     try:
         address = url
         for _ in range(6):

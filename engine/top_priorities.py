@@ -12,7 +12,7 @@ to-do and is listed as one. Only what the person can act on today is listed.
 
 The person's own things are a line each. Everyone else is one line, however many things they hold ("send 1 question,
 follow up on 3 waiting up to 5 days"), so a short list says the whole picture. The follow-up rule is the one the
-Follow-ups screen and Today's nudge lines read (`engine.followups.follow_up_due`), through the same sections. The number
+Follow-ups screen and Today's nudge lines read (`engine.owed`), through the same sections. The number
 of lines and how far ahead the list after them looks are settings. Only the first lines are listed; the count of the
 rest is given.
 """
@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from engine import answer_hold, new_terms
-from engine.blocked import blocked_actions, holds_up, standing_hold, waits_on_person
+from engine import answer_hold, document_author, new_terms
+from engine.blocked import blocked_actions, holds_up, standing_hold
 from engine.firm_due import firm_due
 from engine.followups import sections
 from engine.lists import projects_at_risk, value_rank
@@ -114,7 +114,8 @@ def top_priorities(store: Any, cfg: Any, now: datetime) -> TopPriorities:
     today = now.astimezone(zone(cfg)).date()
     window = cfg.ui.followups.action_due_within_days
     at_risk = set(projects_at_risk(reader, cfg))
-    held_up = holds_up(reader, people)
+    held_up = holds_up(reader, people, today)
+    blocked = {action_id for held in held_up.values() for action_id in held}
     found: list[Line] = []
 
     def project_of(record_id: str) -> str | None:
@@ -133,15 +134,12 @@ def top_priorities(store: Any, cfg: Any, now: datetime) -> TopPriorities:
         if section.is_pm:
             for a in section.actions:
                 due = None if a.get("due_check") else date.fromisoformat(str(a["due"])) if a.get("due") else None
-                if a["on_hold"]:
-                    # Blocked on a question or another action: the blocker is the act, never this. Waiting on the
-                    # person themselves is their own to-do.
-                    stored = reader.get("action", a["id"])
-                    if stored is None or not waits_on_person(reader, stored.data.get("on_hold"), pm):
-                        continue
-                    if (a.get("blocker") or {}).get("kind") != "person":
-                        continue
-                    why = "waiting"
+                if a["on_hold"] or a["id"] in blocked:
+                    continue  # paused, or blocked on a question or another action: that is the act, never this
+                stored = reader.get("action", a["id"])
+                named = (stored.data.get("on_hold") or {}).get("on") if stored is not None else None
+                if named == pm:
+                    why = "waiting"  # it waits on the person themselves: their own to-do
                 else:
                     why = state(due, a["project"])
                     if why is None and held_up.get(a["id"]):
@@ -174,8 +172,8 @@ def top_priorities(store: Any, cfg: Any, now: datetime) -> TopPriorities:
         waited: list[int] = []
         dates: list[date] = []
         for a in section.actions:
-            if a["on_hold"]:
-                continue
+            if not (a["to_send"] or a["chase_due"]):
+                continue  # paused, answered, or its wait isn't over: nothing for the person to do about it today
             due = None if a.get("due_check") else date.fromisoformat(str(a["due"])) if a.get("due") else None
             if due is not None and due < today:
                 counts["overdue"] += 1
@@ -243,6 +241,8 @@ def top_priorities(store: Any, cfg: Any, now: datetime) -> TopPriorities:
         d = q.data
         if d.get("to") != pm or d.get("status") != "open" or new_terms.term_of(q) is not None:
             continue  # a question about a word is one Review line on Today, never a priority
+        if document_author.is_about_author(d):
+            continue  # nothing waits for whose words a document holds
         if answer_hold.is_put_off(reader, d, today, zone(cfg)):
             continue  # put off to a later day by the person
         entries = reader.ledger(kind="question", record_id=q.id)
@@ -278,7 +278,7 @@ def top_priorities(store: Any, cfg: Any, now: datetime) -> TopPriorities:
     return TopPriorities(
         lines=shown,
         more=len(found) - len(shown),
-        blocked=blocked_actions(store, people).total,
+        blocked=blocked_actions(store, people, today).total,
         coming=_coming(reader, cfg, people, today, {t.id for line in shown for t in line.things}),
     )
 

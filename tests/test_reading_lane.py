@@ -307,3 +307,96 @@ def test_a_stop_ends_the_lane_before_any_slice_and_new_mail_is_read_before_older
         assert reading_lane.STAGES.index("poll") < reading_lane.STAGES.index("older"), "new mail comes first"
     finally:
         store.close()
+
+
+def test_a_pass_that_read_nothing_never_asks_for_another_at_once(tmp_path, monkeypatch):
+    from engine import watch
+
+    ws, cfg, store, service = world(tmp_path, monkeypatch, {})
+    try:
+        source_intake.answer_full_read(ws, store, cfg, "m", 14, NOW)
+        assert source_intake.older_read_due(store.read(), cfg, NOW) == ["m"]
+        with watch._read_lock(ws, "m"):  # it is being read already
+            assert reading_lane.run_slices(ws, store, cfg, NOW) == ([], False)
+        kept = source_intake.older_read_waiting(store.read(), "m")
+        assert kept["tries"] == 0, "a source read elsewhere hasn't failed"
+        monkeypatch.delitem(connectors._OLDER, "fake")  # its add-on is off
+        assert reading_lane.run_slices(ws, store, cfg, NOW) == ([], False)
+        assert service.asked == []
+    finally:
+        store.close()
+
+
+def test_a_slice_that_fails_here_counts_a_try_waits_longer_each_time_and_then_asks_the_person(tmp_path, monkeypatch):
+    from engine import acquisition
+    from engine.today_queue import queue
+
+    ws, cfg, store, service = world(tmp_path, monkeypatch, {})
+    calls = []
+
+    def broken(*args):
+        calls.append(1)
+        raise RuntimeError("a page the add-on couldn't read")
+
+    try:
+        cfg.watch.older_read_tries = 2
+        source_intake.answer_full_read(ws, store, cfg, "m", 14, NOW)
+        monkeypatch.setitem(connectors._OLDER, "fake", OlderMail(service.count, broken))
+        at, waits = NOW, []
+        while True:
+            assert reading_lane.run_slices(ws, store, cfg, at) == ([], False), "it never asks for another pass at once"
+            kept = source_intake.older_read_waiting(store.read(), "m")
+            if kept["gave_up"]:
+                break
+            assert reading_lane.run_slices(ws, store, cfg, at) == ([], False) and len(calls) == kept["tries"]
+            held = acquisition.current(store, cfg, at).sources[0]
+            assert held.held_reason == acquisition.RETRY, "the wait is told, and not as the mail service's"
+            waits.append(datetime.fromisoformat(kept["at"]) - at)
+            at = datetime.fromisoformat(kept["at"])
+            assert len(waits) < 10
+        assert len(waits) == 2 and waits[0] < waits[1]
+        assert [line.source for line in queue(ws, store, cfg, at) if line.kind == "older_read"] == ["m"]
+        monkeypatch.setitem(connectors._OLDER, "fake", OlderMail(service.count, service.read))
+        assert source_intake.continue_older_read(ws, store, cfg, "m", at, force=True) is not None
+        drain(ws, store, cfg, at)
+        assert len(older_keys(store)) == 12, "nothing of it was lost"
+    finally:
+        store.close()
+
+
+def test_a_refused_write_of_the_headers_counts_a_try_and_moves_the_time_forward(tmp_path, monkeypatch):
+    from engine import mail_headers
+    from engine.storage import StoreError
+
+    ws, cfg, store, _ = world(tmp_path, monkeypatch, {})
+    try:
+        state = {"since": "2026-01-01", "before": "2026-10-01", "left": 50, "size": 10, "at": NOW.isoformat()}
+        mail_headers._set_sweep(store, "m", state)
+        monkeypatch.setattr(mail_headers, "asker", lambda *a: object())
+
+        def refused(*args, **more):
+            raise StoreError("the record was refused")
+
+        monkeypatch.setattr(mail_headers, "_fetch", refused)
+        assert reading_lane.run_slices(ws, store, cfg, NOW) == ([], False)
+        kept = mail_headers.sweep_waiting(store.read(), "m")
+        assert kept["tries"] == 1 and datetime.fromisoformat(kept["at"]) > NOW and kept["before"] == "2026-10-01"
+        assert mail_headers.sweep_due(store.read(), cfg, NOW) == []
+    finally:
+        store.close()
+
+
+def test_a_slice_that_does_nothing_lets_the_next_work_of_its_account_go_first(tmp_path, monkeypatch):
+    from engine import mail_headers
+
+    ws, cfg, store, _ = world(tmp_path, monkeypatch, {})
+    try:
+        monkeypatch.setattr(source_intake, "older_read_due", lambda *a: ["m"])
+        monkeypatch.setattr(mail_headers, "sweep_due", lambda *a: ["m"])
+        monkeypatch.setattr(source_intake, "continue_older_read", lambda *a, **k: None)
+        swept = []
+        monkeypatch.setattr(mail_headers, "sweep_slice", lambda *a: swept.append(1) or True)
+        read, _more = reading_lane.run_slices(ws, store, cfg, NOW)
+        assert read == ["m"] and swept == [1]
+    finally:
+        store.close()

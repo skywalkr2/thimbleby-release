@@ -2,10 +2,12 @@
 // or worked, marked as the person's own choice or as following the calendar. Each row is a pick of three; a change acts at once
 // with Undo. The Personal side keeps the calendar as it is and has no section.
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { useAct } from "../lib/act";
 import { api, type S } from "../lib/api";
 import { useSides } from "../lib/sides";
 import { useWords } from "../lib/wording";
+import { Button } from "../ui/Button";
 import { Row } from "../ui/Row";
 import { RowList } from "../ui/RowList";
 import { Select } from "../ui/Select";
@@ -14,7 +16,9 @@ import styles from "./SideHolidays.module.css";
 type Pick = "off" | "work" | "calendar";
 
 export function SideHolidays(props: { side: string }) {
-  const { t } = useWords();
+  const { t, tn } = useWords();
+  // The list is one line ("12 holidays on your calendar · Change") until the person opens it.
+  const [open, setOpen] = useState(false);
   const act = useAct();
   const { sides } = useSides();
   const isSide = sides.some((s) => s.project === props.side);
@@ -38,8 +42,17 @@ export function SideHolidays(props: { side: string }) {
       <div className="heading">
         <h2 id="side-holidays">{t("side.holidays.title")}</h2>
       </div>
-      <p className="hint">{holidays.length > 0 ? t("side.holidays.intro") : t("side.holidays.empty")}</p>
+      {holidays.length === 0 && <p className="hint">{t("side.holidays.empty")}</p>}
       {holidays.length > 0 && (
+        <p className="hint" data-holidays-summary="">
+          {tn("side.holidays.summary", holidays.length)}{" "}
+          <Button size="sm" variant="quiet" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+            {open ? t("side.holidays.hide") : t("side.holidays.change")}
+          </Button>
+        </p>
+      )}
+      {holidays.length > 0 && open && <p className="hint">{t("side.holidays.intro")}</p>}
+      {holidays.length > 0 && open && (
         <RowList>
           {holidays.map((h) => (
             <Row

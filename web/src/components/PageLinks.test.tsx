@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
+import { fakeSettings, settingItem } from "../lib/settings-fixtures";
 import { Refuse, fakeApi, renderApp } from "../test-utils";
 import { PageLinks, middleCut, webAddress } from "./PageLinks";
 
@@ -176,4 +177,95 @@ test("text typed while a link's save is still answering stays in the form", asyn
   expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Next one");
   // The address was not touched, so it is cleared as before.
   expect(screen.getByRole("textbox", { name: "Address" })).toHaveValue("");
+});
+
+test("the add row is above the list, and a link's name changed where it stands is one save with Undo (S-1352)", async () => {
+  const user = userEvent.setup();
+  const calls = show([board, schedule]);
+  const list = await screen.findByRole("list", { name: "Quick links" });
+  const add = screen.getByRole("button", { name: "Add this link" });
+  expect(add.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // One line per link: its name, its address, Remove; no second form is open.
+  expect(within(list).queryAllByRole("textbox")).toHaveLength(0);
+  await user.click(within(list).getByRole("button", { name: "Change Planning board" }));
+  const name = within(list).getByRole("textbox", { name: "Name" });
+  expect(name).toHaveValue("Planning board");
+  await user.clear(name);
+  await user.type(name, "Plan{enter}");
+  await waitFor(() => expect(sent(calls)).toEqual([{ "ui.links": [{ ...board, name: "Plan" }, schedule] }]));
+  expect(await screen.findByText(/Plan changed in your quick links/)).toBeInTheDocument();
+  expect(within(list).queryByRole("textbox")).toBeNull();
+});
+
+test("a link changed to another link's address is refused in words, and Escape leaves it as it was (S-1352)", async () => {
+  const user = userEvent.setup();
+  const calls = show([board, schedule]);
+  await user.click(await screen.findByRole("button", { name: "Change Planning board" }));
+  const address = screen.getAllByRole("textbox", { name: "Address" }).at(-1)!;
+  await user.clear(address);
+  await user.type(address, schedule.address);
+  await user.keyboard("{enter}");
+  expect(await screen.findByText(/already in your quick links, as Team schedule/)).toBeInTheDocument();
+  expect(sent(calls)).toEqual([]);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+});
+
+describe("the list of links is changed, never sent whole from what was drawn (S-2459)", () => {
+  const third = { name: "Room plan", address: `${WEB}rooms.example.org/plan` };
+  const KEY = "ui.links";
+  const start = (value: unknown[], hold?: () => Promise<unknown>) => {
+    const calls = fakeSettings([settingItem(KEY, { type: "other", value, default: [] })], {}, hold);
+    renderApp(<PageLinks />);
+    return calls;
+  };
+
+  test("two links removed one after the other are both gone", async () => {
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    const calls = start([board, schedule, third], () => held);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Remove Planning board" }));
+    await user.click(screen.getByRole("button", { name: "Remove Team schedule" }));
+    answer();
+    await waitFor(() => expect(calls.value(KEY)).toEqual([third]));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("a link added in another window stays when one is added, changed or removed here", async () => {
+    const calls = start([board]);
+    const user = userEvent.setup();
+    const remove = await screen.findByRole("button", { name: "Remove Planning board" });
+    calls.elsewhere(KEY, [third, board]);
+    await user.click(remove);
+    await waitFor(() => expect(calls.value(KEY)).toEqual([third]));
+    calls.elsewhere(KEY, [third, board]);
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "Team schedule");
+    await user.type(screen.getByRole("textbox", { name: "Address" }), schedule.address);
+    await user.click(screen.getByRole("button", { name: "Add this link" }));
+    await waitFor(() => expect(calls.value(KEY)).toEqual([third, board, schedule]));
+    await user.click(await screen.findByRole("button", { name: "Change Team schedule" }));
+    calls.elsewhere(KEY, [third, schedule]);
+    const name = within(screen.getByRole("list", { name: "Quick links" })).getByRole("textbox", { name: "Name" });
+    await user.clear(name);
+    await user.type(name, "Team{enter}");
+    await waitFor(() => expect(calls.value(KEY)).toEqual([third, { ...schedule, name: "Team" }]));
+  });
+
+  test("a link that another window took out is not put back by a change to it until the person, told of it, saves again", async () => {
+    const calls = start([board, schedule]);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Change Planning board" }));
+    const field = () => within(screen.getByRole("list", { name: "Quick links" })).getByRole("textbox", { name: "Name" });
+    await user.clear(field());
+    await user.type(field(), "Plan");
+    calls.elsewhere(KEY, [schedule]);
+    await user.type(field(), "{enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This was changed since you opened it.");
+    expect(calls.value(KEY)).toEqual([schedule]);
+    expect(field()).toHaveValue("Plan");
+    // Told of it, the person can still want the link: saving again adds it.
+    await user.type(field(), "{enter}");
+    await waitFor(() => expect(calls.value(KEY)).toEqual([schedule, { ...board, name: "Plan" }]));
+  });
 });

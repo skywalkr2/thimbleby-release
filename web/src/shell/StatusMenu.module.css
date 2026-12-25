@@ -1,8 +1,13 @@
 /* One column, the most urgent first (a restart, a failure, then what is fine); one pattern for every section: a dot and its name, the
    words, then the action. The popover keeps to the window's height and scrolls inside. */
 .dialog {
-  max-height: min(80vh, 640px); overflow-y: auto; overscroll-behavior: contain;
-  /* Where there is more above or below, a fade says so: the covers follow the content, the shadows stay at the edges. */
+  max-height: min(80vh, 640px); display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0;
+}
+/* The list of states scrolls inside the popover, and the row that says when the screen last updated, with Refresh, is its footer
+   outside the scroll box: it never covers a row, and its button is never cut off by the end of the box. Where there is more above
+   or below, a fade says so: the covers follow the content, the shadows stay at the edges. */
+.scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   --fade: color-mix(in srgb, var(--surface-raised) 0%, transparent);
   --edge: color-mix(in srgb, var(--text) 20%, transparent);
   background:
@@ -11,11 +16,8 @@
     radial-gradient(farthest-side at 50% 0, var(--edge), transparent) center top / 100% 10px no-repeat scroll,
     radial-gradient(farthest-side at 50% 100%, var(--edge), transparent) center bottom / 100% 10px no-repeat scroll,
     var(--surface-raised);
-  padding-bottom: var(--space-4);
 }
-/* The row that says when the screen last updated, with Refresh, stays at the bottom edge of the scrolling list, so its button is never
-   cut off by the end of the box; the rows after it (spend) scroll under it. */
-.state[data-state="updates"] { position: sticky; bottom: 0; background: var(--surface-raised); border-top: 1px solid var(--border); border-bottom: 0; padding-bottom: var(--space-4); }
+.state[data-state="updates"] { flex: none; background: var(--surface-raised); border-top: 1px solid var(--border); border-bottom: 0; padding-bottom: var(--space-4); }
 /* On a phone the same states are the shared sheet's content. */
 .sheet { max-height: 100%; }
 .states { list-style: none; margin: 0; padding: 0; display: grid; }

@@ -10,6 +10,8 @@
 .tip {
   position: absolute; z-index: 30; inset-inline-start: 0; top: 100%; margin-top: var(--space-1); display: none;
   width: max-content; max-width: min(36rem, calc(100vw - 2 * var(--space-4)));
+  /* `--tip-room` is how far it is from the title to the window's edge: a tip wider than that moves back by the difference. */
+  transform: translateX(min(0px, calc(var(--tip-room, 100%) - 100%)));
   background: var(--text); color: var(--canvas); border-radius: var(--radius-md); box-shadow: var(--elev-2);
   padding: var(--space-2) var(--space-3); font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-regular);
   white-space: pre-line; overflow-wrap: anywhere; text-align: start; pointer-events: none;

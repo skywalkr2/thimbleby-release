@@ -300,7 +300,7 @@ test("in the context of a project the panel is looked up for that project; witho
 test("a panel the project's add-on doesn't show there says the list didn't load, not an empty one", async () => {
   fakeApi({ "GET panels?project=PRJ-1": () => [], "GET panels/demo/goals/rows?project=PRJ-1": () => rows });
   renderApp(<Panel name="demo/goals" project="PRJ-1" onOpenRecord={() => {}} />);
-  expect(await screen.findByText("This list didn't load.")).toBeInTheDocument();
+  expect(await screen.findByText("This list couldn't be loaded.")).toBeInTheDocument();
 });
 
 function documentPanel(): S["PanelView"] {

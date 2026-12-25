@@ -1,7 +1,7 @@
 // Any record's page: its ordinary fields as a list of labelled values, each long text with its versions and working
 // copies, and what the plugins offer on it (design 5.3, 7.2). Nothing here knows what kind of record it is.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApiError, api, type S } from "../lib/api";
 import { deliveryLines, type Delivery, type DeliveryFields } from "../lib/deliveries";
 import { resolveOffers, usePluginActions, useTaskKinds, type Offer } from "../lib/plugin-actions";
@@ -25,12 +25,14 @@ import { OriginLink, hasOrigin } from "./Origin";
 import { useIsNarrow } from "../lib/media";
 import { PersonDrawer, heldReach, kindLabel, useContactKinds } from "./PersonForm";
 import { PersonReach } from "./PersonReach";
+import { MenuButton } from "../ui/MenuButton";
 import { PersonAvatar } from "./PersonAvatar";
 import { FilesFromCard, PersonFilesList, usePersonFiles } from "./PersonFiles";
 import { useAddTodo } from "./AddTodo";
 import { useSideSlot } from "../lib/marks";
 import { useForgetPerson } from "./ForgetPerson";
 import { onWorkSide, usePersonMenu } from "./PersonMenu";
+import { useSamePerson } from "./SamePerson";
 import { PersonPicker } from "./PersonPicker";
 import { AgendaSection } from "./AgendaList";
 import { Attendees } from "./Attendees";
@@ -38,7 +40,6 @@ import { DAYS_OFF_FIELDS, DaysOff } from "./DaysOff";
 import { MeetingPrep } from "./MeetingPrep";
 import { useInvitationActs } from "./InvitationActs";
 import { useEventActs } from "./EventActs";
-import { AddressText } from "../ui/AddressText";
 import { useMessageActs } from "./MessageActs";
 import { useVersionActs } from "./SameDocument";
 import { ProjectKnows } from "./ProjectKnows";
@@ -47,6 +48,10 @@ import { SideHolidays } from "./SideHolidays";
 import { SidePeople } from "./SidePeople";
 import { useSideOf, useSides } from "../lib/sides";
 import { recordView, toHash, viewHref, type View } from "../lib/views";
+import { viewNameKey, wayBack } from "../lib/view-names";
+import { NotFound } from "../ui/NotFound";
+import { PersonSidesRow } from "./PersonSidesRow";
+import { ChangeTodoDue, ChangeTodoOwner } from "./TodoInPlace";
 import { revealOrKeep } from "../lib/reveal";
 import { PromiseWhy } from "./PromiseWhy";
 import { useNoted } from "./NoteBox";
@@ -56,6 +61,7 @@ import { CONVERSATION_KINDS, RecordConversation } from "./RecordConversation";
 import { RecordActivity } from "./RecordActivity";
 import { RefreshedLines } from "./RefreshedLines";
 import { RowMenu, type MenuAction } from "./RowMenu";
+import { PICKED_FROM, textsOf, useRememberPassword } from "./RememberPassword";
 import { SafeLink, domainOf } from "./SafeText";
 import { PersonSides } from "./PersonSides";
 import { Unfiled } from "./Unfiled";
@@ -71,11 +77,12 @@ import { plainTitle } from "../lib/title-dates";
 import { offeredInForm, shownAsDetail } from "../lib/record-internals";
 import { useEditDetailsOfTodo } from "./EditDetailsOfTodo";
 import { EntryEditor, NoteEditor } from "./EntryDetailsEditor";
+import { AddTracking } from "./DeliveryTracking";
 import { useFocusAfterRender } from "../lib/focus-after-render";
-import { Button, ButtonLink } from "../ui/Button";
+import { AddressText } from "../ui/AddressText";
+import { Button, MenuTriggerButton } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { PageHeader } from "../ui/PageHeader";
-import { ClampedText } from "../ui/ClampedText";
 import { Pill } from "../ui/Pill";
 import { ProjectStatusMark } from "./ProjectStatusMark";
 import { statusDisagrees } from "../lib/project-health";
@@ -92,25 +99,17 @@ import { Row } from "../ui/Row";
 import { RowList } from "../ui/RowList";
 import { useLoadFailure } from "../lib/load-failure";
 import { useWrite } from "../lib/write";
+import { RecordFactInPlace, inPlace } from "./RecordFactInPlace";
+import { undone } from "../lib/undo-outcome";
 /** How an entry repeats, in words: "Every week, until Dec 31". */
 function repeatLines(value: { every?: string; until?: string | null } | null, t: (key: string, vars?: Record<string, string | number>) => string, dayText: (iso: string) => string): string[] {
   if (!value?.every) return [];
   return [value.until ? t("record.repeat_until", { how: t(`meeting.repeat.${value.every}`), date: dayText(value.until) }) : t(`meeting.repeat.${value.every}`)];
 }
 
-/** Where a page that is gone sends the person: the list its kind belongs to (the view and the name of that list), else Today. */
-const GONE_BACK: Record<string, [View, string]> = {
-  project: ["records/projects", "nav.projects"],
-  organization: ["records/people", "nav.people"],
-  person: ["records/people", "nav.people"],
-  action: ["work/open", "nav.open"],
-  note: ["records/notes", "nav.notes"],
-  file: ["records/files", "nav.files"],
-};
-
 /** `embedded` draws the page inside a list's detail pane (design 7.13): the pane's own head carries the name and the way to this
  * page, so the page keeps its actions and details but says its name only to a screen reader and has no way back. */
-export function RecordPage(props: { kind: string; id: string; onBack: () => void; /** The way back's words when the page was opened from a screen that has its own name for it. */ backLabel?: string; embedded?: boolean }) {
+export function RecordPage(props: { kind: string; id: string; /** The date of a repeating entry the page was opened for. */ occurrence?: string | null; onBack: () => void; /** Where the way back goes, and its name: the screen the page was opened from, else its own list. */ backView?: View; backLabel?: string; embedded?: boolean }) {
   const { t, tn, has } = useWords();
   const { kind, id } = props;
   const record = useQuery({ queryKey: ["record", kind, id], queryFn: () => api.record(kind, id) });
@@ -151,15 +150,15 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
   // A person's page also knows how you were last in touch, their dates and what matters to them, and says how each open item
   // relates to them; the details panel and the open list carry these, so none is said twice.
   const memory = useQuery({ queryKey: ["person-memory", id], queryFn: () => api.personMemory(id), enabled: kind === "person" && !isSelf });
-  // Drafting a message to them is the Follow-ups drafting: it is offered when something is waiting to go out to them or on them.
-  const followups = useQuery({ queryKey: ["followups"], queryFn: api.followups, enabled: kind === "person" && !isSelf });
-  const toDraft = (followups.data ?? []).some((s) => !s.is_pm && s.person === id && s.questions.length + s.actions.length + (s.later ?? []).length > 0);
   const filesFrom = usePersonFiles(id, kind === "person" && !isSelf);
   const kinds = useContactKinds();
+  const [addingStaff, setAddingStaff] = useState(false);
+  // With an address on file the hint no longer asks for one.
+  const hasEmail = Object.entries(heldReach(record.data?.fields.how_to_reach)).some(([kind, values]) => kind.trim().toLocaleLowerCase() === "email" && values.length > 0);
   const [tab, setTab] = useState<"overview" | "open" | "everything" | "files" | "activity">("overview");
   const waitingOnYou = kind === "question" && questionFields?.status === "open" && !!me.data?.person && questionFields?.to === me.data.person;
   const questionMenu = useQuestionMenu(
-    { id, title: String(questionFields?.title ?? ""), text: String(questionFields?.text ?? "") },
+    { id, version: record.data?.version, title: String(questionFields?.title ?? ""), text: String(questionFields?.text ?? "") },
     { canMarkSent: questionFields?.status === "open" },
   );
   // "Not mine to track" is offered for an open to-do or question that a watched source handed in.
@@ -170,30 +169,54 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
     change.entry,
     ...(kind === "action" || kind === "question" ? (stillOpen ? notMine.entries : []) : []),
   ];
+  // A password or a code said in a fact, a note or a to-do is picked out of its words here.
+  const remember = useRememberPassword();
+  const pickFrom = PICKED_FROM.has(kind) ? textsOf(record.data?.fields ?? {}) : [];
+  const rememberEntry: MenuAction[] = pickFrom.length
+    ? [{ id: "remember-password", label: t("passwords.remember"), run: () => remember.open({ how: "picked", record: { kind: kind as "fact" | "note" | "action", id }, texts: pickFrom }) }]
+    : [];
   // A saved message can be replied to, forwarded or filed: each drafts an act that opens in Waiting to go out.
   const message = useMessageActs(id, String(record.data?.fields.title ?? ""), kind === "source");
   // A saved file from a watched folder can be said to be the same document as another, or not (design 6.2).
   const versions = useVersionActs(kind === "source" ? id : null);
   // An invitation on a calendar entry can be answered the same way.
   const invite = useInvitationActs(id, kind === "event" && record.data?.fields.invitation === true);
+  // Which date of a repeating entry the prep on this page is for: the one its prep names (the same read as `MeetingPrep`'s).
+  const prepOn = useQuery({ queryKey: ["meeting-prep", id, props.occurrence ?? null], queryFn: () => api.meetingPrep(id, props.occurrence), enabled: kind === "event" && !!record.data && !record.data.fields.delivery });
   // An event that is the person's own on a connected calendar can be moved or cancelled, each through the same yes.
-  const eventActs = useEventActs(id, { start: record.data?.fields.start as string | undefined, end: record.data?.fields.end as string | null | undefined }, kind === "event");
+  // An entry that repeats is changed from the date this page is about, never from its first one, which may be long over; until that
+  // date is read nothing is offered.
+  const repeats = kind === "event" && !!record.data?.fields.repeat && !record.data.fields.delivery;
+  const onDate = repeats && prepOn.data?.occurrence ? { was: prepOn.data.occurrence, start: prepOn.data.start, end: prepOn.data.end } : undefined;
+  const eventActs = useEventActs(
+    id,
+    { start: record.data?.fields.start as string | undefined, end: record.data?.fields.end as string | null | undefined },
+    kind === "event" && !(repeats && prepOn.isLoading),
+    undefined,
+    onDate,
+    true,
+  );
   // A to-do that is open can be marked done from its page, with Undo.
   const act = useAct();
   const noted = useNoted();
   const markDone = () =>
     void act(
       () => api.actionStatus(id, "done"),
-      (result) => ({ message: noted(name ? t("toast.action_done_named", { text: name }) : t("toast.action_done"), result.request), undo: () => api.actionStatus(id, "open") }),
+      (result) => ({ message: noted(name ? t("toast.action_done_named", { text: name }) : t("toast.action_done"), result.request, result.questions_closed), undo: () => undone(api.actionStatus(id, "open")) }),
     );
   // A person who is gone is either removed (the record is kept, so Restore brings them back) or was never there.
   const removal = useQuery({ queryKey: ["person-removal", id], queryFn: () => api.personRemoval(id), enabled: kind === "person" && record.isError && record.error instanceof ApiError && record.error.status === 404 });
   const restore = (who: string) =>
     void act(
       () => api.restorePerson(id),
-      () => ({ message: t("toast.restored", { name: who }), undo: () => api.removePerson(id) }),
+      () => ({ message: t("toast.restored", { name: who }), undo: () => undone(api.removePerson(id)) }),
     );
   const [editing, setEditing] = useState(false);
+  // The name is said by the heading, so it is changed from Rename beside it rather than a row of its own.
+  const [renaming, setRenaming] = useState(false);
+  const renameButton = useRef<HTMLButtonElement>(null);
+  // A kind of contact detail the person chose to add from the card (Add…, or "Add an email to write to"): its row opens with its box.
+  const [wanted, setWanted] = useState<{ kind: string; n: number } | null>(null);
   // A person and a project are edited in the same drawer as on their own screens.
   const drawer = kind === "person" ? (people.data ?? []).find((p) => p.id === id) : kind === "project" ? (projects.data ?? []).find((p) => p.id === id) : undefined;
   // A note and an entry the app keeps itself are edited in a drawer, like a to-do; an entry read from a calendar is changed there.
@@ -227,20 +250,31 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
   const isDelivery = kind === "event" && !!data?.fields.delivery;
   // A team's days off and a person's time away are edited in their own section, not in the form of ordinary details.
   const hasDaysOff = kind === "team" || kind === "person";
-  const offered = editableFields(fields.data?.fields ?? []).filter((f) => !(hasDaysOff && DAYS_OFF_FIELDS.has(f.name)) && offeredInForm(kind, f.name));
+  // A name, a note, a status or an owner changes where it is said (S-1660); the Edit form keeps the rest. A side's page changes only
+  // what it shows.
+  const changesInPlace = (f: S["FieldView"]) => inPlace(kind, f, record.data?.fields[f.name]) && (!isSide || SIDE_FIELDS.has(f.name));
+  const factsInPlace = (fields.data?.fields ?? []).filter(changesInPlace);
+  const offered = editableFields(fields.data?.fields ?? []).filter((f) => !(hasDaysOff && DAYS_OFF_FIELDS.has(f.name)) && offeredInForm(kind, f.name) && !changesInPlace(f));
   // The record's name, never its id: the page says it (a person is named by their full name).
   // While what resolves the names is still on its way the page has no name yet, and no detail: an id is never shown.
   // A record that isn't there (removed, or an address with a wrong id) is said so; trying again can't bring it back.
   const gone = record.isError && record.error instanceof ApiError && record.error.status === 404;
   const failure = useLoadFailure(record);
+  // The one way back: the screen this page was opened from, named; opened directly, the page's own list.
+  const ownList = wayBack(null, kind, props.id, { justMe, personal });
+  const backView: View = props.backView ?? ownList.view;
+  const backLabel = props.backLabel ?? t(props.backView ? (viewNameKey(props.backView) ?? "nav.home") : ownList.key);
   const settled = !page.isPending && !people.isPending && !projects.isPending;
   // A project whose typed status disagrees with what the app sees: the page says why, and its first action is Update status.
   const projectSeen = kind === "project" ? (projects.data ?? []).find((x) => x.id === id) : undefined;
   const projectOut = !!projectSeen && statusDisagrees(projectSeen);
   const due = kind === "action" && typeof data?.fields.due === "string" ? data.fields.due : null;
-  const name = data && settled ? plainTitle(page.data?.name || shown("title", data.fields.title)[0] || shown("name", data.fields.name)[0] || "", due) : "";
+  // A note the person wrote is titled by its first line as they wrote it.
+  const ownNote = kind === "note" && data?.fields.trust !== "untrusted";
+  const named = data && settled ? page.data?.name || shown("title", data.fields.title)[0] || shown("name", data.fields.name)[0] || "" : "";
+  const name = ownNote ? named : plainTitle(named, due);
   const ownOrganization = kind === "project" ? sides.find((s) => s.project === id) : undefined;
-  type Row = { name: string; label?: string; lines: Array<string | { label: string; url: string }>; link?: { text: string; href: string }; links?: Array<{ text: string; href: string }>; muted?: boolean; onAdd?: () => void; reach?: string };
+  type Row = { custom?: ReactNode; name: string; label?: string; lines: Array<string | { label: string; url: string }>; link?: { text: string; href: string }; links?: Array<{ text: string; href: string }>; muted?: boolean; onAdd?: () => void; reach?: string; open?: number; after?: ReactNode };
   const person = kind === "person" ? (people.data ?? []).find((p) => p.id === id) : undefined;
   // Someone forgotten has no details left and none can be added, so no control here offers to edit them.
   const forgottenOn = person?.forgotten_on ?? null;
@@ -283,7 +317,12 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
           .filter((row) => !(NAME_FIELDS.has(row.name) && row.lines.length === 1 && row.lines[0] === name))
           // An organization's note is the line under its title.
           .filter((row) => !(kind === "organization" && row.name === "notes"))
-          .filter((row) => row.lines.length > 0),
+          .map((row) =>
+            kind === "event" && row.name === "delivery" && !(data.fields.delivery as DeliveryFields | null)?.tracking && data.fields.cancelled !== true && !forgottenOn
+              ? { ...row, after: <AddTracking record={data} /> }
+              : row,
+          )
+          .filter((row) => row.lines.length > 0 || !!row.after),
       )
     : [];
   // A to-do's owner and day are said once, in words, at the head of its details.
@@ -293,7 +332,11 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
     const dueText = typeof data.fields.due === "string" && data.fields.due ? day(data.fields.due) : t("promise.no_date");
     // Someone with only their own life is not told who does their own to-do.
     const mine = justMe && owners.length > 0 && owners.every((o) => o.person === me.data?.person);
-    generic.unshift(...(mine ? [] : [{ name: "todo_owner", lines: [named.length > 0 ? named.join(", ") : t("open.nobody")] }]), { name: "todo_due", lines: [dueText] });
+    const todo = { id, text: String(data.fields.text ?? data.fields.title ?? name), version: data.version };
+    generic.unshift(
+      ...(mine ? [] : [{ name: "todo_owner", lines: [named.length > 0 ? named.join(", ") : t("open.nobody")], after: data.fields.status !== "open" ? undefined : <ChangeTodoOwner todo={todo} owners={owners as Array<{ person: string; team?: string }>} people={people.data ?? []} /> }]),
+      { name: "todo_due", lines: [dueText], after: data.fields.status !== "open" ? undefined : <ChangeTodoDue todo={{ ...todo, due: typeof data.fields.due === "string" ? data.fields.due : null }} /> },
+    );
   }
   // A delivery says when it is expected first, as one line from its first day to its last.
   if (data && settled && isDelivery) {
@@ -325,14 +368,28 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
   if (data && settled && kind === "person") {
     // Each kind lists every value the person has of it, with Remove and Add in place; the first two kinds are offered even when empty.
     const held = heldReach(data.fields.how_to_reach);
-    // A kind with nothing yet is not a row of its own with its own Add: one "Add contact details" row opens the person's details.
-    let emptyKind = false;
-    kinds.forEach((ck, i) => {
+    // A kind with nothing yet is not a row of its own: one Add… menu lists the kinds still missing, and choosing one opens its box
+    // in place. A kind the person asked for stays a row, with its box open.
+    const missing: string[] = [];
+    kinds.forEach((ck) => {
       const found = Object.keys(held).some((k) => k.trim().toLocaleLowerCase() === ck.trim().toLocaleLowerCase());
-      if (found) personRows.push({ name: `reach-${ck}`, label: kindLabel(ck), lines: [], reach: ck });
-      else if (i < 2) emptyKind = true;
+      if (found || wanted?.kind === ck) personRows.push({ name: `reach-${ck}`, label: kindLabel(ck), lines: [], reach: ck, open: wanted?.kind === ck ? wanted.n : undefined });
+      else missing.push(ck);
     });
-    if (emptyKind && drawer && !forgottenOn) personRows.push({ name: "reach-add", label: t("person.row.contact"), lines: [t("person.add_contact")], onAdd: () => setEditing(true) });
+    if (missing.length > 0 && drawer && !forgottenOn) {
+      personRows.push({
+        name: "reach-add",
+        label: t("person.row.contact"),
+        lines: [],
+        after: (
+          <MenuButton
+            placement="bottom start"
+            groups={[{ id: "add", entries: missing.map((ck) => ({ id: ck, label: kindLabel(ck), run: () => setWanted({ kind: ck, n: (wanted?.n ?? 0) + 1 }) })) }]}
+            trigger={<MenuTriggerButton variant="quiet" size="sm" icon="plus" className={styles.add}>{t("person.add_menu")}</MenuTriggerButton>}
+          />
+        ),
+      });
+    }
     const role = String(data.fields.role ?? "").trim();
     const who = person && !isSelf ? whoTheyAre(person, personal, sides, t) : role;
     // Who they are is the line under their name, so the card does not say it again; a role that line doesn't say is a row of its own.
@@ -354,7 +411,16 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
     }
     if (person && !justMe && sides.length > 0) {
       const named = (person.sides ?? []).map((sid) => (sid === personal ? t("sides.filter.personal") : sides.find((x) => x.project === sid)?.name)).filter((n): n is string => !!n);
-      if (named.length > 0) personRows.push({ name: "sides", label: labelOf("sides"), lines: named });
+      if (named.length > 0) {
+        const places = [...(personal ? [{ id: personal, name: t("sides.filter.personal") }] : []), ...sides.map((x) => ({ id: x.project, name: x.name }))];
+        // Not for the person's own page or someone forgotten: the sides are changed where they are said.
+        personRows.push({
+          name: "sides",
+          label: labelOf("sides"),
+          lines: named,
+          ...(isSelf || forgottenOn ? {} : { custom: <PersonSidesRow person={id} version={person.version} name={name} held={person.sides ?? []} places={places} /> }),
+        });
+      }
     }
     if (!isSelf && memory.data) {
       const touch = memory.data.last_in_touch;
@@ -379,7 +445,35 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
   // A message that was received the minute it was sent says it once.
   const sentLines = generic.find((row) => row.name === "sent_at")?.lines.join("|");
   const sameTime = (row: Row) => kind === "source" && row.name === "received_at" && sentLines !== undefined && row.lines.join("|") === sentLines;
-  const rows = kind === "person" ? personRows : generic.filter((row) => !FOLDED.has(row.name) && !sameTime(row) && !(peopleLine && row === peopleUnderName));
+  const placed = new Set(factsInPlace.map((f) => f.name));
+  const inPlaceRows: Row[] =
+    data && settled && !forgottenOn
+      ? factsInPlace
+          .filter((f) => !(kind === "organization" && f.name === "notes") && f.name !== "name")
+          .map((f) => {
+            const plain = generic.find((row) => row.name === f.name)?.lines.filter((l): l is string => typeof l === "string");
+            const said = plain && plain.length > 0 ? plain : shown(f.name, data.fields[f.name]).filter(Boolean);
+            return {
+              name: f.name,
+              lines: [],
+              custom: (
+                <RecordFactInPlace
+                  kind={kind}
+                  record={data}
+                  field={f}
+                  label={labelOf(f.name)}
+                  people={people.data ?? []}
+                  projects={projects.data ?? []}
+                  shown={said.length > 0 ? said.map((line, i) => <div key={i}>{line}</div>) : <span className="muted">{t("record.none")}</span>}
+                />
+              ),
+            };
+          })
+      : [];
+  const rows =
+    kind === "person"
+      ? personRows
+      : [...inPlaceRows, ...generic.filter((row) => !placed.has(row.name) && !FOLDED.has(row.name) && !sameTime(row) && !(peopleLine && row === peopleUnderName))];
   const folded = kind === "person" ? [] : generic.filter((row) => FOLDED.has(row.name));
   // How each open item relates to the person whose page this is, in a few words.
   const how = new Map<string, string>();
@@ -392,11 +486,18 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
       if (!how.has(a.id) && (a.owners ?? []).some((o) => o.includes(page.data?.name ?? "\u0000"))) how.set(a.id, t("person.rel.theirs", { name: first }));
     }
   }
+  const nameInPlace = data && settled && !forgottenOn ? factsInPlace.find((f) => f.name === "name") : undefined;
+  // An organization's note is said once, under its title, and changed there.
+  const notesInPlace = kind === "organization" && !forgottenOn ? factsInPlace.find((f) => f.name === "notes") : undefined;
   const staff = kind === "organization" ? (people.data ?? []).filter((p) => p.org === id) : [];
   const heading = isSelf && name ? t("record.you_named", { name }) : name;
   const openCount = (page.data?.open_actions.length ?? 0) + (isSelf ? 0 : (page.data?.open_questions.length ?? 0));
   const forgetting = useForgetPerson({ id, name: name || "", version: data?.version });
-  const menuOf = usePersonMenu(() => setEditing(true), isSelf ? undefined : forgetting.open);
+  // The page of an entry that became part of another opens the one that stands.
+  const same = useSamePerson((kept) => {
+    if (kept.id !== id) window.location.hash = toHash(recordView("person", kept.id));
+  }, true);
+  const menuOf = usePersonMenu(() => setEditing(true), isSelf ? undefined : forgetting.open, isSelf ? undefined : same.open);
   const addTodo = useAddTodo();
   const slotOf = useSideSlot();
 
@@ -404,12 +505,15 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
   const isPerson = kind === "person";
   // A person's page has tabs: the overview, everything open with them, and the whole history.
   const tabbed = isPerson && !isSelf;
+  // On a page with a write box, the history (Activity) comes after the box, and the cost line under the box is last.
+  const activityInConversation = CONVERSATION_KINDS.has(kind) && !(isPerson && !isSelf) && (!tabbed || tab === "overview");
   const activity = page.data && (
     <RecordActivity
       page={page.data}
-      show={tabbed ? (tab === "open" ? ["completed", "facts", "repeat"] : tab === "everything" ? ["completed", "facts", "repeat", "activity"] : ["activity"]) : ["repeat", "completed", "facts", "activity"]}
+      show={tabbed ? (tab === "open" ? ["completed", "facts", "repeat"] : tab === "everything" ? ["completed", "facts", "repeat", "activity"] : ["activity"]) : activityInConversation ? ["repeat", "completed", "facts"] : ["repeat", "completed", "facts", "activity"]}
       shown={tabbed ? (tab === "overview" ? 3 : 20) : undefined}
       quietHeading={tabbed && (tab === "activity" || tab === "everything")}
+      emptyNote={activityInConversation}
     />
   );
   // Everything with them: what is open, what finished and the whole history, in one list.
@@ -468,8 +572,10 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
                         <a href={link.href}>{link.text}</a>
                       </div>
                     ))
+                  ) : row.custom ? (
+                    row.custom
                   ) : row.reach ? (
-                    <PersonReach person={id} name={name} kind={row.reach} held={data.fields.how_to_reach} />
+                    <PersonReach key={`${row.reach}-${row.open ?? 0}`} person={id} name={name} kind={row.reach} held={data.fields.how_to_reach} autoOpen={row.open !== undefined} />
                   ) : row.onAdd ? (
                     <Button variant="quiet" size="sm" icon="plus" className={styles.add} onClick={row.onAdd}>
                       {row.lines[0] as string}
@@ -481,6 +587,7 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
                       </div>
                     ))
                   )}
+                  {row.after}
                   {kind === "project" && row.name === "status" && projectOut && (
                     <div data-detail-status-mark="">
                       <ProjectStatusMark project={projectSeen!} />
@@ -501,7 +608,7 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
                   <dt>{row.label ?? labelOf(row.name)}</dt>
                   <dd>
                     {row.lines.map((line, i) => (
-                      <div key={i}>{typeof line === "string" ? line : <SafeLink label={line.label || domainOf(line.url) || line.url} url={line.url} />}</div>
+                      <div key={i}>{typeof line === "string" ? <AddressText text={line} /> : <SafeLink label={line.label || domainOf(line.url) || line.url} url={line.url} />}</div>
                     ))}
                   </dd>
                 </Definition>
@@ -522,36 +629,46 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
     </div>
   );
 
+  // A page that is not there is the one not-found page; a person who was removed is told so, with the way to bring them back.
+  if (!props.embedded && gone && !(isPerson && (removal.isPending || removal.data?.state === "removed"))) {
+    return <NotFound back={{ label: backLabel, name: t("record.back_named", { where: backLabel }), href: viewHref(backView), onClick: props.onBack }} />;
+  }
   return (
     <section className="panel-section record-page" aria-labelledby="record-title" data-embedded={props.embedded ? "" : undefined}>
       {/* A page that is gone is headed like every missing page: a title, one line and one way on. */}
       <PageHeader
         id="record-title"
         level={props.embedded ? 3 : 1}
-        title={props.embedded ? <span className="sr">{heading}</span> : heading ? <ClampedText text={heading}>{heading}</ClampedText> : gone ? t("record.not_found.title") : heading}
+        title={props.embedded ? <span className="sr">{heading}</span> : heading && kind !== "note" ? <span className={styles.wholeTitle}>{heading}</span> : heading ? heading : gone ? (removal.data?.name || t("person.removed_someone")) : heading}
         kind={!props.embedded && !isSide && !isSelf && !gone && !isPerson ? <Pill tone="neutral">{justMe && kind === "project" ? t("record.kind.area") : sideName ? t("record.kind.project_in", { side: sideName }) : isDelivery ? t("record.kind.delivery") : has(`record.kind.${kind}`) ? t(`record.kind.${kind}`) : readableTail(kind)}</Pill> : undefined}
         subtitle={
           isPerson && person && !isSelf ? (
             whoTheyAre(person, personal, sides, t) || undefined
           ) : kind === "organization" && data && settled ? (
             <>
-              {String(data.fields.notes ?? "").trim() && <span>{String(data.fields.notes).trim()}</span>}
-              {String(data.fields.notes ?? "").trim() && <br />}
+              {notesInPlace ? (
+                <RecordFactInPlace
+                  kind={kind}
+                  record={data}
+                  field={notesInPlace}
+                  label={labelOf("notes")}
+                  people={[]}
+                  projects={[]}
+                  shown={String(data.fields.notes ?? "").trim() || <span className="muted">{t("record.no_note")}</span>}
+                />
+              ) : (
+                <>
+                  {String(data.fields.notes ?? "").trim() && <span>{String(data.fields.notes).trim()}</span>}
+                  {String(data.fields.notes ?? "").trim() && <br />}
+                </>
+              )}
               <span>{[tn("orgs.people", staff.length), tn("orgs.open_items", openCount)].join(" \u00b7 ")}</span>
             </>
           ) : kind === "project" && projectSeen && statusDisagrees(projectSeen) ? (
             <ProjectStatusMark project={projectSeen} />
           ) : peopleLine || (eventActs.calledOff ? t("calledoff.on_hold") : undefined)
         }
-        crumb={
-          isPerson ? (
-            <>
-              <a href={viewHref("records/people")}>{t("setup.people")}</a>
-              <span aria-hidden="true">›</span>
-            </>
-          ) : undefined
-        }
-        back={props.embedded || isPerson || (gone && !isPerson) ? undefined : { label: props.backLabel ?? t("record.back"), onClick: props.onBack }}
+        back={props.embedded ? undefined : { label: backLabel, name: t("record.back_named", { where: backLabel }), href: viewHref(backView), onClick: props.onBack }}
         primary={
           data && message.options && !message.options.from_automated ? (
             <Button variant="primary" onClick={() => message.ask("reply")}>
@@ -561,6 +678,16 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
             <Button variant="primary" onClick={markDone}>
               {t("followups.mark_done")}
             </Button>
+          ) : asCard && data && person && !forgottenOn ? (
+            hasEmail ? (
+              <Button variant="primary" onClick={() => { if (!revealOrKeep("person", id)) window.location.hash = toHash("work/followups"); }}>
+                {t("person.draft")}
+              </Button>
+            ) : (
+              <Button variant="primary" icon="plus" onClick={() => setWanted({ kind: kinds.find((k) => k.trim().toLocaleLowerCase() === "email") ?? "email", n: (wanted?.n ?? 0) + 1 })}>
+                {t("person.add_email_to_write", { name: firstName })}
+              </Button>
+            )
           ) : asCard && data && person ? (
             <Button variant="primary" icon="plus" onClick={() => addTodo.open("", id)}>
               {t("person.add_todo")}
@@ -582,14 +709,19 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
         actions={
           data ? (
             <>
-              {asCard && data && person && toDraft && (
-                <Button onClick={() => { if (!revealOrKeep("person", id)) window.location.hash = toHash("work/followups"); }}>
-                  {t("person.draft")}
+              {asCard && data && person && !forgottenOn && (
+                <Button icon="plus" onClick={() => addTodo.open("", id)}>
+                  {t("person.add_todo")}
                 </Button>
               )}
               {kind === "project" && projectOut && !editing && (
                 <Button icon="plus" onClick={() => addTodo.open("", undefined, id)}>
                   {t("addtodo.open")}
+                </Button>
+              )}
+              {nameInPlace && !renaming && !editing && (
+                <Button ref={renameButton} onClick={() => setRenaming(true)}>
+                  {t("in_place.rename")}
                 </Button>
               )}
               <Offers kind={kind} id={id} />
@@ -598,7 +730,7 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
               {invite.buttons}
               {eventActs.menu.length > 0 && <RowMenu label={t("acts.event.menu")} actions={eventActs.menu} />}
               {waitingOnYou && <AnswerOnToday question={id} />}
-              {CHANGEABLE.has(kind) && <RowMenu label={heading} actions={menu} />}
+              {(CHANGEABLE.has(kind) || rememberEntry.length > 0) && <RowMenu label={heading} actions={[...(CHANGEABLE.has(kind) ? menu : []), ...rememberEntry]} />}
               {kind === "action" && data && todoEdit.entry && (
                 <Button ref={editButton} onClick={todoEdit.entry.run}>
                   {t("record.edit")}
@@ -619,14 +751,31 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
       {data && message.form}
       {data && versions.form}
       {data && isPerson && forgetting.dialog}
+      {data && isPerson && same.dialog}
       {data && isPerson && forgottenOn && <p className="hint">{t("person.forgotten_on", { when: day(forgottenOn) })}</p>}
       {data && invite.form}
       {data && eventActs.form}
       {data && eventActs.note}
       {data && kind === "action" && todoEdit.form}
       {data && editing && !drawer && kind === "note" && <NoteEditor record={data} onClose={stopEditing} />}
-      {data && editing && !drawer && kind === "event" && ownEditor && <EntryEditor record={data} onClose={stopEditing} />}
+      {data && editing && !drawer && kind === "event" && ownEditor && !(repeats && prepOn.isLoading) && <EntryEditor record={data} occurrence={onDate?.was} onClose={stopEditing} />}
       {data && CHANGEABLE.has(kind) && change.form}
+      {data && renaming && nameInPlace && (
+        <RecordFactInPlace
+          kind={kind}
+          record={data}
+          field={nameInPlace}
+          label={labelOf(nameInPlace.name)}
+          people={[]}
+          projects={[]}
+          shown={name}
+          startOpen
+          onClose={() => {
+            setRenaming(false);
+            focusAfterRender(() => renameButton.current);
+          }}
+        />
+      )}
       {data && page.data?.filed && <FiledLine kind={kind} id={id} filed={page.data.filed} />}
       {data && kind === "action" && page.data?.tie && <TieLine action={id} text={plainTitle(page.data.name || "", due)} tie={page.data.tie} />}
       {data && kind === "fact" && page.data?.fact_source && <FactSource source={page.data.fact_source} fact={id} version={data.version} />}
@@ -638,15 +787,8 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
           text={removal.data.removed_at ? t("person.removed_text_when", { when: dayAndTime(removal.data.removed_at) }) : t("person.removed_text")}
           action={{ label: t("person.removed_restore"), onClick: () => restore(removal.data?.name || t("person.removed_someone")) }}
         >
-          <ButtonLink variant="quiet" href={viewHref("records/people")}>
-            {t("person.gone_back")}
-          </ButtonLink>
         </EmptyState>
       )}
-      {record.isError && gone && isPerson && removal.data?.state !== "removed" && !removal.isPending && (
-        <EmptyState card text={t("person.gone_text")} action={{ label: t("person.gone_back"), href: viewHref("records/people"), primary: true }} />
-      )}
-      {record.isError && gone && !isPerson && <EmptyState card text={t("record.not_found")} action={{ label: t("record.not_found.back", { list: t(GONE_BACK[kind]?.[1] ?? "nav.home") }), href: viewHref(GONE_BACK[kind]?.[0] ?? "today"), primary: true }} />}
       {failure.failed && !gone && <LoadFailed message={t("record.load_failed")} detail={failure.error instanceof ApiError && failure.error.detail ? failure.error.detail : null} onRetry={() => void record.refetch()} />}
       {data && tabbed && (
         <div data-slot="tabs">
@@ -657,7 +799,7 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
           options={[
             { value: "overview", label: t("person.tab.overview") },
             { value: "open", label: t("person.tab.open"), count: openCount },
-            { value: "everything", label: t("person.tab.everything", { name: firstName }), count: everythingCount },
+            { value: "everything", label: t("person.tab.everything"), count: everythingCount },
             ...(filesFrom.length > 0 ? [{ value: "files" as const, label: t("person.tab.files"), count: filesFrom.length }] : []),
             { value: "activity", label: t("person.tab.activity") },
           ]}
@@ -679,16 +821,16 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
                     ))}
                   </RowList>
                 ) : (
-                  <p className="hint">{t("orgs.no_people")}</p>
+                  <EmptyState text={t("orgs.no_people")} action={{ label: t("setup.add_person"), onClick: () => setAddingStaff(true) }} />
                 )}
               </section>
             )}
             {kind === "team" && <TeamMembers team={id} />}
             {kind === "source" && <SourceBody id={id} />}
-            {kind === "note" && <NoteBody text={String(data.fields.text ?? "")} title={heading} />}
+            {kind === "note" && <NoteBody text={String(data.fields.text ?? "")} title={heading} own={ownNote} />}
             {kind === "event" && !isDelivery && <AgendaSection items={page.data?.agenda ?? []} id="record-agenda" />}
             {kind === "event" && !isDelivery && <Attendees fields={data.fields} names={names} />}
-            {kind === "event" && !isDelivery && <MeetingPrep entry={id} title={heading} />}
+            {kind === "event" && !isDelivery && <MeetingPrep entry={id} occurrence={props.occurrence} title={heading} />}
             {/* What is open comes first, then what finished and the history, and the box to talk about it last. */}
             {tabbed && tab === "files" && (
               <section aria-labelledby="person-files-tab">
@@ -700,17 +842,21 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
             )}
             {page.data && (!tabbed || (tab !== "activity" && tab !== "files")) && (
               <div data-slot="open">
-              <RecordActivity
-                page={page.data}
-                show={["open"]}
-                self={isSelf}
-                how={how}
-                limit={tabbed && tab === "overview" ? 3 : undefined}
-                onSeeAll={() => setTab("open")}
-              />
+              {/* The open items are one list, on the Open items tab: the overview says how many and links to it. */}
+              {tabbed && tab === "overview" ? (
+                openCount > 0 && (
+                  <p data-person-open-count="">
+                    <Button variant="quiet" size="sm" onClick={() => setTab("open")}>
+                      {tn("person.open_link", openCount, { name: firstName })}
+                    </Button>
+                  </p>
+                )
+              ) : (
+                <RecordActivity page={page.data} show={["open"]} self={isSelf} how={how} />
+              )}
               {asCard && tab === "overview" && openCount === 0 && (
                 <p className="hint" data-person-nothing="">
-                  {t("person.nothing_text", { name: firstName })}
+                  {t(hasEmail ? "person.nothing_text_has_email" : "person.nothing_text", { name: firstName })}
                 </p>
               )}
               </div>
@@ -724,6 +870,8 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
             {(!tabbed || tab === "overview") &&
               data.long_text
                 .filter((field) => !(kind === "action" && TODO_HIDDEN.has(field)))
+                // A delivery has nothing to prepare, so its page has no preparation to write.
+                .filter((field) => !(isDelivery && field === "prep"))
                 .map((field) => (
                 <TextSection
                   key={field}
@@ -731,11 +879,19 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
                   id={id}
                   field={field}
                   quiet={kind === "action" && field === "work"}
+                  occurrence={field === "prep" ? (prepOn.data?.occurrence ?? props.occurrence) : undefined}
                   help={has(`field.${field}.help`) ? t(`field.${field}.help`) : kind.includes("/") ? info.get(field)?.description || undefined : undefined}
                   onReview={open}
                 />
               ))}
-            {CONVERSATION_KINDS.has(kind) && !asCard && (!tabbed || tab === "overview") && <RecordConversation kind={kind} id={id} />}
+            {/* The page reads facts, then the ask box whole (its field, hint, cost line, what is sent and its file button together), then
+                Activity: nothing comes between the parts of the box. */}
+            {CONVERSATION_KINDS.has(kind) && !asCard && (!tabbed || tab === "overview") && (
+              <>
+                <RecordConversation kind={kind} id={id} />
+                {page.data && <RecordActivity page={page.data} show={["activity"]} />}
+              </>
+            )}
           </div>
           {asCard ? (
             <div className="record-rail">
@@ -752,6 +908,8 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
         </div>
       )}
       {addTodo.form}
+      {remember.form}
+      {addingStaff && <PersonDrawer org={id} onClose={() => setAddingStaff(false)} />}
       {dialog}
     </section>
   );
@@ -777,7 +935,7 @@ const SIDE_FIELDS = new Set<string>(["name", "aliases", "summary", "links", "tag
 const DELIVERY_SAID = new Set<string>(["start", "end", "window", "role"]);
 
 /** The fields of a calendar entry the page shows in its own way (its people and its answer), or not at all (its key). */
-const CALENDAR_LISTED = new Set<string>(["key", "attendees", "organizer", "invitation", "response", "agenda", "captured_at"]);
+const CALENDAR_LISTED = new Set<string>(["key", "attendees", "organizer", "invitation", "response", "agenda", "captured_at", "captured_dates"]);
 
 /** What a to-do's page does not list as a detail: its words are the heading, owner and day are said once above, and the
  * rest is the app's own bookkeeping. */
@@ -910,14 +1068,15 @@ function SourceBody(props: { id: string }) {
   );
 }
 
-/** A note's own words, as the body of its page: its first line is the title above, kept to two lines, so the whole text is here, as
- * written, whenever the title is not all there is of it. */
-function NoteBody(props: { text: string; title: string }) {
+/** A note's own words, as the body of its page: its first line is the title above, kept to two lines, so the whole text is here
+ * whenever the title is not all there is of it. The person's own note (`own`) is shown as they wrote it, every code, date and dash of
+ * it; one the assistant wrote has its dates as words and its records named. */
+function NoteBody(props: { text: string; title: string; own: boolean }) {
   const { t } = useWords();
   const readable = useReadable();
   const text = props.text.trim();
   if (!text || (text === props.title.trim() && !text.includes("\n") && text.length <= 90)) return null;
-  const shown = text.split("\n").map((line) => readable(line.trim())).join("\n").trim();
+  const shown = props.own ? text : text.split("\n").map((line) => readable(line.trim())).join("\n").trim();
   return (
     <section aria-labelledby="note-body-title" className="record-section" data-note-body="">
       <h2 id="note-body-title">{t("record.note_body")}</h2>
@@ -947,13 +1106,16 @@ function DetailsForm(props: {
   // What the form showed when it opened, or when a refused save last refreshed it: the untouched fields are the ones
   // still equal to it.
   const [shown, setShown] = useState<Draft>(draft);
+  // The record those values came from: a save sends what differs from it, against its version, so a change a later read brings in
+  // is neither taken for the person's nor written over unseen.
+  const [opened, setOpened] = useState({ version: record.version, fields: record.fields });
   const [refreshed, setRefreshed] = useState<{ lines: Refreshed[]; time: string }>({ lines: [], time: "" });
   const lines = useValueLines();
   const [error, setError] = useState<{ text: string; stale: boolean } | null>(null);
   // The fields the person edited that changed somewhere else too: old -> new, for them to choose between.
   const [conflicts, setConflicts] = useState<Array<ElsewhereChange & { name: string; value: string | boolean }>>([]);
   const [saving, setSaving] = useState(false);
-  const changed = changedFields(fields, record.fields, draft);
+  const changed = changedFields(fields, opened.fields, draft);
   const dirty = Object.keys(changed).length > 0;
   // A name (or a field the kind needs) with nothing in it but spaces is not saved: the record would have no name on any screen.
   const blank = (f: S["FieldView"]) => f.type === "text" && typeof draft[f.name] === "string" && !String(draft[f.name]).trim();
@@ -966,13 +1128,10 @@ function DetailsForm(props: {
     setError(null);
     setConflicts([]);
     try {
-      const done = await write(() => api.editRecord({ kind: props.kind, id: record.id, fields: changed, read_version: record.version }));
+      const done = await write(() => api.editRecord({ kind: props.kind, id: record.id, fields: changed, read_version: opened.version }));
       push({
         message: t("record.saved"),
-        undo: async () => {
-          const report = await write(() => api.undo(done.changeset));
-          if (!report.restored.length) throw new Error("not undone");
-        },
+        undo: () => write(() => api.undo(done.changeset)),
       });
       props.onDone();
     } catch (err) {
@@ -988,6 +1147,7 @@ function DetailsForm(props: {
           setConflicts(out.kept.map((name) => ({ name, label: labelOf(name), was: text(shown[name]), now: text(saved[name]), mine: text(draft[name]), value: saved[name] })));
           setDraft(out.next as Draft);
           setShown(saved);
+          setOpened({ version: now.version, fields: now.fields });
           const at = now.changed_at ? new Date(now.changed_at) : null;
           setRefreshed({
             lines: out.refreshed.map((name) => ({ label: labelOf(name), value: lines(now.fields[name]).join(", ") || t("settings.empty") })),

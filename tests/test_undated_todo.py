@@ -119,7 +119,7 @@ def test_an_undated_to_do_goes_back_once_with_the_dates_the_rules_read_and_the_s
     assert [r.data["tier"] for r in store.read().list("run")] == ["routine", "routine"]
     said = returned(seen)[0]
     assert "Test the build" in said and "Tuesday (2026-10-13)" in said and "Wednesday (2026-10-14)" in said
-    assert "working day that fits" in said and "ask the person for its date" in said
+    assert "working day that fits" in said and "ask the person for it" in said and "about this to-do alone" in said
     assert outcome["status"] == "applied"
     made = store.read().get("action", next(r["id"] for r in outcome["records"] if r["kind"] == "action")).data
     assert made["due"] is None, "the answer that stands is kept as it is: no date is made up by a rule"

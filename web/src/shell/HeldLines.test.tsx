@@ -6,8 +6,9 @@ import { api, type S } from "../lib/api";
 import { addDays, localDate } from "../lib/dates";
 import { OpenReportProvider } from "../lib/open-report";
 import { RestartProvider } from "../lib/restart";
-import { fakeApi, renderApp, statusFixture } from "../test-utils";
+import { Refuse, fakeApi, renderApp, statusFixture, wholeText } from "../test-utils";
 import { HeldLine, isHeld } from "./HeldLines";
+import sheet from "../wording/en.json";
 
 /** The held lines of the queue on their own, as the Today queue draws them among the others. */
 function HeldLines(props: {
@@ -129,6 +130,32 @@ test("a subscription with its allowance used up says so, never out of credit, wi
   expect(row.textContent).not.toMatch(/credit|9999|Jan/);
 });
 
+test("an account its lock-down check holds says so and what to do, never out of credit (S-1791)", async () => {
+  show([paused({ count: 3, until: "9999-01-01T00:00:00+00:00", hold_cause: "unsafe" })]);
+  const row = await screen.findByRole("region", { name: "Paused account" });
+  expect(row).toHaveTextContent("main can't be used safely yet. 3 tasks are waiting.");
+  expect(row).toHaveTextContent("Change its command so its tools are off, or choose another account");
+  expect(row.textContent).not.toMatch(/credit|allowance|9999|Jan/);
+});
+
+test("an account held for a refused key says so and what to do, never out of credit (S-1739)", async () => {
+  show([paused({ count: 40, until: "9999-01-01T00:00:00+00:00", hold_cause: "auth" })]);
+  const row = await screen.findByRole("region", { name: "Paused account" });
+  expect(row).toHaveTextContent("main refused its key. 40 tasks are waiting.");
+  expect(row).toHaveTextContent("Give it a new key under AI accounts");
+  expect(row.textContent).not.toMatch(/credit|allowance|9999|Jan/);
+  // The guide's section for this moment is one click away, free (S-1851).
+  expect(within(row).getByRole("link", { name: "What to do when something goes wrong" }).getAttribute("href")).toMatch(/#guide\/when-something-goes-wrong$/);
+});
+
+test("an agent whose sign-in ended says so, never out of credit (S-1739)", async () => {
+  show([paused({ count: 1, until: "9999-01-01T00:00:00+00:00", subscription: true, hold_cause: "signed_out" })]);
+  const row = await screen.findByRole("region", { name: "Paused account" });
+  expect(row).toHaveTextContent("main isn't signed in. 1 task is waiting.");
+  expect(row).toHaveTextContent("Sign in to it again");
+  expect(row.textContent).not.toMatch(/credit|allowance/);
+});
+
 test("a no-reset instant shifted into the previous year is still credit, never a calendar date", async () => {
   show([paused({ count: 8, until: "9998-12-31T19:00:00-05:00" })]);
   const row = await screen.findByRole("region", { name: "Paused account" });
@@ -173,7 +200,7 @@ test("nothing is drawn for the network when the queue has no such line", async (
   expect(screen.queryByRole("region", { name: "Waiting for the network" })).toBeNull();
 });
 
-const handover = (state: "diverged" | "chosen" | "elsewhere" | "taken", text: string | null = "Other laptop") =>
+const handover = (state: "diverged" | "chosen" | "unreadable" | "elsewhere" | "taken", text: string | null = "Other laptop") =>
   line("handover", { key: "handover", group: "decide", state, text });
 
 test("copies that disagree are a line that starts with the choice and opens the page that settles it", async () => {
@@ -214,6 +241,18 @@ test("a copy that another copy of the app took over says nothing more is saved a
   expect(row).toHaveTextContent("Close this copy: another copy of the app took over the workspace, so this copy stopped saving");
   expect(row).toHaveTextContent("Nothing you change here is saved.");
   expect(within(row).queryByRole("button", { name: "Restart now" })).toBeNull();
+});
+
+test("a synced folder whose history can't be read stays a line with the refusal's own words, and opens what to do", async () => {
+  const user = userEvent.setup();
+  const words = "The synced folder's history can't be opened: the backup file is damaged. Nothing was loaded.";
+  const { onOpenHandover } = show([handover("unreadable", words)]);
+  const row = await screen.findByRole("region", { name: "Two copies" });
+  expect(row).toHaveTextContent("Fix the synced folder or stop using it: its history can't be read");
+  expect(row).toHaveTextContent(words);
+  expect(row).toHaveTextContent("This computer's copy is open. Nothing is read from or written to the folder.");
+  await user.click(within(row).getByRole("button", { name: "See what to do" }));
+  expect(onOpenHandover).toHaveBeenCalledTimes(1);
 });
 
 test("an unknown other computer is said without a name", async () => {
@@ -284,7 +323,7 @@ test("the rules review has one button, Look over, and Not now is in its menu wit
   expect(within(row).queryByRole("button", { name: "Not now" })).toBeNull();
   await user.click(within(row).getByRole("button", { name: "More actions for Rules" }));
   const items = await screen.findAllByRole("menuitem");
-  expect(items.map((i) => i.querySelector("[slot=label]")?.textContent)).toEqual(["Not now", "Open Knowledge"]);
+  expect(items.map((i) => i.querySelector("[slot=label]")?.textContent)).toEqual(["Not now", "Open what Helper has learned"]);
   // The consequence is said before the click.
   expect(items[0]).toHaveTextContent(/Back on Today on .*22/);
   await user.click(items[1]);
@@ -332,6 +371,35 @@ test("work with no AI account is a line that starts with the step that fixes it"
   expect(within(row).getAllByRole("button")).toHaveLength(1);
   await user.click(within(row).getByRole("button", { name: "Add one" }));
   expect(onAddAccount).toHaveBeenCalledTimes(1);
+});
+
+test("what was handed in with no AI account is counted on the line with the true reason and listed under it, and Remove takes one off with Undo (S-1803)", async () => {
+  const user = userEvent.setup();
+  let waiting = [
+    { request: "req-2", version: 1, words: "Hello there, the meeting moved to Thursday.", at: "2026-12-22T09:30:00Z" },
+    { request: "req-1", version: 1, words: "Ring the plumber about the boiler", at: "2026-12-21T16:00:00Z" },
+  ];
+  const { calls } = show([line("no_account", { key: "no_account", group: "setup", count: 2, tier: "routine", names: ["routine", "deep"] })], {
+    "GET handin/waiting": () => waiting,
+    "POST requests/req-1/dismiss": () => {
+      waiting = waiting.filter((w) => w.request !== "req-1");
+      return { request: "req-1", version: 2 };
+    },
+    "POST requests/req-1/undismiss": () => ({ request: "req-1", version: 3 }),
+  });
+  const row = await screen.findByRole("region", { name: "Not set up" });
+  // The count is of things waiting, not kinds of work, and the reason is the true one.
+  expect(await within(row).findByText(/2 things you handed in wait until one is added: there is no AI account to read them\./)).toBeInTheDocument();
+  const list = within(row).getByRole("list", { name: "What you handed in, waiting" });
+  expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+  expect(list).toHaveTextContent("Hello there, the meeting moved to Thursday.");
+  expect(list).toHaveTextContent("Ring the plumber about the boiler");
+  await user.click(within(list).getByRole("button", { name: /Remove.*Ring the plumber/ }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST requests/req-1/dismiss")).toBe(true));
+  expect(calls.find((c) => c.route === "POST requests/req-1/dismiss")?.body).toEqual({ read_version: 1 });
+  expect(await screen.findByText("Removed. It won't be read.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST requests/req-1/undismiss")?.body).toEqual({ read_version: 2 }));
 });
 
 test("one rule is singular, and rules only moved out of the always-sent part have their own words", async () => {
@@ -446,6 +514,33 @@ test("a kind of file that isn't being read is one line with its kind and why, an
   expect(row).toHaveTextContent("Reading PDFs isn't working: the PDF is locked with a password");
   expect(row).toHaveTextContent("This notice clears after one is read successfully.");
   expect(within(row).queryByRole("button")).toBeNull();
+});
+
+test("a file that couldn't be read is named with its reason, opens, and is put away with undo", async () => {
+  const calls: unknown[] = [];
+  show([line("extractor", { key: "extractor:file:a", subject: "receipt.pdf", file: "FILE-7", file_kind: "pdf", unread: ["a"], text: "the PDF has no text in it" })], {
+    "POST files/unread/put-away": (body: unknown) => (calls.push(["away", body]), { ok: "1" }),
+    "POST files/unread/put-back": (body: unknown) => (calls.push(["back", body]), { ok: "1" }),
+  });
+  const row = await screen.findByRole("region", { name: "Reading files" });
+  expect(row).toHaveTextContent("Look at receipt.pdf yourself: the PDF has no text in it");
+  expect(row).not.toHaveTextContent("isn't working");
+  expect(within(row).getByRole("link", { name: "Open receipt.pdf" })).toHaveAttribute("href", "api/files/FILE-7/content");
+  await userEvent.click(within(row).getByRole("button", { name: "More actions for receipt.pdf" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Put away" }));
+  await userEvent.click(await screen.findByRole("button", { name: /undo/i }));
+  await waitFor(() => expect(calls).toEqual([["away", { files: ["a"] }], ["back", { files: ["a"] }]]));
+});
+
+test("unread files past the ones named are one line with how many, put away together", async () => {
+  const calls: unknown[] = [];
+  show([line("extractor", { key: "extractor:files", count: 9, unread: ["b", "c"] })], {
+    "POST files/unread/put-away": (body: unknown) => (calls.push(body), { ok: "2" }),
+  });
+  const row = await screen.findByRole("region", { name: "Reading files" });
+  expect(row).toHaveTextContent("9 more files couldn't be read");
+  await userEvent.click(within(row).getByRole("button", { name: "Put away" }));
+  await waitFor(() => expect(calls).toEqual([{ files: ["b", "c"] }]));
 });
 
 test("a kind of file an add-on named itself is shown as the add-on called it", async () => {
@@ -567,18 +662,20 @@ test("a sign-in about to end offers to sign in again, and names what reads throu
       },
     },
   }));
-  const calls = show([credential({ key: "credential:sign_in:p/s", credential_kind: "sign_in", credential_name: "p/s", places: ["the Mail sign-in", "Inbox"] })], {
-    "POST sign-ins/p/s/start": () => ({ url: "about:blank#signin" }),
-  }).calls;
+  const calls = show(
+    [credential({ key: "credential:sign_in:p/s", credential_kind: "sign_in", credential_name: "p/s", credential_account: "pat@example.com", places: ["the Mail sign-in", "Inbox"] })],
+    { "POST sign-ins/p/s/start": () => ({ url: "about:blank#signin" }) },
+  ).calls;
   const row = await screen.findByRole("region", { name: "Sign-in ending" });
-  expect(row).toHaveTextContent(/Sign in again before .*31 so these keep working:/);
+  expect(row).toHaveTextContent(/Sign in again before .*31, 2027 so these keep working:/);
   expect(row).not.toHaveTextContent("Replace this access key");
   expect(row).not.toHaveTextContent("the source");
   expect(row).toHaveTextContent(/Sign in again to renew the Mail sign-in before .*31/);
   expect(within(row).getAllByRole("listitem").map((i) => i.textContent)).toEqual(["Inbox"]);
   await user.click(within(row).getByRole("button", { name: "Sign in again" }));
   await waitFor(() => expect(assign).toHaveBeenCalledWith("about:blank#signin"));
-  expect(calls.some((c) => c.route === "POST sign-ins/p/s/start")).toBe(true);
+  // The line signs in again as the account whose sign-in is ending, so what that account had (sending) is asked again.
+  expect(calls.some((c) => c.route === "POST sign-ins/p/s/start?account=pat%40example.com")).toBe(true);
 });
 
 const switchFailed = (over: Partial<S["QueueLineView"]> = {}) =>
@@ -608,6 +705,19 @@ test("Switch back puts the earlier choice back with the current settings and the
   await waitFor(() => expect(calls.find((c) => c.route === "POST ai/switch/routine/back")?.body).toEqual({ fingerprint: "fp-1" }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Review account change" })).toBeNull());
   expect(await screen.findByText("everyday work is back with first.")).toBeInTheDocument();
+});
+
+test("Switch back on a failed switch shows an Undo toast, and Undo puts the switch back (S-1479)", async () => {
+  const user = userEvent.setup();
+  const { calls } = show([switchFailed()], {
+    "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
+    "POST ai/switch/routine/back": () => ({ changes: [{ key: "ai.tiers.routine.use", before: "second/quick", after: "first/quick", was_default: false, is_default: false }], fingerprint: "fp-2", needs_restart: false }),
+    "POST settings": () => ({ changes: [], fingerprint: "fp-3", needs_restart: false }),
+  });
+  await user.click(within(await screen.findByRole("region", { name: "Review account change" })).getByRole("button", { name: "Switch everyday work back to first" }));
+  expect(await screen.findByText("everyday work is back with first.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST settings")?.body).toEqual({ changes: { "ai.tiers.routine.use": "second/quick" }, reset: [], fingerprint: "fp-2" }));
 });
 
 test("Keep it leaves the switch and the line goes", async () => {
@@ -661,7 +771,7 @@ test("Keep it records the new sign-in for the account, says so, and the line goe
   await user.click(within(row).getByRole("button", { name: "Keep sam@example.com for second" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST ai/accounts/second/identity/keep")).toBe(true));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Check a sign-in" })).toBeNull());
-  expect(await screen.findByText("second now runs as sam@example.com.")).toBeInTheDocument();
+  expect(await screen.findByText(wholeText("second now runs as sam@example.com."))).toBeInTheDocument();
 });
 
 test("work above the levels a sign-in is set for says so, with how much waits, and opens the account", async () => {
@@ -962,9 +1072,32 @@ test("Switch goes through the settings' own switch with its check, for every tie
       fingerprint: "fp-1",
       models: { default: "model-old", harder: "model-big", "model-new": "model-new" },
       use: { routine: "model-new", deep: "harder" },
+      confirmed: false,
     }),
   );
   await waitFor(() => expect(screen.queryByRole("region", { name: "Newer model" })).toBeNull());
+});
+
+test("a switch whose check costs more than the person asked to be asked about says so on the line, and the next press is the go", async () => {
+  const user = userEvent.setup();
+  let lines = [modelWatch()];
+  const { calls } = show(lines, {
+    "GET today/queue": () => lines,
+    "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
+    "GET ai/accounts": accountsWith,
+    "GET ai/endpoints": () => [],
+    "POST ai/accounts/main/switch-check": (body: unknown) => {
+      if (!(body as S["AiAccountChange"]).confirmed) return new Refuse(409, "This would cost about $3.00.", { "X-Cockpit-Needs": "go" });
+      lines = [];
+      return { saved: { changes: [], fingerprint: "fp-2", needs_restart: false }, checking: true };
+    },
+  });
+  const row = await screen.findByRole("region", { name: "Newer model" });
+  await user.click(await within(row).findByRole("button", { name: /^Switch .+ to the newer model$/ }));
+  await waitFor(() => expect(row).toHaveTextContent("This would cost about $3.00. Switch to go ahead."));
+  await user.click(within(row).getByRole("button", { name: /^Switch .+ to the newer model$/ }));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Newer model" })).toBeNull());
+  expect(calls.filter((c) => c.route === "POST ai/accounts/main/switch-check").map((c) => (c.body as S["AiAccountChange"]).confirmed)).toEqual([false, true]);
 });
 
 test("Not now on a newer model puts it off for that kind of line", async () => {
@@ -1081,7 +1214,7 @@ test("a mailbox with no sent folder is a line that starts with the verb, opens w
     },
   });
   const row = await screen.findByRole("region", { name: "Sent folder not read" });
-  expect(row).toHaveTextContent("Add the Sent folder for Project mail so the promises you make are found");
+  expect(row).toHaveTextContent("read the mail you send from Project mail, so it can track what you promised");
   await user.click(within(row).getByRole("button", { name: "Add the Sent folder for Project mail" }));
   expect(onOpenSources).toHaveBeenCalledTimes(1);
   await user.click(within(row).getByRole("button", { name: "More actions for the Sent folder" }));
@@ -1102,7 +1235,7 @@ test("mailboxes with no sent folder are one line with a count and their names, a
   });
   const rows = await screen.findAllByRole("region", { name: "Sent folder not read" });
   expect(rows).toHaveLength(1);
-  expect(rows[0]).toHaveTextContent("Add the Sent folder for 3 mailboxes so the promises you make are found");
+  expect(rows[0]).toHaveTextContent("read the mail you send from 3 mailboxes, so it can track what you promised");
   // The mailboxes are named on the line itself, not only in a tooltip.
   expect(rows[0]).toHaveTextContent("First mail, Second mail, Third mail");
   await user.click(within(rows[0]).getByRole("button", { name: "Add the Sent folder for First mail" }));
@@ -1196,6 +1329,12 @@ test("a new version whose release has no page offers no link, and Update and res
   await waitFor(() => expect(calls.some((c) => c.route === "POST update/0.2.0/install")).toBe(true));
 });
 
+test("a new version signed with a key added in Settings says so on its row", async () => {
+  show([update({ reason: "other_key" })]);
+  const row = await screen.findByRole("region", { name: "New version" });
+  expect(row).toHaveTextContent("Signed with a key added in Settings, not the one built into Thimbleby. Install it only if you added that key.");
+});
+
 test("an update the app cannot make itself offers no install, only Later and the page", async () => {
   show([update({ state: "manual" })]);
   const row = await screen.findByRole("region", { name: "New version" });
@@ -1246,7 +1385,8 @@ test("a gap between what a service charged and what the app worked out is one li
   const row = await screen.findByRole("region", { name: "Check a charge" });
   expect(row).toHaveTextContent("Check what main charged");
   expect(row).toHaveTextContent("Over 3 days it charged $14.50");
-  expect(row).toHaveTextContent("worked out $9.25");
+  expect(row).toHaveTextContent(`and ${sheet["app.name"]} worked out $9.25`);
+  expect(row).not.toHaveTextContent(/[{}]/);
   expect(within(row).getAllByRole("button").map((b) => b.textContent)).toContain("Open");
   expect(within(row).queryByRole("button", { name: "Not now" })).toBeNull(); // one primary action; the other is in its menu
   await user.click(within(row).getByRole("button", { name: "Open what main charged" }));
@@ -1307,6 +1447,21 @@ test("a folder that looks empty or mostly gone asks once: They were removed hand
   await waitFor(() => expect(calls.filter((c) => c.route === "POST watch/d/removals/confirm")).toHaveLength(1));
   expect(calls.filter((c) => c.route === "POST watch/d/removals/wait")).toHaveLength(0);
   await waitFor(() => expect(screen.queryByRole("region", { name: "Files missing" })).toBeNull());
+});
+
+test("a calendar that looks empty or mostly gone speaks of its events, not files", async () => {
+  const user = userEvent.setup();
+  const { calls } = show([line("source_gone", { key: "source_gone:c", group: "decide", source: "c", subject: "Work calendar", count: 3, file_kind: "event" })], {
+    "POST watch/c/removals/wait": () => ({ count: 0 }),
+  });
+  const row = await screen.findByRole("region", { name: "Events missing" });
+  expect(row).toHaveTextContent("Work calendar looks empty or mostly gone");
+  expect(row).toHaveTextContent("3 events are missing. Nothing was called off");
+  expect(row).not.toHaveTextContent(/files?\b/);
+  await user.click(within(row).getByRole("button", { name: /More actions/ }));
+  await user.click(await screen.findByRole("menuitem", { name: /Wait for them to come back/ }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST watch/c/removals/wait")).toHaveLength(1));
+  expect(await screen.findByText("Waiting for the events of Work calendar to come back")).toBeInTheDocument();
 });
 
 test("Wait for them to come back is in the row's menu and removes nothing", async () => {
@@ -1410,4 +1565,71 @@ test("a folder that expects change and got none says no new files since the day,
   expect(row).toHaveTextContent(/No new files in Cloud drive since/);
   expect(row).toHaveTextContent("still syncing can't be seen from here");
   expect(row).not.toHaveTextContent("Nothing new");
+});
+
+test("an add-on the app stopped is a line that says why, and Start again sends the person's start once", async () => {
+  const user = userEvent.setup();
+  const { calls } = show([line("addon_off", { key: "addon_off:journey-mail", group: "risk", subject: "journey-mail", text: "Today lines journey-mail/due failed 3 times" })], {
+    "POST packs/journey-mail/start-again": () => ({ name: "journey-mail", running: true, needs_restart: false, applying: false, reason: null }),
+  });
+  const row = await screen.findByRole("region", { name: "Add-on stopped" });
+  expect(row).toHaveTextContent("Start Journey mail again: the app stopped it after it kept failing");
+  expect(row).toHaveTextContent("What happened: Today lines journey-mail/due failed 3 times");
+  expect(calls.some((c) => c.route === "POST packs/journey-mail/start-again")).toBe(false);
+  await user.click(within(row).getByRole("button", { name: "Start Journey mail again" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST packs/journey-mail/start-again")).toHaveLength(1));
+  expect(await screen.findByText("Journey mail is running again.")).toBeInTheDocument();
+});
+
+test("a run that wasn't closed properly offers Report a problem, never says that the app closed by itself, and Not now sets it aside", async () => {
+  const opened: string[] = [];
+  const ended = line("ended", { key: "ended", subject: "0.1.0 build 412 (abc123)", waiting_since: "2026-10-21T08:00:00Z" });
+  const { calls } = show([ended], { "POST report/ended/seen": () => ({ ok: "seen" }) }, true, (words) => opened.push(words));
+  const region = await screen.findByRole("region", { name: "Not closed properly" });
+  expect(region).toHaveTextContent("the app wasn't closed properly last time");
+  expect(region).toHaveTextContent("0.1.0 build 412 (abc123)");
+  expect(region).not.toHaveTextContent("by itself");
+  const user = userEvent.setup();
+  await user.click(within(region).getByRole("button", { name: "Report a problem" }));
+  expect(opened).toEqual(["The app wasn't closed properly the last time I used it."]);
+  expect(calls.some((c) => c.route === "POST report/ended/seen")).toBe(false);
+  await user.click(within(region).getByRole("button", { name: "More actions for the app not being closed properly" }));
+  await user.click(await screen.findByRole("menuitem", { name: /Not now/ }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST report/ended/seen")).toBe(true));
+});
+
+test("background work that keeps failing names the part and offers Report a problem, never a restart, and Not now sets it aside", async () => {
+  const opened: string[] = [];
+  const failing = line("failing_step", { key: "failing_step", names: ["backup"], count: 1, waiting_since: "2026-10-21T08:00:00Z" });
+  const { calls } = show([failing], { "POST report/failing/seen": () => ({ ok: "seen" }) }, true, (words) => opened.push(words));
+  const region = await screen.findByRole("region", { name: "Keeps failing" });
+  expect(region).toHaveTextContent("Report a problem: the scheduled backup keeps failing");
+  expect(region).toHaveTextContent("The rest of the work goes on");
+  expect(region).not.toHaveTextContent(/restart/i);
+  const user = userEvent.setup();
+  await user.click(within(region).getByRole("button", { name: "Report a problem" }));
+  expect(opened).toEqual(["In the background, the scheduled backup keeps failing."]);
+  await user.click(within(region).getByRole("button", { name: "More actions for the scheduled backup" }));
+  await user.click(await screen.findByRole("menuitem", { name: /Not now/ }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST report/failing/seen")).toBe(true));
+});
+
+test.each([
+  [["backup", "other", "reading"], "Report a problem: 3 parts of the background work keep failing"],
+  [["a part this screen has no words for"], "Report a problem: one part of the background work keeps failing"],
+])("failing parts %j are one line in plain words", async (names, title) => {
+  show([line("failing_step", { key: "failing_step", names, count: names.length, waiting_since: "2026-10-21T08:00:00Z" })]);
+  expect(await screen.findByRole("region", { name: "Keeps failing" })).toHaveTextContent(title);
+});
+
+test("every line about an account's models is a row with its icon, its title and its actions, as the other held lines are (S-1460)", async () => {
+  show([switchFailed(), accountMove(), modelWatch(), modelWatch({ key: "model_watch:main:price", state: "price", candidates: {}, reason: null, usd_per_day: 0.6 }), modelMoved()]);
+  await screen.findByRole("region", { name: "Review account change" });
+  const rows = [...document.querySelectorAll("[data-queue-line]")] as HTMLElement[];
+  expect(rows).toHaveLength(5);
+  for (const row of rows) {
+    expect(row.querySelector("[data-row-lead] svg"), row.dataset.queueLine).not.toBeNull();
+    expect(row.querySelector("[data-row-title]")?.textContent, row.dataset.queueLine).not.toBe("");
+    expect(within(row).getAllByRole("button").length, row.dataset.queueLine).toBeGreaterThan(0);
+  }
 });

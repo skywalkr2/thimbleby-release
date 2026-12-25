@@ -11,6 +11,7 @@ from engine.dispatcher import SUPERSEDED, needs_you, process, retire_earlier_att
 from engine.intake import hand_in
 from engine.storage import WriteContext
 from engine.today_queue import queue
+from tests.conftest import DEMO_B, fixture_records
 from tests.test_pipeline import NOW, answers, env, outcomes, run  # noqa: F401  (the fixture and helpers)
 
 _TEST = WriteContext(actor="engine", trust="trusted", op="test.setup")
@@ -44,13 +45,16 @@ def process_again(world, request_id):
     return process(ws, store, cfg, Router(cfg, store, env={}), request_id, now=NOW)
 
 
-def an_unknown_owner(name):
+def a_question_to_nobody_known(name):
+    """A question to a name nobody knows: it has nobody to be for, so it waits for who the name is."""
     return {
         "ops": [
             {
-                "op": "action.add",
-                "text": "Book the venue",
-                "owners": [name],
+                "op": "question.add",
+                "to": name,
+                "title": "Which venue do you book?",
+                "text": "The venue depends on it.",
+                "links": fixture_records(DEMO_B, "project")[0]["links"][:1],
                 "evidence": {"quote": "will book the venue"},
             }
         ]
@@ -95,7 +99,7 @@ def test_a_try_again_on_the_same_request_that_applies_leaves_no_line_or_cause_fo
 def test_a_sent_back_attempt_with_a_held_item_is_retired_when_the_next_one_applies(env):  # noqa: F811
     _, _, store = env
     stranger = "Jordan " + "Pike"
-    answers(an_unknown_owner(stranger))
+    answers(a_question_to_nobody_known(stranger))
     first, first_cs = run(env, f"{stranger} will book the venue.")
     (held,) = outcomes(store, first_cs)
     assert held["status"] == "held"
@@ -165,7 +169,7 @@ def test_the_attempts_open_proposals_are_discarded(env):  # noqa: F811
 def test_an_attempt_that_applied_nothing_retires_nothing(env):  # noqa: F811
     _, _, store = env
     stranger = "Jordan " + "Pike"
-    answers(an_unknown_owner(stranger))
+    answers(a_question_to_nobody_known(stranger))
     first, first_cs = run(env, f"{stranger} will book the venue.")
     second = send_back(store, first_cs, "Again.")
     editor = next(p for p in store.read().list("person") if p.data.get("role") == "Editor")

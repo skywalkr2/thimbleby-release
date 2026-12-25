@@ -115,7 +115,7 @@ class NoticeActs:
         if yes is None or person is None or ("draft", tuple(keys)) in self._tried:
             return False
         view = self.store.read()
-        titles = notice_content.titles_for(view, self.cfg, decide)
+        titles = notice_content.titles_for(self.store, view, self.cfg, decide)
         try:
             self._draft_act(yes, person, count=len(keys), titles=titles, test=False)
         except (StoreError, notice_template.TemplateError) as err:

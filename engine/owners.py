@@ -1,5 +1,5 @@
 """A suggestion for an action that has no owner (design 6.9, 6.22): who the workspace's own routing entries say does
-that kind of work, and the open action it most nearly repeats.
+that kind of work, else who a message said does, and the open action it most nearly repeats.
 
 Plain functions over the records, with no AI. The held "Pick an owner" item shows the result; the person still picks.
 """
@@ -19,6 +19,7 @@ from engine.knowledge_section import (
     _scope,
     with_ancestors,
 )
+from engine.proposals import MENTIONED_REASON
 
 
 @dataclass(frozen=True)
@@ -48,12 +49,18 @@ class OwnerSuggestion:
 
 def _routed(view: Any, cfg: Any, action: Any) -> tuple[Any, float] | None:
     """The active routing entry whose topic the action's words hold most of, when that is at least the configured
-    share: one that names a person, isn't a "doesn't answer this", and whose scope covers the action's project."""
+    share: one that names a person, isn't a "doesn't answer this", and whose scope covers the action's project. With
+    none, the same of what messages said about who does what, which is only ever offered here, on this one question."""
+    said = [e for e in view.list("routing_entry") if e.data.get("discard_reason") == MENTIONED_REASON]
+    return _best_routed(view, cfg, action, _active(view, "routing_entry")) or _best_routed(view, cfg, action, said)
+
+
+def _best_routed(view: Any, cfg: Any, action: Any, entries: list[Any]) -> tuple[Any, float] | None:
     words = _overlap_words(action.data["text"])
     scoped = set(with_ancestors(view, [action.data["project"]] if action.data.get("project") else []))
     needed = cfg.checks.tuning.owner_suggestion.match
     best: tuple[Any, float] | None = None
-    for entry in _active(view, "routing_entry"):
+    for entry in entries:
         data = entry.data
         if data.get("negative") or not data.get("person") or view.get("person", data["person"]) is None:
             continue

@@ -20,17 +20,25 @@ signal (`suggestion_dismissed`, `suggestion_chosen`) whose note
 names the side, so a kept item is never asked about again and a side is asked about once a day. Moving the same sender's
 items a second time proposes a standing rule that says where that sender's mail goes, held for Keep like other learning.
 Reads only, except `move`, `keep` and the proposal the second move makes.
+
+An item the assistant filed by its own judgment (no rule named a word or sender: it has no `filed_by`) can be said to be
+on the wrong side (`wrong_side`): it moves, with the other open items from the same message or thread when the person
+asks, in one changeset with Undo, and one describing lesson ("mail from this sender belongs on that side") is recorded
+as active at once, so the next message from that sender is read with it. `siblings` is the shared lookup of the other
+items from an item's message or thread.
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from email.utils import parseaddr
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from engine import sides
+from engine.mail_addresses import name_and_address
+from engine.mail_threads import is_answer, normalize_subject
+from engine.storage import WriteContext
 from engine.unfiled import KINDS, PERSON, _projects, from_input
 
 #: What a filing signal's note names as its kind, so it is told from the other suggestion signals.
@@ -92,13 +100,23 @@ class Summary:
 
 @dataclass(frozen=True)
 class Moved:
-    """What a move did: its changeset (for Undo), how many items moved, the rule it proposed, if any, and how many of
+    """What a move did: its changeset (for Undo), how many items moved, the rule it added, if any, and how many of
     the items asked about were kept where they are in the same step."""
 
     changeset: str
     count: int
     rule: str | None = None
     kept: int = 0
+
+
+@dataclass(frozen=True)
+class Wronged:
+    """What "Wrong side?" did: its changeset (for Undo), how many items moved, and the lesson it wrote (none when the
+    sender isn't known)."""
+
+    changeset: str
+    count: int
+    lesson: str | None = None
 
 
 def _at(value: Any) -> datetime:
@@ -129,17 +147,36 @@ def _could_be(view: Any, cfg: Any, data: dict[str, Any], others: list[str]) -> l
     return others
 
 
-def sender_of(view: Any, data: dict[str, Any]) -> str | None:
-    """The address of the message an item came from (lower case), when it came from a watched mail item."""
+def _sender_header(view: Any, data: dict[str, Any]) -> str:
+    """The From header of the mail an item came from, when it came from a watched mail item (else empty)."""
     watched = _watched(view, data)
     if not watched.get("source") or not watched.get("key"):
-        return None
+        return ""
     for snap in view.find("snapshot", {"source": watched["source"], "key": watched["key"]}):
-        message = snap.data.get("message") or {}
-        address = parseaddr(message.get("sender") or "")[1].strip().lower()
-        if address:
-            return address
-    return None
+        sender = (snap.data.get("message") or {}).get("sender") or ""
+        if name_and_address(sender)[1].strip():
+            return sender
+    return ""
+
+
+def sender_of(view: Any, data: dict[str, Any]) -> str | None:
+    """The address of the message an item came from (lower case), when it came from a watched mail item."""
+    return name_and_address(_sender_header(view, data))[1].strip().lower() or None
+
+
+def by_person(view: Any, cfg: Any, data: dict[str, Any]) -> bool:
+    """Whether the mail an item came from is the person's own: marked as sent by them, or from an address of theirs. A
+    note they mailed to themselves and their sent mail say what they have in hand, never who they hear from."""
+    from engine.reply_lines import sent_by_me
+
+    return bool(_watched(view, data).get("by_you")) or sent_by_me(view, cfg, _sender_header(view, data))
+
+
+def sender_name_of(view: Any, data: dict[str, Any]) -> str | None:
+    """How a lesson names the sender of the mail an item came from: the name the message gave, else the start of the
+    address before the @. Never the address itself (a lesson that names a destination grants power, design 6.22)."""
+    name, address = name_and_address(_sender_header(view, data))
+    return " ".join(name.split()).strip("\"'") or address.partition("@")[0].strip() or None
 
 
 def _noted(signal: Any) -> dict[str, Any] | None:
@@ -167,6 +204,11 @@ def _kept(view: Any, personal: str | None = None) -> set[str]:
         ):
             found.update(signal.data["refs"])
     return found
+
+
+def kept_ids(view: Any, personal: str | None = None) -> set[str]:
+    """The ids of the items the person decided about (kept where they are, or moved to Personal): nothing asks again."""
+    return _kept(view, personal)
 
 
 def _beside(view: Any, cfg: Any, where: list[str], reason: dict[str, Any], others: list[str]) -> str | None:
@@ -355,9 +397,10 @@ def move(
 ) -> Moved:
     """Move the items to the side as the person's own change, in one changeset with Undo; the step is one correction the
     assistant learns from, however many items it moves. Each moved item is noted (`suggestion_chosen`) so the side
-    isn't asked again today; moving the same sender's items a second time proposes a rule for that sender.
+    isn't asked again today. Moving the same sender's items a second time also adds the rule that says where that
+    sender's mail goes, in use at once and part of the same step.
     `keep_items` are the others the question held, which stay where they are in the same step: each is noted as kept,
-    and Undo of the move takes that note back too, so one Undo covers the whole step."""
+    and Undo of the move takes that note back too, so one Undo covers the whole step, the rule too."""
     from engine.applier import apply_as_person
     from engine.dispatcher import signal
 
@@ -367,8 +410,17 @@ def move(
     _check_kept(view, cfg, side, kept_items)
     ops = move_ops(view, cfg, side, items)
     name = sides.side_names(view, cfg).get(side, "")
+    senders_moved = sorted({s for kind, rid, _ in items if (s := sender_of(view, view.get(kind, rid).data))})
+    taught = next(
+        (r for s in senders_moved if moves_of(view, side, s) and (r := _taught(store, view, cfg, side, s))), []
+    )
     changeset = apply_as_person(
-        store, cfg, ops, sides.word(cfg, "filing.move_summary").format(side=name), edit_signals="one"
+        store,
+        cfg,
+        [*ops, *taught],
+        sides.word(cfg, "filing.move_summary").format(side=name),
+        note=sides.word(cfg, "filing.rule_source") if taught else "",
+        edit_signals="one",
     )
     view = store.read()
     for kind, rid, _ in items:
@@ -383,11 +435,9 @@ def move(
         )
     for _, rid, _ in kept_items:
         signal(store, "suggestion_dismissed", [rid], note=_note("keep", side, change="1", step=changeset), now=now)
-    proposed = None
-    for sender in sorted({s for kind, rid, _ in items if (s := sender_of(view, view.get(kind, rid).data))}):
-        if moves_of(store.read(), side, sender) >= 2:
-            proposed = proposed or propose_rule(store, cfg, side, name, sender, now)
-    return Moved(changeset, len(items), proposed, len(kept_items))
+    applied = view.get("changeset", changeset).data["ops"]
+    made = [r["id"] for o in applied if o["op"]["op"] == "rule.add" for r in o["records"] if r["kind"] == "rule"]
+    return Moved(changeset, len(items), made[0] if made else None, len(kept_items))
 
 
 def keep(store: Any, cfg: Any, side: str, items: list[tuple[str, str, int | None]], now: datetime | None = None) -> str:
@@ -431,28 +481,261 @@ def moves_of(view: Any, side: str, sender: str) -> int:
     return len(steps)
 
 
-def propose_rule(store: Any, cfg: Any, side: str, name: str, sender: str, now: datetime) -> str | None:
-    """Propose the standing rule that says where a sender's mail goes, stating its reach. It is a proposal like any
-    learning: it changes nothing until the person keeps it, and a rule that says the same is not made twice."""
-    from engine.proposals import duplicate_of
-    from engine.records import Scope
-    from engine.storage import WriteContext
+def _taught(store: Any, view: Any, cfg: Any, side: str, sender: str) -> list[dict[str, Any]]:
+    """The steps that add the rule the person's second move of a sender's mail states; none when a rule already says it
+    or the person took that rule out."""
+    from engine import sender_rules
+    from engine.names import People
 
-    text = sides.word(cfg, "filing.rule_text").format(sender=sender, side=name)
-    data = {
-        "name": f"filing-{sender}-{side}".lower(),
-        "text": text,
-        "applies_to": Scope().model_dump(mode="json", by_alias=True),
-        "origin": "assistant",
-        "trust": "trusted",
-        "status": "proposed",
-        "source": sides.word(cfg, "filing.rule_source"),
-        "learned_at": now.isoformat(),
-        "constrains": [],
-    }
-    with store.transaction() as tx:
-        if duplicate_of(tx, "rule", data, cfg=cfg) is not None:
-            return None
-        if any(r.data["name"] == data["name"] for r in tx.list("rule", include_deleted=True)):
-            return None
-        return tx.create("rule", data, WriteContext(actor="engine", trust="trusted", op="filing.propose")).id
+    return sender_rules.steps(
+        view,
+        cfg,
+        sender,
+        side,
+        said="filing.rule_source",
+        answered=False,
+        person=People(store, cfg).pm,
+        now=store.clock(),
+    )
+
+
+# ---- "Wrong side?" on what the assistant filed by its own judgment ---------------------------------------------------
+
+
+#: How far apart, in days, an answer whose ids say nothing and the message it answers may be and still be taken for one
+#: thread by their sender and subject.
+ANSWER_DAYS = 3
+#: The most messages of one thread that are followed; one longer than this is no conversation between people.
+_THREAD_MOST = 500
+
+
+def _message(snapshot: Any) -> dict[str, Any]:
+    return snapshot.data.get("message") or {}
+
+
+def _received(snapshot: Any) -> datetime | None:
+    """When a message says it was received; None when it says nothing that reads as a time."""
+    try:
+        return _at(_message(snapshot).get("received"))
+    except ValueError:
+        return None
+
+
+def _ids(snapshot: Any) -> set[str]:
+    """The Message-IDs a message gives: its own and those it says it follows."""
+    message = _message(snapshot)
+    return {i for i in (message.get("message_id"), *(message.get("references") or [])) if i}
+
+
+def message_of(view: Any, data: dict[str, Any]) -> tuple[Any, ...] | None:
+    """What identifies the message an item came from: the watched item (its source and key), else the saved input. None
+    for an item that came from neither."""
+    watched = _watched(view, data)
+    if watched.get("source") and watched.get("key"):
+        return watched["source"], watched["key"]
+    source = _source_of(data)
+    return (source,) if source and source != "note" else None
+
+
+def _threads(view: Any, begun: list[Any]) -> dict[str, Any]:
+    """The kept messages of the threads these are in, by snapshot id, these among them: what one says it follows, and
+    what says it follows one of them, followed until nothing new is found."""
+    found = {s.id: s for s in begun}
+    looked: set[str] = set()
+    while (new := {i for s in found.values() for i in _ids(s)} - looked) and len(found) < _THREAD_MOST:
+        looked |= new
+        for snapshot in [*view.snapshots_after(new), *(s for i in sorted(new) for s in view.snapshots_of_message(i))]:
+            found.setdefault(snapshot.id, snapshot)
+    return found
+
+
+def _answers(view: Any, snapshot: Any, thread: dict[str, Any]) -> list[Any]:
+    """The messages with this one's sender and subject, a few days from it at most, that are one thread with it for want
+    of ids: one of the two is an answer, and no answer among them follows a message that is kept."""
+    message = _message(snapshot)
+    sender = name_and_address(message.get("sender"))[1].strip().lower()
+    subject = normalize_subject(snapshot.data.get("title") or "").casefold()
+    when = _received(snapshot)
+    if not sender or not subject or when is None:
+        return []
+
+    def unplaced(one: Any) -> bool:
+        """Whether an answer's own ids lead to no message that is kept."""
+        return not any(view.snapshots_of_message(i) for i in _message(one).get("references") or [])
+
+    def answer(one: Any) -> bool:
+        return is_answer(one.data.get("title") or "")
+
+    first, last = ((when + timedelta(days=n)).date().isoformat() for n in (-ANSWER_DAYS - 1, ANSWER_DAYS + 1))
+    found = []
+    for other in view.snapshots_from(sender, first, last):
+        came = _received(other)
+        if (
+            other.id in thread
+            or came is None
+            or abs(came - when) > timedelta(days=ANSWER_DAYS)
+            or name_and_address(_message(other).get("sender"))[1].strip().lower() != sender
+            or normalize_subject(other.data.get("title") or "").casefold() != subject
+        ):
+            continue
+        answers = [one for one in (snapshot, other) if answer(one)]
+        if answers and all(unplaced(one) for one in answers):
+            found.append(other)
+    return found
+
+
+def _inputs_with(view: Any, data: dict[str, Any]) -> list[str]:
+    """The saved inputs of the message or thread an item came from, its own among them; none for an item that came from
+    no input."""
+    source = _source_of(data)
+    if not source or source == "note":
+        return []
+    watched = _watched(view, data)
+    if not watched.get("source") or not watched.get("key"):
+        return [source]
+    pair = (watched["source"], watched["key"])
+    own = view.snapshots_by_key([pair]).get(pair, [])
+    thread = _threads(view, own)
+    beside = [other for snapshot in own for other in _answers(view, snapshot, thread)]
+    if beside:
+        thread = _threads(view, [*thread.values(), *beside])
+    pairs = {pair, *((s.data["source"], s.data["key"]) for s in thread.values())}
+    return sorted({source, *view.sources_of_watched(pairs)})
+
+
+def siblings(view: Any, cfg: Any, kind: str, record_id: str) -> list[tuple[str, str, int]]:
+    """The other open items that came from the same message or thread as this one and sit on the same side, as
+    (kind, id, version), oldest first: from the same saved input, the same watched message, or one its thread holds by
+    the messages' own ids; an answer with no id to go by counts by its sender and subject for a few days. Each step
+    is looked up from the item's own message, so what is read doesn't grow with what is kept. Items the person made
+    themselves are never listed."""
+    record = view.get(kind, record_id)
+    if record is None or kind not in KINDS:
+        return []
+    own_side = sides.side_of_project(view, cfg, next(iter(_projects(kind, record.data)), None))
+    others: dict[str, list[Any]] = {}
+    for other in view.made_from(_inputs_with(view, record.data)):
+        open_statuses = KINDS[other.kind][2]
+        if (other.kind, other.id) == (kind, record_id):
+            continue
+        if open_statuses and other.data.get("status") not in open_statuses:
+            continue
+        if sides.side_of_project(view, cfg, next(iter(_projects(other.kind, other.data)), None)) == own_side:
+            others.setdefault(other.kind, []).append(other)
+    found = []
+    for other_kind, same in others.items():
+        made = view.first_entries(other_kind, [o.id for o in same])
+        for other in same:
+            first = made.get(other.id)
+            if first is not None and first["actor"] != PERSON:
+                found.append((str(first["at"]), other_kind, other.id, other.version))
+    return [(k, i, version) for _, k, i, version in sorted(found, key=lambda f: (f[0], f[2]))]
+
+
+def lesson_text(cfg: Any, who: str, side: str) -> str:
+    """The lesson's words: who the mail is from and the side it belongs on."""
+    return sides.word(cfg, "filing.wrong_lesson").format(sender=who, side=side)
+
+
+def wrong_side(
+    store: Any,
+    cfg: Any,
+    side: str,
+    kind: str,
+    record_id: str,
+    read_version: int | None = None,
+    *,
+    with_message: bool = False,
+    now: datetime | None = None,
+) -> Wronged:
+    """Say an item the assistant filed by its own judgment is on the wrong side: it moves to the side's top project
+    (with the other items of its message or thread, when `with_message`) as the person's own change in one changeset
+    with Undo. One `edited` signal records the correction and names the one describing lesson written with it, which is
+    active at once (it only describes), so no second lesson is asked of a run. The lesson names the sender by the name
+    the message gave (never the address, which would make it grant power); with no sender known, only the move is
+    made. Refused, in words, for an item that is gone or a side that isn't one."""
+    from engine import knowledge
+    from engine.applier import apply_as_person
+    from engine.dispatcher import signal
+    from engine.names import People
+    from engine.ops import LessonAddOp
+    from engine.records import Scope
+
+    when = now or datetime.now(UTC)
+    view = store.read()
+    if side not in sides.side_ids(view, cfg):
+        raise ValueError("that isn't one of your sides")
+    record = view.get(kind, record_id) if kind in KINDS else None
+    if record is None:
+        raise ValueError(f"there is no {kind} {record_id}")
+    chosen = [(kind, record_id, read_version or record.version)]
+    if with_message:
+        chosen += siblings(view, cfg, kind, record_id)
+    ops = []
+    for item_kind, item_id, seen in chosen:
+        found = view.get(item_kind, item_id)
+        if _projects(item_kind, found.data) == [side]:
+            continue
+        field_name = KINDS[item_kind][1]
+        fields: dict[str, Any] = {field_name: [side] if field_name == "projects" else side}
+        if found.data.get("filed_by"):
+            fields["filed_by"] = None
+        ops.append(
+            {
+                "op": "record.edit",
+                "record": {"kind": item_kind, "id": item_id},
+                "fields": fields,
+                "read_version": seen,
+            }
+        )
+    if not ops:
+        raise ValueError(f"{kind} {record_id} is under that side already")
+    name = sides.side_names(view, cfg).get(side, "")
+    sender = sender_name_of(view, record.data)
+    changeset = apply_as_person(
+        store, cfg, ops, sides.word(cfg, "filing.move_summary").format(side=name), edit_signals="none"
+    )
+    lesson = None
+    if sender and cfg.dispatch.knowledge.learn:  # the sender's name is their own words: one that grants power is unused
+        standing = knowledge.Standing(
+            person=False,
+            pm=People(store, cfg).pm,
+            origin="assistant",
+            trust="trusted",
+            source=None,
+            request=None,
+            now=store.clock(),
+            hold_days=cfg.dispatch.knowledge.discards_hold_days,
+            alike=1.0,  # two senders' lessons differ by the sender alone, so only the same words are the same
+            corrected=True,  # the person's own correction: what it only describes is active at once
+            cfg=cfg,
+        )
+        op = LessonAddOp(text=lesson_text(cfg, sender, name), applies_to=Scope())
+        with store.transaction() as tx:
+            if knowledge.held_step(tx, op, standing) is None:
+                lesson = knowledge.apply(tx, op, _WRONG_SIDE, standing)[0]["id"]
+    refs = [item_id for _, item_id, _ in chosen]
+    if side == sides.personal_project(view, cfg):
+        # The person has decided where these belong: the grouped question never asks about them again.
+        for item_id in refs:
+            signal(
+                store,
+                "suggestion_chosen",
+                [item_id],
+                note=_note("move", side, senders=[], count=1, step=changeset),
+                now=when,
+                changeset=changeset,
+            )
+    signal(
+        store,
+        "edited",
+        refs,
+        note=_note("wrong_side", side, count=len(ops)),
+        now=when,
+        changeset=changeset,
+        learned=[lesson] if lesson else None,
+    )
+    return Wronged(changeset, len(ops), lesson)
+
+
+_WRONG_SIDE = WriteContext(actor="engine", trust="trusted", op="filing.wrong_side")

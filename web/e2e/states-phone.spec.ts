@@ -135,7 +135,7 @@ test.describe("States of the list screens", () => {
       }
     });
     await page.reload();
-    const alert = page.locator('main [role="alert"]', { hasText: "This page didn't load." });
+    const alert = page.locator('main [role="alert"]', { hasText: "This page couldn't be loaded." });
     await expect(alert).toBeVisible(LOADED);
     mode = "hold";
     await alert.getByRole("button", { name: "Try again" }).click();
@@ -224,7 +224,7 @@ test.describe("The phone shell at 390", () => {
     await page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "More" }).click();
     const sheet = page.getByRole("dialog", { name: "More" });
     await expect(sheet).toBeVisible(LOADED);
-    for (const name of ["What changed", "Handled for you", "Follow-ups", "People", "Files", "Settings"]) {
+    for (const name of [/^What .+ did/, "Follow-ups", "People", "Files", "Settings"]) {
       await expect(sheet.getByRole("link", { name })).toBeVisible();
     }
     await expect(sheet.getByRole("radiogroup", { name: "Theme" })).toBeVisible();
@@ -233,7 +233,7 @@ test.describe("The phone shell at 390", () => {
   test("a row's menu is at its top right, its buttons are at least 44px, and there is no strip of sides", async ({ page }) => {
     await page.goto("?token=e2e-token#work/open");
     await expect(page.locator("main [data-skeleton]")).toHaveCount(0, LOADED);
-    await expect(page.getByRole("radiogroup", { name: "Show" })).toHaveCount(0);
+    await expect(page.getByRole("radiogroup", { name: "Choose a side" })).toHaveCount(0);
     const row = page.locator("main [data-row]").filter({ has: page.locator('[aria-haspopup]') }).first();
     await expect(row).toBeVisible(LOADED);
     const box = (await row.boundingBox())!;
@@ -254,20 +254,22 @@ test.describe("The phone shell at 390", () => {
     expect(await wider(page)).toBeLessThanOrEqual(0);
   });
 
-  test("the side filter is one button in the page header that opens a sheet, when there is a side beside Personal", async ({ page }) => {
+  test("the side filter is one button above the page that opens the list, when there is a side beside Personal", async ({ page }) => {
     await page.goto("?token=e2e-token#work/open");
     await expect(page.locator("main [data-skeleton]")).toHaveCount(0, LOADED);
-    await expect(page.getByRole("radiogroup", { name: "Show" })).toHaveCount(0);
-    const button = page.getByRole("button", { name: /^Side: / });
+    const button = page.getByRole("button", { name: /^Filter by side: / });
     if ((await button.count()) === 0) return;
+    await expect(button).toHaveCount(1);
+    expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(TAP - 0.5);
     await button.click();
-    const sheet = page.getByRole("dialog", { name: "Show one side" });
-    await expect(sheet).toBeVisible();
-    for (const option of await sheet.locator("[data-side-option]").all()) {
+    const list = page.getByRole("dialog", { name: "Choose a side" });
+    await expect(list).toBeVisible();
+    for (const option of await list.locator("[data-side-option]").all()) {
       expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(TAP - 0.5);
     }
     await page.keyboard.press("Escape");
-    await expect(sheet).toHaveCount(0);
+    await expect(list).toHaveCount(0);
+    expect(await wider(page)).toBeLessThanOrEqual(0);
   });
 
   for (const hash of ["today", "work/open", "work/followups", "records/people", "records/files", "records/notes", "records/knowledge", "work/changed", "work/handled"]) {
@@ -286,7 +288,7 @@ test.describe("In-between width at 1024", () => {
   test("the side filter is a button, not a strip, and the settings sections fold into a picker", async ({ page }) => {
     await page.goto("?token=e2e-token#work/open");
     await expect(page.locator("main [data-skeleton]")).toHaveCount(0, LOADED);
-    await expect(page.getByRole("radiogroup", { name: "Show" })).toHaveCount(0);
+    await expect(page.getByRole("radiogroup", { name: "Choose a side" })).toHaveCount(0);
     await go(page, "settings");
     const picker = page.locator("details.settings-picker");
     await expect(picker).toBeVisible(LOADED);

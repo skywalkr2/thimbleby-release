@@ -166,12 +166,16 @@ const contentEdges = (page: Page) =>
       if (box.left < left - 2) off.push(`${name} starts ${Math.round(left - box.left)}px outside the content area's left edge`);
       if (box.right > right + 2) off.push(`${name} ends ${Math.round(box.right - right)}px outside the content area's right edge`);
     }
-    // The header, its tab strip and its filter strip start on the content area's left edge, whatever the width (a strip that moves
-    // from screen to screen, or hangs off the end of the tabs, is the fault this names).
+    // The header and its tab strip start on the content area's left edge, whatever the width; the filter strip either starts
+    // there (on a row of its own) or ends on the right edge (beside the title or at the end of the tab row, S-1385). A strip
+    // that floats between the two, or moves from screen to screen, is the fault this names.
     // A header inside a detail pane is the pane's own, not the screen's.
     for (const el of Array.from(main.querySelectorAll("[data-page-header], [data-header-tabs], [data-header-filters]")).filter((e) => !e.closest("[data-detail-pane]"))) {
       const box = el.getBoundingClientRect();
-      if (box.width > 0 && Math.abs(box.left - left) > 2) off.push(`${el.getAttribute("data-page-header") !== null ? "the page header" : "the header's strip"} starts ${Math.round(box.left - left)}px from the content area's left edge`);
+      if (box.width === 0) continue;
+      const onLeft = Math.abs(box.left - left) <= 2;
+      const onRight = el.hasAttribute("data-header-filters") && Math.abs(box.right - right) <= 2;
+      if (!onLeft && !onRight) off.push(`${el.getAttribute("data-page-header") !== null ? "the page header" : "the header's strip"} starts ${Math.round(box.left - left)}px from the content area's left edge`);
     }
     return off.slice(0, 5);
   });
@@ -324,7 +328,7 @@ for (const size of SIZES) {
     for (const hash of ["handover", "quality", "records/rules-review", "settings/ai-compare"]) {
       await load(page, hash);
       await expect(page.getByRole("heading").first()).toBeVisible(LOADED);
-      const back = page.locator("[data-back-link] button");
+      const back = page.locator("[data-back-link] :is(a, button)");
       await expect(back, `${hash} has one way back`).toHaveCount(1, LOADED);
       const box = (await back.boundingBox())!;
       const head = (await page.getByRole("heading", { level: 1 }).first().boundingBox()) ?? box;
@@ -364,18 +368,15 @@ test.describe("no browser date, time or list controls (VC05)", () => {
     await heading(page, "To-dos and questions");
     await page.getByRole("textbox", { name: "Add a to-do" }).fill("Call the printer");
     await page.getByRole("button", { name: "More options" }).click();
-    const todo = page.getByRole("dialog", { name: "Add a to-do" });
+    // More options opens under the row: the day, how long it takes, who and the repeat, and no form or dialog.
+    const todo = page.locator("[data-inline-more]");
     await expect(todo).toBeVisible(LOADED);
-    // How long it takes, who and the repeat are under the form's own More options.
-    await todo.getByText("More options").click();
+    await expect(page.getByRole("dialog", { name: "Add a to-do" })).toHaveCount(0);
     await expect(native(page)).toHaveCount(0);
-    // Its day is the person's own words, read by rules and said back ("Friday", "next Tuesday"): a text box, not a date control.
+    // Its day is the person's own words, read by rules: a text box with a calendar, not a native date control.
     await expect(todo.getByRole("textbox", { name: "Due (optional)" })).toBeVisible();
     await expect(todo.getByRole("combobox", { name: "How long it takes" })).toBeVisible();
-    // The words carried over make the form unsaved; they are cleared so Escape closes it without asking.
-    await todo.getByRole("textbox", { name: "What to do" }).fill("");
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog", { name: "Add a to-do" })).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Add a to-do" }).fill("");
 
     // Schedule: Add to schedule, with a day, a start time and an end time.
     await load(page, "schedule");

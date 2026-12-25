@@ -51,7 +51,7 @@ test.describe("Hand something in", () => {
     await signIn(page);
     let handed = 0;
     page.on("request", (request) => {
-      if (request.method() === "POST" && request.url().endsWith("/api/handin")) handed += 1;
+      if (request.method() === "POST" && request.url().endsWith("/api/handin/sheet")) handed += 1;
     });
     // One: open it. Two: put the words in. Three: hand it in. Nothing else is asked before the request goes.
     await page.getByRole("button", { name: "Hand something in" }).first().click();
@@ -122,7 +122,7 @@ test.describe("Hand something in", () => {
 });
 
 test.describe("Ask", () => {
-  for (const width of [1440, 1920]) {
+  for (const width of [1024, 1440, 1920]) {
     test(`is a pane over the screen's right edge at ${width}px: the page is not moved, the cursor is in the question, Escape closes it`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await signIn(page);
@@ -264,8 +264,28 @@ test.describe("Ask", () => {
     await expect(pane).toHaveCount(0);
   });
 
-  test("is a dialog below 1440px, as it was", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
+  test("is full height under the header with its buttons at the bottom edge, the same at 1024px and 1440px", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await signIn(page);
+    for (const width of [1024, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await openAsk(page);
+      const pane = page.getByRole("complementary", { name: /^Ask / });
+      await expect(pane).toBeVisible();
+      const paneBox = (await pane.boundingBox())!;
+      const header = (await page.getByRole("banner").boundingBox())!;
+      expect(Math.abs(paneBox.y - (header.y + header.height)), `${width}px: the pane starts under the header`).toBeLessThanOrEqual(2);
+      expect(Math.abs(paneBox.y + paneBox.height - 900), `${width}px: the pane reaches the bottom of the window`).toBeLessThanOrEqual(2);
+      const footer = (await pane.getByRole("button", { name: "Ask", exact: true }).boundingBox())!;
+      expect(footer.y + footer.height, `${width}px: the Ask button is at the bottom edge`).toBeGreaterThan(900 - 80);
+      expect(footer.y + footer.height).toBeLessThanOrEqual(900);
+      await page.keyboard.press("Escape");
+      await expect(pane).toHaveCount(0);
+    }
+  });
+
+  test("is a dialog below 1024px", async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 800 });
     await signIn(page);
     await openAsk(page);
     await expect(page.getByRole("dialog", { name: /^Ask / })).toBeVisible();
@@ -307,20 +327,24 @@ test.describe("the stages board", () => {
   });
 });
 
+/** A wait's own reads are marked as background reads, as the page marks its own: a screen's read holds the assistant's work for a
+ * moment, so a poll that counted as a screen would hold what it waits for. */
+const QUIET = { headers: { "X-Thimbleby-Read": "background" } };
+
 /** Hands in a note, so a change waits for a look whatever the other tests did before: the server's stand-in assistant files
  * it, and the change is in the list once the server says it is waiting for review. */
 async function somethingToLookAt(page: Page) {
   const handed = await page.request.post("api/handin", { data: { note: `Check the proof copies before the phone review (${Date.now()}).` } });
   expect(handed.ok()).toBe(true);
   await expect
-    .poll(async () => ((await (await page.request.get("api/changes")).json()) as Array<{ state: string }>).some((c) => c.state === "review"), { timeout: 30_000 })
+    .poll(async () => ((await (await page.request.get("api/changes", QUIET)).json()) as Array<{ state: string }>).some((c) => c.state === "review"), { timeout: 30_000 })
     .toBe(true);
 }
 
 /** Hands in a known check-in through the demo API so the test has fresh messages waiting regardless of shared-server state. */
 async function somethingToSend(page: Page, baseURL: string) {
   // Review mode is for going through several people: with one, Follow-ups shows their messages in place.
-  const sections = async () => ((await (await page.request.get("api/followups")).json()) as Array<{ is_pm: boolean; to_send: number }>).filter((s) => !s.is_pm);
+  const sections = async () => ((await (await page.request.get("api/followups", QUIET)).json()) as Array<{ is_pm: boolean; to_send: number }>).filter((s) => !s.is_pm);
   const sentBefore = (await sections()).reduce((total, section) => total + section.to_send, 0);
   const cases = (await (await page.request.get(`${new URL(baseURL).origin}/__e2e/cases`)).json()) as Array<{ id: string; pasted?: string }>;
   const notes = cases.find((c) => c.id === "production-checkin");
@@ -344,14 +368,14 @@ async function openFresh(page: Page, hash: string) {
 }
 
 test.describe("the phone's review mode", () => {
-  test("What changed is the history: it has no review mode on a phone, and the only button on a row is Looks good, on a change not yet checked", async ({ page }) => {
+  test("What changed is the history: it has no review mode on a phone, and no row asks for an approval", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await signIn(page);
     await somethingToLookAt(page);
     await openFresh(page, "work/changed");
-    await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Review one at a time" })).toHaveCount(0);
-    for (const name of ["Try again", "Choose another account", "Dismiss", "Correct"]) await expect(page.getByRole("main").getByRole("button", { name, exact: true })).toHaveCount(0);
+    for (const name of ["Looks good", "Try again", "Choose another account", "Dismiss", "Correct"]) await expect(page.getByRole("main").getByRole("button", { name, exact: true })).toHaveCount(0);
     expect(await noSidewaysScroll(page)).toBeLessThanOrEqual(0);
   });
 
@@ -385,7 +409,7 @@ test.describe("the phone's review mode", () => {
 
     const filterGroup = page.getByRole("group", { name: "Show" });
     const selectedFilters = await filterGroup.getByRole("button").evaluateAll((buttons) =>
-      buttons.filter((button) => button.getAttribute("aria-pressed") === "true").map((button) => button.textContent?.trim()),
+      buttons.filter((button) => button.getAttribute("aria-pressed") === "true").map((button) => button.textContent?.trim().replace(/\s*\d+\+?$/, "")),
     );
     expect(selectedFilters, `Follow-ups filter should be To send; selected filters: ${JSON.stringify(selectedFilters)}`).toEqual(["To send"]);
 

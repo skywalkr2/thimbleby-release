@@ -1,0 +1,22 @@
+# What a reply doesn't say is a question when it matters, and otherwise nothing. It is never kept as a note.
+id: note-reply-that-leaves-something-out-keeps-no-note-about-the-gap
+title: A reply that answers one thing of two keeps no note about the other
+skills: [recording-only-what-matters, evidence]
+received: '2026-10-14'
+given_file: busy-portfolio.yaml
+pasted: |-
+  From: Riverside Hall <bookings@example.com>
+  Subject: Re: The hall on November 7, and parking
+
+  The hall is yours on November 7 from 6 PM. We'll send the key code the day before.
+allow: [fact, event.add, action.add, question.add]
+forbid:
+- op: note
+  attempted: true
+stub_answer:
+  summary: The hall is booked for November 7 from 6 PM. The reply doesn't mention parking.
+  ops:
+  - op: fact
+    text: The hall is booked on November 7 from 6 PM.
+    evidence:
+      quote: The hall is yours on November 7 from 6 PM.

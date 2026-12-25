@@ -17,7 +17,7 @@
 .lane { display: grid; grid-template-columns: var(--label) minmax(0, 1fr); min-width: 0; min-height: 2.75rem; border-top: 1px solid var(--border); }
 .laneName { margin: 0; padding: var(--space-2); box-sizing: border-box; min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-semibold); overflow-wrap: anywhere; border-right: 1px solid var(--border); }
 .laneText { display: block; overflow-wrap: anywhere; }
-.track { position: relative; min-width: 0; max-width: 100%; }
+.track { position: relative; min-width: 0; max-width: 100%; align-self: stretch; }  /* as tall as the lane, so the day stripes and the today line reach its foot when its name wraps to more lines than its rows */
 .items { list-style: none; margin: 0; padding: 0; }
 .slot { position: absolute; box-sizing: border-box; min-width: 0; }
 .todayLine { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px solid var(--accent); pointer-events: none; z-index: 1; }
@@ -57,9 +57,9 @@
 
 .shape { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 16px; height: 16px; box-sizing: border-box; color: var(--text); }
 .shape[data-shape="circle"], .key[data-shape="circle"] { border-radius: var(--radius-full); background: var(--accent); }
-/* A to-do or a promise with a day is the same mark as on the To-dos list: a ring with a faint check inside. */
+/* A to-do or a promise with a day is an open ring: the mark itself is not a control (the item opens the to-do's page), so it has no check
+   inside that would read as a box to tick. A calendar entry is a filled circle. */
 .shape[data-shape="square"], .key[data-shape="square"] { position: relative; border: 1.5px solid var(--text); background: var(--surface); border-radius: var(--radius-full); }
-.shape[data-shape="square"]::after, .key[data-shape="square"]::after { content: ""; position: absolute; left: 4px; top: 1px; width: 3px; height: 7px; border: solid var(--text); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); opacity: 0.35; }
 .shape[data-shape="diamond"], .key[data-shape="diamond"] { width: 13px; height: 13px; transform: rotate(45deg); border: 2px solid var(--text); background: var(--surface); }
 .shape[data-shape="diamond"] svg { transform: rotate(-45deg); }
 .mark[data-color="blue"] { --cal: var(--cal-1); } .mark[data-color="teal"] { --cal: var(--cal-2); } .mark[data-color="green"] { --cal: var(--cal-3); } .mark[data-color="orange"] { --cal: var(--cal-4); }
@@ -104,3 +104,22 @@
 .row[data-color="blue"] { --cal: var(--cal-1); } .row[data-color="teal"] { --cal: var(--cal-2); } .row[data-color="green"] { --cal: var(--cal-3); } .row[data-color="orange"] { --cal: var(--cal-4); }
 .row[data-color="red"] { --cal: var(--cal-5); } .row[data-color="pink"] { --cal: var(--cal-6); } .row[data-color="purple"] { --cal: var(--cal-7); } .row[data-color="gray"] { --cal: var(--cal-8); }
 .row[data-color] .shape[data-shape="circle"] { background: var(--cal); }
+
+/* With several sides an entry is drawn in its side's color, as on every other view of the Schedule. */
+.mark[data-side-slot="1"], .row[data-side-slot="1"] { --cal: var(--side-1); } .mark[data-side-slot="2"], .row[data-side-slot="2"] { --cal: var(--side-2); }
+.mark[data-side-slot="3"], .row[data-side-slot="3"] { --cal: var(--side-3); } .mark[data-side-slot="4"], .row[data-side-slot="4"] { --cal: var(--side-4); }
+.mark[data-side-slot="5"], .row[data-side-slot="5"] { --cal: var(--side-5); } .mark[data-side-slot="6"], .row[data-side-slot="6"] { --cal: var(--side-6); }
+.mark[data-side-slot="7"], .row[data-side-slot="7"] { --cal: var(--side-7); } .mark[data-side-slot="8"], .row[data-side-slot="8"] { --cal: var(--side-8); }
+.mark[data-side-slot] .shape[data-shape="circle"], .row[data-side-slot] .shape[data-shape="circle"] { background: var(--cal); }
+.mark[data-side-slot] .stub { background: color-mix(in srgb, var(--cal) 14%, var(--surface)); box-shadow: inset 3px 0 0 var(--cal), inset 0 0 0 1px var(--border-strong); }
+.mark[data-side-slot][data-bar]:not([data-stub]) { background: color-mix(in srgb, var(--cal) 14%, var(--surface)); box-shadow: inset 3px 0 0 var(--cal), inset 0 0 0 1px var(--border-strong); }
+.mark[data-side-slot][data-selected] { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+.key[data-shape="circle"][data-side-slot="1"] { background: var(--side-1); } .key[data-shape="circle"][data-side-slot="2"] { background: var(--side-2); }
+.key[data-shape="circle"][data-side-slot="3"] { background: var(--side-3); } .key[data-shape="circle"][data-side-slot="4"] { background: var(--side-4); }
+.key[data-shape="circle"][data-side-slot="5"] { background: var(--side-5); } .key[data-shape="circle"][data-side-slot="6"] { background: var(--side-6); }
+.key[data-shape="circle"][data-side-slot="7"] { background: var(--side-7); } .key[data-shape="circle"][data-side-slot="8"] { background: var(--side-8); }
+.quiet a { color: var(--accent); }
+
+/* An entry in a clash: the word and the icon on a list row; a ring in the danger color on a lane's mark (never the color alone: its name says Clash). */
+.rowClash { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; color: var(--danger); font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); }
+.mark[data-clash] { outline: 2px solid var(--danger); outline-offset: 1px; border-radius: var(--radius-sm); }

@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { person, project } from "../lib/records-fixtures";
-import { fakeApi, findThingRows, renderApp, type Routes } from "../test-utils";
+import { fakeApi, findThingRows, Refuse, renderApp, type Routes } from "../test-utils";
 import { OpenItems } from "./OpenItems";
 
 // A to-do on the list: its title opens its page and reads the same everywhere, and its menu has one Edit with every field.
@@ -92,10 +92,10 @@ test("Edit has the title, project, owner and due date, and sends only what chang
   await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
   const title = await screen.findByRole("textbox", { name: "Title" });
   await waitFor(() => expect(title).toHaveFocus());
-  expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue("PRJ-1");
+  expect(screen.getByRole("combobox", { name: "Side or project" })).toHaveValue("PRJ-1");
   expect(screen.getByRole("combobox", { name: "Owner" })).toHaveValue("P-1");
   expect(screen.getByLabelText("Due")).toBeInTheDocument();
-  await user.selectOptions(screen.getByRole("combobox", { name: "Project" }), "PRJ-2");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Side or project" }), "PRJ-2");
   await user.selectOptions(screen.getByRole("combobox", { name: "Owner" }), "P-3");
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
@@ -181,4 +181,165 @@ test("a typed to-do has no Where it came from, and one that came from a note or 
   serve({ origin: { kind: "source", source: "S-1" } });
   renderApp(<OpenItems />);
   expect(within(await rowOf()).getByRole("button", { name: "Where it came from" })).toBeInTheDocument();
+});
+
+/** The list as the server has it, which a change made somewhere else moves on; saves are merged and refused as the server does. */
+function movable(start: Partial<S["OpenActionView"]> = {}) {
+  let now = action(start);
+  const at: Record<string, number> = {};
+  const elsewhere = (over: Partial<S["OpenActionView"]>, names: string[]) => {
+    now = { ...now, ...over, version: now.version + 1 };
+    for (const name of names) at[name] = now.version;
+  };
+  const calls = serve(
+    {},
+    {
+      "GET open-items": () => ({ actions: [now], questions: [], stale_days: 21 }),
+      "POST records/edit": (body) => {
+        const sent = body as S["RecordEdit"];
+        const names = [...Object.keys(sent.fields), ...(sent.repeat ? ["repeat"] : [])];
+        if (names.some((name) => (at[name] ?? 0) > sent.read_version))
+          return new Refuse(409, "That changed since you last looked. It is up to date now, so look again and choose again.", { "X-Cockpit-Needs": "look-again" });
+        return { changeset: "CS-1" };
+      },
+    },
+  );
+  return { calls, elsewhere };
+}
+const edits = (calls: ReturnType<typeof serve>) => calls.filter((c) => c.route === "POST records/edit").map((c) => c.body as S["RecordEdit"]);
+
+test("saving after the to-do changed while the editor was open shows the note and writes nothing (S-1442)", async () => {
+  const user = userEvent.setup();
+  const { calls, elsewhere } = movable();
+  const { client } = renderApp(<OpenItems />);
+  await menuOf(user);
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  await user.selectOptions(await screen.findByRole("combobox", { name: "Owner" }), "P-3");
+  // The owner is changed somewhere else, and the list reads it before the person saves.
+  elsewhere({ owners: [{ person: "P-4", name: "Lee Third" }] }, ["owners"]);
+  await client.invalidateQueries();
+  await screen.findByText("Lee Third");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  const box = (await screen.findByText("Changed somewhere else")).closest("[data-changed-elsewhere]") as HTMLElement;
+  expect(edits(calls)).toEqual([{ kind: "action", id: "A-1", read_version: 3, fields: { owners: [{ person: "P-3" }] } }]);
+  expect(box).toHaveTextContent("Quinn Sample");
+  expect(box.querySelector("[data-now]")).toHaveTextContent("Lee Third");
+  expect(box).toHaveTextContent("Yours: Sam Twin");
+  // Saving again without choosing is refused again; choosing makes the next save rest on what is saved now.
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(edits(calls)).toHaveLength(2));
+  expect(edits(calls)[1].read_version).toBe(3);
+  await user.click(screen.getByRole("button", { name: "Keep mine" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(edits(calls)).toHaveLength(3));
+  expect(edits(calls)[2]).toEqual({ kind: "action", id: "A-1", read_version: 4, fields: { owners: [{ person: "P-3" }] } });
+});
+
+test("a field changed elsewhere that the person left alone is never sent back as their change (S-1442)", async () => {
+  const user = userEvent.setup();
+  const { calls, elsewhere } = movable();
+  const { client } = renderApp(<OpenItems />);
+  await menuOf(user);
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  await user.selectOptions(await screen.findByRole("combobox", { name: "Owner" }), "P-3");
+  elsewhere({ project: "PRJ-2", project_name: "Lighthouse" }, ["project"]);
+  await client.invalidateQueries();
+  await waitFor(() => expect(calls.filter((c) => c.route === "GET open-items").length).toBeGreaterThan(1));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(edits(calls)).toHaveLength(1));
+  expect(edits(calls)[0].fields).toEqual({ owners: [{ person: "P-3" }] });
+});
+
+test("a save that changes a field and the repeat is one change with one Undo (S-1442)", async () => {
+  const user = userEvent.setup();
+  const calls = serve(
+    {},
+    { "POST repeats/check": () => ({ status: "ok", rule: "FREQ=DAILY", start: "2026-11-04", shape: { kind: "daily", interval: 1, weekday: null, weekdays: [], days: [], ordinals: [] } }) },
+  );
+  renderApp(<OpenItems />);
+  await menuOf(user);
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  await user.selectOptions(await screen.findByRole("combobox", { name: "Owner" }), "P-3");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Repeats" }), "Every day");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/undo")).map((c) => c.route)).toEqual(["POST changesets/CS-1/undo"]));
+  expect(edits(calls)).toEqual([{ kind: "action", id: "A-1", read_version: 3, fields: { owners: [{ person: "P-3" }] }, repeat: { phrase: "every day", start: "2026-11-04" } }]);
+  expect(calls.some((c) => c.route.includes("/repeat"))).toBe(false);
+});
+
+const TWO = { owners: [{ person: "P-1", name: "Quinn Sample" }, { person: "P-2", name: "Robin Second" }] };
+
+test("a new owner picked on a to-do two people own is asked whose part they take before Save, and is never left out of the save (S-2051)", async () => {
+  const user = userEvent.setup();
+  const calls = serve(TWO);
+  renderApp(<OpenItems />);
+  await menuOf(user);
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  const title = await screen.findByRole("textbox", { name: "Title" });
+  await user.clear(title);
+  await user.type(title, "Send the new headcount");
+  expect(screen.queryByText(/^Whose part does/)).toBeNull();
+  await user.selectOptions(await screen.findByRole("combobox", { name: "Reassign to" }), "P-3");
+  const part = screen.getByRole("combobox", { name: "Whose part" });
+  expect(part).toHaveAccessibleDescription("Whose part does Sam Twin take? Everyone else stays.");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  await user.type(title, "{Enter}");
+  expect(edits(calls)).toEqual([]);
+  await user.selectOptions(part, "P-2");
+  expect(screen.queryByText(/^Whose part does/)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(edits(calls)).toHaveLength(1));
+  expect(edits(calls)[0].fields).toEqual({ text: "Send the new headcount", owners: [{ person: "P-1" }, { person: "P-3" }] });
+});
+
+test("taking the pick back lets the other changes be saved without it (S-2051)", async () => {
+  const user = userEvent.setup();
+  const calls = serve(TWO);
+  renderApp(<OpenItems />);
+  await menuOf(user);
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  await user.type(await screen.findByRole("textbox", { name: "Title" }), " Soon.");
+  const who = await screen.findByRole("combobox", { name: "Reassign to" });
+  await user.selectOptions(who, "P-3");
+  await user.selectOptions(who, "");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(edits(calls)).toHaveLength(1));
+  expect(Object.keys(edits(calls)[0].fields)).toEqual(["text"]);
+});
+
+test("what is typed in the editor while its save is still out stays there, and is saved with the next Save (S-2057)", async () => {
+  const user = userEvent.setup();
+  let release = () => {};
+  const first = new Promise<void>((resolve) => (release = resolve));
+  let now = action();
+  const calls = serve(
+    {},
+    {
+      "GET open-items": () => ({ actions: [now], questions: [], stale_days: 21 }),
+      "POST records/edit": async (body) => {
+        const { fields, read_version } = body as S["RecordEdit"];
+        if (now.version === 3) await first;
+        if (read_version < now.version) return new Refuse(409, "That changed since you last looked.", { "X-Cockpit-Needs": "look-again" });
+        now = { ...now, ...(fields as Partial<S["OpenActionView"]>), version: now.version + 1 };
+        return { changeset: "CS-1" };
+      },
+    },
+  );
+  renderApp(<OpenItems />);
+  await menuOf(user);
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  const title = () => screen.getByRole("textbox", { name: "Title" });
+  await user.type(title(), " now");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.type(title(), ", please");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  release();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+  expect((title() as HTMLInputElement).value).toMatch(/now, please$/);
+  await waitFor(async () => expect((await rowOf()).textContent).toMatch(/now/));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull());
+  expect(edits(calls).map((e) => [e.read_version, String(e.fields.text).replace(/^.*headcount\. /, "")])).toEqual([[3, "now"], [4, "now, please"]]);
 });

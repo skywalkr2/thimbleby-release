@@ -75,7 +75,7 @@ def test_a_message_counts_an_address_once_however_often_the_header_names_it(tmp_
 def test_only_what_the_person_set_aside_is_kept_apart_and_every_other_mark_is_a_hint(tmp_path):
     """A recruiter at a role address, a tradesperson named like a company, a capitals name and a tagged address are all
     in the tally, not kept apart: a mark on an address is a fact for the assistant to weigh, never a verdict. Only a
-    sender whose mail was set aside by the sorting or the person's own rule is kept apart."""
+    sender whose mail the person set aside is kept apart; the assistant's own sorting never decides that."""
     items = [
         message("m1", who(0)),
         message("m2", who(1), bulk=True),
@@ -88,7 +88,7 @@ def test_only_what_the_person_set_aside_is_kept_apart_and_every_other_mark_is_a_
     _ws, cfg, store = setup(tmp_path, items, sent=False)
     found = by_address(contact_tally.tally(store, cfg))
     store.close()
-    assert {a for a, c in found.items() if c.apart is not None} == {"c1@example.com"}
+    assert {a for a, c in found.items() if c.apart is not None} == set()
     assert found["c0@example.com"].hints == ()
     assert found["c1@example.com"].hints == (contact_tally.BULK,)
     assert found["no-reply@example.com"].hints == (contact_tally.AUTOMATED,)
@@ -146,3 +146,29 @@ def test_a_header_with_no_address_is_left_out(tmp_path, bad):
     found = contact_tally.tally(store, cfg)
     store.close()
     assert [c.address for c in found] == ["c0@example.com"]
+
+
+def test_a_sender_whose_mail_the_sorting_set_aside_is_still_someone_the_person_deals_with(tmp_path):
+    """One of a relative's messages is set aside by the assistant's sorting: the sender stays in the tally."""
+    items = [message(f"m{i}", who(0), bulk=(i == 0)) for i in range(5)]
+    _ws, cfg, store = setup(tmp_path, items, sent=False)
+    shots = store.read().list("snapshot")
+    marked = [s for s in shots if s.data.get("set_aside")]
+    assert marked and all(s.data["set_aside"].get("by") != "person" for s in marked)
+    found = by_address(contact_tally.tally(store, cfg))
+    store.close()
+    assert found["c0@example.com"].apart is None
+    assert found["c0@example.com"].from_them == 5
+
+
+def test_a_sender_the_person_set_aside_by_hand_is_kept_apart(tmp_path):
+    from engine import set_aside
+
+    items = [message(f"m{i}", who(0)) for i in range(3)] + [message("n", who(1))]
+    _ws, cfg, store = setup(tmp_path, items, sent=False)
+    shot = next(s for s in store.read().list("snapshot") if who(0) in str(s.data.get("message")))
+    set_aside.set_aside_item(store, shot.id, "sales")
+    found = by_address(contact_tally.tally(store, cfg))
+    store.close()
+    assert found["c0@example.com"].apart == contact_tally.SET_ASIDE
+    assert found["c1@example.com"].apart is None

@@ -31,8 +31,8 @@ function HandedLine(props: { handed: S["HandedActionView"]; onReview: (version: 
   // Copying the draft keeps it exactly as copied, so the message sent from it is matched to it in the sent folder. The
   // to-do stays open: copying is not doing.
   const copy = async (version: string) => {
-    const review = await api.textReview(version);
-    if ((await copyMessage(review.pending_text)) === "blocked") {
+    // The read is handed to the clipboard as it goes, so the copy stays inside the click (S-1423).
+    if ((await copyMessage(api.textReview(version).then((review) => review.pending_text))) === "blocked") {
       push({ message: t("work.hand.copy_blocked"), tone: "warn" });
       return;
     }

@@ -12,10 +12,12 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import os
 import shutil
 import sysconfig
+import uuid
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from email.message import Message
 from email.parser import Parser
@@ -132,7 +134,9 @@ def download(url: str, expected_sha256: str, token: str | None = None, client: A
     if token:
         headers["Authorization"] = f"Bearer {token}"
     own = client is None
-    client = client or httpx.Client(timeout=60, follow_redirects=True)
+    from engine.tls import certificate_problem, trusted
+
+    client = client or httpx.Client(timeout=60, follow_redirects=True, verify=trusted())
     try:
         with client.stream("GET", url, headers=headers) as response:
             if response.status_code in (401, 403, 404):
@@ -147,7 +151,13 @@ def download(url: str, expected_sha256: str, token: str | None = None, client: A
                 if size > MAX_BYTES:
                     raise InstallError("the release file is larger than an add-on may be")
                 chunks.append(chunk)
-    except httpx.HTTPError:
+    except httpx.HTTPError as err:
+        if certificate_problem(err) is not None:
+            raise InstallError(
+                "this computer doesn't trust the release host's security certificate, so the file wasn't downloaded. "
+                "If your company or your antivirus checks secure connections, add its certificate to this computer's "
+                "trusted certificates, or ask whoever looks after the computer to, then try again"
+            ) from None
         raise InstallError("the release file couldn't be downloaded; check the connection and try again") from None
     finally:
         if own:
@@ -207,6 +217,49 @@ def _open(data: bytes, *, own: bool, fits: Mapping[Tag, int]) -> _Wheel:
                 f"the release file holds {path.name}, which runs on its own when the app starts, so it wasn't installed"
             )
     return _Wheel(wheel, info, meta["Name"], meta["Version"], meta, pure)
+
+
+def _check_manifests(wheel: _Wheel) -> None:
+    """Each add-on a pack's wheel declares ships a plugin.yaml the app can read and run, checked before anything is
+    written: one the app couldn't read would otherwise stop the add-on, or the screen listing it, after the install."""
+    import configparser
+
+    from pydantic import ValidationError
+
+    from engine.legacy_names import ENTRY_POINT_GROUP, OLD_ENTRY_POINT_GROUP
+    from engine.plugin_manifest import MANIFEST_PARTS, manifest_from, plain_error
+
+    try:
+        text = wheel.zip.read(f"{wheel.info}/entry_points.txt").decode("utf-8")
+    except KeyError:
+        return
+    entries = configparser.ConfigParser(delimiters=("=",), interpolation=None)
+    entries.optionxform = str  # type: ignore[assignment,method-assign]
+    try:
+        entries.read_string(text)
+    except configparser.Error:
+        raise InstallError("the release file isn't a package the app can install") from None
+    for group in (ENTRY_POINT_GROUP, OLD_ENTRY_POINT_GROUP):
+        if not entries.has_section(group):
+            continue
+        for name, value in entries.items(group):
+            top = value.split(":")[0].split(".")[0].strip()
+            try:
+                manifest = wheel.zip.read(f"{top}/plugin.yaml").decode("utf-8")
+            except KeyError:
+                raise InstallError(
+                    f"the add-on {name} comes without the file that describes it, so the app couldn't run it"
+                ) from None
+            except UnicodeDecodeError:
+                raise InstallError(f"the file that describes the add-on {name} can't be read") from None
+            try:
+                manifest_from(manifest)
+            except ValidationError as err:
+                raise InstallError(
+                    f"the file that describes the add-on {name} doesn't fit: {plain_error(err, MANIFEST_PARTS)}"
+                ) from None
+            except ValueError as err:
+                raise InstallError(f"the add-on {name} can't be used: {err}") from None
 
 
 #: Top-level modules Python imports by itself when its folder is on the path at start.
@@ -346,7 +399,104 @@ def _write(wheel: _Wheel, place: Path) -> list[str]:
             writer.writerow([path, "", ""])
     writer.writerow([f"{wheel.info}/RECORD", "", ""])
     write_whole(place / wheel.info / "RECORD", record.getvalue())
-    return written
+    return list(dict.fromkeys([*written, f"{wheel.info}/INSTALLER", f"{wheel.info}/RECORD"]))
+
+
+class _Swap:
+    """The changes an install makes to what is installed, kept so they can all be taken back: a file or folder that is
+    replaced or removed is moved aside first (beside its place, on the same disk), and a small file that is rewritten
+    keeps its earlier text. Nothing moved aside is deleted until the whole install is in."""
+
+    def __init__(self) -> None:
+        self._aside: dict[Path, Path] = {}  # place -> the folder beside it that holds what was moved aside
+        self._undo: list[Callable[[], None]] = []
+
+    def _folder(self, place: Path) -> Path:
+        if place not in self._aside:
+            self._aside[place] = place.parent / f".{place.name}.aside-{uuid.uuid4().hex}"
+        return self._aside[place]
+
+    def move_aside(self, path: Path, place: Path) -> None:
+        """Move a file or folder inside `place` aside, to come back if the install is taken back."""
+        if not path.exists():
+            return
+        kept = self._folder(place) / path.resolve().relative_to(place.resolve())
+        if path.is_dir() and kept.exists():
+            # Some of its files were moved aside already: the rest join them one by one.
+            for child in list(path.iterdir()):
+                self.move_aside(child, place)
+            path.rmdir()
+            self._undo.append(lambda: path.mkdir(parents=True, exist_ok=True))
+            return
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(path, kept)
+        self._undo.append(lambda: _put_back(kept, path))
+
+    def put(self, staged: Path, goal: Path, place: Path) -> None:
+        """Move a file written in the staging folder to its place, moving aside what was there."""
+        self.move_aside(goal, place)
+        goal.parent.mkdir(parents=True, exist_ok=True)
+        # Recorded before the move, so a move that fails still takes back the folders made for it.
+        self._undo.append(lambda: _unlink_up_to(goal, place))
+        os.replace(staged, goal)
+
+    def rewrite(self, path: Path, text: str) -> None:
+        """Write a small file whole, keeping its earlier text to restore."""
+        before = path.read_bytes() if path.is_file() else None
+
+        def restore() -> None:
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(before)
+
+        write_whole(path, text)
+        self._undo.append(restore)
+
+    def take_back(self) -> bool:
+        """Undo every change, latest first. True when all of them were undone; otherwise what was moved aside is kept
+        where it is, so nothing of the earlier install is lost."""
+        whole = True
+        for undo in reversed(self._undo):
+            try:
+                undo()
+            except OSError:
+                whole = False
+        self._undo.clear()
+        if whole:
+            self.finish()
+        return whole
+
+    def finish(self) -> None:
+        """The install is in: what was moved aside goes."""
+        for folder in self._aside.values():
+            shutil.rmtree(folder, ignore_errors=True)
+        self._aside.clear()
+        self._undo.clear()
+
+
+def _put_back(kept: Path, path: Path) -> None:
+    if path.is_dir() and not any(path.iterdir()):
+        path.rmdir()  # a folder the taken-back install left empty, where the earlier one goes back
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(kept, path)
+
+
+def _unlink_up_to(path: Path, place: Path) -> None:
+    """Delete a file, and the folders above it inside `place` that it leaves empty."""
+    path.unlink(missing_ok=True)
+    folder = path.parent
+    while folder != place and folder.is_relative_to(place) and folder.is_dir() and not any(folder.iterdir()):
+        folder.rmdir()
+        folder = folder.parent
+
+
+def _staging(place: Path) -> Path:
+    """A new empty folder beside `place`, on the same disk, where a wheel is unpacked before it is moved in."""
+    folder = place.parent / f".{place.name}.staging-{uuid.uuid4().hex}"
+    folder.mkdir(parents=True)
+    return folder
 
 
 def install(
@@ -357,10 +507,12 @@ def install(
     fits: Mapping[Tag, int] | None = None,
 ) -> Installed:
     """Install a pack's wheel of pure Python with the library wheels its release lists: check what each holds and
-    needs, refuse a clash with what the app already has, take away an earlier install of the same pack made from
-    here, then put the files in place. Nothing is written until every wheel has passed."""
+    needs, refuse a clash with what the app already has, unpack every wheel beside its place, and only then swap: an
+    earlier install of the same pack made from here is moved aside and the new files moved in. Nothing is written
+    until every wheel has passed, and a failure at any step leaves the earlier version installed as it was."""
     fits = supported() if fits is None else fits
     pack = _open(data, own=True, fits=fits)
+    _check_manifests(pack)
     libs = [_open(blob, own=False, fits=fits) for blob in libraries]
     adding = {str(canonicalize_name(lib.name)): lib.version for lib in libs}
     if len(adding) != len(libs):
@@ -381,41 +533,85 @@ def install(
         )
     pure_place = place or target()
     plat_place = place or library_target()
-    _remove_earlier(pack.name, pure_place, place)
-    done: list[tuple[_Wheel, Path]] = []
+    # Every wheel is unpacked beside its place first; nothing installed changes until all of them are written.
+    staged: list[tuple[_Wheel, Path, Path, list[str]]] = []  # wheel, its place, its staging folder, its files
     try:
-        for lib in libs:
-            where = pure_place if lib.pure else plat_place
-            folder = _library_folder(lib.name, [where])
-            if folder is not None and _version_of(folder) == lib.version:
-                _join(folder, pack_key)
-                continue
-            if folder is not None:  # an older version nothing else uses (the slot check refused the others)
-                _remove_files(folder, where)
-            _write(lib, where)
-            _join(where / lib.info, pack_key)
-            done.append((lib, where))
-        written = _write(pack, pure_place)
-        done.append((pack, pure_place))
+        for wheel in [*libs, pack]:
+            where = pure_place if wheel is pack or wheel.pure else plat_place
+            folder = _staging(where)
+            staged.append((wheel, where, folder, []))
+            staged[-1][3].extend(_write(wheel, folder))
     except OSError:
-        for wheel, where in done:
-            _remove_files(where / wheel.info, where)
+        _clear([folder for _, _, folder, _ in staged])
         raise InstallError("the add-on couldn't be written to this computer; nothing was changed") from None
+    # Then the swap: the earlier version is moved aside and the new files moved in, all taken back on a failure.
+    swap = _Swap()
+    try:
+        try:
+            _remove_earlier(pack.name, pure_place, place, swap)
+            for wheel, where, folder, files in staged:
+                users: set[str] = set()
+                if wheel is not pack:
+                    existing = _library_folder(wheel.name, [where])
+                    if existing is not None and _version_of(existing) == wheel.version and _whole(existing, where):
+                        _join(existing, pack_key, swap)
+                        continue
+                    if existing is not None:  # an older version nothing else uses, or one with files missing
+                        users = _users(existing)
+                        _remove_files(existing, where, swap)
+                for relative in files:
+                    swap.put(folder / relative, where / relative, where)
+                if wheel is not pack:
+                    _join(where / wheel.info, pack_key, swap, also=users)
+            written = staged[-1][3]
+        except (OSError, InstallError) as err:
+            whole = swap.take_back()
+            if isinstance(err, InstallError):
+                raise
+            if not whole:
+                raise InstallError(
+                    "the add-on couldn't be written to this computer, and the earlier version couldn't all be put "
+                    "back; remove it and install it again"
+                ) from None
+            raise InstallError("the add-on couldn't be written to this computer; nothing was changed") from None
+        swap.finish()
+    finally:
+        _clear([folder for _, _, folder, _ in staged])
     return Installed(pack.name, pack.version, len(written), [f"{lib.name} {lib.version}" for lib in libs])
 
 
-def _join(folder: Path, pack: str) -> None:
-    """Record that a pack needs the library whose metadata folder this is."""
+def _join(folder: Path, pack: str, swap: _Swap | None = None, also: Iterable[str] = ()) -> None:
+    """Record that a pack (and `also`, the packs a copy it replaces was recorded for) needs the library whose metadata
+    folder this is."""
     folder.mkdir(parents=True, exist_ok=True)
-    write_whole(folder / REQUIRED_BY, "\n".join(sorted(_users(folder) | {pack})) + "\n")
+    text = "\n".join(sorted(_users(folder) | set(also) | {pack})) + "\n"
+    if swap is not None:
+        swap.rewrite(folder / REQUIRED_BY, text)
+    else:
+        write_whole(folder / REQUIRED_BY, text)
+
+
+def _whole(folder: Path, place: Path) -> bool:
+    """Whether every file an installed package's record lists is in place (a failed earlier try may have left one
+    missing, and joining it would keep it broken)."""
+    try:
+        record = (folder / "RECORD").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return all((place / row[0]).is_file() for row in csv.reader(record.splitlines()) if row)
+
+
+def _clear(folders: Sequence[Path]) -> None:
+    for folder in folders:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _info_dir(name: str, place: Path) -> Path | None:
     wanted = name.replace("-", "_").lower()
-    for folder in place.glob("*.dist-info"):
-        if folder.name.split("-", 1)[0].lower() == wanted:
-            return folder
-    return None
+    found = [folder for folder in place.glob("*.dist-info") if folder.name.split("-", 1)[0].lower() == wanted]
+    # A metadata folder left part-written holds no INSTALLER; the whole one wins.
+    found.sort(key=lambda folder: not (folder / "INSTALLER").is_file())
+    return found[0] if found else None
 
 
 def installed_here(name: str, place: Path | None = None) -> bool:
@@ -425,19 +621,35 @@ def installed_here(name: str, place: Path | None = None) -> bool:
     return marker is not None and marker.is_file() and marker.read_text(encoding="utf-8").strip() in installer_marks()
 
 
-def _remove_earlier(name: str, place: Path, given: Path | None) -> None:
+def _remove_earlier(name: str, place: Path, given: Path | None, swap: _Swap) -> None:
     folder = _info_dir(name, place)
     if folder is None:
         return
     marker = folder / "INSTALLER"
     if not marker.exists() or marker.read_text(encoding="utf-8").strip() not in installer_marks():
         raise InstallError(f"{name} was installed another way; update it the same way, or remove it first")
-    remove(name, given)
+    remove(name, given, swap=swap)
 
 
-def remove(name: str, place: Path | None = None) -> None:
+def remove(name: str, place: Path | None = None, *, swap: _Swap | None = None) -> None:
     """Take away a pack installed from here: the files its record lists, and its metadata folder; then each library it
-    needed that no other installed pack uses."""
+    needed that no other installed pack uses. A failure part-way puts back what was taken (`swap`: an install that
+    replaces this pack takes it back itself)."""
+    if swap is None:
+        own = _Swap()
+        try:
+            remove(name, place, swap=own)
+        except OSError:
+            if own.take_back():
+                raise InstallError("the add-on couldn't be removed from this computer; nothing was changed") from None
+            raise InstallError(
+                "the add-on couldn't all be removed from this computer; remove it again, or delete what is left of it"
+            ) from None
+        except InstallError:
+            own.take_back()
+            raise
+        own.finish()
+        return
     place = place or target()
     folder = _info_dir(name, place)
     if folder is None:
@@ -445,11 +657,11 @@ def remove(name: str, place: Path | None = None) -> None:
     installer = (folder / "INSTALLER").read_text(encoding="utf-8").strip() if (folder / "INSTALLER").exists() else ""
     if installer not in installer_marks():
         raise InstallError(f"{name} was installed another way, so it is removed the same way")
-    _remove_files(folder, place)
-    _release_libraries(str(canonicalize_name(name)), _places(None if place == target() else place))
+    _remove_files(folder, place, swap)
+    _release_libraries(str(canonicalize_name(name)), _places(None if place == target() else place), swap)
 
 
-def _release_libraries(pack: str, places: Sequence[Path]) -> None:
+def _release_libraries(pack: str, places: Sequence[Path], swap: _Swap | None = None) -> None:
     """The libraries this pack needed stop being needed by it; one nothing else uses goes with it."""
     for place in places:
         for folder in sorted(place.glob("*.dist-info")):
@@ -457,9 +669,13 @@ def _release_libraries(pack: str, places: Sequence[Path]) -> None:
             if pack not in users:
                 continue
             if users - {pack}:
-                write_whole(folder / REQUIRED_BY, "\n".join(sorted(users - {pack})) + "\n")
+                text = "\n".join(sorted(users - {pack})) + "\n"
+                if swap is not None:
+                    swap.rewrite(folder / REQUIRED_BY, text)
+                else:
+                    write_whole(folder / REQUIRED_BY, text)
             else:
-                _remove_files(folder, place)
+                _remove_files(folder, place, swap)
 
 
 def move_old_installs(destination: Path | None = None, sources: Sequence[Path] | None = None) -> list[str]:
@@ -514,14 +730,18 @@ def _copy_files(folder: Path, source: Path, destination: Path) -> None:
         raise
 
 
-def _remove_files(folder: Path, place: Path) -> None:
-    """Delete the files a metadata folder's record lists, the compiled copies of them, and the folder."""
+def _remove_files(folder: Path, place: Path, swap: _Swap | None = None) -> None:
+    """Delete the files a metadata folder's record lists, the compiled copies of them, and the folder; with `swap`,
+    each is moved aside instead, to come back if the install that removes them is taken back."""
     record = folder / "RECORD"
     paths = [row[0] for row in csv.reader(record.read_text(encoding="utf-8").splitlines()) if row]
     for relative in paths:
         path = (place / relative).resolve()
         if path.is_relative_to(place.resolve()) and path.is_file():
-            path.unlink()
+            if swap is not None:
+                swap.move_aside(path, place)
+            else:
+                path.unlink()
     for relative in sorted({str(PurePosixPath(p).parent) for p in paths}, key=len, reverse=True):
         directory = place / relative
         if directory == place or not directory.is_dir():
@@ -529,11 +749,17 @@ def _remove_files(folder: Path, place: Path) -> None:
         # The copies Python compiled of the package's own files aren't in its record; they go with it.
         cache = directory / "__pycache__"
         if cache.is_dir() and cache.resolve().is_relative_to(place.resolve()):
-            shutil.rmtree(cache)
+            if swap is not None:
+                swap.move_aside(cache, place)
+            else:
+                shutil.rmtree(cache)
         if not any(directory.iterdir()):
             directory.rmdir()
     if folder.exists():
-        shutil.rmtree(folder)
+        if swap is not None:
+            swap.move_aside(folder, place)
+        else:
+            shutil.rmtree(folder)
 
 
 # ---- one file, several add-ons ----------------------------------------------------------------------------------

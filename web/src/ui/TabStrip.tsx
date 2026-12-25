@@ -25,7 +25,7 @@ export function TabStrip<T extends string>(props: { label: string; options: TabO
           aria-pressed={props.value === o.value}
           aria-label={
             (o.count !== undefined && (o.countWords || (typeof o.count === "number" && o.count > COUNT_MAX))) || o.note
-              ? [o.label, o.count !== undefined && (o.countWords || (typeof o.count === "number" && o.count > COUNT_MAX)) ? (o.countWords ?? o.count) : null, o.note].filter((x) => x !== null && x !== undefined).join(", ")
+              ? [o.label, o.count !== undefined ? (o.countWords ?? o.count) : null, o.note].filter((x) => x !== null && x !== undefined).join(", ")
               : undefined
           }
           onClick={() => props.onChange(o.value)}

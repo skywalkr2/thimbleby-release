@@ -45,7 +45,7 @@ def add_fact(store, text: str = FACT) -> str:
 def answered_by(env, subject: str, *, asking_words=None):
     _, cfg, store = env
     words = cfg.language.asking_words if asking_words is None else asking_words
-    return workspace_search.known_answer(store, subject, similarity=SIMILARITY, asking_words=words)
+    return workspace_search.known_answer(store, subject, similarity=SIMILARITY, asking_words=words, sides=None)
 
 
 def test_a_question_in_full_words_is_answered_by_the_fact_that_holds_its_topic(env):
@@ -93,9 +93,14 @@ def test_the_minimum_words_count_the_subjects_words_after_the_asking_words_are_l
 def test_the_models_search_still_matches_whole_words(env):
     ws, _, store = env
     fact = add_fact(store)
-    found = workspace_search.search(ws, store, workspace_search.Query(words="shipping", kinds=("facts",)), limit=5)
+    found = workspace_search.search(
+        ws, store, workspace_search.Query(words="shipping", kinds=("facts",)), limit=5, sides=None
+    )
     assert [h.id for h in found] == [fact]
-    assert workspace_search.search(ws, store, workspace_search.Query(words="ship", kinds=("facts",)), limit=5) == []
+    assert (
+        workspace_search.search(ws, store, workspace_search.Query(words="ship", kinds=("facts",)), limit=5, sides=None)
+        == []
+    )
 
 
 def test_a_reply_owed_with_no_draft_is_returned_when_a_fact_answers_the_question_in_full_words(env):

@@ -1,9 +1,9 @@
 id: renewal-date-is-a-dated-fact
-title: A renewal date an input states in full becomes a dated fact, and its reminder waits for the person's yes
+title: A renewal date an input states in full becomes a dated fact, and its reminder is set at once
 skills: [evidence]
 received: '2026-10-14'
 given_file: busy-portfolio.yaml
-# The day is recorded as stated; the reminder is a suggestion held for the person to keep, and nothing else changes.
+# The day is recorded as stated; the reminder is set beside it, with Undo, and nothing else changes.
 pasted: |-
   From: Tobias Wren
 
@@ -15,9 +15,8 @@ expect:
   - renew
   "on": '2027-03-03'
   on_kind: renewal
-- held: record.set
-  text_has:
-  - remind_at
+- op: record.set
+  field: remind_at
 forbid:
 - op: action.close
 stub_answer:

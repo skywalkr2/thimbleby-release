@@ -54,7 +54,7 @@ def test_a_file_sent_with_no_type_or_a_generic_one_takes_the_type_its_name_gives
         assert record.data["media_type"] == "text/markdown"
     # A name that says text but bytes that aren't text keep the generic type, which the workspace doesn't accept.
     with pytest.raises(StoreError, match="can't be added"):
-        add_file(store, cfg, b"\xff\xfe\x00\x01binary", name="notes.md", media_type="application/octet-stream")
+        add_file(store, cfg, b"\x00\x01\xffbinary", name="notes.md", media_type="application/octet-stream")
     # A type the browser did send is kept as sent.
     record = add_file(store, cfg, PNG, name="picture.md", media_type="image/png")
     assert record.data["media_type"] == "image/png"
@@ -272,3 +272,25 @@ def test_a_file_something_still_refers_to_is_not_removed(env):
     assert len(client.get(f"{api}/files").json()) == 2
     stale = client.post(f"{api}/files/{newer['id']}/remove", json={"read_version": newer["version"] + 1})
     assert stale.json() == {"changeset": None, "refused": "changed"}
+
+
+def test_where_a_file_belongs_is_set_from_its_row_with_undo_and_a_missing_project_is_refused(env, demo):
+    client, api, _ = _client(env)
+    project = fixture_records(demo, "project")[0]["id"]
+    made = _upload(client, api)
+    url = f"{api}/files/{made['id']}/edit"
+    assert client.get(f"{api}/files").json()[0]["project"] is None
+    put = client.post(url, json={"read_version": made["version"], "project": project})
+    assert put.status_code == 200 and put.json()["refused"] is None, put.text
+    now = client.get(f"{api}/files").json()[0]
+    assert now["project"] == project
+    assert client.post(f"{api}/changesets/{put.json()['changeset']}/undo", json={"ops": None}).status_code == 200
+    assert client.get(f"{api}/files").json()[0]["project"] is None
+    bad = client.post(url, json={"read_version": client.get(f"{api}/files").json()[0]["version"], "project": "PRJ-999"})
+    assert bad.status_code == 409 and "no project" in bad.text
+    again = client.post(url, json={"read_version": client.get(f"{api}/files").json()[0]["version"], "project": project})
+    cleared = client.post(
+        url, json={"read_version": client.get(f"{api}/files").json()[0]["version"], "clear_project": True}
+    )
+    assert again.status_code == 200 and cleared.status_code == 200, cleared.text
+    assert client.get(f"{api}/files").json()[0]["project"] is None

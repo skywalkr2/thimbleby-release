@@ -279,9 +279,9 @@ def test_a_pause_needs_a_record_that_exists_and_an_end_and_never_starts_from_out
         assert "both or neither" in str(err)
     else:
         raise AssertionError("a pause with no end was accepted")
-    outside, _ = from_outside(store, cfg, [pause_op(spec)])
-    (touched,) = store.read().get("changeset", outside).data["ops"][0]["records"]
-    assert store.read().get("rule", touched["id"]).data["status"] == "proposed"
+    before = len(store.read().list("rule"))
+    _, statuses = from_outside(store, cfg, [pause_op(spec)])
+    assert statuses == ["held"] and len(store.read().list("rule")) == before
     assert paused_problems(store, cfg, spec, ASK) == []
 
 

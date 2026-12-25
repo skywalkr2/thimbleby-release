@@ -48,6 +48,7 @@ export function AiChoices() {
   return (
     <details className="more-options ai-choices">
       <summary>{t("ai_routing.fold")}</summary>
+      <p className="hint">{t("ai_routing.fold_hint")}</p>
       <AiRouting />
       <PackTiers level={3} />
     </details>

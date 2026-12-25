@@ -71,10 +71,14 @@ def _from(module: object, place: Path) -> bool:
         return False
 
 
-def activate(configured: str | None = None) -> Path:
+def activate(configured: str | None = None, *, fresh: bool = False) -> Path:
     """Put the add-ons folder on the import path (and so on the path add-on entry points are found on), and move any
-    add-on installed the old way, into the Python environment, here. Called once at start before add-ons are
-    discovered; calling it again with the same folder changes nothing. Returns the folder holding the packages."""
+    add-on installed the old way, into the Python environment, here. Returns the folder holding the packages.
+
+    Called at every start before add-ons are discovered. With `fresh`, the caller says no app built earlier in this
+    process is still running (an app built again after an add-on was installed, updated or removed), and the modules
+    loaded from the folder are dropped so the new files are the ones imported. Without it, loaded modules are left as
+    they are: another app in the same process (one opened to read a file or stage a restore) may be running them."""
     global _active
     root = resolve(configured)
     _active = root
@@ -84,11 +88,10 @@ def activate(configured: str | None = None) -> Path:
     except OSError as err:
         log.warning("The add-ons folder %s can't be made (%s); add-ons installed from the app won't load.", place, err)
         return place
-    # An app built again in the same process (an add-on installed, updated or removed) imports its add-ons afresh: the
-    # previous app has stopped, so modules it loaded from this folder are dropped and an updated add-on's new files are
-    # the ones used. A copy is looked through, since looking up each module's file lets other threads import meanwhile.
-    for module in [n for n, m in sys.modules.copy().items() if _from(m, place)]:
-        sys.modules.pop(module, None)
+    if fresh:
+        # A copy is looked through, since looking up each module's file lets other threads import meanwhile.
+        for module in [n for n, m in sys.modules.copy().items() if _from(m, place)]:
+            sys.modules.pop(module, None)
     if str(place) not in sys.path:
         # Appended, so the app's own packages win. Never `site.addsitedir`: it runs the `import` lines of every `.pth`
         # file in the folder, and installing an add-on must not run anything.

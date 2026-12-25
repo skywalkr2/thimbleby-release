@@ -76,8 +76,11 @@ def run_slices(
     beat: Callable[[str], None] | None = None,
 ) -> tuple[list[str], bool]:
     """One slice of older-mail reading for each account that has some due, accounts in turn. Returns the sources read
-    and whether more is due now (the worker comes round again at once rather than at its next minute). `beat` is told
-    before each slice, so the loop running them is seen to move on from one slice to the next."""
+    and whether more is due now (the worker comes round again at once rather than at its next minute). A source that
+    was due and gave nothing (it is being read already, its add-on is off, its slice failed) lets the account's next one
+    go first and never asks for another pass at once: a failed slice counts a try and waits, the others are looked at
+    again at the next minute. `beat` is told before each slice, so the loop running them is seen to move on from one
+    slice to the next."""
     view = store.read()
     lanes: dict[str, list[tuple[str, str]]] = {}
     by_id = {s.id: s for s in cfg.watch.sources}
@@ -86,27 +89,40 @@ def run_slices(
     for source_id in mail_headers.sweep_due(view, cfg, now):
         lanes.setdefault(account_of(by_id[source_id]), []).append(("header_rest", source_id))
     read: list[str] = []
+    nothing_done: set[str] = set()
     for account, work in lanes.items():
-        if stop is not None and stop.is_set():
-            break
         if account_wait(view, cfg, account, now) is not None:
             continue  # a wait the service asked for holds the whole account
-        stage, source_id = min(work, key=lambda w: STAGES.index(w[0]))
-        if beat is not None:
-            beat(f"reading older mail of {source_id}")
-        try:
-            if stage == "older":
-                done = source_intake.continue_older_read(ws, store, cfg, source_id, now, router, pages=PAGES_PER_SLICE)
-            else:
-                done = mail_headers.sweep_slice(ws, store, cfg, source_id, now) or None
-        except Exception:  # it stays waiting and is tried again the next time round
-            log.exception("reading a slice failed")
-            continue
-        if done is not None:
-            read.append(source_id)
+        for stage, source_id in sorted(work, key=lambda w: STAGES.index(w[0])):
+            if stop is not None and stop.is_set():
+                return read, False
+            if beat is not None:
+                beat(f"reading older mail of {source_id}")
+            if _slice(ws, store, cfg, stage, source_id, now, router):
+                read.append(source_id)
+                break
+            nothing_done.add(source_id)
     after = store.read()
-    more = any(
-        account_wait(after, cfg, account_of(by_id[i]), now) is None
+    more = bool(read) and any(
+        i not in nothing_done and account_wait(after, cfg, account_of(by_id[i]), now) is None
         for i in [*source_intake.older_read_due(after, cfg, now), *mail_headers.sweep_due(after, cfg, now)]
     )
     return read, more
+
+
+def _slice(ws: Any, store: Any, cfg: Any, stage: str, source_id: str, now: datetime, router: Any) -> bool:
+    """Read one slice of a source; whether it was read. One that fails in a way nothing expected is noted as a try with
+    a later time, so it is never tried again at once."""
+    try:
+        if stage == "older":
+            found = source_intake.continue_older_read(ws, store, cfg, source_id, now, router, pages=PAGES_PER_SLICE)
+            return found is not None
+        return mail_headers.sweep_slice(ws, store, cfg, source_id, now)
+    except Exception:
+        log.exception("reading a slice failed")
+    failed = source_intake.older_slice_failed if stage == "older" else mail_headers.slice_failed
+    try:
+        failed(store, cfg, source_id, now)
+    except Exception:  # not even the try could be kept: the source is looked at again at the next minute
+        log.exception("keeping a failed slice's try failed")
+    return False

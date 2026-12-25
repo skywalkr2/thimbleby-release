@@ -1,5 +1,6 @@
+import { onAskRequest } from "../lib/ask-request";
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
@@ -15,7 +16,7 @@ type Line = S["QueueLineView"];
 
 const line = (kind: Line["kind"], over: Partial<Line> = {}): Line => ({
   key: kind,
-  group: kind === "stale" || kind === "learned" ? "review" : "risk",
+  group: kind === "stale" ? "review" : "risk",
   kind,
   count: 1,
   untrusted: false,
@@ -138,7 +139,7 @@ test("a clash line names both meetings with their times and calendars and offers
     { "POST suggestions/not-now": () => ({ signal: "SIG-1" }) },
   );
   // The title says how many meetings overlap and when; the meta names the two meetings.
-  expect(await screen.findByText(/^2 things overlap · /)).toBeInTheDocument();
+  expect(await screen.findByText(/^Clash: 2 things overlap · /)).toBeInTheDocument();
   expect(row("clash")).toHaveTextContent("Site visit and Supplier call");
   // The line names the calendar the meetings are in, so two accounts' meetings are told apart.
   expect(row("clash")).toHaveTextContent("Work calendar");
@@ -146,13 +147,16 @@ test("a clash line names both meetings with their times and calendars and offers
   // Each calendar is named after a mark in its color, in the line's meta: one line, parts after a dot.
   expect(row("clash").querySelector("[data-mark=calendar]")).not.toBeNull();
   expect(row("clash").className).toMatch(/plain/);
-  await user.click(within(row("clash")).getByRole("button", { name: "Open Site visit" }));
+  // The row's one primary action is the fix (a note that the person will be late); the ways out are in its menu.
+  expect(within(row("clash")).getByRole("button", { name: "Draft a note that I'll be late" })).toHaveAttribute("data-weight", "filled");
+  await user.click(within(row("clash")).getByRole("button", { name: /More|menu/i }));
+  await user.click(await screen.findByRole("menuitem", { name: "Open Site visit" }));
   expect(onOpenRecord).toHaveBeenCalledWith("event", "EVT-3");
   await user.click(within(row("clash")).getByRole("button", { name: /More|menu/i }));
   await user.click(await screen.findByRole("menuitem", { name: "Open Supplier call" }));
   expect(onOpenRecord).toHaveBeenCalledWith("event", "EVT-4");
   await user.click(within(row("clash")).getByRole("button", { name: /More|menu/i }));
-  await user.click(await screen.findByRole("menuitem", { name: "It's fine" }));
+  await user.click(await screen.findByRole("menuitem", { name: "It's fine, stop flagging it" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST suggestions/not-now")?.body).toEqual({ key: "clash:a:b:2026-10-27" }));
 });
 
@@ -192,6 +196,67 @@ test("a suggestion has Not now in its menu, which puts it off with Undo; what is
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST suggestions/not-now/SIG-9/undo")).toBe(true));
   expect(within(row("capacity")).queryByRole("button", { name: /More|menu/i })).toBeNull();
+});
+
+test("a question can be put off with Not now, which says the day it comes back and has Undo (S-2044)", async () => {
+  const user = userEvent.setup();
+  const waits = line("whose", { key: "whose:side:P-1", state: "side", count: 1, subject: "Wren Aldous", text: "Send the form back" });
+  const { calls } = show([waits, capacity], {
+    "GET capacity": () => proposal,
+    "POST suggestions/not-now": () => ({ signal: "SIG-8", until: "2026-10-29T00:00:00+00:00" }),
+    "POST suggestions/not-now/SIG-8/undo": () => ({ ok: "SIG-8" }),
+  });
+  await screen.findByText("Which side is Wren Aldous on?");
+  await user.click(within(row("whose")).getByRole("button", { name: /More|menu/i }));
+  await user.click(await screen.findByRole("menuitem", { name: "Not now" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST suggestions/not-now")?.body).toEqual({ key: "whose:side:P-1" }));
+  expect(await screen.findByText(/Back on Today on/)).toBeInTheDocument();
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST suggestions/not-now/SIG-8/undo")).toBe(true));
+});
+
+test("a line put off from its menu leaves at once and is never said to be settled elsewhere (S-2044)", async () => {
+  const user = userEvent.setup();
+  const waits = line("whose", { key: "whose:side:P-1", state: "side", count: 1, subject: "Wren Aldous", text: "Send the form back" });
+  let lines = [waits, capacity];
+  show([], {
+    "GET today/queue": () => lines,
+    "GET capacity": () => proposal,
+    "POST suggestions/not-now": () => {
+      lines = lines.filter((l) => l.kind !== "whose");
+      return { signal: "SIG-8", until: "2026-10-29T00:00:00+00:00" };
+    },
+  });
+  await screen.findByText("Which side is Wren Aldous on?");
+  // The menu opens as the button goes down and covers the page, so the button itself never gets a click.
+  const more = within(row("whose")).getByRole("button", { name: /More|menu/i });
+  more.focus();
+  fireEvent.pointerDown(more, { button: 0, pointerType: "mouse" });
+  fireEvent.mouseDown(more, { button: 0 });
+  await user.click(await screen.findByRole("menuitem", { name: "Not now" }));
+  await screen.findByText(/Back on Today on/);
+  await waitFor(() => expect(row("whose")).toBeNull());
+  expect(document.querySelector("[data-ghost]")).toBeNull();
+});
+
+test("the question that follows an answer stands in its place at once, never behind Show new, while the person is in the list (S-1278)", async () => {
+  const user = userEvent.setup();
+  const who = line("whose", { key: "whose:who:wren", state: "who", count: 1, subject: "Wren Aldous", text: "Send the form back" });
+  let lines = [who, capacity];
+  show([], {
+    "GET today/queue": () => lines,
+    "GET capacity": () => proposal,
+    "GET whose": () => ({ sides: [], questions: [{ key: "who:wren", about: "who", name: "Wren Aldous", address: "wren@quarry.example.com", person: null, person_name: null, forged: false, items: [{ kind: "action", id: "A-1", text: "Send the form back" }], candidates: [] }] }),
+    "POST whose/answer": () => {
+      lines = [line("whose", { key: "whose:side:P-1", state: "side", count: 1, subject: "Wren Aldous", text: "Send the form back", replaces: ["whose:who:wren"] }), capacity];
+      return { changeset: "CS-1", count: 0, side: null, person_name: "Wren Aldous" };
+    },
+  });
+  await screen.findByText("Who is Wren Aldous?");
+  await user.click(within(row("whose")).getByRole("button", { name: "Answer" }));
+  await user.click(await screen.findByRole("button", { name: "Add them" }));
+  expect(await screen.findByText("Which side is Wren Aldous on?")).toBeInTheDocument();
+  expect(document.querySelector("[data-ghost]")).toBeNull();
 });
 
 test("the nudge to pick a backup folder can be put off with Not now", async () => {
@@ -266,8 +331,20 @@ test("a clash line opens both entries, each with when it is, its calendar, Move 
   const second = screen.getByRole("group", { name: "Supplier call" });
   expect(within(first).getByText("Work calendar")).toBeInTheDocument();
   expect(within(second).getByText("The app's own calendar")).toBeInTheDocument();
-  expect(within(first).getByRole("link", { name: "Open the event" })).toBeInTheDocument();
-  expect(within(second).getByRole("link", { name: "Open the event" })).toBeInTheDocument();
+  // The panel says how they overlap and offers the fix; opening either entry is in its menu.
+  expect(document.querySelector("[data-clash-gap]")).toHaveTextContent("They overlap by 30 minutes");
+  // The primary action writes the request into Ask; nothing is drafted or sent from here.
+  const asked: string[] = [];
+  const stop = onAskRequest((question) => asked.push(question));
+  await user.click(document.querySelector<HTMLElement>("[data-clash-late]")!);
+  stop();
+  // The time is the person's own, wherever the tests run.
+  const at = new Date("2026-10-27T11:00:00+00:00").toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  expect(asked).toEqual([`Draft a short note that I'll be late to Supplier call on Tuesday at ${at}, because it overlaps Site visit.`]);
+  await user.click(screen.getByRole("button", { name: "More actions for The clash" }));
+  expect(screen.getByRole("menuitem", { name: "Open Site visit" })).toBeInTheDocument();
+  expect(screen.getByRole("menuitem", { name: "Open Supplier call" })).toBeInTheDocument();
+  await user.keyboard("{Escape}");
   expect(await within(first).findByRole("button", { name: /Move/ })).toBeInTheDocument();
   expect(await within(second).findByRole("button", { name: /Move/ })).toBeInTheDocument();
 });
@@ -300,9 +377,9 @@ test("a clash of two connected events the app keeps no entry for still has Open,
   await user.click(await screen.findByRole("button", { name: /More|menu/i }));
   await user.click(await screen.findByRole("menuitem", { name: "Look closer" }));
   const first = await screen.findByRole("group", { name: "Site visit" });
-  const second = screen.getByRole("group", { name: "Supplier call" });
-  expect(within(first).getByRole("link", { name: "Open the event" })).toHaveAttribute("href", expect.stringContaining("calendar-event"));
-  expect(within(second).getByRole("link", { name: "Open the event" })).toHaveAttribute("href", expect.stringContaining("calendar-event"));
+  await user.click(screen.getByRole("button", { name: "More actions for The clash" }));
+  await user.click(screen.getByRole("menuitem", { name: "Open Supplier call" }));
+  expect(window.location.hash).toContain("calendar-event");
   expect(within(first).getByText(/Change it in your calendar app/)).toBeInTheDocument();
   expect(within(first).getByRole("link", { name: /Open in your calendar/ })).toHaveAttribute("href", `${WEB}calendar.example.com/e/1`);
 });
@@ -324,6 +401,7 @@ test("a clash's menu opens each connected meeting's page when the app keeps no e
       other_event_page: "s2@2026-10-27T11:00:00+00:00",
     }),
   ]);
-  await user.click(await screen.findByRole("button", { name: "Open Site visit" }));
+  await user.click(await screen.findByRole("button", { name: /More|menu/i }));
+  await user.click(await screen.findByRole("menuitem", { name: "Open Site visit" }));
   expect(onOpenRecord).toHaveBeenCalledWith("calendar-event", "s1@2026-10-27T10:30:00+00:00");
 });

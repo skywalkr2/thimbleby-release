@@ -95,12 +95,22 @@ const SHAPES = {
     </>
   ),
   menu: <path d="M4 6h16 M4 12h16 M4 18h16" />,
-  "panel-left": (
+  // The side menu's toggle, which says which way it goes: open (an arrow out of the menu's edge) and close (an arrow into it).
+  // Drawn from an open icon set's panel-left-open and panel-left-close (credited in NOTICE).
+  "panel-left-open": (
     <>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M9 4v16" />
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M9 3v18 M14 9l3 3-3 3" />
     </>
   ),
+  "panel-left-close": (
+    <>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M9 3v18 M16 15l-3-3 3-3" />
+    </>
+  ),
+  /** A funnel: the "Filter by side" control. Drawn from an open icon set's filter (credited in NOTICE). */
+  filter: <path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z" />,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof SHAPES;

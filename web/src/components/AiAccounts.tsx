@@ -17,6 +17,7 @@ import {
   accountPriceWords,
   ago,
   isOwnService,
+  accountHeldWords,
   knownTiers,
   nextStep,
   orderAccounts,
@@ -34,8 +35,8 @@ import { useAccountCheck, setAccountCheck } from "../lib/account-checks";
 import { EVERYDAY, HARDER, modelsOf, planFor, useAccountActs, useConfirmAbove } from "../lib/ai-account-acts";
 import { day, monthDay, noReset, wallWhen } from "../lib/dates";
 import { useConnection } from "../lib/connection";
-import { useMoney } from "../lib/money";
-import { problemText } from "../lib/problem";
+import { useMoney, useSmallMoney } from "../lib/money";
+import { failedText, problemText } from "../lib/problem";
 import { changedTime, reconcile, type Refreshed } from "../lib/refreshed";
 import { asReference } from "../lib/secret-ref";
 import { freshSettings, useFreshFingerprint } from "../lib/settings-save";
@@ -63,7 +64,10 @@ import { ModelSelect } from "../ui/ModelSelect";
 import { CheckboxGroup } from "../ui/CheckboxGroup";
 import { Actions } from "../ui/Actions";
 
-type Mode = "key" | "models" | "expires" | "name" | null;
+type Mode = "key" | "models" | "expires" | "name" | "wait" | null;
+
+/** The shortest and longest wait an account may be given, in seconds, as the API takes them. */
+const WAIT = { min: 5, max: 3600 };
 
 /** A value once it has stayed the same for a moment, so a price isn't asked for at every keystroke. */
 function useSettled<T>(value: T, ms = 500): T {
@@ -121,7 +125,7 @@ export function AiAccounts(props: {
     <section className="ai-accounts" aria-labelledby="ai-accounts-title">
       <div className="heading">
         <Heading id="ai-accounts-title" {...(props.level === 2 ? { tabIndex: -1, "data-section-heading": "", "data-heading-shown": "" } : {})}>
-          {t("ai_accounts.title")}
+          {t(props.level === 2 ? "settings.section.ai" : "ai_accounts.title")}
           {list.length > 0 && (
             <span className={styles.count} aria-label={tn("ai_accounts.count", list.length)}>
               {list.length}
@@ -166,6 +170,7 @@ export function AiAccounts(props: {
       ) : (
         <>
           {!props.compact && <Summary accounts={list} kindOf={kindOf} onAddOne={props.onAdd} />}
+          {!props.compact && <SwitchChecks accounts={list} kindOf={kindOf} />}
           <ul className={styles.list}>
             {orderAccounts(list).map((account) => (
               <AccountRow
@@ -184,6 +189,55 @@ export function AiAccounts(props: {
         </>
       )}
     </section>
+  );
+}
+
+/** The check that came with a switch, while it runs: how far it is, what it cost so far and Stop. One that stopped before the
+ * end says why, with what it cost. */
+function SwitchChecks(props: { accounts: Account[]; kindOf: (a: Account) => Kind | undefined }) {
+  const { t } = useWords();
+  const money = useMoney();
+  const client = useQueryClient();
+  const { push } = useToasts();
+  const [stopping, setStopping] = useState<string | null>(null);
+  const checks = useQuery({
+    queryKey: ["ai-switches"],
+    queryFn: api.aiSwitches,
+    refetchInterval: (query) => (query.state.data?.some((c) => c.checking) ? 3000 : false),
+  });
+  const stop = async (tier: string) => {
+    setStopping(tier);
+    try {
+      await api.stopSwitchCheck(tier);
+    } catch (err) {
+      push({ message: problemText(err, t), tone: "warn" });
+    } finally {
+      await client.invalidateQueries({ queryKey: ["ai-switches"] });
+      setStopping(null);
+    }
+  };
+  if (!checks.data?.length) return null;
+  return (
+    <div className={styles.checks} role="status" data-switch-checks="">
+      {checks.data.map((c) => {
+        const account = props.accounts.find((a) => a.name === c.account);
+        const vars = { work: workWords([c.tier], t), name: account ? accountName(account, props.kindOf(account), t) : c.account };
+        const spent = c.cost_unknown ? (c.checking || c.done > 0 ? t("ai_compare.spent_unknown") : "") : c.spent_usd == null || (!c.checking && c.spent_usd === 0) ? "" : t("ai_compare.spent", { amount: money(c.spent_usd) });
+        const done = c.total > 0 ? t("ai_compare.done_of", { done: c.done, total: c.total }) : "";
+        return (
+          <div key={c.tier} className={styles.check}>
+            <p className={styles.sentence}>
+              {[t(c.checking ? "ai_accounts.check_running" : "ai_accounts.check_stopped", { ...vars, why: c.why ?? "" }), done, spent].filter(Boolean).join(" ")}
+            </p>
+            {c.checking && (
+              <Button size="sm" loading={stopping === c.tier} aria-label={t("ai_accounts.check_stop_named", vars)} onClick={() => void stop(c.tier)}>
+                {t("ai_compare.stop")}
+              </Button>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -298,6 +352,8 @@ function AccountRow(props: {
   const acts = useAccountActs();
   const freshFingerprint = useFreshFingerprint();
   const money = useMoney();
+  // What a check costs is said as an amount however small it is ("about $0.0004"), never "under a cent" with no amount.
+  const checkMoney = useSmallMoney();
   const confirmAbove = useConfirmAbove();
   const { account, kind } = props;
   const name = accountName(account, kind, t);
@@ -309,6 +365,7 @@ function AccountRow(props: {
   const [result, setResult] = useState<S["AiTestResult"] | null>(null);
   const [key, setKey] = useState("");
   const [ends, setEnds] = useState("");
+  const [wait, setWait] = useState("");
   const [label, setLabel] = useState("");
   const [models, setModels] = useState<Record<string, string>>({});
   const [harder, setHarder] = useState("");
@@ -318,9 +375,9 @@ function AccountRow(props: {
   const shown = useRef<{ label: string; models: Record<string, string> }>({ label: "", models: {} });
   const [refreshed, setRefreshed] = useState<{ lines: Refreshed[]; time: string }>({ lines: [], time: "" });
   // A check that would cost more than the person asked to be asked about waits for their go, with its cost on screen.
-  const [gate, setGate] = useState<{ usd: number; run: () => void } | null>(null);
+  const [gate, setGate] = useState<{ words: string; run: () => void } | null>(null);
   const guard = (usd: number | null | undefined, run: () => void) => {
-    if (usd != null && usd > confirmAbove) setGate({ usd, run });
+    if (usd != null && usd > confirmAbove) setGate({ words: t("ai_accounts.over", { amount: money(usd), limit: money(confirmAbove) }), run });
     else run();
   };
   const primaryButton = useRef<HTMLButtonElement>(null);
@@ -351,6 +408,7 @@ function AccountRow(props: {
     setProblem("");
     setKey("");
     setEnds(next === "expires" ? (account.credential_expires ?? "") : "");
+    setWait(next === "wait" ? String(account.wait_seconds ?? "") : "");
     setLabel(next === "name" ? account.label || name : "");
     setHarder("");
     setMoveHarder(true);
@@ -489,6 +547,13 @@ function AccountRow(props: {
     if (done) close();
   };
 
+  const seconds = /^\d+$/.test(wait.trim()) ? Number(wait) : NaN;
+  const saveWait = async () => {
+    if (!(seconds >= WAIT.min && seconds <= WAIT.max)) return;
+    const done = await save((fingerprint) => api.changeAccount(account.name, { fingerprint, wait_seconds: seconds }), t("ai_accounts.wait_saved", { name, seconds }));
+    if (done) close();
+  };
+
   const rename = async () => {
     const typed = label.trim();
     if (!typed) return;
@@ -513,7 +578,8 @@ function AccountRow(props: {
     const done = await save(
       async (fingerprint) => {
         if (!check) return api.changeAccount(account.name, { fingerprint, models: next });
-        const answer = await api.switchAndCheck(account.name, { fingerprint, models: next });
+        // The price was on the button, and one that needs a go was asked about first.
+        const answer = await api.switchAndCheck(account.name, { fingerprint, models: next, confirmed: true });
         checking = answer.checking;
         return answer.saved;
       },
@@ -581,7 +647,7 @@ function AccountRow(props: {
       async (fingerprint) => {
         const body = { fingerprint, use: { routine: everyday, deep } };
         if (!check) return api.changeAccount(account.name, body);
-        const answer = await api.switchAndCheck(account.name, body);
+        const answer = await api.switchAndCheck(account.name, { ...body, confirmed: true });
         checking = answer.checking;
         return answer.saved;
       },
@@ -636,26 +702,44 @@ function AccountRow(props: {
     retry: false,
   });
   const checkLabel = (offer: S["AiSwitchEstimate"] | undefined) =>
-    offer?.usd == null ? t("ai_accounts.switch_check") : offer.usd < 0.005 ? t("ai_accounts.switch_check_cheap") : t("ai_accounts.switch_check_cost", { amount: money(offer.usd) });
+    offer?.usd == null ? t("ai_accounts.switch_check") : t("ai_accounts.switch_check_cost", { amount: checkMoney(offer.usd) });
+  /** A switch whose check needs the person's go says why first: what it costs, or that nobody can tell. */
+  const askFirst = (offer: S["AiSwitchEstimate"] | undefined, run: () => void) => {
+    if (!offer?.offered || !offer.needs_go) return run();
+    const { usd } = offer;
+    const left = offer.left_today_usd ?? 0;
+    const words =
+      usd == null
+        ? t("ai_accounts.over_unknown")
+        : usd > left
+          ? t("ai_accounts.over_left", { amount: money(usd), left: money(left) })
+          : t("ai_accounts.over", { amount: money(usd), limit: money(offer.confirm_above_usd ?? confirmAbove) });
+    setGate({ words, run });
+  };
   const switchNote = (offer: S["AiSwitchEstimate"] | undefined) => (offer?.offered ? checkLabel(offer) : undefined);
-  const backupNote = account.check_usd == null ? t("ai_accounts.backup_note_free") : t("ai_accounts.backup_note", { amount: money(account.check_usd) });
+  const backupNote = account.check_usd == null ? t("ai_accounts.backup_note_free") : t("ai_accounts.backup_note", { amount: checkMoney(account.check_usd) });
 
   const state = stateOf(account, kind, allTiers);
   // The checks that went on after the account was added, and where the choice to use it without one passing is open: an account
   // that isn't doing the work, whose check failed, and that the person hasn't accepted yet.
   const running = useAccountCheck(account.name);
-  const checkRefusal = running?.failed?.result?.reason === "model_retired" ? running.failed.result : null;
-  const whyFailed = checkRefusal ? t("ai_accounts.retired", { work: checkRefusal.work ? workWords([checkRefusal.work], t) : t("ai_accounts.work.every") }) : (running?.failed?.detail ?? "");
-  const canUseAnyway = role !== "work" && !account.accepted_unchecked && !running?.running && (state.kind === "failed" || !!running?.failed) && shorts.length > 0;
-  const useAnyway = () =>
+  const failedCheck = running?.accepted && account.accepted_unchecked ? null : (running?.failed ?? null);
+  const checkRefusal = failedCheck?.result?.reason === "model_retired" ? failedCheck.result : null;
+  const whyFailed = checkRefusal ? t("ai_accounts.retired", { work: checkRefusal.work ? workWords([checkRefusal.work], t) : t("ai_accounts.work.every") }) : (failedCheck?.detail ?? "");
+  const acceptUnprotected = () =>
     void save(
-      async (fingerprint) => {
-        const accepted = await api.saveSettings({ changes: { [`ai.providers.${account.name}.accepted_unchecked`]: true }, reset: [], fingerprint });
-        const plan = planFor(account, ["routine", "deep"]).filter(([tier]) => !backupFor.includes(tier));
-        return plan.length > 0 ? api.changeAccount(account.name, { fingerprint: accepted.fingerprint, backup: Object.fromEntries(plan) }) : accepted;
-      },
+      (fingerprint) => api.saveSettings({ changes: { [`ai.providers.${account.name}.accepted_unencrypted`]: true }, reset: [], fingerprint }),
+      t("ai_accounts.unprotected.accepted", { name }),
+    );
+  const canUseAnyway = role !== "work" && !account.accepted_unchecked && !running?.running && (state.kind === "failed" || !!failedCheck) && shorts.length > 0;
+  // The choice and the work it gives are one change, so one Undo takes back both and the question is asked again.
+  const useAnyway = () => {
+    const plan = planFor(account, ["routine", "deep"]).filter(([tier]) => !backupFor.includes(tier));
+    void save(
+      (fingerprint) => api.changeAccount(account.name, { fingerprint, accept_unchecked: true, backup: Object.fromEntries(plan) }),
       t("ai_check.use_anyway_done", { name }),
-    ).then((done) => done && setAccountCheck(account.name, null));
+    ).then((done) => done && running && setAccountCheck(account.name, { ...running, accepted: true }));
+  };
   const next = nextStep(state.kind);
   const now = new Date();
   const stateText = (() => {
@@ -669,6 +753,7 @@ function AccountRow(props: {
       case "failed":
         return workShape(state.tiers) === "both" ? t("ai_accounts.state.failed_all") : t("ai_accounts.state.failed", { work: workWords(state.tiers, t) });
       case "paused":
+        if (account.hold_cause) return t("ai_accounts.state.held", accountHeldWords(t, account.hold_cause, account.label || account.name));
         if (noReset(account.paused_until)) return t(account.subscription ? "ai_accounts.state.paused_plan" : "ai_accounts.state.paused_credit");
         return t("ai_accounts.state.paused", { time: account.paused_until ? wallWhen(account.paused_until) : "" });
       case "ending":
@@ -734,9 +819,11 @@ function AccountRow(props: {
   const takesWords =
     account.content_levels === undefined
       ? ""
-      : account.content_levels === null || account.content_levels.length === 0
+      : account.content_levels === null
         ? t("ai_accounts.takes.every")
-        : t("ai_accounts.takes.some", { levels: account.content_levels.join(", ") });
+        : account.content_levels.length === 0
+          ? t("ai_accounts.takes.none")
+          : t("ai_accounts.takes.some", { levels: account.content_levels.join(", ") });
   const priceWords = accountPriceWords(account.price, t, money);
   const metaLine = [covers, isOwnService(kind) ? "" : kind?.name, kindWords, pathWords, takesWords, priceWords, keyEnds].filter(Boolean).join(" · ");
   const pillTone: PillTone = role === "work" ? "need" : "neutral";
@@ -747,7 +834,9 @@ function AccountRow(props: {
   const skillLine =
     counts && counts.total > 0 && !unmeasured
       ? [
-          t("ai_skills.summary", { good: counts.good, total: counts.total }),
+          counts.good === counts.total && counts.below === 0 && counts.unknown === 0
+            ? t("ai_skills.summary_all", { total: counts.total })
+            : t("ai_skills.summary", { good: counts.good, total: counts.total }),
           counts.below > 0 ? tn("ai_skills.summary_below", counts.below) : "",
           counts.unknown > 0 ? t("ai_skills.summary_unmeasured", { n: counts.unknown }) : "",
         ]
@@ -768,7 +857,7 @@ function AccountRow(props: {
       await client.invalidateQueries({ queryKey: ["ai-skills"] });
       push({ message: started.started.length ? t("ai_compare.started") : t("ai_compare.nothing") });
     } catch (err) {
-      push({ message: t("error.failed", { detail: err instanceof ApiError ? err.detail : "" }), tone: "warn" });
+      push({ message: failedText(err, t), tone: "warn" });
     }
   };
 
@@ -845,7 +934,7 @@ function AccountRow(props: {
     { id: "test", label: t("ai_accounts.test"), run: () => void test(), disabled: testing || busy },
     ...(takesWork
       ? [
-          { id: "main", label: t("ai_accounts.make_main"), note: switchNote(useOffer.data), run: () => guard(offeredUse ? useOffer.data?.usd : null, () => void makeMain(offeredUse)), disabled: busy },
+          { id: "main", label: t("ai_accounts.make_main"), note: switchNote(useOffer.data), run: () => askFirst(useOffer.data, () => void makeMain(offeredUse)), disabled: busy },
           ...(offeredUse ? [{ id: "main-plain", label: t("ai_accounts.switch_without_check"), run: () => void makeMain(false), disabled: busy }] : []),
         ]
       : []),
@@ -855,6 +944,7 @@ function AccountRow(props: {
     ...(props.compact ? [] : [{ id: "models", label: t("ai_accounts.change_models"), run: () => open("models") }]),
     { id: "key", label: t("ai_accounts.replace_key"), run: () => open("key") },
     ...(props.compact ? [] : [{ id: "expires", label: t("ai_accounts.key_ends_set"), run: () => open("expires") }]),
+    ...(props.compact ? [] : [{ id: "wait", label: t("ai_accounts.wait_set"), run: () => open("wait") }]),
     { id: "name", label: t("ai_accounts.rename"), run: () => open("name") },
     { id: "remove", danger: true, label: onlyMain ? t("ai_accounts.remove_no_account") : t("ai_accounts.remove"), run: remove, disabled: busy },
   ];
@@ -949,6 +1039,18 @@ function AccountRow(props: {
           )}
         </div>
       )}
+      {account.unprotected && (
+        <div className={styles.outcome} data-unprotected={account.unprotected}>
+          <p className={styles.bad}>{t(`ai_accounts.unprotected.${account.unprotected}`)}</p>
+          {account.unprotected === "network" && (
+            <Actions align="end">
+              <Button size="sm" disabled={busy} aria-label={t("ai_accounts.unprotected.accept_named", { name })} onClick={acceptUnprotected}>
+                {t("ai_accounts.unprotected.accept")}
+              </Button>
+            </Actions>
+          )}
+        </div>
+      )}
       {!props.compact && <AccountCosts account={account} local={props.local} />}
       {account.adapter === "cli-agent" && (
         <AgentBilling
@@ -987,6 +1089,28 @@ function AccountRow(props: {
                 {t("ai_accounts.cancel")}
               </Button>
               <Button variant="primary" type="submit" disabled={busy || label.trim() === "" || label.trim() === name}>
+                {t(busy ? "ai_accounts.saving" : "ai_accounts.save")}
+              </Button>
+            </Actions>
+          </form>
+        )}
+        {mode === "wait" && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveWait();
+            }}
+          >
+            <label htmlFor={`${base}-wait`}>{t("ai_accounts.wait_label")}</label>
+            <input id={`${base}-wait`} ref={firstField} type="number" inputMode="numeric" min={WAIT.min} max={WAIT.max} step={1} value={wait} aria-describedby={`${base}-wait-hint`} onChange={(e) => setWait(e.target.value)} />
+            <p className="hint" id={`${base}-wait-hint`}>
+              {t(account.adapter === "cli-agent" ? "ai_accounts.wait_hint_program" : "ai_accounts.wait_hint", WAIT)}
+            </p>
+            <Actions align="end">
+              <Button variant="quiet" disabled={busy} onClick={close}>
+                {t("ai_accounts.cancel")}
+              </Button>
+              <Button variant="primary" type="submit" disabled={busy || !(seconds >= WAIT.min && seconds <= WAIT.max) || seconds === account.wait_seconds}>
                 {t(busy ? "ai_accounts.saving" : "ai_accounts.save")}
               </Button>
             </Actions>
@@ -1043,7 +1167,7 @@ function AccountRow(props: {
                 {t("ai_accounts.cancel")}
               </Button>
               <Button variant="primary" type="submit" disabled={busy || key.trim() === ""}>
-                {t(busy ? "ai_accounts.saving" : "ai_accounts.save")}
+                {t(busy ? "ai_accounts.checking_key" : "ai_accounts.save")}
               </Button>
             </Actions>
           </form>
@@ -1052,7 +1176,12 @@ function AccountRow(props: {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (modelsChanged && !modelsBlank) void changeModels(offeredModels);
+              if (!modelsChanged || modelsBlank) return;
+              // A price on the button is the asking; one nobody can tell, or more than is left today, is asked about first.
+              const { usd, left_today_usd: left } = modelsOffer.data ?? {};
+              const priced = usd != null && usd <= (left ?? usd);
+              if (offeredModels && !priced) askFirst(modelsOffer.data, () => void changeModels(true));
+              else void changeModels(offeredModels);
             }}
           >
             <CheckboxGroup legend={t("ai_accounts.models_title", { name })}>
@@ -1152,7 +1281,7 @@ function AccountRow(props: {
         )}
         {gate && (
           <div role="alert">
-            <p className="hint">{t("ai_accounts.over", { amount: money(gate.usd), limit: money(confirmAbove) })}</p>
+            <p className="hint">{gate.words}</p>
             <Actions align="end">
               <Button variant="quiet" onClick={() => setGate(null)}>
                 {t("ai_accounts.cancel")}

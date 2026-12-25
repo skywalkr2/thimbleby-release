@@ -190,3 +190,34 @@ def test_two_threads_renewing_at_once_renew_once_and_a_good_renewal_is_never_kep
     assert posts == ["r1"], "renewed once"
     assert flow.kept(keys, s, "a@example.com")["refresh_token"] == "r2"
     assert not flow.kept(keys, s, "a@example.com").get("refused")
+
+
+def test_renewing_an_account_that_acts_keeps_the_acting_scopes(tmp_path):
+    from engine import sign_in as flow
+
+    s = flow.SignIn("p", "p/x", "X", f"{AUTH}/a", f"{AUTH}/t", ("read",), "client-id", acting_scopes=("write",))
+    keys = tmp_path / "keys"
+    now = 1_000_000.0
+    flow.keep(
+        keys,
+        s,
+        {
+            "access_token": "old",
+            "expires_at": now + 10,
+            "refresh_token": "r1",
+            "account": "a@example.com",
+            "acting": True,
+            "scope": "read write",
+        },
+    )
+
+    class Web:
+        """A service that narrows a renewal to the scopes it is asked for."""
+
+        def post(self, url, data):
+            return httpx.Response(200, json={"access_token": "new", "expires_in": 3600, "scope": data["scope"]})
+
+    assert flow.access_token(keys, s, Web(), "client-id", None, now=now, account="a@example.com") == "new"
+    tokens = flow.kept(keys, s, "a@example.com")
+    assert set(tokens["scope"].split()) == {"read", "write"}
+    assert flow.missing_acting(s, flow.allowed_scopes(s, tokens)) == []

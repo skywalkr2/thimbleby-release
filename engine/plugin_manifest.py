@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Literal
 
+import yaml
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
@@ -386,7 +387,20 @@ def plain_error(err: ValidationError, parts: dict[str, str] | None = None) -> st
 
 
 def read_manifest(path: Path) -> Manifest:
-    return Manifest.model_validate(load_yaml(path.read_text(encoding="utf-8")))
+    """The manifest at `path`. A file that isn't readable YAML raises ValueError with the line, as a file that reads
+    but doesn't fit does (a pydantic ValidationError), so every reader turns that one add-on away and goes on."""
+    return manifest_from(path.read_text(encoding="utf-8"))
+
+
+def manifest_from(text: str) -> Manifest:
+    """A manifest from its text; see `read_manifest`."""
+    try:
+        raw = load_yaml(text)
+    except yaml.YAMLError as err:
+        mark = getattr(err, "problem_mark", None)
+        where = f" (a mistake on line {mark.line + 1})" if mark is not None else ""
+        raise ValueError(f"the file that describes this add-on can't be read{where}") from None
+    return Manifest.model_validate(raw)
 
 
 def shipped_plugins() -> set[str]:
@@ -412,12 +426,28 @@ def plugin_paths(config_dir: Path | None, enabled: list[str] | None):
             yield name, path
 
 
+def unreadable_plugins(config_dir: Path | None) -> dict[str, str]:
+    """Every installed plugin whose manifest can't be read or doesn't fit, by name, with why in plain words: listed
+    beside the others, so the person sees it and can remove it."""
+    found: dict[str, str] = {}
+    for name, path in plugin_paths(config_dir, None):
+        try:
+            read_manifest(path)
+        except ValidationError as err:
+            found[name] = plain_error(err, MANIFEST_PARTS)
+        except ValueError as err:
+            found[name] = str(err)
+        except (OSError, yaml.YAMLError):
+            found[name] = "the file that describes this add-on can't be read"
+    return found
+
+
 def declared_plugins(config_dir: Path | None, enabled: list[str] | None):
     """Read available declarations without executing plugin code: the enabled plugins', or with `enabled` None,
     every installed plugin's."""
     for _name, path in plugin_paths(config_dir, enabled):
         try:
             yield read_manifest(path)
-        except (ValueError, OSError):
+        except (ValueError, OSError, yaml.YAMLError):
             # The host reports invalid plugins; stage references still fail closed.
             continue

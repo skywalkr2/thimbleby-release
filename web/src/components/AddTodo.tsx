@@ -2,65 +2,38 @@
 // list of people, the person by default), the project (a list, optional) and how it repeats (said back, as in the edit
 // form). It opens as a drawer with the cursor in the words, and acts at once as the person's own, with Undo on the toast.
 // Words that aren't clear keep nothing.
-import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import { useAct } from "../lib/act";
-import { day } from "../lib/dates";
-import { saidRepeat, useRepeatCheck } from "../lib/repeat";
-import { useSideFilter, useSides } from "../lib/sides";
-import { useDayCheck } from "../lib/todo-day";
 import { TODO_TEXT_MAX } from "../lib/todo-limits";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Drawer";
-import { EffortField } from "./EffortField";
-import { RepeatField } from "./RepeatField";
-import { PersonPicker } from "./PersonPicker";
-import { ProjectPicker } from "./ProjectPicker";
 import { FormField } from "../ui/FormField";
+import { useTodoFields } from "./TodoFields";
 import styles from "./AddTodo.module.css";
+import { undoInOrder } from "../lib/undo-outcome";
 
 function AddTodoForm(props: { onClose: () => void; text?: string; owner?: string; project?: string; when?: string }) {
   const { t } = useWords();
   const act = useAct();
   const id = useId();
-  const people = useQuery({ queryKey: ["people"], queryFn: api.people });
   const [text, setText] = useState(props.text ?? "");
-  const [when, setWhen] = useState(props.when ?? "");
-  const [owner, setOwner] = useState<string | null>(props.owner ?? null);
-  const { justMe } = useSides();
-  // With several sides the form asks where the to-do belongs (starting on the side the screen is narrowed to); with only
-  // the person's own life it belongs to that, and is not asked.
-  const filter = useSideFilter();
-  const asks = filter.offered;
-  const [project, setProject] = useState(props.project ?? (asks && filter.choice !== "all" ? filter.choice : ""));
-  const [repeat, setRepeat] = useState("");
-  const [effort, setEffort] = useState<number | null>(null);
-  const active = (people.data ?? []).filter((p) => p.status !== "left");
-  // The person is the default owner until another is picked.
-  const who = owner ?? active.find((p) => p.is_pm)?.id ?? "";
-  const read = useDayCheck(when);
-  const dayIso = read?.status === "ok" ? (read.day ?? null) : null;
-  const typedRepeat = repeat.trim();
-  const readRepeat = useRepeatCheck(typedRepeat, dayIso);
-  const dayOk = !when.trim() || read?.status === "ok";
-  const repeatOk = !typedRepeat || readRepeat?.status === "ok";
+  const fields = useTodoFields({ owner: props.owner, project: props.project, when: props.when });
   const words = text.trim();
   const over = words.length - TODO_TEXT_MAX;
-  const ready = !!words && over <= 0 && !!who && dayOk && repeatOk && (!asks || !!project);
+  const ready = !!words && over <= 0 && !!fields.owner && fields.repeatOk;
   // Why Add waits, beside it: the first thing missing.
-  const reason = !words ? t("addtodo.reason.text") : over > 0 ? t("addtodo.reason.shorten") : !dayOk ? t("addtodo.day_unclear") : asks && !project ? t("addtodo.reason.place") : !repeatOk ? t("repeat.unclear") : undefined;
+  const reason = !words ? t("addtodo.reason.text") : over > 0 ? t("addtodo.reason.shorten") : !fields.repeatOk ? t("repeat.unclear") : undefined;
   const save = async () => {
     if (!ready) return;
-    const body = { text: words, owners: [who], ...(when.trim() ? { when: when.trim() } : {}), ...(project ? { project } : {}), ...(typedRepeat ? { repeat: typedRepeat } : {}), ...(effort ? { effort_minutes: effort } : {}) };
+    if (fields.dayUnclear()) return;
+    const body = { text: words, owners: [fields.owner], ...fields.extra() };
     const made = await act(
       () => api.addTodo(body),
       (result) => ({
         message: t("addtodo.saved", { text: words }),
-        undo: async () => {
-          for (const changeset of [...result.changesets].reverse()) await api.undo(changeset);
-        },
+        undo: () => undoInOrder([...result.changesets].reverse().map((changeset) => () => api.undo(changeset))),
       }),
       undefined,
       // The same to-do pressed twice (Enter twice, a double click on Add) is made once.
@@ -73,7 +46,7 @@ function AddTodoForm(props: { onClose: () => void; text?: string; owner?: string
       open
       title={t("addtodo.title")}
       onClose={props.onClose}
-      dirty={!!words || !!when.trim() || !!typedRepeat}
+      dirty={!!words || fields.dirty}
       footer={
         <>
           <Button variant="quiet" onClick={props.onClose}>
@@ -108,31 +81,10 @@ function AddTodoForm(props: { onClose: () => void; text?: string; owner?: string
             onChange={(e) => setText(e.target.value)}
           />
         </FormField>
-        <FormField id={`${id}-when`} label={t("addtodo.when")}>
-          <input
-            id={`${id}-when`}
-            type="text"
-            value={when}
-            placeholder={t("addtodo.when_placeholder")}
-            aria-describedby={`${id}-when-said`}
-            onChange={(e) => setWhen(e.target.value)}
-          />
-          <p className="hint" id={`${id}-when-said`} aria-live="polite">
-            {dayIso && t("addtodo.day_said", { date: day(dayIso) })}
-            {read?.status === "unclear" && t("addtodo.day_unclear")}
-          </p>
-        </FormField>
-        {asks && <ProjectPicker label={t("addtodo.place")} value={project} empty={t("addtodo.choose_place")} required onChange={setProject} />}
+        {fields.main}
         <details className="more-options" data-add-more="">
           <summary>{t("addtodo.more")}</summary>
-          <EffortField id={id} value={effort} onChange={setEffort} />
-          <PersonPicker label={t("addtodo.owner")} value={who} suggested={[]} people={active} onChange={setOwner} />
-          {!justMe && !asks && <ProjectPicker label={t("addtodo.project")} value={project} empty={t("addtodo.no_project")} onChange={setProject} />}
-          <RepeatField id={id} value={repeat} onChange={setRepeat}>
-            {readRepeat?.status === "ok" && readRepeat.shape && readRepeat.start && saidRepeat(t, readRepeat.shape, readRepeat.start)}
-            {readRepeat?.status === "unclear" && t("repeat.unclear")}
-            {readRepeat?.status === "off_start" && readRepeat.start && t("repeat.off_start", { date: day(dayIso), first: day(readRepeat.start) })}
-          </RepeatField>
+          {fields.more}
         </details>
       </form>
     </Drawer>

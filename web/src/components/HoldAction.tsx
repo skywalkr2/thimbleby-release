@@ -71,6 +71,15 @@ function lineFor(kind: HoldActionKind, lines: Line[], source?: HoldSource): Line
   }
 }
 
+/** Whether Today already has a line of its own that says why this wait holds the work and until when (a spending limit, a paused
+ * account), so a notice never says it twice. A go's line only offers the go, so the notice still says why that read waits. */
+export function useHoldHasLine(why?: string | null): boolean {
+  const kind = holdActionKind(why);
+  const says = kind === "limit" || kind === "pause";
+  const queue = useQuery({ queryKey: ["today", "queue", "all"], queryFn: () => api.todayQueue(), enabled: says });
+  return says && !!lineFor(kind, queue.data ?? []);
+}
+
 /** The action for a hold, or nothing when the wait is the app's to resume or has nothing to open. `onToday` is Today's notice: it
  * says what holds the read, and Today's own line for the wait is the button, so it is not drawn twice. */
 /** `onAct` is called when a link or Restart now is used (a popover closes); the go's confirmation is drawn by `GoAskHost`. */

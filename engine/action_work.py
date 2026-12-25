@@ -14,14 +14,13 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
+from engine import asked_again
 from engine.storage import StoreError, WriteContext
 from engine.texts import current, read_text, versions
 from engine.untrusted import neutralize
 
 TASK = "action-work"
 _QUEUE = WriteContext(actor="pm", trust="trusted", op="action.hand_over")
-#: The request states in which the assistant still has the work, or the person has to act before it can go on.
-IN_HAND = ("queued", "running", "needs_you")
 
 
 def _handed_over(view: Any) -> list[Any]:
@@ -43,10 +42,70 @@ def pending_draft(view: Any, action_id: str) -> Any | None:
     return waiting[-1] if waiting else None
 
 
+def _has_text(view: Any, action_id: str) -> bool:
+    """Whether a text was written for the action: one the person took, or a draft that waits for their review."""
+    return any(v.data["status"] in ("pending", "accepted") for v in versions(view, "action", action_id, "work"))
+
+
+def two_texts(view: Any, kept: str, other: str) -> bool:
+    """Whether a merge leaves the other to-do's text where it is, because the kept one has work of its own."""
+    return _has_text(view, other) and (_has_text(view, kept) or with_the_assistant(view, kept))
+
+
+def carry_over(tx: Any, kept: str, other: str, w: WriteContext) -> None:
+    """A merge takes the work along: every version of the text written for the to-do merged away, and the requests for
+    it, are the kept one's from now on, so a finished draft still waits for the person and one being written is filed
+    where they look. A kept to-do with work of its own keeps that, and nothing is moved."""
+    if _has_text(tx, kept) or with_the_assistant(tx, kept):
+        return
+    w = replace(w, op="work.moved" + (f"#{w.op.partition('#')[2]}" if "#" in w.op else ""))
+    for version in versions(tx, "action", other, "work"):
+        tx.update("text_version", version.id, {"owner_id": kept}, w, read_version=version.version)
+    for r in _requests(tx, other):
+        tx.update("request", r.id, {"about": {**r.data["about"], "id": kept}}, w, read_version=r.version)
+    taken = tx.get("action", other)
+    if taken.data.get("work"):
+        mine = tx.get("action", kept)
+        tx.update("action", kept, {"work": taken.data["work"]}, w, read_version=mine.version)
+        tx.update("action", other, {"work": None}, w, read_version=taken.version)
+
+
+def undo_problem(tx: Any, entries: list[dict[str, Any]]) -> str | None:
+    """Why a merge that moved a text can't be taken back, or None: the text was used, changed or set aside where it
+    went, or another was written there, so moving it back would leave the to-do with words of no version."""
+    moved = [e for e in entries if e["kind"] == "text_version" and e["field"] == "owner_id" and e["version"] > 1]
+    if not moved:
+        return None
+    ids = {e["record_id"] for e in moved}
+    for e in moved:
+        now = tx.get("text_version", e["record_id"], include_deleted=True)
+        if now is None or now.deleted:
+            return f"text_version {e['record_id']} changed since (deleted)"
+        rows = tx.ledger(kind="text_version", record_id=now.id, fields=["status"])
+        later = sorted((r for r in rows if r["version"] > e["version"]), key=lambda r: r["seq"])
+        if later and later[0]["before"] != now.data["status"]:
+            return f"text_version {now.id} changed since (status)"
+        newer = [v for v in versions(tx, "action", now.data["owner_id"], "work") if v.id not in ids]
+        if newer:
+            return f"text_version {newer[0].id} was written since"
+    return None
+
+
+def filed_on(view: Any, request_id: str, draft: dict[str, Any]) -> dict[str, Any]:
+    """Where a draft that is ready is filed: the record its request is about now, which is another one when the to-do
+    it was asked for was merged away while it was written."""
+    request = view.get("request", request_id)
+    about = (request.data.get("about") or {}) if request is not None else {}
+    if draft["kind"] != "action" or about.get("kind") != "action" or not about.get("id"):
+        return draft
+    return {**draft, "id": about["id"]}
+
+
 def with_the_assistant(view: Any, action_id: str) -> bool:
-    """Whether the assistant has this action's work in hand: a request not finished with, or a draft awaiting review."""
+    """Whether the assistant has this action's work in hand: a request it works on or that waits for the go, or a draft
+    awaiting review. One that stopped is not: the work can be asked for again."""
     for r in _requests(view, action_id):
-        if r.data["state"] in IN_HAND or (r.data["state"] == "review" and pending_draft(view, action_id) is not None):
+        if asked_again.in_hand(r.data) or (r.data["state"] == "review" and pending_draft(view, action_id) is not None):
             return True
     return False
 
@@ -62,12 +121,13 @@ def queue_in(tx: Any, action_id: str, note: str | None, clock: Any, ctx: WriteCo
         raise StoreError("Only an open action can be handed to the assistant.")
     if with_the_assistant(tx, action_id):
         raise StoreError("The assistant already has this action's work in hand.")
-    return tx.create(
+    earlier = _requests(tx, action_id)
+    made = tx.create(
         "request",
         {
             "task": TASK,
             "about": {"kind": "action", "id": action_id},
-            "note": words,
+            "note": words or asked_again.note_of(earlier),
             "origin": "pm",
             "state": "queued",
             "waiting": "With the assistant, starting now",
@@ -75,6 +135,8 @@ def queue_in(tx: Any, action_id: str, note: str | None, clock: Any, ctx: WriteCo
         },
         ctx,
     ).id
+    asked_again.replace(tx, earlier, made)
+    return made
 
 
 def hand_over(store: Any, action_id: str, note: str | None = None) -> str:
@@ -178,7 +240,17 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     from engine.cleaning import Cleaned
     from engine.dispatcher import _data_level
     from engine.names import PacketPeople
-    from engine.packet import DRAFT_RULE, Packet, PacketRefused, _guidance, _learned, _people, _projects, _task
+    from engine.packet import (
+        DRAFT_RULE,
+        Packet,
+        PacketRefused,
+        _guidance,
+        _learned,
+        _people,
+        _projects,
+        _task,
+        note_blocks,
+    )
     from engine.prompts import render
 
     about = req.data.get("about") or {}
@@ -218,7 +290,7 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
         learned.per_input,
         f'# The action\n<untrusted source="records">\n{shown}\n</untrusted>',
         f"# The text so far, which you revise\n<text>\n{kept_text.strip()}\n</text>" if kept_text.strip() else "",
-        f"# The person's note\n<note>\n{note}\n</note>" if note else "",
+        *note_blocks(req.data, "# The person's note\n"),
         DRAFT_RULE,
     ]
     request = "\n\n".join(p for p in parts if p)

@@ -51,7 +51,7 @@ test("the menu offers this date and every date, and Cancel this date sends the d
   await user.click(screen.getByRole("menuitem", { name: "Cancel this date" }));
   await waitFor(() => expect(calls.filter((c) => c.route === `POST events/${ENTRY}/cancel`)).toHaveLength(1));
   expect(calls.find((c) => c.route === `POST events/${ENTRY}/cancel`)!.body).toEqual({ read_version: 5, occurrence: WAS });
-  expect(await screen.findByText("Cancelled that date.")).toBeInTheDocument();
+  expect(await screen.findByText(/^Cancelled the one on .*Oct 23/)).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/undo")).toBe(true));
 });
@@ -72,6 +72,23 @@ test("Cancel every date sends no date, and Move this date starts from that date'
   await user.click(screen.getByRole("button", { name: "Move it" }));
   await waitFor(() => expect(calls.filter((c) => c.route === `POST events/${ENTRY}/move`)).toHaveLength(1));
   expect(calls.find((c) => c.route === `POST events/${ENTRY}/move`)!.body).toMatchObject({ read_version: 5, occurrence: WAS });
+});
+
+test("Move every date starts from the date the person opened, not the first one held, and says which one it is", async () => {
+  const user = userEvent.setup();
+  const calls = open();
+  await menu(user);
+  await user.click(await screen.findByRole("menuitem", { name: "Move every date…" }));
+  const start = await screen.findByLabelText("Starts");
+  expect(dayValue(start)).toBe("2026-10-23");
+  expect(dayValue(screen.getByLabelText("Ends"))).toBe("2026-10-23");
+  await typeMoment(userEvent.setup(), start, "2026-10-22T09:00");
+  await user.click(screen.getByRole("button", { name: "Move it" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === `POST events/${ENTRY}/move`)).toHaveLength(1));
+  const body = calls.find((c) => c.route === `POST events/${ENTRY}/move`)!.body as Record<string, string>;
+  expect(body).toMatchObject({ read_version: 5, opened: WAS });
+  expect(body).not.toHaveProperty("occurrence");
+  expect(new Date(body.start).getDate()).toBe(22);
 });
 
 test("the place and the repeat of an entry that repeats are changed from one of its dates, in one change with Undo (S-0101)", async () => {
@@ -100,4 +117,10 @@ test("a connected calendar's entry is not offered the change here", async () => 
   await waitFor(() => expect(calls.some((c) => c.route === `GET record?kind=event&id=${ENTRY}`)).toBe(true));
   expect(screen.queryByRole("button", { name: /More actions for/ })).toBeNull();
   expect(calls.some((c) => c.route === `POST events/${ENTRY}/edit`)).toBe(false);
+});
+
+test("Open the entry leads to the page of the date that was opened, not of the next one", async () => {
+  open();
+  const link = await screen.findByRole("link", { name: /Open the entry|Open/ });
+  expect(decodeURIComponent(link.getAttribute("href") ?? "")).toContain(`${ENTRY}@${WAS}`);
 });

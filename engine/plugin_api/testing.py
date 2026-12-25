@@ -516,7 +516,13 @@ class PluginWorkspace:
         with self.store.transaction() as tx:
             request = tx.create(
                 "request",
-                {"task": "notes", "origin": "pm", "state": "done", "note": summary, "created_at": self.store.clock()},
+                {
+                    "task": "notes",
+                    "origin": "pm" if as_person else "input",
+                    "state": "done",
+                    "note": summary,
+                    "created_at": self.store.clock(),
+                },
                 WriteContext("pm", "trusted", "test"),
             )
         ctx = Context(

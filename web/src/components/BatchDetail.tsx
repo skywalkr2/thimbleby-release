@@ -1,12 +1,14 @@
 // What a batch to look over opens (design 7.7, 6.32): the things in it that need a look, each on one line with "Correct"
 // (the correction that asks the assistant to revisit it, with a note it learns from), what waits for the person's yes answered
-// where it is, and "Keep all N" at the end, which marks the batch reviewed with an Undo. Opening it marks nothing as seen,
-// goes nowhere and splits nothing: the batch stays one line on Today until it is confirmed. Batches left unopened that were
-// folded into one line are drawn one after another, oldest first, each with its own "Keep all N".
+// where it is. A batch is a line only while something in it couldn't be recorded; Dismiss at the end lets that go, with an Undo,
+// and what was done stays done whatever the person presses. Batches left unopened that were folded into one line are drawn one
+// after another, oldest first, each with its own Dismiss.
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useAct } from "../lib/act";
 import { api } from "../lib/api";
 import { allDrafts, clearDraft, draftKey, getDraft, setDraft } from "../lib/correction-draft";
+import { placeCursorNextFrame } from "../lib/cursor";
 import { recallPlace, rememberPlace } from "../lib/review-place";
 import { useReviewTime } from "../lib/review-time";
 import { fullTitle } from "../lib/title-dates";
@@ -16,7 +18,6 @@ import { useToasts } from "../lib/toasts";
 import { useWords } from "../lib/wording";
 import { Actions } from "../ui/Actions";
 import { Button } from "../ui/Button";
-import { Select } from "../ui/Select";
 import { HeldDetail } from "./HeldDetail";
 import { ProjectTag } from "./ProjectTag";
 import { useLineTitle } from "./TodayQueue";
@@ -24,6 +25,7 @@ import { useEstimate } from "../lib/money";
 import { SendBackForm } from "./WhatChanged";
 import { SourceReader } from "../ui/SourceReader";
 import styles from "./BatchDetail.module.css";
+import { undone } from "../lib/undo-outcome";
 
 /** The keys of the batches drawn in this page: one that arrives naming one of them in `replaces` is a correction settling, which the
  * person is told of and which keeps their place. */
@@ -33,11 +35,10 @@ const drawn = new Set<string>();
  * scroll area, between the pane's heading and the batch's footer. */
 const SCROLL_AREA = "[data-queue-inspector] > section > :last-child";
 
-/** The items a review shows now ("Items 12 to 18 of 41"), a way to go to one, and the scroll area they are in; none where the batch
- * is not in a scroll area of its own (a line opened in place under its row shows the whole list in the page's own scroll).
- * Reopening scrolls to the last item seen. */
-function useVisibleRange(list: React.RefObject<HTMLUListElement | null>, key: string, total: number, shown: boolean, replaces: readonly string[]) {
-  const [range, setRange] = useState<{ from: number; to: number } | null>(null);
+/** Remembers the item last seen in the scroll area the list is in (none where the batch is not in a scroll area of its own: a
+ * line opened in place under its row shows the whole list in the page's own scroll), and reopening scrolls back to it. The
+ * list is the list: there is no pager and no picker to choose an item from. */
+function useRememberedPlace(list: React.RefObject<HTMLUListElement | null>, key: string, total: number, shown: boolean, replaces: readonly string[]) {
   const area = useRef<HTMLElement | null>(null);
   const barHeight = (scroller: HTMLElement) => scroller.querySelector<HTMLElement>("[data-review-bar]")?.offsetHeight ?? 0;
   useEffect(() => {
@@ -52,7 +53,6 @@ function useVisibleRange(list: React.RefObject<HTMLUListElement | null>, key: st
       const found = rows().map((row, n) => ({ n, rect: row.getBoundingClientRect(), key: row.dataset.itemKey! })).filter((r) => r.rect.bottom > top && r.rect.top < bottom);
       if (!found.length) return;
       rememberPlace(key, found[0].key, order());
-      setRange({ from: found[0].n + 1, to: found[found.length - 1].n + 1 });
     };
     // The item last seen, or, when it is gone, the nearest one to it that is still in the list.
     const was = recallPlace([key, ...replaces], order());
@@ -71,37 +71,7 @@ function useVisibleRange(list: React.RefObject<HTMLUListElement | null>, key: st
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list, key, total, shown]);
-  /** Brings item number `n` (from 1) to the top of the scroll area, under the range, and puts the cursor on it. */
-  const go = (n: number) => {
-    const scroller = area.current;
-    const row = list.current?.querySelectorAll<HTMLElement>("[data-item-key]")[n - 1];
-    if (!scroller || !row) return;
-    scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - barHeight(scroller);
-    // The list that was used to pick it gives the cursor back to its own button as it closes; the item takes it after that.
-    window.requestAnimationFrame(() => window.setTimeout(() => row.focus({ preventScroll: true }), 0));
-  };
-  return { range, go };
 }
-
-/** What a screen reader is told of the position: the range once the scrolling has stopped, never each frame of it. The first
- * range is in place when the review is drawn, so it is read as part of the review and not announced. */
-function useHeard(text: string | null): string {
-  const [heard, setHeard] = useState("");
-  useEffect(() => {
-    if (text === null) return;
-    if (heard === "") {
-      setHeard(text);
-      return;
-    }
-    const timer = window.setTimeout(() => setHeard(text), HEARD_AFTER_MS);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text]);
-  return heard;
-}
-
-/** How long the scrolling must rest before the position is announced. */
-const HEARD_AFTER_MS = 400;
 
 export function BatchDetail(props: { line: QueueLine; sendBack?: boolean }) {
   const { line } = props;
@@ -139,15 +109,17 @@ function Batch(props: { part: QueueLine; named: boolean }) {
   const heading = props.named ? title(part) : null;
   const items = (part.items ?? []).filter((item) => !sentBack.has(item.key));
   const changesets = part.changesets ?? [];
-  const confirm = () =>
+  const dismiss = () =>
     void act(
-      () => api.confirmBatch(changesets),
-      (done) => ({ message: t("toast.looks_good"), many: (n) => tn("toast.looks_good_many", n), undo: () => api.unconfirmBatch(done) }),
+      () => api.dismissBatch(changesets),
+      (done) => ({ message: t("toast.review_dismissed"), undo: () => undone(api.bringBackBatch(done)) }),
       undefined,
       { key: part.key },
     );
   const list = useRef<HTMLUListElement>(null);
-  const { range, go } = useVisibleRange(list, part.key, items.length, !props.named && items.length > 1, part.replaces ?? []);
+  // The hold on the list's height after a note was put away; only the newest one may let go of it.
+  const hold = useRef<AbortController | null>(null);
+  useRememberedPlace(list, part.key, items.length, !props.named && items.length > 1, part.replaces ?? []);
   // A correction that settled replaces the line this one stands in for: the person is told, and the cursor is on the new item,
   // or on the nearest one left when nothing new came (never taken from a note being written).
   const arrivedFrom = useRef<string | null | undefined>(undefined);
@@ -182,13 +154,8 @@ function Batch(props: { part: QueueLine; named: boolean }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const rangeText = range ? t("queue.review.range", { from: range.from, to: range.to, total: items.length }) : null;
-  const heard = useHeard(rangeText);
   const hasHeld = items.some((item) => item.kind === "held");
-  // A batch of only drafts says what keeping does to a draft, and names it so; any other batch keeps its own words.
-  const onlyDrafts = items.length > 0 && items.every((item) => item.what === "draft");
-  // What was refused is not to look over: a batch of only those says nothing was done and has nothing to keep; a mixed one says how
-  // many were done and how many were not.
+  // A batch in which everything was refused says nothing was done; a mixed one says how many were done and how many were not.
   const refusedCount = items.filter((item) => item.what === "refused").length;
   const doneCount = items.filter((item) => item.what !== "refused" && item.kind !== "held").length;
   const allRefused = items.length > 0 && refusedCount === items.length;
@@ -200,23 +167,6 @@ function Batch(props: { part: QueueLine; named: boolean }) {
   return (
     <section className={styles.batch} aria-label={heading ?? undefined} data-batch={part.key} onFocus={onFocusIn}>
       {heading && <h4 className={styles.heading}>{heading}</h4>}
-      {range && (
-        <div className={styles.bar} data-review-bar="">
-          <p className={styles.range} data-review-count="" aria-live="off">
-            {rangeText}
-          </p>
-          <Select className={styles.go} aria-label={t("queue.review.go_to")} value={range.from} onChange={(e) => go(Number(e.target.value))}>
-            {items.map((item, n) => (
-              <option key={item.key} value={n + 1}>
-                {t("queue.review.item_n", { n: n + 1 })}
-              </option>
-            ))}
-          </Select>
-          <span className="sr" role="status" aria-live="polite">
-            {heard}
-          </span>
-        </div>
-      )}
       <span className="sr" role="status" aria-live="polite">
         {ready}
       </span>
@@ -241,13 +191,28 @@ function Batch(props: { part: QueueLine; named: boolean }) {
               <li key={item.key} className={styles.item} data-batch-item={item.what ?? ""} data-item-key={item.key} tabIndex={-1} aria-label={fullTitle(item.text ?? "")}>
                 <span className={styles.what}>{whatWord(item.what, t)}</span>
                 <span className={styles.text}>{fullTitle(item.text ?? "")}</span>
-                {item.what !== "refused" && <Button variant="quiet" size="sm" className={styles.correct} data-correct="" aria-expanded={open === item.key} aria-label={t("queue.batch.correct_named", { item: fullTitle(item.text ?? "") })} onClick={() => setOpen(open === item.key ? null : item.key)}>
+                {item.settled && (
+                  <span className={styles.settled} data-settled={item.settled}>
+                    {t(item.settled === "dropped" && !item.settled_by_you ? "queue.batch.settled.dropped_other" : `queue.batch.settled.${item.settled}`)}
+                    {item.settled === "dropped" && item.settled_by_you && item.settled_change && item.settled_op != null && (
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        aria-label={t("queue.batch.settled.undo_named", { item: fullTitle(item.text ?? "") })}
+                        onClick={() => void act(() => api.undo(item.settled_change!, [item.settled_op!]), () => ({ message: t("queue.batch.settled.undone") }))}
+                      >
+                        {t("queue.batch.settled.undo")}
+                      </Button>
+                    )}
+                  </span>
+                )}
+                {item.what !== "refused" && !item.settled && <Button variant="quiet" size="sm" className={styles.correct} data-correct="" aria-expanded={open === item.key} aria-label={t("queue.batch.correct_named", { item: fullTitle(item.text ?? "") })} onClick={() => setOpen(open === item.key ? null : item.key)}>
                   {t("queue.batch.correct")}
                 </Button>}
                 <span className={styles.meta}>
                   {titleWords(item.title, t, has)}
                   {(item.project_name || item.side_name) && <ProjectTag name={item.project_name} parent={item.parent_name} side={item.side_name} className={styles.tag} />}
-                  {item.person_name && <span>{t("queue.batch.owner", { name: item.person_name })}</span>}
+                  {item.person_name && <span>{item.person_you ? t("queue.batch.owner_you") : t("queue.batch.owner", { name: item.person_name })}</span>}
                 </span>
                 {item.what === "refused" && <p className="hint">{t("queue.batch.refused_row")}</p>}
                 {item.quote && (
@@ -332,21 +297,29 @@ function Batch(props: { part: QueueLine; named: boolean }) {
                         // so the scroll place is not pulled back by a form that is no longer there.
                         const ul = list.current;
                         if (!sent && ul?.closest(SCROLL_AREA)) {
+                          hold.current?.abort();
+                          const own = new AbortController();
+                          hold.current = own;
                           ul.style.minHeight = `${ul.offsetHeight}px`;
-                          const names = ["click", "wheel", "touchmove"];
-                          const release = () => {
-                            ul.style.minHeight = "";
-                            for (const name of names) document.removeEventListener(name, later, true);
-                          };
-                          // A click is let through first, so what it presses does not move away from under it.
-                          const later = () => void window.setTimeout(release, 0);
+                          // A click is let through first, so what it presses does not move away from under it. By then another note may
+                          // have been put away and the height is held for that one.
+                          const later = () =>
+                            void window.setTimeout(() => {
+                              if (own.signal.aborted) return;
+                              own.abort();
+                              ul.style.minHeight = "";
+                            }, 0);
                           window.setTimeout(() => {
-                            for (const name of names) document.addEventListener(name, later, true);
+                            for (const name of ["click", "wheel", "touchmove"]) document.addEventListener(name, later, { capture: true, signal: own.signal });
                           }, 0);
                         }
-                        setOpen(null);
-                        if (sent) setSentBack((was) => new Set(was).add(item.key));
-                        window.requestAnimationFrame(() => {
+                        // The list is drawn without the item before the cursor is placed: on a slow computer the next frame can come
+                        // first, and the control placed then would move out of view as the item goes.
+                        flushSync(() => {
+                          setOpen(null);
+                          if (sent) setSentBack((was) => new Set(was).add(item.key));
+                        });
+                        placeCursorNextFrame(() => {
                           const control = next?.querySelector<HTMLElement>("button[data-correct]");
                           if (control) {
                             // A control that is still in view keeps the list where it is; one that has gone out of view is brought back by the focus.
@@ -356,7 +329,11 @@ function Batch(props: { part: QueueLine; named: boolean }) {
                             control.focus({ preventScroll: inView });
                             if (!inView) clearOfFooter(control, part.key);
                           }
-                          else document.querySelector<HTMLElement>(`[data-batch="${CSS.escape(part.key)}"] [data-batch-end] button`)?.focus();
+                          else {
+                            // Nothing is left to go to: the cursor is on what ends the batch, or on the line that says it is empty.
+                            const batch = document.querySelector<HTMLElement>(`[data-batch="${CSS.escape(part.key)}"]`);
+                            batch?.querySelector<HTMLElement>("[data-batch-end] button, [data-batch-left]")?.focus();
+                          }
                         });
                       }}
                     />
@@ -367,7 +344,7 @@ function Batch(props: { part: QueueLine; named: boolean }) {
           )}
         </ul>
       ) : (
-        <p className="hint">{t("queue.batch.none_left")}</p>
+        <p className="hint" data-batch-left="" tabIndex={-1}>{t("queue.batch.none_left")}</p>
       )}
       {orphans.map(([key, draft]) => (
           <div key={key} className={styles.conflict} data-kept-note="">
@@ -387,9 +364,10 @@ function Batch(props: { part: QueueLine; named: boolean }) {
                   // What the person typed is put back by Undo, so a press that threw it away is never the end of it.
                   push({
                     message: t("queue.batch.note_discarded"),
-                    undo: () => {
+                    undo: async () => {
                       setDraft(key, draft);
                       redraw((n) => n + 1);
+                      return { undo: "done" };
                     },
                   });
                 }}
@@ -409,15 +387,14 @@ function Batch(props: { part: QueueLine; named: boolean }) {
             </Actions>
           </div>
       ))}
-      {changesets.length > 0 && !allRefused ? (
-        <div className={styles.end} data-batch-end="">
-          <Button variant="primary" onClick={confirm}>
-            {tn(keepKey(items, onlyDrafts, hasHeld), Math.max(1, items.filter((item) => item.what !== "refused" && item.kind !== "held").length))}
-          </Button>
-          {onlyDrafts && <p className="hint">{t("queue.batch.keep_drafts_hint")}</p>}
-        </div>
+      {hasHeld ? (
+        <p className="hint">{t("queue.batch.waiting_only")}</p>
       ) : (
-        hasHeld && <p className="hint">{t("queue.batch.waiting_only")}</p>
+        changesets.length > 0 && (
+          <div className={styles.end} data-batch-end="">
+            <Button onClick={dismiss}>{t("queue.review.dismiss")}</Button>
+          </div>
+        )
       )}
     </section>
   );
@@ -434,17 +411,6 @@ function clearOfFooter(control: HTMLElement, batch: string): void {
   const at = control.getBoundingClientRect();
   if (at.bottom > bottom) scroller.scrollTop += Math.min(at.bottom - bottom, at.top - room.top);
   else if (at.top < room.top) scroller.scrollTop -= room.top - at.top;
-}
-
-/** The words for the batch's Keep button. Beside an item that waits for the person's own yes, the button names what it
- * keeps (to-dos, questions), so its scope is plain; the item waiting keeps its own control. */
-function keepKey(items: QueueLine[], onlyDrafts: boolean, hasHeld: boolean): string {
-  if (onlyDrafts) return "queue.batch.keep_drafts";
-  if (!hasHeld) return "queue.batch.keep_all";
-  const kept = items.filter((item) => item.kind !== "held" && item.what !== "refused");
-  if (kept.length > 0 && kept.every((item) => item.what === "question")) return "queue.batch.keep_questions";
-  if (kept.length > 0 && kept.every((item) => item.what !== "question" && item.what !== "draft")) return "queue.batch.keep_todos";
-  return "queue.batch.keep_others";
 }
 
 function whatWord(what: QueueLine["what"], t: (key: string) => string): string {

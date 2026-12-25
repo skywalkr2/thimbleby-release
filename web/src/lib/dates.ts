@@ -56,44 +56,98 @@ function clockOptions(useLanguage = true): Intl.DateTimeFormatOptions {
   return { hour: "numeric", minute: "2-digit" };
 }
 
-/** A formatter for moments, on the person's clock. */
-const onClock = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(undefined, { ...options, timeZone: clockZone });
+const formats = new Map<string, Intl.DateTimeFormat>();
+/** The formatter for these options and zone, in the locale given (the computer's when none), made once and kept: making one
+ * costs far more than writing a date with it, and a list writes one for each of its rows. */
+function formatter(locale: string | undefined, options: Intl.DateTimeFormatOptions, timeZone = "UTC"): Intl.DateTimeFormat {
+  const key = `${locale ?? ""}|${timeZone}|${JSON.stringify(options)}`;
+  let found = formats.get(key);
+  if (!found) {
+    found = new Intl.DateTimeFormat(locale, { ...options, timeZone });
+    formats.set(key, found);
+  }
+  return found;
+}
 
-const dayFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
+/** A formatter for moments, on the person's clock. With no zone set it is made each time, since the computer's own zone can
+ * change while the page is open. */
+const onClock = (options: Intl.DateTimeFormatOptions) => (clockZone ? formatter(undefined, options, clockZone) : new Intl.DateTimeFormat(undefined, options));
+
+const utc = (options: Intl.DateTimeFormatOptions) => formatter(undefined, options);
+
+/** The year the person is in, on their own clock, worked out again once a minute at most; a test may hold it still. */
+let heldYear: string | null = null;
+let yearSeen = { key: "", year: "" };
+export function holdPresentYear(year: number | null): void {
+  heldYear = year === null ? null : String(year);
+}
+function presentYear(): string {
+  if (heldYear) return heldYear;
+  const now = Date.now();
+  const key = `${Math.floor(now / 60_000)}|${clockZone ?? ""}`;
+  if (yearSeen.key !== key) yearSeen = { key, year: onTheClock(new Date(now)).date.slice(0, 4) };
+  return yearSeen.year;
+}
+
+/** A writer of days in one form (design 7.12, "Data display"): a day in another year than the person's present one also says its
+ * year, so no screen, question or message shows a day of 2029 as if it were this year's. */
+function dayWriter(options: Intl.DateTimeFormatOptions): (date: string, year?: "always" | "never") => string {
+  const plain = utc(options);
+  const withYear = utc({ ...options, year: "numeric" });
+  return (date, year) => {
+    const [y, m, d] = date.split("-").map(Number);
+    const said = year === "always" || (year !== "never" && date.slice(0, 4) !== presentYear());
+    return (said ? withYear : plain).format(new Date(Date.UTC(y, m - 1, d)));
+  };
+}
+
+const writeDay = dayWriter({ weekday: "short", month: "short", day: "numeric" });
 /** Whether a moment is at or past the given hour of the person's day, on the person's clock. */
 export function isAfternoon(when: Date, fromHour: number): boolean {
   return onTheClock(when).minutes >= fromHour * 60;
 }
 
-/** A time of day written from numbers (a wall time), with no zone to move it by. */
-
+/** A day as its weekday, month and day, "Tue, Oct 13", with its year when it isn't this year: "Tue, Mar 4, 2031". */
 export function day(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const [y, m, d] = clockDay(iso).split("-").map(Number);
-  return dayFormat.format(new Date(Date.UTC(y, m - 1, d)));
+  return iso ? writeDay(clockDay(iso)) : "";
 }
 
-const monthDayFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "short", day: "numeric" });
+/** A day with its year, whatever year it is, "Fri, Jun 1, 2029": for a question about a day that is often years away. */
+export function dayWithYear(iso: string | null | undefined): string {
+  return iso ? writeDay(clockDay(iso), "always") : "";
+}
 
-/** The day of a date, or of a time as the server wrote it on the person's own clock, as a month and a day: "Oct 14". */
+const writeMonthDay = dayWriter({ month: "short", day: "numeric" });
+
+/** The day of a date, or of a time as the server wrote it on the person's own clock, as a month and a day: "Oct 14", with its
+ * year when it isn't this year. */
 export function monthDay(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const [y, m, d] = clockDay(iso).split("-").map(Number);
-  return monthDayFormat.format(new Date(Date.UTC(y, m - 1, d)));
+  return iso ? writeMonthDay(clockDay(iso)) : "";
 }
 
-const longDayFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" });
+/** The two ends of a range as months and days, the year said once: "Jan 4" and "Jan 8, 2027". */
+export function monthDays(first: string, last: string): { start: string; end: string } {
+  const sameYear = clockDay(first).slice(0, 4) === clockDay(last).slice(0, 4);
+  return { start: sameYear ? writeMonthDay(clockDay(first), "never") : monthDay(first), end: monthDay(last) };
+}
+
+/** The same two ends under the names a sentence "from ... to ..." gives them. */
+export function rangeOf(first: string, last: string): { from: string; to: string } {
+  const { start, end } = monthDays(first, last);
+  return { from: start, to: end };
+}
+
+const writeLongDay = dayWriter({ weekday: "long", month: "long", day: "numeric" });
 
 /** The day a moment falls on, on the person's own clock, in full words, "Tuesday, October 13", for a heading. */
 export function longDay(when: Date): string {
-  const [y, m, d] = onTheClock(when).date.split("-").map(Number);
-  return longDayFormat.format(new Date(Date.UTC(y, m - 1, d)));
+  return writeLongDay(onTheClock(when).date);
 }
 
 /** A moment as its day and time on the person's clock: "Wed, Oct 28, 7:37 AM". */
 export function dayAndTime(iso: string): string {
   const when = new Date(iso);
-  return `${onClock({ weekday: "short", month: "short", day: "numeric" }).format(when)}, ${time(when)}`;
+  return `${writeDay(onTheClock(when).date)}, ${time(when)}`;
 }
 
 /** A moment's time of day on the person's clock: "7:37 AM". */
@@ -157,10 +211,17 @@ export function localDate(when: Date): string {
   return `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}`;
 }
 
-/** The coming Monday after a date, as yyyy-mm-dd: on a Monday it is the Monday a week on, never the day itself. */
+/** The day after the person's today, as yyyy-mm-dd: the earliest day a put-off or a hold can name. */
+export function tomorrowOn(when: Date): string {
+  return addDays(todayOn(when), 1);
+}
+
+/** The coming Monday after the person's today, as yyyy-mm-dd: on a Monday it is the Monday a week on, never the day itself. */
 export function nextMonday(from: Date): string {
-  const ahead = (8 - from.getDay()) % 7 || 7;
-  return localDate(new Date(from.getFullYear(), from.getMonth(), from.getDate() + ahead));
+  const today = todayOn(from);
+  const [y, m, d] = today.split("-").map(Number);
+  const weekdayNow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return addDays(today, (8 - weekdayNow) % 7 || 7);
 }
 
 /** How a past day is said in "ready since Tue": the weekday for the last six days, else the month and day ("Oct 6"); empty
@@ -169,7 +230,8 @@ export function sinceDay(iso: string | null | undefined, today: Date): string {
   if (!iso) return "";
   const [y, m, d] = clockDay(iso).split("-").map(Number);
   const then = new Date(Date.UTC(y, m - 1, d));
-  const ago = Math.round((Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) - then.getTime()) / 86_400_000);
+  const [ty, tm, td] = todayOn(today).split("-").map(Number);
+  const ago = Math.round((Date.UTC(ty, tm - 1, td) - then.getTime()) / 86_400_000);
   if (ago <= 0) return "";
   return ago < 7 ? weekdayFormat.format(then) : monthDay(iso);
 }
@@ -183,7 +245,7 @@ export function addDays(iso: string, n: number): string {
 /** The time of day exactly as the server wrote it (the person's own clock), in the reader's time format. */
 export function wallTime(iso: string): string {
   const found = /T(\d{2}):(\d{2})/.exec(iso);
-  return found ? new Intl.DateTimeFormat(undefined, { ...clockOptions(), timeZone: "UTC" }).format(new Date(Date.UTC(2000, 0, 1, Number(found[1]), Number(found[2])))) : "";
+  return found ? formatter(undefined, clockOptions()).format(new Date(Date.UTC(2000, 0, 1, Number(found[1]), Number(found[2])))) : "";
 }
 
 /** Whether a date-time carries an offset ("Z" or "+02:00"), so it is an instant and not a time already on the person's clock. */
@@ -221,7 +283,7 @@ export function clockTime(iso: string): string {
 /** A time as the server wrote it, on the person's own clock: the time alone today, otherwise the day and the time. */
 export function wallWhen(iso: string): string {
   const clock = wallTime(iso);
-  return clockDay(iso) === localDate(new Date()) ? clock : `${day(iso)}, ${clock}`;
+  return clockDay(iso) === todayOn(new Date()) ? clock : `${day(iso)}, ${clock}`;
 }
 
 /** Whether an account's pause has no reset to wait for (out of credit): the server writes its end far ahead. A time
@@ -240,7 +302,7 @@ export function weekday(iso: string): string {
 }
 
 const fullDayFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "long", year: "numeric", month: "long", day: "numeric" });
-const monthDayLongFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "long", day: "numeric" });
+const writeMonthDayLong = dayWriter({ month: "long", day: "numeric" });
 const monthDayYearFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" });
 const monthYearFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "long", year: "numeric" });
 
@@ -256,9 +318,9 @@ export function weekdayLong(iso: string): string {
   return weekdayLongFormat.format(dateOf(iso));
 }
 
-/** A day in full words with no year, "Wednesday, October 28", for a day's heading in a list. */
+/** A day in full words, "Wednesday, October 28", for a day's heading in a list, with its year when it isn't this year. */
 export function dayLong(iso: string): string {
-  return longDayFormat.format(dateOf(iso));
+  return writeLongDay(clockDay(iso));
 }
 
 /** A day in full, "Tuesday, October 27, 2026", for the heading of a one-day view. */
@@ -266,9 +328,9 @@ export function fullDay(iso: string): string {
   return fullDayFormat.format(dateOf(iso));
 }
 
-/** A day as its month and day in full, "October 27", for the start of a range. */
+/** A day as its month and day in full, "October 27", with its year when it isn't this year. */
 export function monthDayLong(iso: string): string {
-  return monthDayLongFormat.format(dateOf(iso));
+  return writeMonthDayLong(clockDay(iso));
 }
 
 /** A day as its month, day and year in full, "November 1, 2026", for the end of a range. */
@@ -276,11 +338,9 @@ export function monthDayYear(iso: string): string {
   return monthDayYearFormat.format(dateOf(iso));
 }
 
-const shortDayFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
-
 /** A day as weekday, month and day in short words, "Tue, Nov 3", for a heading on a phone. */
 export function shortDay(iso: string): string {
-  return shortDayFormat.format(dateOf(iso));
+  return writeDay(clockDay(iso));
 }
 
 const weekdayDayFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "short", day: "numeric" });
@@ -290,11 +350,12 @@ export function weekdayDay(iso: string): string {
   return weekdayDayFormat.format(dateOf(iso));
 }
 
-/** The first and last day of a range in short words with no year: "Nov 2" and "6" inside one month, "Nov 30" and "Dec 4" across two. */
+/** The first and last day of a range in short words: "Nov 2" and "6" inside one month, "Nov 30" and "Dec 4" across two; in
+ * another year the end says it, once ("Jan 4" and "Jan 8, 2027"). */
 export function shortRange(first: string, last: string): { start: string; end: string } {
-  const [a, b] = [dateOf(first), dateOf(last)];
-  const sameMonth = a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth();
-  return { start: monthDay(first), end: sameMonth ? String(b.getUTCDate()) : monthDay(last) };
+  const sameMonth = clockDay(first).slice(0, 7) === clockDay(last).slice(0, 7) && clockDay(last).startsWith(presentYear());
+  const ends = monthDays(first, last);
+  return sameMonth ? { start: ends.start, end: String(dateOf(last).getUTCDate()) } : ends;
 }
 
 /** The month of a day with its year, "October 2026", for the heading of a month. */
@@ -307,21 +368,16 @@ export function dayOfMonth(iso: string): number {
   return dateOf(iso).getUTCDate();
 }
 
-const formats = new Map<string, Intl.DateTimeFormat>();
-/** A formatter for the locale given (the computer's when none), kept so a box that writes a day on every keystroke makes it once. */
-function formatter(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const key = `${locale ?? ""}|${JSON.stringify(options)}`;
-  let found = formats.get(key);
-  if (!found) {
-    found = new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" });
-    formats.set(key, found);
-  }
-  return found;
-}
-
 /** A day as a date box shows it, "Oct 28, 2026": the month, the day and the year, in the reader's language. */
 export function fieldDay(iso: string | null | undefined, locale?: string): string {
   return iso ? formatter(locale, { month: "short", day: "numeric", year: "numeric" }).format(dateOf(iso)) : "";
+}
+
+/** Whether the person's times are written on a 12-hour clock: the setting's when it names one, else their language's. */
+export function isClock12(locale?: string): boolean {
+  if (timeFormatSetting !== "auto") return timeFormatSetting === "12h";
+  if (!locale && languageClock12 !== undefined) return languageClock12;
+  return new Intl.DateTimeFormat(locale, { hour: "numeric" }).resolvedOptions().hour12 === true;
 }
 
 /** A time of day written as HH:MM, in the reader's own clock (12-hour or 24-hour): "9:30 AM" or "09:30". */

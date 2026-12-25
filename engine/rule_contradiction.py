@@ -1,8 +1,10 @@
-"""A rule the person states that contradicts one already in force (design 6.7, "A contradiction pauses").
+"""A rule the person states that contradicts one already in force (design 6.7, "A contradiction").
 
-The assistant says in `contradicts` which active rules a new rule cannot live with. From the person's own words the rule
-would apply at once; with a contradiction named it waits, and the person says which wins: the new rule (the old one is
-retired), the existing one (the new one is kept out), or both, optionally with a narrower target for the new one.
+The assistant says in `contradicts` which active rules a new rule cannot live with. From the person's own words the
+newer one wins: it applies at once, the older one is retired in the same change, its read-back names it, and one Undo
+takes back both. A new rule for less than the older one covers can't take its place without losing the rest of it, so it
+waits, and the person says which wins: the new rule (the old one is retired), the existing one (the new one is kept
+out), or both, optionally with a narrower target for the new one.
 """
 
 from __future__ import annotations
@@ -29,6 +31,17 @@ def contradicted(view: Any, op: RuleAddOp) -> list[Any]:
             seen.add(rule.id)
             found.append(rule)
     return found
+
+
+def takes_the_place(op: RuleAddOp, rule: Any) -> bool:
+    """Whether a new rule covers everything an older one does, so nothing is lost when it takes its place: it names no
+    kind of work, record, project, person or value the older one isn't limited to as well."""
+    new, old = op.applies_to, Scope.model_validate(rule.data.get("applies_to") or {})
+    for limit in ("task_kinds", "records", "projects", "people"):
+        ours, theirs = set(getattr(new, limit)), set(getattr(old, limit))
+        if ours and not (theirs and theirs <= ours):
+            return False
+    return (not new.filter or new.filter == old.filter) and set(new.except_) <= set(old.except_)
 
 
 def is_held_for(outcome: dict[str, Any]) -> bool:
@@ -91,7 +104,7 @@ def answer(
                 "Stopped following a rule the new one replaces",
             )
     try:
-        release(store, cfg, changeset_id, index, ws=ws, instead=instead)
+        release(store, cfg, changeset_id, index, ws=ws, instead=instead, winner_chosen=True)
     except StoreError:
         if retired is not None:
             undo(store, retired)  # the new rule didn't go in, so the old one stays in force

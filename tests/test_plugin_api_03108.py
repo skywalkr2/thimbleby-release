@@ -126,8 +126,9 @@ def build(tmp_path, reads):
     (plugin / "fixture.py").write_text(CODE)
     (plugin / "plugin.yaml").write_text(yaml.safe_dump(_manifest(reads)))
     settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
-    settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p19"]
-    settings["user"]["timezone"] = "UTC"
+    shipped = load_config(ws.config_dir, env={}).workspace.plugins.enabled
+    settings.setdefault("plugins", {})["enabled"] = [*shipped, "p19"]
+    settings.setdefault("user", {})["timezone"] = "UTC"
     (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
     sources = [_source("mail", "Work mail"), _source("cal", "Work calendar", "calendar")]
     (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}))
@@ -278,7 +279,7 @@ def test_reviewed_tells_who_reviewed_and_the_new_outcomes(tmp_path):
             request = make(
                 store, "request", _TEST, task="notes", origin="pm", state="review", created_at=NOW.isoformat()
             )
-            return make(
+            made = make(
                 store,
                 "changeset",
                 _TEST,
@@ -290,6 +291,9 @@ def test_reviewed_tells_who_reviewed_and_the_new_outcomes(tmp_path):
                 reviewed=reviewed,
                 created_at=NOW.isoformat(),
             )
+            with store.transaction() as tx:
+                tx.update("request", request, {"changeset": made}, _TEST, read_version=1)
+            return made
 
         def op(status):
             return {"index": 0, "op": {"op": "note"}, "status": status, "group": "g0"}
@@ -297,11 +301,11 @@ def test_reviewed_tells_who_reviewed_and_the_new_outcomes(tmp_path):
         accepted = changeset([op("applied")])
         looks_good(store, accepted)
         not_done = changeset([op("refused")])
-        review_batches.confirm(store, [not_done])
+        looks_good(store, not_done)
         dismissed = changeset([op("refused")])
         review_batches.dismiss(store, [dismissed])
-        routine = changeset([op("applied")])
-        review_batches.dismiss(store, [routine], routine=True)
+        seen_by = changeset([{**op("applied"), "op": {"op": "action.add"}}])
+        review_batches.shown(store)
         sent = changeset([op("applied")])
         send_back(store, sent, "Not like that.")
         got = {r["id"]: r for r in records(seen, "reviewed")}
@@ -310,5 +314,6 @@ def test_reviewed_tells_who_reviewed_and_the_new_outcomes(tmp_path):
     assert (got[accepted]["outcome"], got[accepted]["reviewed_by"]) == ("accepted", "person")
     assert got[not_done]["outcome"] == "not_done" and got[not_done]["reviewed_by"] == "person"
     assert got[dismissed]["outcome"] == "dismissed" and got[dismissed]["reviewed_by"] == "person"
-    assert got[routine]["outcome"] == "dismissed"
+    # Opening a list that shows what was done is the app's mark, not the person's.
+    assert (got[seen_by]["outcome"], got[seen_by]["reviewed_by"]) == ("accepted", "app")
     assert got[sent]["outcome"] == "sent_back" and "reviewed_by" in got[sent]

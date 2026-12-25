@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { fakeApi, renderApp } from "../test-utils";
+import { fakeApi, handedSheet, renderApp } from "../test-utils";
 import { App } from "../App";
 import { Ask } from "./Ask";
 import { HandIn } from "./HandIn";
@@ -12,6 +12,8 @@ import { HandIn } from "./HandIn";
 
 const rc = (extra: Partial<S["RuntimeConfig"]> = {}): S["RuntimeConfig"] => ({
   api_base: "api",
+  walkthrough_may_open: false,
+  browser_notices: false,
   assistant_name: "Helper",
   assistant_named: true,
   base_path: "",
@@ -22,6 +24,7 @@ const rc = (extra: Partial<S["RuntimeConfig"]> = {}): S["RuntimeConfig"] => ({
   logo: false,
   theme: "system",
   density: "comfortable",
+  text_size: "normal",
   language: "en-US",
   timezone: "UTC",
   pm: null,
@@ -48,7 +51,7 @@ const today = {
   "GET panels": () => [],
   "GET asks": () => [],
   "GET projects": () => [],
-  "POST handin": () => ({ request: "REQ-1", source: null }),
+  "POST handin/sheet": (body: unknown) => handedSheet(body),
 };
 
 /** Makes the window as wide as given: a media query is true when it asks for no more than the width. */
@@ -102,7 +105,7 @@ describe("Hand something in", () => {
     await user.paste("Subject: dates");
     await user.click(screen.getByRole("button", { name: "Hand in" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(calls.find((c) => c.route === "POST handin")!.body).toEqual({ note: "", pasted: "Subject: dates" });
+    expect(calls.find((c) => c.route === "POST handin/sheet")!.body).toMatchObject({ note: "", pasted: "Subject: dates" });
     onClose.mockClear();
     renderApp(<HandIn onClose={onClose} />);
     await user.keyboard("{Escape}");
@@ -153,13 +156,23 @@ describe("Ask", () => {
     await waitFor(() => expect(screen.queryByRole("complementary", { name: "Ask Helper" })).toBeNull());
   });
 
-  test("on a narrower screen it is a dialog", async () => {
+  test("below 1024px it is a dialog, and from 1024px it is the same pane as on a wide screen", async () => {
     const user = userEvent.setup();
-    windowWidth(1200);
+    windowWidth(900);
     fakeApi({ ...today, "GET search": () => ({ results: [] }) });
     renderApp(<App rc={rc()} />);
     await openAskFromSearch(user);
     expect(await screen.findByRole("dialog", { name: "Ask Helper" })).toBeInTheDocument();
     expect(screen.queryByRole("complementary", { name: "Ask Helper" })).toBeNull();
+  });
+
+  test("at 1024px it is the pane too, never a centered dialog", async () => {
+    const user = userEvent.setup();
+    windowWidth(1024);
+    fakeApi({ ...today, "GET search": () => ({ results: [] }) });
+    renderApp(<App rc={rc()} />);
+    await openAskFromSearch(user);
+    expect(await screen.findByRole("complementary", { name: "Ask Helper" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

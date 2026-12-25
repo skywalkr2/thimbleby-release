@@ -7,10 +7,11 @@ A restore happens in two steps, so the running app never has its own files repla
    the workspace changes, and the app asks for a restart, which the person starts.
 2. The swap, at the next start, before anything opens the workspace (`swap_pending`). What the workspace holds that a
    restore writes (`REPLACED`) is renamed into `before-restore/<time>/`, then the restored files are renamed into place.
-   Only renames, on the same disk, so nothing is copied and nothing is deleted; `before-restore/` is never removed. A
-   step that fails is undone, the staged restore stays as it was, and the workspace starts as it was, with a note that
-   Today shows. The plan is written before the first rename, so a start after the computer stopped midway finishes the
-   same plan rather than making a new one.
+   Only renames, on the same disk, so nothing is copied and nothing is deleted; what `before-restore/` holds goes by
+   the rule of copies made before a change (`engine/kept_copies.py`), the newest ones always kept. A step that fails is
+   undone, the staged restore stays as it was, and the workspace starts as it was, with a note that Today shows. The
+   plan is written before the first rename, so a start after the computer stopped midway finishes the same plan rather
+   than making a new one.
 
 `stage_put_back` stages the newest `before-restore/` folder the same way, so the person can go back. A short note in
 the private folder (`restore-note.json`) says how the last swap went; Today shows it until the person dismisses it.
@@ -29,7 +30,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from engine.backup import BACKUP_FOLDERS, KeyNeeded, RestoreError, restore_backup
+from engine.backup import (
+    ADD_ONS_LEFT_NOTE,
+    BACKUP_FOLDERS,
+    OVERRIDE_FOLDERS,
+    SIGN_INS_NOTE,
+    KeyNeeded,
+    RestoreError,
+    restore_backup,
+)
+from engine.backup_crypto import encrypted
 from engine.legacy_names import backup_database, db_names, private_dir
 from engine.state_file import write_whole
 from engine.workspace import Workspace
@@ -53,9 +63,10 @@ NOT_RESTORED = "not_restored"
 #: is the copy's and nothing of the later one is mixed in. A name the copy lacks (a copy made before any file was added)
 #: is set aside too: the workspace had none then.
 REPLACED = (*db_names(), *BACKUP_FOLDERS, "data")
-#: What it writes for the workspace's own history. These are replaced only when the restored workspace has them (it has
-#: no history of its own where git isn't installed), so a workspace is never left without one.
-REPLACED_WHEN_RESTORED = (".gitignore", ".git")
+#: What it writes for the workspace's own history, and the workspace's own add-ons and prompts. These are replaced only
+#: when the restored workspace has them (it has no history of its own where git isn't installed, and a copy made before
+#: add-ons and prompts were copied has none), so a workspace is never left without what the copy didn't hold.
+REPLACED_WHEN_RESTORED = (".gitignore", ".git", *OVERRIDE_FOLDERS)
 
 Move = Callable[[Path, Path], None]
 
@@ -115,6 +126,7 @@ def stage(
     made_at: str | None = None,
     kind: str = BACKUP,
     now: datetime | None = None,
+    other_workspace: bool = False,
 ) -> Pending:
     """Make the workspace as it was in `source` (a dated backup folder, or a folder kept aside) ready to be swapped in
     at the next start. Raises `RestoreError` (`KeyNeeded` for a missing key) with the plain reason, and leaves nothing
@@ -126,6 +138,12 @@ def stage(
     try:
         private.mkdir(parents=True, exist_ok=True)
         restored = restore_backup(source, staging, key)
+        notes = [restored.note, SIGN_INS_NOTE if other_workspace else ""]
+        if other_workspace and not encrypted(source) and (staging / "plugins").exists():
+            # Add-on code runs inside the app. From a copy another workspace made, it comes only when the copy is
+            # locked: anyone who can write to an unlocked copy's folder could have changed it.
+            shutil.rmtree(staging / "plugins")
+            notes.append(ADD_ONS_LEFT_NOTE)
         (ready / READY).unlink(missing_ok=True)  # an earlier one stops being ready before it goes
         if ready.exists():
             shutil.rmtree(ready)
@@ -137,7 +155,7 @@ def stage(
             kind,
             restored.records,
             restored.ledger,
-            restored.note,
+            " ".join(x for x in notes if x),
         )
         write_whole(ready / READY, json.dumps(asdict(found), indent=2) + "\n")
     except RestoreError:
@@ -241,15 +259,15 @@ def swap_before_open(ws: Workspace) -> tuple[str | None, Note | None]:
 
 
 def _keep_this_computers(root: Path, kept: Path) -> None:
-    """The settings that belong to this computer (where its backups go, how it serves) stay as they were: the restored
-    copy's own are replaced by the ones set aside, as the synced folder's handover keeps them (`handover.PER_COMPUTER`).
-    The set-aside folder keeps its copy."""
+    """The settings that belong to this computer (where its backups go, how it serves, its updates) stay as they were:
+    the restored copy's own are replaced by the ones set aside, as the synced folder's handover keeps them
+    (`handover.PER_COMPUTER`). The set-aside folder keeps its copy."""
     from engine.handover import PER_COMPUTER
 
     for name in sorted(PER_COMPUTER):
         mine = kept / "config" / name
         if mine.is_file() and (root / "config").is_dir():
-            write_whole(root / "config" / name, mine.read_text(encoding="utf-8"))  # two small settings files, rewritten
+            write_whole(root / "config" / name, mine.read_text(encoding="utf-8"))  # small settings files, rewritten
 
 
 def _drop_if_only_plan(kept: Path) -> None:

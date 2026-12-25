@@ -6,14 +6,17 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import { useAct } from "../lib/act";
+import { useFormSave } from "../lib/form-save";
+import { broughtText, type Said } from "../lib/own-words";
 import { useWords } from "../lib/wording";
 import { clearDraft, draftKey, getDraft, setDraft } from "../lib/correction-draft";
 import { useAddOwnRequest } from "./HandIn";
-import { NoteBox } from "./NoteBox";
+import { NoteBox, useAnswered } from "./NoteBox";
 import { PersonPicker } from "./PersonPicker";
 import type { MenuAction } from "./RowMenu";
 import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
+import { undone } from "../lib/undo-outcome";
 /** The kinds of item a change can be asked for: an action, a question, a decision, a calendar entry or a fact. */
 export type ChangeKind = "action" | "question" | "decision" | "event" | "fact";
 
@@ -41,6 +44,7 @@ export function useChangeThis(
   const { t } = useWords();
   const act = useAct();
   const addOwn = useAddOwnRequest();
+  const answered = useAnswered();
   const [open, setOpen] = useOneEditor(`${target.id}:change`);
   const [, redraw] = useState(0);
   const key = correct ? draftKey(correct.cs, correct.op) : "";
@@ -50,14 +54,18 @@ export function useChangeThis(
     if (kept && !open) setOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const send = (note: string) =>
+  const send = (note: Said) =>
     act(
       () => api.changeThis(target.kind, target.id, note),
       (done) => {
+        // A note that only puts the question off until a later day asks for no change.
+        if (done.held_until) return answered(target.id, done, t("toast.change_asked"));
         // The work the note starts shows in What changed at once.
         if (done.request) addOwn(done.request);
         return { message: t("toast.change_asked") };
       },
+      undefined,
+      { once: `change:${target.kind}:${target.id}`, settle: true },
     ).then((done) => {
       if (done && correct) clearDraft(key);
       return done;
@@ -95,8 +103,8 @@ export function useChangeThis(
         <NoteBox
           sends={[{ label: t("correct.send"), run: send }]}
           onClose={close}
-          initial={kept?.note ?? ""}
-          onNote={(note) => setDraft(key, { ...(getDraft(key) ?? { cs: correct.cs, op: correct.op, item: correct.item }), note })}
+          initial={kept && { text: kept.note, marks: kept.marks ?? broughtText(kept.note).marks }}
+          onNote={(box) => setDraft(key, { ...(getDraft(key) ?? { cs: correct.cs, op: correct.op, item: correct.item }), note: box.text, marks: box.marks })}
           label={t("correct.label", { item: correct.item.replace(/[.!?]+$/, "") })}
           explain={t("correct.explain")}
           context={correct.context}
@@ -127,7 +135,7 @@ export function useNotMineToTrack(
         () => api.notMineToTrack(target.kind, target.id),
         (done) => ({
           message: done.read_back,
-          undo: () => api.undoNotMine({ changeset: done.changeset, source: done.source, stance: done.stance }),
+          undo: () => undone(api.undoNotMine({ changeset: done.changeset, source: done.source, stance: done.stance })),
         }),
       ),
   };
@@ -140,7 +148,7 @@ type Mode = "reword" | "reroute" | "drop";
 /** A question's menu entries and the small form each opens. "Already sent" is offered only for a question the person
  * hasn't sent yet (`canMarkSent`). */
 export function useQuestionMenu(
-  q: { id: string; title: string; text: string },
+  q: { id: string; version?: number | null; title: string; text: string },
   options: { canMarkSent: boolean; onClosed?: () => void },
 ): { entries: MenuAction[]; form: ReactNode; open: boolean } {
   const { t } = useWords();
@@ -193,29 +201,41 @@ export function useQuestionMenu(
   return { entries, form, open: mode !== null };
 }
 
-function FormActions(props: { onClose: () => void; label: string; disabled: boolean }) {
+function FormActions(props: { onClose: () => void; label: string; disabled: boolean; reason?: string }) {
   const { t } = useWords();
   return (
     <Actions align="end">
       <Button variant="quiet" onClick={props.onClose}>
         {t("action.cancel")}
       </Button>
-      <Button variant="primary" type="submit" disabled={props.disabled}>
+      <Button variant="primary" type="submit" disabled={props.disabled} reason={props.reason}>
         {props.label}
       </Button>
     </Actions>
   );
 }
 
-function RewordForm(props: { q: { id: string; title: string; text: string }; onClose: () => void }) {
+function RewordForm(props: { q: { id: string; version?: number | null; title: string; text: string }; onClose: () => void }) {
   const { t } = useWords();
-  const act = useAct();
   const id = useId();
   const [title, setTitle] = useState(props.q.title);
   const [text, setText] = useState(props.q.text);
+  const form = useFormSave({
+    kind: "question",
+    id: props.q.id,
+    // A question read with no version rests on its first, so a change made since is refused, never written over.
+    version: props.q.version ?? 1,
+    live: { title: props.q.title, text: props.q.text },
+    typed: { title, text },
+    take: (now) => {
+      if (now.title !== undefined) setTitle(now.title);
+      if (now.text !== undefined) setText(now.text);
+    },
+    close: props.onClose,
+  });
   const changed = {
-    ...(title.trim() && title.trim() !== props.q.title ? { title: title.trim() } : {}),
-    ...(text.trim() !== props.q.text ? { text: text.trim() } : {}),
+    ...(title.trim() && title.trim() !== form.base.title ? { title: title.trim() } : {}),
+    ...(text.trim() !== form.base.text ? { text: text.trim() } : {}),
   };
   const dirty = Object.keys(changed).length > 0;
   return (
@@ -224,10 +244,10 @@ function RewordForm(props: { q: { id: string; title: string; text: string }; onC
       onSubmit={(e) => {
         e.preventDefault();
         if (!dirty) return;
-        void act(
-          () => api.rewordQuestion(props.q.id, changed),
+        void form.save(
+          (version) => api.rewordQuestion(props.q.id, { ...changed, read_version: version }),
           (done) => ({ message: t("toast.question_reworded"), undo: () => api.undo(done.changeset) }),
-        ).then((done) => done && props.onClose());
+        );
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape") props.onClose();
@@ -241,12 +261,17 @@ function RewordForm(props: { q: { id: string; title: string; text: string }; onC
         {t("question.reword_text")}
       </label>
       <textarea id={`${id}-text`} className="short" value={text} onChange={(e) => setText(e.target.value)} />
-      <FormActions onClose={props.onClose} label={t("question.reword_go")} disabled={!dirty} />
+      {form.problem && (
+        <p className="problem-note" role="alert">
+          {form.problem}
+        </p>
+      )}
+      <FormActions onClose={props.onClose} label={t("question.reword_go")} disabled={!dirty || form.saving} reason={form.saving ? t("text.saving") : undefined} />
     </form>
   );
 }
 
-export function RerouteForm(props: { q: { id: string }; onClose: () => void }) {
+export function RerouteForm(props: { q: { id: string }; onClose: () => void; /** False where the form is only shown, not opened by the person: the list then doesn't take the cursor. */ autoFocus?: boolean }) {
   const { t } = useWords();
   const act = useAct();
   const people = useQuery({ queryKey: ["people"], queryFn: api.people });
@@ -262,13 +287,15 @@ export function RerouteForm(props: { q: { id: string }; onClose: () => void }) {
         void act(
           () => api.rerouteQuestion(props.q.id, person),
           (done) => ({ message: t("toast.question_rerouted", { name }), undo: () => api.undo(done.changeset) }),
+          undefined,
+          { once: `reroute:${props.q.id}`, settle: true },
         ).then((done) => done && props.onClose());
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape") props.onClose();
       }}
     >
-      <PersonPicker label={t("question.reroute_label")} value={person} onChange={setPerson} suggested={[]} people={everyone} autoFocus />
+      <PersonPicker label={t("question.reroute_label")} value={person} onChange={setPerson} suggested={[]} people={everyone} autoFocus={props.autoFocus ?? true} />
       <FormActions onClose={props.onClose} label={t("question.reroute_go")} disabled={!person} />
     </form>
   );
@@ -288,6 +315,8 @@ function DropForm(props: { q: { id: string }; onClose: () => void }) {
         void act(
           () => api.dropQuestion(props.q.id, reason.trim()),
           (done) => ({ message: t("toast.question_dropped"), undo: () => api.undo(done.changeset) }),
+          undefined,
+          { once: `drop:${props.q.id}`, settle: true },
         ).then((done) => done && props.onClose());
       }}
       onKeyDown={(e) => {

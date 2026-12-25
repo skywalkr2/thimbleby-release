@@ -2,20 +2,21 @@
 
 A first start that stopped part-way, or a folder removed while the app ran (the running app then wrote its private
 folder and a database back), leaves a folder with no settings that a new workspace can't be made in. Such a folder is
-never deleted: it is set aside, whole, under a dated name beside it, and a fresh workspace is made in its place. A
-database in it that holds records may be the person's work, so the person chooses: use it (its records come into the
-fresh workspace) or start fresh (it stays set aside). A folder that holds anything else is not the app's and is left
-alone.
+never deleted: what it holds is set aside under a dated name beside it, but for the files this copy holds the folder by,
+and a fresh workspace is made in its place. A database in it that holds records may be the person's work, so the person
+chooses: use it (its records come into the fresh workspace) or start fresh (it stays set aside). A folder that holds
+anything else is not the app's and is left alone.
 """
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from engine.legacy_names import OLD_PRIVATE_DIR, PRIVATE_DIR, db_file, db_names
+from engine.legacy_names import HELD_FILES, OLD_PRIVATE_DIR, PRIVATE_DIR, db_file, db_names, private_dir
 
 #: Files an operating system puts in any folder on its own, which say nothing about who made the folder.
 SYSTEM_FILES = frozenset({".DS_Store", ".localized", "Icon\r", "desktop.ini", "Thumbs.db"})
@@ -82,15 +83,40 @@ def _read(database: Path) -> Leftovers:
 
 
 def set_aside(root: Path, now: datetime | None = None) -> Path:
-    """Move the whole folder to a dated name beside it, nothing removed or changed inside it; returns where it went."""
+    """Move what the folder holds to a dated name beside it, nothing removed or changed; returns where it went. The
+    files the app that is starting holds there (`HELD_FILES`) stay, so its lock is never let go; when a move fails,
+    what was moved is put back."""
     stamp = (now or datetime.now()).strftime("%Y-%m-%d-%H%M%S")
     target = root.with_name(f"{root.name}-left-{stamp}")
     number = 2
     while target.exists():
         target = root.with_name(f"{root.name}-left-{stamp}-{number}")
         number += 1
-    root.rename(target)
+    private = private_dir(root)
+    moves = [(child, target / child.name) for child in root.iterdir() if child != private]
+    if private.is_dir():
+        aside = target / private.name
+        moves += [(p, aside / p.name) for p in private.iterdir() if p.name not in HELD_FILES]
+    done: list[tuple[Path, Path]] = []
+    try:
+        for now_at, to in moves:
+            to.parent.mkdir(parents=True, exist_ok=True)
+            now_at.rename(to)
+            done.append((now_at, to))
+    except BaseException:
+        for was_at, now_at in reversed(done):
+            now_at.rename(was_at)
+        raise
     return target
+
+
+def left_beside(root: Path) -> list[Path]:
+    """The folders `set_aside` left beside a workspace, oldest first."""
+    dated = re.compile(re.escape(root.name) + r"-left-\d{4}-\d{2}-\d{2}-\d{6}(-\d+)?")
+    try:
+        return sorted(p for p in root.parent.iterdir() if dated.fullmatch(p.name) and p.is_dir())
+    except OSError:
+        return []
 
 
 def bring_records(aside: Path, root: Path) -> None:

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { api, type S } from "./api";
 import { useWords } from "./wording";
-import { clockDay } from "./dates";
+import { monthDayLong } from "./dates";
 
 type Say = (key: string, vars?: Record<string, string | number>) => string;
 export type Shape = S["RepeatShapeView"];
@@ -67,12 +67,9 @@ export function saidShape(t: Say, shape: Shape): string {
   return clamped ? t("repeat.clamped", { said }) : said;
 }
 
-const startFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "long", day: "numeric" });
-
 /** The whole sentence: "Every Monday and Thursday, starting November 2". */
 export function saidRepeat(t: Say, shape: Shape, start: string): string {
-  const [y, m, d] = clockDay(start).split("-").map(Number);
-  return t("repeat.starting", { said: saidShape(t, shape), date: startFormat.format(new Date(Date.UTC(y, m - 1, d))) });
+  return t("repeat.starting", { said: saidShape(t, shape), date: monthDayLong(start) });
 }
 
 /** What the words typed so far are read as, asked of the server once typing pauses; nothing while the words are empty. */

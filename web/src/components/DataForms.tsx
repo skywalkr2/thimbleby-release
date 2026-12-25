@@ -31,6 +31,7 @@ import { Row } from "../ui/Row";
 import { LoadFailed } from "../ui/LoadFailed";
 import { useLoadFailure } from "../lib/load-failure";
 import { useWrite } from "../lib/write";
+import { undone } from "../lib/undo-outcome";
 type Form = S["DataFormView"];
 type DataFile = S["DataFile"];
 
@@ -41,23 +42,27 @@ export function fileNameOf(typed: string): string {
 
 const VALID_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-/** `level` 2 makes the heading the heading of a section of its own, which takes the cursor when the section opens. */
-export function DataForms(props: { level?: 2 | 3 }) {
+/** `level` 2 makes the heading the heading of a section of its own, which takes the cursor when the section opens. `plugin` shows
+ * only that add-on's files, as a tab of its own page: the add-on is named by the page, so there is no heading of its own. */
+export function DataForms(props: { level?: 2 | 3; plugin?: string }) {
   const { t } = useWords();
   const forms = useQuery({ queryKey: ["data-forms"], queryFn: api.dataForms });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const [project, setProject] = useState("");
   const base = useId();
   // Nothing to show until some add-on offers a form.
-  if (!forms.data || forms.data.length === 0) return null;
+  const shown = (forms.data ?? []).filter((form) => !props.plugin || form.plugin === props.plugin);
+  if (shown.length === 0) return null;
   const Heading = props.level === 2 ? "h2" : "h3";
   return (
-    <section className="panel-section" aria-labelledby={`${base}-title`}>
-      <div className="heading">
-        <Heading id={`${base}-title`} {...(props.level === 2 ? { tabIndex: -1, "data-section-heading": "" } : {})}>
-          {t("dataform.title")}
-        </Heading>
-      </div>
+    <section className="panel-section" aria-labelledby={props.plugin ? undefined : `${base}-title`} aria-label={props.plugin ? t("dataform.title") : undefined}>
+      {!props.plugin && (
+        <div className="heading">
+          <Heading id={`${base}-title`} {...(props.level === 2 ? { tabIndex: -1, "data-section-heading": "" } : {})}>
+            {t("dataform.title")}
+          </Heading>
+        </div>
+      )}
       <p className="hint">{t("dataform.intro")}</p>
       {(projects.data ?? []).length > 0 && (
         <FormField id={`${base}-project`} label={t("dataform.project")}>
@@ -70,14 +75,14 @@ export function DataForms(props: { level?: 2 | 3 }) {
           </p>
         </FormField>
       )}
-      {forms.data.map((form) => (
-        <FormFiles key={`${form.name}:${project}`} form={form} project={project} />
+      {shown.map((form) => (
+        <FormFiles key={`${form.name}:${project}`} form={form} project={project} byAddon={!!props.plugin} />
       ))}
     </section>
   );
 }
 
-function FormFiles(props: { form: Form; project: string }) {
+function FormFiles(props: { form: Form; project: string; byAddon?: boolean }) {
   const { t } = useWords();
   const addonName = useAddonName();
   const { form, project } = props;
@@ -96,7 +101,7 @@ function FormFiles(props: { form: Form; project: string }) {
 
   return (
     <section className="data-forms-kind" aria-labelledby={titleId}>
-      <h4 id={titleId}>{t("dataform.form_title", { addon: addonName(form.plugin), label: form.label })}</h4>
+      <h4 id={titleId}>{props.byAddon ? form.label : t("dataform.form_title", { addon: addonName(form.plugin), label: form.label })}</h4>
       {form.description && <p className="hint">{form.description}</p>}
       {!filesFailure.failed && files.isPending ? (
         <Skeleton />
@@ -171,12 +176,12 @@ function FileRow(props: { form: Form; file: DataFile; project: string; editing: 
       (done) => ({
         message: t(layer === "project" ? "dataform.removed_project_toast" : "dataform.removed_toast", { file: file.file }),
         undo: () =>
-          api.restoreDataFile(form.name, {
+          undone(api.restoreDataFile(form.name, {
             file: file.file,
             layer,
             project: layer === "project" ? project : null,
             before: done.before,
-          }),
+          })),
       }),
     );
 
@@ -327,9 +332,7 @@ function FileEditor(props: { form: Form; file: string; project: string; isNew: b
       const saved = await write(() => api.saveDataFile(form.name, { file, layer, project: project || null, changes }), { also: ["data-forms"] });
       push({
         message: t(project ? "dataform.saved_project_toast" : "dataform.saved_toast", { file }),
-        undo: async () => {
-          await write(() => api.restoreDataFile(form.name, { file, layer, project: project || null, before: saved.before }), { also: ["data-forms"] });
-        },
+        undo: () => undone(write(() => api.restoreDataFile(form.name, { file, layer, project: project || null, before: saved.before }), { also: ["data-forms"] })),
       });
       if (form.has_preview) {
         // The form stays open beside its preview, which runs again for what was just saved.

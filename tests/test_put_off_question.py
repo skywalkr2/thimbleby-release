@@ -11,6 +11,7 @@ import pytest
 import time_machine
 
 from engine import answer_hold, open_items, today_queue
+from engine.intake import source_text
 from engine.storage import Store, WriteContext
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, fixture_records
@@ -79,8 +80,9 @@ def test_friday_and_a_meetings_day_are_read_by_the_day_reader(env):
     assert answer_hold.hold(store, cfg, friday, "Let's follow up on Friday.", today=TUESDAY).day == date(2026, 11, 20)
     thursdays = meeting(store, "Thursday's meeting", "2026-11-19T14:00:00+00:00")
     after = ask(store, cfg)
-    held = answer_hold.hold(store, cfg, after, "let's follow up after Thursday's meeting", today=TUESDAY)
-    assert held is not None and held.held_for == {"event": thursdays} and held.day == THURSDAY
+    said = "let's follow up after Thursday's meeting"
+    held = answer_hold.hold(store, cfg, after, said, today=TUESDAY)
+    assert held is not None and held.held_for == {"event": thursdays, "words": said} and held.day == THURSDAY
     moved = ask(store, cfg)
     answer_hold.hold(store, cfg, moved, "follow up after Thursday's meeting", today=TUESDAY)
     with store.transaction() as tx:  # the meeting moves: the question moves with it
@@ -172,3 +174,139 @@ def test_the_answer_and_change_routes_hold_the_question_and_hand_nothing_in(tmp_
         assert closed.status_code == 200 and store.read().get("question", plain).data["status"] == "answered"
         shown = {q["id"]: q for q in client.get("/api/open-items").json()["questions"]}
         assert shown[first]["state"] == "later" and shown[first]["yours"] is True
+
+
+@pytest.fixture
+def api(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from api.app import create_app
+
+    with time_machine.travel(NOW, tick=True):
+        ws = init_workspace(tmp_path / "answers", template=DEMO_B, git=False)
+        cfg = ws.config(env={}, flags={"server.base_path": "/", "storage.backups.automatic": False})
+        app = create_app(ws, cfg, "answers", ui_dist=tmp_path / "no-ui")
+        with TestClient(app, headers={"Authorization": "Bearer answers"}) as client:
+            yield client, app.state.store, cfg, ws
+
+
+#: Answers that say when to come back and also say something else: each is the person's answer, never a put-off.
+ANSWERS_WITH_A_DAY = [
+    "Yes, approve it. I'll follow up with the printer on Friday",
+    "Yes. Follow up on Friday",
+    "No, let's follow up on Friday",
+    "We can. Follow up on Friday",
+    "Don't follow up on Friday",
+    "Follow up on Friday or Monday",
+    "Friday's cover, and follow up on the proofs on Monday",
+    "Remind me on Friday to ask the printer",
+    "👍 Follow up on Friday",
+    "Follow up on Friday. The blue one is fine.",
+]
+
+
+@pytest.mark.parametrize("words", ANSWERS_WITH_A_DAY)
+def test_an_answer_that_also_names_a_later_day_is_kept_as_the_answer_and_read(api, words):
+    client, store, cfg, ws = api
+    qid = ask(store, cfg)
+    done = client.post(f"/api/questions/{qid}/answer", json={"text": words})
+    assert done.status_code == 200
+    data = store.read().get("question", qid).data
+    assert (data["status"], data.get("answer"), data.get("held_for")) == ("answered", words, None)
+    # The run is given the person's own words, the later day in them included.
+    source = store.read().get("request", done.json()["request"]).data["source"]
+    assert words in source_text(ws, store, source)
+    assert done.json()["held_until"] is None
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Let's follow up on this in 2 days",
+        "I'll follow up on Friday.",
+        "Please remind me again on Friday, thanks",
+        "Can we circle back to this next Friday at 3pm?",
+        "Let’s come back to this on Friday",
+        "We need to revisit this on Friday, 20 November",
+    ],
+)
+def test_a_put_off_says_until_when_keeps_the_words_and_can_be_undone(api, words):
+    client, store, cfg, _ = api
+    qid = ask(store, cfg)
+    done = client.post(f"/api/questions/{qid}/answer", json={"text": words}).json()
+    held = store.read().get("question", qid).data["held_for"]
+    assert done["request"] is None and done["held_until"] == held["on"] > "2026-11-17" and done["held_before"] is None
+    assert held["words"] == words  # what they typed is on the question, word for word
+    undone = client.post(f"/api/questions/{qid}/held-for", json={"held_for": done["held_before"]})
+    assert undone.status_code == 200
+    data = store.read().get("question", qid).data
+    assert data["status"] == "open" and data["held_for"] is None
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Not yet, follow up on Friday",
+        "Not yet. I'll follow up on Friday, thanks",
+        "Not just yet, let's come back to this on Friday",
+        "Follow up on Friday, not yet",
+        "Not yet, Friday",
+        "Not yet. On Friday please",
+    ],
+)
+def test_not_yet_with_a_day_only_puts_the_question_off_and_it_comes_back_that_day(api, words):
+    client, store, cfg, ws = api
+    qid = ask(store, cfg)
+    done = client.post(f"/api/questions/{qid}/answer", json={"text": words}).json()
+    assert (done["request"], done["held_until"]) == (None, "2026-11-20")
+    data = store.read().get("question", qid).data
+    assert data["status"] == "open" and data["held_for"]["words"] == words
+    assert not on_today((ws, cfg, store), qid)
+    assert on_today((ws, cfg, store), qid, datetime(2026, 11, 20, 9, 0, tzinfo=UTC))
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Not yet",
+        "Not yet, thanks",
+        "Not yet, I'll have it by Friday",  # when it will be there, not when to ask
+        "Not yet, the printer closes on Friday. Follow up on Monday",
+        "Do not follow up on Friday",
+    ],
+)
+def test_not_yet_alone_or_with_something_more_is_the_answer(api, words):
+    client, store, cfg, _ = api
+    qid = ask(store, cfg)
+    done = client.post(f"/api/questions/{qid}/answer", json={"text": words}).json()
+    data = store.read().get("question", qid).data
+    assert done["request"] and done["held_until"] is None
+    assert (data["status"], data.get("answer"), data.get("held_for")) == ("answered", words, None)
+
+
+def test_putting_off_again_undoes_to_the_earlier_day_with_its_words(api):
+    client, store, cfg, _ = api
+    qid = ask(store, cfg)
+    client.post(f"/api/questions/{qid}/answer", json={"text": "Follow up on Friday"})
+    earlier = store.read().get("question", qid).data["held_for"]
+    again = client.post(f"/api/items/question/{qid}/change", json={"note": "follow up in 2 days"}).json()
+    assert again["held_until"] == "2026-11-19" and again["signal"] is None
+    assert client.post(f"/api/questions/{qid}/held-for", json={"held_for": again["held_before"]}).status_code == 200
+    assert store.read().get("question", qid).data["held_for"] == earlier
+
+
+def test_a_hold_that_has_run_out_is_not_offered_back(api):
+    client, store, cfg, _ = api
+    qid = ask(store, cfg, held_for={"on": "2026-11-16", "since": "2026-11-10"})
+    done = client.post(f"/api/questions/{qid}/answer", json={"text": "Follow up on Friday"}).json()
+    assert done["held_until"] == "2026-11-20" and done["held_before"] is None
+    assert client.post(f"/api/questions/{qid}/held-for", json={"held_for": None}).status_code == 200
+
+
+def test_a_correction_that_also_names_a_later_day_is_a_correction(api):
+    client, store, cfg, _ = api
+    qid = ask(store, cfg)
+    note = "This is about the poster, not the cover. Follow up on Friday."
+    done = client.post(f"/api/items/question/{qid}/change", json={"note": note}).json()
+    assert store.read().get("question", qid).data.get("held_for") is None
+    assert done["request"] and done["signal"] and done["held_until"] is None

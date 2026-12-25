@@ -7,6 +7,9 @@ html, body { background: var(--canvas); color: var(--text); margin: 0; }
 /* While toasts show, a row the cursor reaches scrolls clear of their stack (WCAG 2.4.11); the stack's height is set by the toasts. */
 html[data-toasts] { scroll-padding-bottom: calc(var(--toast-h, 0px) + var(--space-6)); }
 html[data-toasts][data-narrow] { scroll-padding-bottom: calc(var(--toast-h, 0px) + var(--bottombar-h) + var(--space-6)); }
+/* On a setup step the footer covers the foot of the window: what the cursor reaches scrolls clear of it, and of the toasts above it. */
+html:has([data-step-footer=""]) { scroll-padding-bottom: calc(var(--step-footer-h, 0px) + var(--space-3)); }
+html[data-toasts]:has([data-step-footer=""]) { scroll-padding-bottom: calc(var(--step-footer-h, 0px) + var(--toast-h, 0px) + var(--space-6)); }
 body { font-family: var(--font-ui); font-size: var(--text-md); line-height: var(--lh-md); }
 button, input, textarea, select { font: inherit; color: inherit; }
 /* No control is smaller than the target floor (WCAG 2.5.8). */
@@ -15,7 +18,7 @@ button { min-width: var(--hit-min); min-height: var(--hit-min); }
    the row taking the cursor by itself as a screen opens, shows none. The ring sits inside the row's padding, never over its text. */
 [data-row]:focus { outline: none; }
 [data-row]:focus-visible { box-shadow: none; }
-:root[data-input="keyboard"] [data-row]:focus-visible { box-shadow: inset 0 0 0 2px var(--focus-ring); }
+:root[data-input="keyboard"] [data-row]:focus-visible { box-shadow: inset 0 0 0 2px var(--focus-ring); outline: var(--focus-outline); outline-offset: -2px; }
 /* Words for assistive technology only. Pinned to the top-left corner of its container: left where it falls in the flow, its one-pixel box after the last row made every page a pixel taller than the window, and a scroll bar showed with nothing to scroll. */
 .sr { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .skip { position: absolute; left: -9999px; top: var(--space-2); z-index: 100; background: var(--surface); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); }
@@ -89,6 +92,7 @@ a, .link-button { color: var(--link); }
 :where(a:not([data-variant]), .link-button) { text-decoration-line: underline; text-underline-offset: 2px; }
 
 /* Forms: control borders are the strong border; disabled is a sunken fill, never opacity */
+.also-settles { margin: 0; padding-inline-start: var(--space-4); overflow-wrap: anywhere; }
 .sendback, .answer-form, .message, .ask-chooser { grid-column: 1 / -1; display: grid; gap: var(--space-2); }
 /* The note to send back is a line of prose, never wider than the measure. */
 .sendback textarea { max-width: var(--measure); }
@@ -133,7 +137,7 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .radio-dot { width: 18px; height: 18px; border-radius: var(--radius-full); border: 1.5px solid var(--border-strong); background: var(--surface); flex: none; display: grid; place-items: center; }
 .radio[data-selected] .radio-dot { border-color: var(--accent); }
 .radio[data-selected] .radio-dot::after { content: ""; width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--accent); }
-.radio[data-focus-visible] .radio-dot { box-shadow: 0 0 0 2px var(--focus-gap), 0 0 0 4px var(--focus-ring); }
+.radio[data-focus-visible] .radio-dot { box-shadow: 0 0 0 2px var(--focus-gap), 0 0 0 4px var(--focus-ring); outline: var(--focus-outline); }
 
 /* The setup steps and the older notices */
 .notice { display: flex; gap: var(--space-3); align-items: flex-start; background: var(--warn-soft); color: var(--text); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); }
@@ -209,6 +213,9 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .guide-step .heading h3:focus { outline: none; }
 .guide-body { display: grid; gap: var(--space-3); }
 .guide-body form { display: grid; gap: 0; }
+/* The add form's foot sticks to the drawer's bottom edge inside the form's own column: the form is not the padded box the footer
+   would otherwise reach over, so reaching over it would make the form wider than itself. */
+.guide-body [data-add-foot] { margin-inline: 0; padding-inline: 0; }
 .inline-field { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .inline-field input { flex: 1 1 240px; width: auto; min-width: 0; max-width: var(--field-max); }
 .hint.block { display: block; }
@@ -278,7 +285,6 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .setting { display: grid; gap: var(--space-1) var(--space-5); border-top: 1px solid var(--border); padding-top: var(--space-3); min-width: 0; }
 .setting-main { display: grid; gap: var(--space-1); min-width: 0; align-content: start; }
 .setting-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1) var(--space-3); }
-.settings-intro { max-width: var(--measure); margin: 0; color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }
 .merged-controls { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: center; }
 .merged-controls [data-ui="select"] { width: auto; max-width: 100%; }
 /* A phone shows a pair of ends (days, then hours) on a line each: the punctuation between the pairs becomes the line break. */
@@ -291,6 +297,24 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 @container settingsform (min-width: 640px) {
   .setting.beside:has(.money-field) { grid-template-columns: minmax(0, 1fr); }
 }
+/* A block of settings side by side (the spending limits): each box keeps its own label, saving mark and refusal. */
+.setting-block { display: grid; gap: var(--space-2); border-top: 1px solid var(--border); padding-top: var(--space-3); min-width: 0; }
+.setting-block .hint { max-width: var(--measure); margin: 0; }
+.setting-block-row { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); align-items: flex-start; min-width: 0; }
+.setting-block-row > .setting { border-top: 0; padding-top: 0; flex: 0 1 16rem; min-width: min(16rem, 100%); }
+/* Two short settings on one row, each with its own label, help and save; a window too narrow for both stacks them. */
+/* A line said once for a whole list, with its one action beside it; the action wraps under the words in a narrow window. */
+.hint-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-block: var(--space-2); }
+.hint-row > .hint { margin: 0; flex: 1 1 18rem; min-width: 0; }
+
+.setting-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 0 var(--space-6); min-width: 0; }
+.setting-pair > .setting { min-width: 0; }
+/* Settings that answer one question (the hours): one framed control with its name and the sentence that ties them together. */
+.setting-set { display: grid; gap: var(--space-3); min-width: 0; padding: var(--space-3) var(--space-4) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+.setting-set > .setting-set-title { margin: 0; font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--weight-semibold); }
+.setting-set-hint { margin: 0; max-width: var(--measure); }
+.setting-set-rows { display: grid; gap: var(--space-3); min-width: 0; }
+.setting-set-rows > :first-child { border-top: 0; padding-top: 0; }
 .save-status { min-height: 1.5em; margin: 0; }
 /* Below 1100px the page's own content is what the window is for: the line that says "Saving…" keeps no room while it says nothing. */
 @media (max-width: 1100px) { .save-status:empty { position: absolute; min-height: 0; margin: 0; } }
@@ -318,12 +342,20 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .more-settings { margin: var(--space-2) 0 0; border-top: 1px solid var(--border); }
 .more-settings > summary { padding-block: var(--space-2); }
 .more-settings > .settings-groups { gap: var(--space-3); padding-bottom: var(--space-3); }
-@container settingsform (min-width: 640px) {
-  .setting.beside { grid-template-columns: minmax(0, 1fr) minmax(0, 17rem); }
-}
-@container settingsform (max-width: 720px) {
-  .setting.beside { grid-template-columns: minmax(0, 1fr); }
-}
+/* One row pattern at every width: the label (with Changed and Reset), its help at the page's full width under it, then the
+ * field. The row's main part and its help are written as siblings; the main part's own children join the row's grid so the help
+ * can sit between the label and the field. */
+.setting.beside { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+.setting.beside > .setting-main { display: contents; }
+.setting.beside > .setting-main > .setting-head { order: 0; }
+.setting.beside > .setting-help { order: 1; }
+.setting.beside > .setting-main > :not(.setting-head) { order: 2; }
+.setting.beside > .setting-help:empty { display: none; }
+.setting.beside .setting-help .hint { max-width: var(--measure); }
+/* A number, or a short text, is as wide as what it holds, not the width of a sentence. */
+.setting.beside > .setting-main > :is(input[type="text"], [data-ui="select"], .money-field, .inline-field) { max-width: 28rem; }
+.setting.beside > .setting-main > input.short-field { max-width: 8rem; }
+.setting.beside > .setting-main > input.short-field.wide { max-width: 14rem; }
 @media (max-width: 1100px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   .settings-nav { display: flex; flex-wrap: wrap; gap: var(--space-1); }
@@ -345,6 +377,11 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .ask-from-line { margin: 0; overflow-wrap: anywhere; }
 /* The line before something is sent: what it covers, what goes, who answers and what it may cost. */
 .disclosure { margin: var(--space-2) 0; min-width: 0; color: var(--text-muted); }
+.disclosure > p { margin: 0; }
+.disclosure details > summary { cursor: pointer; font-size: var(--text-sm); line-height: var(--lh-sm); }
+.disclosure details[open] > dl { margin-top: var(--space-2); }
+[data-no-account] { display: grid; gap: var(--space-2); justify-items: start; margin: var(--space-2) 0; }
+[data-no-account] p { margin: 0; }
 .source-step { display: grid; gap: var(--space-1); }
 .source-step h4 { margin: 0; font-size: var(--text-md); }
 .list-accordion-item { border-bottom: 1px solid var(--border); }
@@ -367,11 +404,10 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .addon-page-about { max-width: var(--measure, 62ch); }
 
 /* Add-ons: tabs, pack rows, the install dialog and the catalog lines */
-.addon-tabs { display: grid; gap: var(--space-4); }
 .tablist { display: flex; flex-wrap: wrap; gap: var(--space-4); border-bottom: 1px solid var(--border); }
 .tab { padding: var(--space-2) 0; font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--text-muted); cursor: pointer; border-bottom: 3px solid transparent; }
 .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
-.tab[data-focus-visible] { box-shadow: 0 0 0 2px var(--focus-gap), 0 0 0 4px var(--focus-ring); }
+.tab[data-focus-visible] { box-shadow: 0 0 0 2px var(--focus-gap), 0 0 0 4px var(--focus-ring); outline: var(--focus-outline); }
 .tab-panel { display: grid; gap: var(--space-4); }
 .tab-panel:focus-visible { border-radius: var(--radius-sm); }
 .addons-body { display: grid; gap: var(--space-5); }
@@ -435,9 +471,13 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .else-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; min-height: 64px; padding: var(--space-3); text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-md); cursor: pointer; }
 .else-line:hover { background: var(--surface-hover); }
 .else-line[aria-expanded="true"] { border-color: var(--accent); }
+/* The ways that cost nothing, over the choice of a service: two beside each other where there is room. */
+.free-ways { display: grid; gap: var(--space-2); margin-bottom: var(--space-4); min-width: 0; }
+.free-ways h3 { margin: 0; font-size: var(--text-md); }
+.free-way-list { display: grid; gap: var(--space-2); grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); }
 .else-body { display: grid; gap: var(--space-3); min-width: 0; }
 .numbered-steps { list-style: none; margin: 0; padding: 0; display: grid; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
-.numbered-step { display: grid; grid-template-columns: var(--space-8) minmax(0, 1fr) auto; gap: var(--space-3); align-items: start; padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); }
+.numbered-step { display: grid; grid-template-columns: var(--space-8) minmax(0, 1fr) auto; gap: var(--space-3); align-items: start; padding: var(--space-2) var(--space-4); border-top: 1px solid var(--border); }
 .numbered-step:first-child { border-top: 0; }
 /* The step's number is a large italic numeral in the accent color. */
 .step-number { display: inline-flex; align-items: center; justify-content: center; font-style: italic; font-weight: var(--weight-semibold); font-size: var(--text-xl); line-height: 1; color: var(--accent-text); }
@@ -509,7 +549,7 @@ textarea.grows { min-height: var(--input-h); height: var(--input-h); resize: non
 .meeting-line > .hint, .meeting-line > .problem-note { grid-column: 1 / -1; margin: 0; }
 .tb-row.past .tb-title, .tb-row.past .tb-when { color: var(--text-muted); font-weight: var(--weight-medium); }
 /* The unread mark: a dot before the title, and no slot at all once the message is read. */
-.tb-unread-dot { display: inline-block; width: 8px; height: 8px; margin-inline-end: var(--space-2); border-radius: var(--radius-full); background: var(--accent); flex: none; }
+.tb-unread-dot { display: inline-block; margin-inline-end: var(--space-2); padding: 0 var(--space-2); border-radius: var(--radius-full); border: 1px solid var(--accent); color: var(--accent); font-size: var(--text-xs); font-weight: var(--weight-semibold); line-height: var(--lh-xs); flex: none; }
 .tb-row.unread .tb-title { font-weight: var(--weight-semibold); }
 .tb-row [data-variant] { flex: none; }
 .reminder-items { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
@@ -554,6 +594,8 @@ textarea.grows { min-height: var(--input-h); height: var(--input-h); resize: non
 
 /* Where a restart stands, inside the status popover */
 .restart-line { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2) var(--space-3); align-items: start; }
+/* What it says and what to do about it are one column: the buttons start where the words do, and the mark's column stays narrow. */
+.restart-line > :not(.restart-mark) { grid-column: 2; }
 .restart-mark { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-full); background: var(--warn-soft); color: var(--warn); }
 
 /* A record's page (design 7.14): what is going on beside the record's details; stacked below 1100px, so the side is never a squeezed strip. */
@@ -565,13 +607,14 @@ textarea.grows { min-height: var(--input-h); height: var(--input-h); resize: non
 .record-side { display: grid; gap: var(--space-3); min-width: 0; align-content: start; background: var(--surface); border: 1px solid var(--pane-border); box-shadow: var(--pane-edge); border-radius: var(--radius-lg); padding: var(--space-4); }
 .record-side h3 { margin: 0; }
 /* A person's page: the rail is their contact card, then the box to ask about them. Where the columns stack (a narrow window, a
-   phone) the card comes after what is open with them and before the history, and the box to ask is last. */
+   phone) the card comes first, then what is open with them, then the history, and the box to ask is last. */
 .record-rail { display: grid; gap: var(--space-4); min-width: 0; align-content: start; }
 @media (min-width: 1100px) { .record-rail { position: sticky; top: var(--space-4); } }
 @media (max-width: 1099.98px) {
   .record-grid[data-person-page] .record-main, .record-grid[data-person-page] .record-rail { display: contents; }
+  .record-grid[data-person-page] .record-rail > :not([data-contact-card]):not([data-slot="ask"]) { order: 3; }
   .record-grid[data-person-page] [data-slot="open"] { order: 2; }
-  .record-grid[data-person-page] [data-contact-card] { order: 3; }
+  .record-grid[data-person-page] [data-contact-card] { order: 1; }
   .record-grid[data-person-page] [data-slot="rest"] { order: 4; }
   .record-grid[data-person-page] [data-slot="ask"] { order: 5; }
 }
@@ -646,19 +689,16 @@ pre.file-preview { margin: 0; max-height: 18rem; overflow: auto; white-space: pr
 [data-source-sides] .side-chip[data-ticked], [data-sign-in-sides] .side-chip[data-ticked] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: var(--weight-semibold); }
 [data-source-sides] .side-chip:has(input:focus-visible), [data-sign-in-sides] .side-chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* The person's own to-dos on Follow-ups: one plain line that opens them, never a card of its own. */
-.own-todos-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); margin: 0 0 var(--space-3); min-width: 0; }
-.own-todos-line a { display: inline-flex; align-items: center; min-height: 24px; font-weight: var(--weight-semibold); color: var(--text); }
 .wait-facts { margin: var(--space-1) 0 0; padding: 0; }
 .wait-facts a { display: inline-flex; align-items: center; min-height: 24px; }
-.own-todos-line .muted { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }
 
 /* "Send one at a time" on a phone: a row of the list of its own, never a pill laid on the card's edge. */
 .review-start { list-style: none; margin: 0; padding: var(--space-3) var(--row-px); border-bottom: 1px solid var(--border); display: flex; }
 .review-start > button { flex: 1 1 auto; }
 
-/* A to-do's page: on a narrow window its facts come before its activity, as they do beside it on a wide one. */
-@media (max-width: 1099.98px) { .record-grid[data-todo-page] .record-side { order: -1; } }
+/* Every record's page (a to-do, a person, an organization, a side) reads in one order where the columns stack: the facts, what is
+   open, the history, then the box to ask. Beside each other (1100px and up) the facts are the column on the right. */
+@media (max-width: 1099.98px) { .record-grid > .record-side { order: -1; } }
 
 /* The options a form folds away (hand in, add a to-do): even gaps between its fields once opened, and room around the file button. */
 [data-handin-options] > :not(summary), [data-add-more] > :not(summary) { margin-top: var(--space-4); }
@@ -723,3 +763,16 @@ span.bn-fold { color: var(--text-muted); text-decoration: none; display: block; 
 .correct-context, .correct-fields { min-width: 0; display: grid; gap: var(--space-2); align-content: start; }
 .correct-context .because { font-size: var(--text-sm); }
 .matter { font-size: var(--text-meta); line-height: var(--lh-meta); color: var(--text-muted); }
+/* "All day" is a tick under the day and the times; "More options" opens the less used fields under the place. */
+.meeting-line > .meeting-allday { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--target-min); cursor: pointer; font-size: var(--text-sm); line-height: var(--lh-sm); }
+.meeting-line > .meeting-more { grid-column: 1 / -1; justify-self: start; }
+.meeting-line > .meeting-more-fields { grid-column: 1 / -1; }
+/* Settings: the search sits on the title's row, a field of a usable width that gives way on a narrow window. */
+.settings-screen [data-page-header] [data-search] { width: 18rem; max-width: 100%; }
+.settings-version { margin: var(--space-3) 0 0; overflow-wrap: anywhere; }
+.notices-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-sm); line-height: var(--lh-sm); margin: 0; }
+.settings-nav-mark { display: block; padding-inline-start: var(--space-3); color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }
+.settings-subhead { margin: var(--space-4) 0 var(--space-1); font-size: var(--text-md); }
+
+/* Text for a screen reader only: it takes no room and is not drawn. */
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

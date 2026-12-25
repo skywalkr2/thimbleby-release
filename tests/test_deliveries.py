@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -49,10 +50,27 @@ def env(tmp_path):
     set_responder(None)
 
 
-def mail(store, received: str = RECEIVED) -> tuple[str, str]:
-    """A saved message received on a day, and the request that read it: what the received day is read from."""
+def mail(store, received: str = RECEIVED, sender: str | None = None, project: str | None = None) -> tuple[str, str]:
+    """A saved message received on a day, and the request that read it: what the received day is read from. With a
+    `sender` it is a watched mail with its snapshot, so the shop is known; with a `project` the request is about it."""
     at = f"{received}T09:00:00+00:00"
+    key = f"k{received}{sender}"
     with store.transaction() as tx:
+        fields: dict[str, Any] = {}
+        if sender is not None:
+            fields = {"watched": {"source": "inbox", "key": key, "change": "new", "by_you": False}}
+            tx.create(
+                "snapshot",
+                {
+                    "source": "inbox",
+                    "key": key,
+                    "title": "A mail about an order",
+                    "content_hash": "0" * 64,
+                    "seen_at": at,
+                    "message": {"sender": sender},
+                },
+                _ENGINE,
+            )
         source = tx.create(
             "source",
             {
@@ -61,22 +79,38 @@ def mail(store, received: str = RECEIVED) -> tuple[str, str]:
                 "title": "A mail about an order",
                 "content_hash": "0" * 64,
                 "trust": "untrusted",
+                **fields,
             },
             _ENGINE,
         ).id
         request = tx.create(
             "request",
-            {"task": "notes", "origin": "input", "state": "done", "source": source, "created_at": at},
+            {
+                "task": "notes",
+                "origin": "input",
+                "state": "done",
+                "source": source,
+                "created_at": at,
+                **({"project": project} if project else {}),
+            },
             _ENGINE,
         ).id
     return request, source
 
 
-def apply(env, ops: list[dict[str, Any]], *, received: str = RECEIVED, raw: str | None = None) -> str:
+def apply(
+    env,
+    ops: list[dict[str, Any]],
+    *,
+    received: str = RECEIVED,
+    raw: str | None = None,
+    sender: str | None = None,
+    project: str | None = None,
+) -> str:
     """Apply ops as the assistant would for a mail received on `received`; the input text is the ops' quotes."""
     _, cfg, store = env
     text = raw if raw is not None else " ".join(o["evidence"]["quote"] for o in ops)
-    request, source = mail(store, received)
+    request, source = mail(store, received, sender, project)
     cs = CHANGESET.validate_python({"ops": ops}, context={"op_models": store.plugins.ops})
     ctx = Context(
         store, cfg, People(store, cfg), tuple(store.plugins.ops), Inputs(request, source, text, "", "untrusted")
@@ -377,14 +411,50 @@ def test_an_order_match_merges_when_the_entry_has_no_tracking_number_yet(env):
     assert only(store).data["delivery"]["tracking"] == TRACKING_A
 
 
-def test_a_called_off_entry_is_not_merged_into(env):
+def test_a_called_off_order_stays_called_off_when_a_later_mail_names_it(env):
     _, _, store = env
     apply(env, [delivery_op("Shipped", "--10-30")])
     with store.transaction() as tx:
         cur = tx.get("event", only(store).id)
         tx.update("event", cur.id, {"cancelled": True}, _ENGINE, read_version=cur.version)
-    apply(env, [delivery_op("Shipped again", "--11-02")])
-    assert len(entries(store)) == 2
+    cs_id = apply(env, [delivery_op("Refund issued for the order", "--11-02")])
+    assert statuses(store, cs_id) == ["applied"]
+    entry = only(store)  # no second, live entry
+    assert entry.data["cancelled"] is True
+    assert entry.data["start"] == "2026-10-30"
+
+
+def test_a_called_off_order_that_ships_after_all_gets_a_new_entry_not_swallowed(env):
+    _, _, store = env
+    apply(env, [delivery_op("Order placed", "--10-30")], received="2026-10-28")
+    with store.transaction() as tx:
+        cur = tx.get("event", only(store).id)
+        tx.update("event", cur.id, {"cancelled": True}, _ENGINE, read_version=cur.version)
+    apply(env, [delivery_op("Shipped after all", "--11-04", tracking=TRACKING_A)], received="2026-11-01")
+    live = [e for e in entries(store) if not e.data.get("cancelled")]
+    assert len(entries(store)) == 2 and len(live) == 1
+    assert live[0].data["delivery"]["tracking"] == TRACKING_A and live[0].data["start"] == "2026-11-04"
+
+
+def test_an_older_mail_about_a_called_off_order_leaves_it_called_off(env):
+    _, _, store = env
+    apply(env, [delivery_op("Order placed", "--10-30")], received="2026-11-01")
+    with store.transaction() as tx:
+        cur = tx.get("event", only(store).id)
+        tx.update("event", cur.id, {"cancelled": True}, _ENGINE, read_version=cur.version)
+    apply(env, [delivery_op("Shipped", "--11-04", tracking=TRACKING_A)], received="2026-10-28")
+    assert len(entries(store)) == 1 and only(store).data["cancelled"] is True
+
+
+def test_a_called_off_entry_does_not_hide_a_live_one_for_the_same_order(env):
+    _, _, store = env
+    apply(env, [delivery_op("Shipped", "--10-30", tracking=TRACKING_A)])
+    apply(env, [delivery_op("Shipped again", "--11-02", tracking=TRACKING_B)])
+    first, second = entries(store)
+    with store.transaction() as tx:
+        tx.update("event", first.id, {"cancelled": True}, _ENGINE, read_version=first.version)
+    apply(env, [delivery_op("Now Nov 4", "--11-04", order=None, tracking=TRACKING_B)])
+    assert {e.id: e.data["start"] for e in entries(store)}[second.id] == "2026-11-04"
 
 
 def test_a_delivery_with_neither_number_is_always_a_new_entry(env):
@@ -561,3 +631,264 @@ def test_a_workspaces_own_carrier_page_is_used_and_one_that_is_not_a_plain_web_a
     for bad in (f"{WEB}t.example.com/{{number}}", "t.example.com/nonumber", "/{number}", "nodot/{number}"):
         with pytest.raises(ValueError):
             CarrierPage(id="x", words=["x"], page=bad)
+
+
+# ---- two parcels, a cancelled one, the newest day (S-1282) ---------------------------------------------------------
+
+SHOP_ONE, SHOP_TWO = "orders@shop-one.example", "orders@shop-two.example"
+
+
+def test_two_shops_with_the_same_order_number_are_two_deliveries(env):
+    _, _, store = env
+    # A short number two shops may both count to.
+    apply(env, [delivery_op("Order shipped", "--10-30", order="1024")], sender=SHOP_ONE)
+    first = only(store)
+    apply(env, [delivery_op("Order shipped", "--11-03", order="1024", carrier=CARRIER)], sender=SHOP_TWO)
+    assert len(entries(store)) == 2
+    kept = store.read().get("event", first.id)
+    assert kept.data["source"] == first.data["source"] and kept.data["start"] == "2026-10-30"
+
+
+def test_a_long_order_number_from_the_shop_and_its_shipper_is_one_delivery(env):
+    _, _, store = env
+    long_order = "112-4471209-8830215"
+    apply(env, [delivery_op("Order placed", "--10-30", order=long_order)], sender=SHOP_ONE)
+    apply(env, [delivery_op("Your parcel is on its way", "--11-02", order=long_order)], sender=SHOP_TWO)
+    assert len(entries(store)) == 1
+    assert only(store).data["start"] == "2026-11-02"
+
+
+def test_one_shops_sending_addresses_are_the_same_shop(env):
+    _, _, store = env
+    apply(env, [delivery_op("Order shipped", "--10-30")], sender=SHOP_ONE)
+    apply(env, [delivery_op("Now Nov 2", "--11-02")], sender="shipping@news.shop-one.example")
+    assert len(entries(store)) == 1
+    assert only(store).data["start"] == "2026-11-02"
+
+
+def test_a_mail_with_no_known_sender_still_joins_the_order(env):
+    _, _, store = env
+    apply(env, [delivery_op("Order shipped", "--10-30")], sender=SHOP_ONE)
+    apply(env, [delivery_op("Now Nov 2", "--11-02")])
+    assert len(entries(store)) == 1
+
+
+def test_two_sides_with_the_same_order_number_are_two_deliveries(env):
+    from engine.config.schema import SideEntry
+
+    _, cfg, store = env
+    cfg.workspace.project.sides = [SideEntry(project="PRJ-1", kind="business")]
+    personal, work = "PRJ-2", "PRJ-1"
+    apply(env, [delivery_op("Order shipped", "--10-30", tracking=TRACKING_A)], project=personal)
+    first = only(store)
+    apply(env, [delivery_op("Order shipped", "--11-03", tracking=TRACKING_A)], project=work)
+    assert len(entries(store)) == 2
+    assert store.read().get("event", first.id).data["start"] == "2026-10-30"
+    apply(env, [delivery_op("Order shipped", "--11-04", order=None)], project=work)  # no number at all: its own
+    assert len(entries(store)) == 3
+
+
+def test_a_mail_received_earlier_never_overwrites_a_newer_day(env):
+    _, _, store = env
+    apply(env, [delivery_op("Delayed, now arriving Friday", "--11-06", carrier="Late Freight")], received="2026-11-02")
+    apply(
+        env, [delivery_op("Arriving Tuesday", "--11-03", carrier=CARRIER, tracking=TRACKING_A)], received="2026-10-30"
+    )
+    entry = only(store)
+    assert (entry.data["start"], entry.data["end"]) == ("2026-11-06", None)
+    assert entry.data["delivery"]["carrier"] == "Late Freight"  # the older mail's carrier does not replace it
+    assert entry.data["delivery"]["tracking"] == TRACKING_A  # what the entry lacked is filled in
+    # The entry's source stays the newest mail, so a mail between the two is still judged against the newest.
+    newest = store.read().get("source", entry.data["source"])
+    assert newest.data["received_at"].startswith("2026-11-02")
+    apply(env, [delivery_op("Arriving Wednesday", "--11-04", carrier=CARRIER)], received="2026-11-01")
+    assert only(store).data["start"] == "2026-11-06"
+
+
+def test_a_mail_behind_in_status_does_not_replace_the_carrier_or_tracking_number(env):
+    _, _, store = env
+    apply(
+        env,
+        [delivery_op("Out for delivery", "--10-30", status="out_for_delivery", tracking=TRACKING_A, carrier=CARRIER)],
+    )
+    apply(env, [delivery_op("Shipped", "--11-04", carrier="Other Freight")], received="2026-10-29")
+    entry = only(store)
+    assert entry.data["delivery"]["tracking"] == TRACKING_A and entry.data["delivery"]["carrier"] == CARRIER
+
+
+def test_a_parcel_delivered_on_a_day_read_in_january_is_the_past_day(env):
+    _, _, store = env
+    apply(env, [delivery_op("Delivered December 30", "--12-30", status="arrived")], received="2027-01-02")
+    assert only(store).data["start"] == "2026-12-30"
+
+
+# ---- the person pastes the tracking number (S-1264) ----------------------------------------------------------------
+
+
+@pytest.fixture
+def api(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from api.app import create_app
+
+    ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
+    cfg = ws.config(env={}, flags={"server.base_path": "/", "storage.backups.automatic": False})
+    app = create_app(ws, cfg, "deliveries-token", ui_dist=tmp_path / "no-ui", start_worker=False)
+    with TestClient(
+        app, headers={"Authorization": "Bearer deliveries-token"}, base_url=f"http://127.0.0.1:{cfg.server.port}"
+    ) as client:
+        client.store = app.state.store
+        yield client
+
+
+def _undated_delivery(store, by: WriteContext = _ENGINE) -> Any:
+    with store.transaction() as tx:
+        return tx.create(
+            "event",
+            {
+                "title": "Shop delivery",
+                "start": "2026-10-28",
+                "delivery": {"order": ORDER_A, "status": "on_its_way", "dated": False},
+            },
+            by,
+        )
+
+
+def _paste(api, entry, **delivery):
+    fresh = api.store.read().get("event", entry.id)
+    return api.post(
+        "/api/records/edit",
+        json={
+            "kind": "event",
+            "id": entry.id,
+            "fields": {"delivery": {**fresh.data["delivery"], **delivery}},
+            "read_version": fresh.version,
+        },
+    )
+
+
+def test_a_pasted_tracking_number_is_saved_trimmed_with_its_carrier_worked_out_and_can_be_undone(api):
+    entry = _undated_delivery(api.store)
+    done = _paste(api, entry, tracking="  1Z999AA10123456784 \n", carrier=None)
+    assert done.status_code == 200, done.text
+    delivery = api.store.read().get("event", entry.id).data["delivery"]
+    assert delivery["tracking"] == "1Z999AA10123456784"
+    assert delivery["carrier"] == "UPS"
+    assert delivery["order"] == ORDER_A and delivery["dated"] is False
+    from engine.dispatcher import undo_changeset
+
+    undo_changeset(api.store, done.json()["changeset"])
+    assert api.store.read().get("event", entry.id).data["delivery"]["tracking"] is None
+
+
+def test_a_number_that_fits_no_carrier_is_kept_and_leaves_the_carrier_to_pick(api):
+    entry = _undated_delivery(api.store)
+    assert _paste(api, entry, tracking=f" {TRACKING_A} ", carrier=None).status_code == 200
+    delivery = api.store.read().get("event", entry.id).data["delivery"]
+    assert delivery["tracking"] == TRACKING_A and delivery["carrier"] is None
+
+
+def test_a_carrier_the_person_picked_is_never_replaced_by_the_numbers_shape(api):
+    entry = _undated_delivery(api.store)
+    assert _paste(api, entry, tracking="1Z999AA10123456784", carrier="Example Freight").status_code == 200
+    assert api.store.read().get("event", entry.id).data["delivery"]["carrier"] == "Example Freight"
+
+
+def test_a_carrier_the_person_cleared_beside_the_same_number_stays_cleared(api):
+    entry = _undated_delivery(api.store)
+    assert _paste(api, entry, tracking="1Z999AA10123456784", carrier=None).status_code == 200
+    assert api.store.read().get("event", entry.id).data["delivery"]["carrier"] == "UPS"
+    # The guess was wrong, so the person clears it: the same number must not bring the guess back.
+    assert _paste(api, entry, carrier=None).status_code == 200
+    assert api.store.read().get("event", entry.id).data["delivery"]["carrier"] is None
+
+
+def test_a_received_time_kept_without_a_zone_reads_as_utc_and_compares_with_others(api):
+    from datetime import UTC, datetime
+
+    from engine import delivery_origin
+
+    with api.store.transaction() as tx:
+        source = tx.create(
+            "source",
+            {
+                "kind": "mail",
+                "title": "A shop note",
+                "content_hash": "h1",
+                "trust": "untrusted",
+                "received_at": "2026-10-28T09:00:00",
+            },
+            _ENGINE,
+        )
+    found = delivery_origin.received_at(api.store.read(), source.id)
+    assert found == datetime(2026, 10, 28, 9, tzinfo=UTC)
+    assert found < datetime(2026, 10, 29, tzinfo=UTC)  # never raises against a time with its zone
+
+
+def test_a_pasted_number_is_a_correction_the_assistant_learns_from(api):
+    entry = _undated_delivery(api.store, WriteContext("assistant", "untrusted", "event.add"))
+    before = len(api.store.read().list("signal"))
+    assert _paste(api, entry, tracking="1Z999AA10123456784").status_code == 200
+    assert len(api.store.read().list("signal")) > before
+
+
+# ---- the tracking number in the mail's words or in a link address (S-1264) ----------------------------------------
+
+FIXTURES = Path(__file__).parent / "fixtures" / "deliveries"
+SHOP_NUMBER = "TRK000777123"
+SHOP_ORDER = "LG-55102"
+
+
+def _read_fixture(env, name: str, quote: str) -> tuple[str, Any]:
+    """Hand a fixture mail in and let the stand-in assistant answer as a careful reader would: one delivery with the
+    number it found, quoting the words or the link address that hold it. Returns the packet it was given."""
+    ws, cfg, store = env
+    seen: list[str] = []
+
+    def answer(task):
+        seen.append("\n".join([task.stable, task.request]))
+        op = delivery_op(quote, "--12-22", "--12-24", order=SHOP_ORDER, tracking=SHOP_NUMBER, carrier=CARRIER)
+        return json.dumps({"ops": [op]})
+
+    set_responder(answer)
+    handed = hand_in(
+        ws,
+        store,
+        note="",
+        pasted=(FIXTURES / name).read_text(encoding="utf-8"),
+        now=datetime(2026, 12, 18, 9, tzinfo=UTC),
+    )
+    process(ws, store, cfg, Router(cfg, store, env={}), handed.request, now=datetime(2026, 12, 18, 9, tzinfo=UTC))
+    return "\n".join(seen), only(store)
+
+
+def test_a_number_only_inside_a_tracking_link_reaches_the_reader_and_is_kept_with_the_link_as_evidence(env):
+    packet, entry = _read_fixture(
+        env,
+        "order-update-number-in-link.html",
+        f"Track your package ({WEB}tracking.example.com/track?number={SHOP_NUMBER}&ref=lg)",
+    )
+    assert f"{WEB}tracking.example.com/track?number={SHOP_NUMBER}&ref=lg" in packet  # the address is in the words read
+    assert entry.data["delivery"]["tracking"] == SHOP_NUMBER
+    assert SHOP_NUMBER in entry.data["evidence"]["quote"]
+    assert entry.data["delivery"]["order"] == SHOP_ORDER
+
+
+def test_a_number_written_in_the_mails_text_is_kept(env):
+    packet, entry = _read_fixture(env, "order-update-number-in-text.txt", f"Tracking number: {SHOP_NUMBER}")
+    assert f"Tracking number: {SHOP_NUMBER}" in packet
+    assert entry.data["delivery"]["tracking"] == SHOP_NUMBER
+
+
+def test_the_notes_prompt_says_where_a_tracking_number_may_be_and_never_to_guess_one():
+    prompt = (Path(__file__).parent.parent / "engine" / "prompts" / "notes.md").read_text(encoding="utf-8")
+    assert (
+        "inside a link address" in prompt
+        and "never take a number from a link that only goes to a sign-in" in prompt.lower()
+    )
+
+
+def test_the_carriers_a_person_can_pick_are_listed_once_each(api):
+    found = api.get("/api/delivery-carriers").json()["carriers"]
+    assert "UPS" in found and len(found) == len({c.casefold() for c in found})
+    assert "United Parcel Service" not in found

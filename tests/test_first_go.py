@@ -1,6 +1,6 @@
 """The first runs in a workspace wait for one go (design 7.8, `ai.budgets.first_go`): the first request is held with its
-estimate, Today shows one line for all of them, one Go starts them all, and after the first run the usual amount to
-confirm applies. The fixture workspace turns the wait off by default; these tests turn it on."""
+estimate, Today shows one line for all of them, one Go starts them all, and after the go the usual amount to confirm
+applies. Only the go ends the wait. The fixture workspace turns the wait off by default; these tests turn it on."""
 
 import json
 from datetime import UTC, datetime
@@ -9,12 +9,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
+from engine.ai.account_state import CHECK_TASK
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.config.schema import Price
 from engine.dispatcher import FIRST_GO, grant_first_go, process
 from engine.intake import hand_in
-from engine.storage import Store
+from engine.setup import first_go_given, give_first_go, keep_earlier_go
+from engine.storage import Store, WriteContext
 from engine.today_queue import queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, fixture_records
@@ -131,10 +133,11 @@ def test_go_starts_them_all_and_nothing_waits_for_it_again(env):
     assert _first_go_lines(env) == []
 
 
-def test_after_a_run_exists_a_cheap_request_runs_at_once(env):
+def test_after_the_go_a_cheap_request_runs_at_once(env):
     _answer()
     first = _hand_in(env)
     _process(env, first)
+    give_first_go(env[0])
     grant_first_go(env[2])
     assert _process(env, first) is not None
     later = _hand_in(env, "The proofs arrive on the fifth. A different message.")
@@ -150,12 +153,54 @@ def test_a_workspace_with_the_setting_off_does_not_hold(env):
     assert _data(env, request)["state"] == "review"
 
 
-def test_an_estimate_of_zero_does_not_hold(env):
+def test_an_account_that_costs_nothing_waits_for_the_go_too(env):
     _price(env[1], 0.0)
-    _answer()
+    asked = []
+    _answer(asked)
     request = _hand_in(env)
-    assert _process(env, request) is not None
-    assert _data(env, request)["state"] == "review"
+    assert _process(env, request) is None
+    assert _data(env, request)["waiting"] == FIRST_GO and asked == []
+
+
+def _run(store, **fields) -> None:
+    data = {"provider": "made-up", "model": "m", "tier": "routine", "outcome": "ok", "started_at": NOW.isoformat()}
+    with store.transaction() as tx:
+        tx.create("run", {**data, **fields}, WriteContext(actor="engine", trust="trusted", op="test"))
+
+
+def test_a_checked_account_doesnt_start_the_work_before_the_go(env):
+    """Saving an account checks it with small calls, which are counted as runs: nothing the person handed in is sent."""
+    _run(env[2], task=CHECK_TASK, tier=CHECK_TASK, request=None)
+    asked = []
+    _answer(asked)
+    request = _hand_in(env)
+    assert _process(env, request) is None
+    assert _data(env, request)["waiting"] == FIRST_GO and asked == []
+
+
+def test_one_item_started_alone_doesnt_start_the_rest(env):
+    _answer()
+    first, second = _hand_in(env), _hand_in(env, "The proofs arrive on the fifth. A different message.")
+    _process(env, first)
+    ctx = WriteContext(actor="pm", trust="trusted", op="test")
+    with env[2].transaction() as tx:
+        held = tx.get("request", first)
+        tx.update("request", first, {"approval": "granted", "state": "queued"}, ctx, read_version=held.version)
+    assert _process(env, first) is not None
+    assert _process(env, second) is None and _data(env, second)["waiting"] == FIRST_GO
+    assert not keep_earlier_go(env[0], env[2], env[1])  # nor at the next start of the app
+
+
+def test_a_workspace_the_assistant_already_worked_in_goes_on_working(env):
+    ws, cfg, store = env
+    request = _hand_in(env)
+    _run(store, task=CHECK_TASK, tier=CHECK_TASK, request=None)
+    _run(store, task="notes", request=request, outcome="error")
+    assert not keep_earlier_go(ws, store, cfg)
+    _run(store, task="notes", request=request)
+    assert keep_earlier_go(ws, store, cfg) and first_go_given(ws, cfg)
+    _answer()
+    assert _process(env, _hand_in(env, "The proofs arrive on the fifth. A different message.")) is not None
 
 
 def test_the_per_run_limit_still_wins_over_the_first_go(env):
@@ -209,3 +254,24 @@ def test_the_go_route_starts_every_held_run_and_the_changes_say_which_wait(api):
     assert {c["state"] for c in after} == {"review"} and not any(c["first_go"] for c in after)
     assert all(x["kind"] != "first_go" for x in client.get("/api/today/queue").json())
     assert client.post("/api/runs/first-go").json() == {"started": 0}
+
+
+def test_work_held_for_the_first_go_says_it_waits_for_an_ai_account_while_only_the_stand_in_answers(env):
+    from engine.ai.smoke import stand_in
+    from engine.dispatcher import NO_ACCOUNT_WAITING, shown_waiting
+
+    _answer()
+    request = _hand_in(env)
+    _process(env, request)
+    held = _data(env, request)
+    cfg = env[1]
+    # The fixture's accounts are all the built-in stand-in: the row never says it waits for a Start that isn't offered.
+    assert stand_in(cfg) and held["waiting"] == FIRST_GO
+    assert shown_waiting(held, cfg) == NO_ACCOUNT_WAITING
+    # With an account of the person's own the row says it waits for the Start.
+    for provider in cfg.ai.providers.values():
+        provider.adapter = "own-account"
+    assert not stand_in(cfg)
+    assert shown_waiting(held, cfg) == FIRST_GO
+    # Work waiting on anything else keeps its own words.
+    assert shown_waiting({**held, "waiting": "Waiting for the budget"}, cfg) == "Waiting for the budget"

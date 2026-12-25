@@ -121,3 +121,50 @@ def test_a_correction_that_changes_nothing_or_names_nobody_is_refused(api):
     assert same.status_code == 409
     nobody = api.post(f"/api/promises/{action}/correct", json={"read_version": version, "owner": "PER-NOPE"})
     assert nobody.status_code == 404
+
+
+def owned_by_two(client) -> tuple[str, list[dict]]:
+    """A promise two people owe, one of them for a team, and the owners as stored."""
+    action = made_by_the_assistant(client)
+    one, two = people(client)
+    team = next(t["id"] for t in fixture_records(DEMO_B, "team"))
+    owners = [{"person": one, "team": team}, {"person": two}]
+    with client.app_store.transaction() as tx:
+        tx.update(
+            "action",
+            action,
+            {"owners": owners},
+            WriteContext(actor="pm", trust="trusted", op="test.promise-routes"),
+            read_version=tx.get("action", action).version,
+        )
+    return action, stored(client, action)["owners"]
+
+
+def test_a_new_owner_of_a_promise_two_people_owe_takes_one_part_and_the_other_stays(api):
+    action, (first, second) = owned_by_two(api)
+    version = api.get(f"/api/promises/{action}").json()["version"]
+    body = {"read_version": version, "owner": api.me, "part": first["person"]}
+    done = api.post(f"/api/promises/{action}/correct", json=body)
+    assert done.status_code == 200, done.text
+    # The new person acts for the team the old one did, and the other owner is untouched.
+    assert stored(api, action)["owners"] == [{"person": api.me, "team": first["team"]}, second]
+    assert api.post(f"/api/changesets/{done.json()['changeset']}/undo", json={"ops": None}).status_code == 200
+    assert stored(api, action)["owners"] == [first, second]
+
+
+def test_a_new_owner_with_nobodys_part_named_is_refused_and_takes_nobody_off(api):
+    action, owners = owned_by_two(api)
+    version = api.get(f"/api/promises/{action}").json()["version"]
+    refused = api.post(f"/api/promises/{action}/correct", json={"read_version": version, "owner": api.me})
+    assert refused.status_code == 409 and "whose part" in refused.json()["detail"].lower()
+    stranger = {"read_version": version, "owner": api.me, "part": api.me}
+    assert api.post(f"/api/promises/{action}/correct", json=stranger).status_code == 409
+    assert stored(api, action)["owners"] == owners
+
+
+def test_someone_who_already_owes_it_takes_over_the_other_part_and_is_listed_once(api):
+    action, (first, second) = owned_by_two(api)
+    version = api.get(f"/api/promises/{action}").json()["version"]
+    body = {"read_version": version, "owner": second["person"], "part": first["person"]}
+    assert api.post(f"/api/promises/{action}/correct", json=body).status_code == 200
+    assert [o["person"] for o in stored(api, action)["owners"]] == [second["person"]]

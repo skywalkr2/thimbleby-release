@@ -4,8 +4,9 @@ The person's click on "Update and restart" runs `run`, one step after another, e
 (the network, the system's disk-image and process tools, the disk) passed in, so each is tested alone and with a
 failure:
 
-1. `copy_work`: a consistent copy of the workspace's database (`engine.updating`), taken first and again just before the
-   hand-over, so what changed while the download ran is in it too;
+1. `copy_work`: a consistent copy of the workspace's database (`engine.updating`), taken first, again just before the
+   hand-over with the background work stopped, and once more when the app has closed (`update_flow.last_copy`), so
+   going back loses nothing the app had finished;
 2. `download`: the installer the release feed names for this system, streamed to a file in a folder only this
    account can reach (`private_folder`), its SHA-256 checked against the one the release's signed list states before
    anything else happens (a mismatch deletes the file and stops here);
@@ -48,12 +49,16 @@ from urllib.parse import unquote, urlsplit
 from engine import update_scripts
 from engine.release_check import address_ok as _address_ok
 from engine.state_file import write_whole
+from engine.tls import certificate_problem, trusted, why
 
 PLAN_FILE = "update-plan.json"
 RESULT_FILE = "update-result.json"
 #: Kept while the copy of the work still has to be put back after a rolled-back update; the workspace isn't opened
 #: while it is there.
 RESTORE_FILE = "update-restore.json"
+#: Written by a version other than the one that handed over, just before it opens the workspace: only then may the
+#: records have been changed by it, so only then does a rolled-back update put the copy of the work back.
+OPENED_FILE = "update-opened.json"
 #: In the helper folder: the checksums of the staged Mac app's files (the `shasum` format), and how many files and
 #: which links it has.
 SUMS_FILE = "staged.sha256"
@@ -76,6 +81,7 @@ KINDS = (
     "not_installed",
     "copy",
     "offline",
+    "certificate",
     "download",
     "disk_full",
     "mismatch",
@@ -168,8 +174,23 @@ def read_result(ws: Any) -> dict[str, Any] | None:
 
 
 def clear(ws: Any, *names: str) -> None:
-    for name in names or (PLAN_FILE, RESULT_FILE):
+    for name in names or (PLAN_FILE, RESULT_FILE, OPENED_FILE):
         _file(ws, name).unlink(missing_ok=True)
+
+
+def note_opened(ws: Any, version: str) -> None:
+    """The app is about to open the workspace. While a hand-over waits, a version that isn't the one that wrote the plan
+    leaves the mark that it did. The mark must be on disk before the database is touched, so one that can't be written
+    stops the start, and the script puts the old version back over records nothing changed."""
+    plan = read_plan(ws)
+    if plan is not None and not _same_version(plan.get("from"), version):
+        body = {"version": version, "attempt": plan.get("attempt")}
+        write_whole(_file(ws, OPENED_FILE), json.dumps(body, separators=(",", ":")))
+
+
+def was_opened(ws: Any) -> bool:
+    """Whether the version an update opened got as far as opening the workspace (`note_opened`)."""
+    return _file(ws, OPENED_FILE).exists()
 
 
 def restore_needed(ws: Any) -> dict[str, Any] | None:
@@ -221,7 +242,7 @@ def record_started(ws: Any, version: str, now: datetime | None = None) -> bool:
     write_whole(_file(ws, RESULT_FILE), json.dumps(body, separators=(",", ":")))
     if not right:
         return False
-    clear(ws, PLAN_FILE)
+    clear(ws, PLAN_FILE, OPENED_FILE)
     shutil.rmtree(_file(ws, DOWNLOAD_FOLDER), ignore_errors=True)
     return True
 
@@ -240,13 +261,16 @@ def mark_seen(ws: Any) -> None:
         write_whole(_file(ws, RESULT_FILE), json.dumps({**found, "seen": True}, separators=(",", ":")))
 
 
-def drop_stale_plan(ws: Any, now: datetime | None = None) -> bool:
+def drop_stale_plan(ws: Any, running: str, now: datetime | None = None) -> bool:
     """Remove a plan that no result ever followed (or only another version's `wrong`) and that is too old for its
-    script to be still running."""
+    script to be still running. The version the plan is for never drops it, however old: it is that plan's answer (the
+    computer may have slept in the middle of the hand-over, and the script goes on where it was)."""
     path = _file(ws, PLAN_FILE)
     plan = read_plan(ws)
     found = read_result(ws)
     if plan is None or (found is not None and found.get("status") != "wrong"):
+        return False
+    if _same_version(plan.get("version"), running):
         return False
     try:
         made = datetime.fromisoformat(str(plan.get("at")))
@@ -255,7 +279,7 @@ def drop_stale_plan(ws: Any, now: datetime | None = None) -> bool:
     if ((now or datetime.now(UTC)) - made).total_seconds() < STALE_PLAN_SECONDS:
         return False
     path.unlink(missing_ok=True)
-    clear(ws, RESULT_FILE)
+    clear(ws, RESULT_FILE, OPENED_FILE)
     return True
 
 
@@ -366,7 +390,7 @@ def download(
         raise UpdateFailed("copy", f"the download folder couldn't be prepared: {err.__class__.__name__}") from None
     part = target.with_name(target.name + ".part")
     own = client is None
-    client = client or httpx.Client(timeout=httpx.Timeout(30.0, read=90.0), follow_redirects=False)
+    client = client or httpx.Client(timeout=httpx.Timeout(30.0, read=90.0), follow_redirects=False, verify=trusted())
     digest = hashlib.sha256()
     size = 0
     try:
@@ -408,6 +432,9 @@ def download(
         raise
     except httpx.ConnectError as err:
         part.unlink(missing_ok=True)
+        failed = certificate_problem(err)
+        if failed is not None:
+            raise UpdateFailed("certificate", why(failed)) from None
         raise UpdateFailed("offline", f"couldn't connect: {err}") from None
     except httpx.HTTPError as err:
         part.unlink(missing_ok=True)
@@ -701,8 +728,9 @@ def hand_over(
     )
     script = folder / (update_scripts.SH_NAME if mac else update_scripts.PS_NAME)
     try:
-        write_whole(script, update_scripts.mac_script(hand) if mac else update_scripts.windows_script(hand))
-        clear(ws, RESULT_FILE)
+        # Windows PowerShell 5.1 reads a script as the computer's code page unless it starts with a byte-order mark.
+        write_whole(script, update_scripts.mac_script(hand) if mac else "\ufeff" + update_scripts.windows_script(hand))
+        clear(ws, RESULT_FILE, OPENED_FILE)
         plan = {
             "version": version,
             "attempt": attempt,
@@ -765,9 +793,12 @@ def run(
     progress: Progress,
     steps: Steps | None = None,
     environ: Mapping[str, str] | None = None,
+    work: Any = None,
 ) -> None:
     """Every step of an update up to the hand-over, in order. Raises `UpdateFailed` at the first that doesn't finish,
-    with nothing changed. Returning means the script is running and the caller ends the app."""
+    with nothing changed. Returning means the script is running and the caller ends the app. `work` is the running app's
+    background work (its `Worker`), none when the app isn't open: it finishes and stops before the copy the update can
+    go back to, and goes on when the hand-over doesn't happen after all."""
     steps = steps or Steps()
     if install is None:
         raise UpdateFailed("not_installed", "this copy isn't the installed app")
@@ -803,20 +834,27 @@ def run(
     else:
         check_folder(install)
         new = installer
-    copy_work(ws, from_version, steps.backup)  # again, so what changed during the download is in it
-    if install.system != "Darwin":
-        steps.check(installer, offer.sha256)  # the last thing before the script is given the file to run
-    steps.hand_over(
-        ws,
-        install,
-        new,
-        from_version=from_version,
-        version=offer.version,
-        page=offer.page,
-        notes=offer.notes,
-        settings=settings,
-        environ=environ,
-        spawn=steps.spawn,
-        sha256=offer.sha256,
-    )
+    try:
+        if work is not None:
+            work.finish()  # what outlasts the wait is cut off by the close, and left out of nothing (`last_copy`)
+        copy_work(ws, from_version, steps.backup)  # again, so what changed during the download is in it
+        if install.system != "Darwin":
+            steps.check(installer, offer.sha256)  # the last thing before the script is given the file to run
+        steps.hand_over(
+            ws,
+            install,
+            new,
+            from_version=from_version,
+            version=offer.version,
+            page=offer.page,
+            notes=offer.notes,
+            settings=settings,
+            environ=environ,
+            spawn=steps.spawn,
+            sha256=offer.sha256,
+        )
+    except BaseException:
+        if work is not None:
+            work.go_on()
+        raise
     progress("open", None, "")

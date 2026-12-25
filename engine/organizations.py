@@ -214,12 +214,18 @@ def adopt_name(tx: Any, org_id: str, name: str, w: WriteContext) -> None:
         )
 
 
-def keep_names_together(tx: Any, kind: str, record_id: str, name: str, w: WriteContext) -> None:
+def keep_names_together(
+    tx: Any, cfg: Any, kind: str, record_id: str, was: str | None, name: str, w: WriteContext
+) -> None:
     """The one name of a side and its organization: after a project or an organization is renamed, the project or
     projects it is linked to (`Project.organization`) take the same name in the same write, so no name is held twice
-    and Undo takes both back. Does nothing for another kind of record or when the names already agree."""
+    and Undo takes both back. The rules that send mail to a renamed project say its new name too (`was` is the one it
+    had). Does nothing for another kind of record or when the names already agree."""
+    from engine import sender_rules
+
     name = " ".join(str(name).split())
     if kind == "project":
+        sender_rules.restate(tx, cfg, record_id, was or "", name, w)
         project = tx.get("project", record_id)
         org = (
             tx.get("organization", project.data["organization"])
@@ -232,6 +238,7 @@ def keep_names_together(tx: Any, kind: str, record_id: str, name: str, w: WriteC
         for project in tx.find("project", {"organization": record_id}):
             if project.data["name"] != name:
                 tx.update("project", project.id, {"name": name}, w, read_version=project.version)
+                sender_rules.restate(tx, cfg, project.id, project.data["name"], name, w)
 
 
 def own_organization(tx: Any, cfg: Any, person_id: str | None) -> bool:

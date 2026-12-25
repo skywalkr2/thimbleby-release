@@ -76,9 +76,10 @@ export function SetupGroup(props: { workspace: string; onOpenGuide: (step: strin
                         setGone(true);
                         push({
                           message: t("setup_line.hidden"),
-                          undo: () => {
+                          undo: async () => {
                             forget(props.workspace);
                             setGone(false);
+                            return { undo: "done" };
                           },
                         });
                       },

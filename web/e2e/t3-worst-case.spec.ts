@@ -20,18 +20,19 @@ async function teamId(page: Page, name: string): Promise<string> {
   return teams.find((t) => t.name === name)!.id;
 }
 
-test("Keep, Stop using and Add word pressed twice fast act once and say nothing odd (T3-01, T3-02, T3-03)", async ({ page }) => {
+test("That's wrong, Stop using and Add word pressed twice fast act once and say nothing odd (T3-01, T3-02, T3-03)", async ({ page }) => {
   await openScreen(page, "records/knowledge");
   const posts: string[] = [];
   page.on("request", (request) => {
     if (request.method() === "POST" && /\/api\/knowledge\//.test(request.url())) posts.push(new URL(request.url()).pathname.replace(/^.*\/api\//, ""));
   });
-  const keep = page.getByRole("button", { name: /^Keep: / }).first();
-  await keep.dblclick();
-  await expect(toasts(page).getByText(/^Kept\./)).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Keep/ })).toHaveCount(0);
+  const wrong = page.getByRole("button", { name: /^That's wrong: / }).first();
+  await wrong.dblclick();
+  await expect(toasts(page).getByText("Stopped using it, and noted that it was wrong.")).toBeVisible();
   await expect(toasts(page).getByRole("button", { name: "Undo" })).toBeVisible();
   await expect(toasts(page).getByText(/didn't work/)).toHaveCount(0);
-  expect(posts.filter((p) => p.endsWith("/keep")).length).toBe(1);
+  expect(posts.filter((p) => p.endsWith("/wrong")).length).toBe(1);
   const stop = page.getByRole("button", { name: /^Stop using: / }).first();
   await stop.dblclick();
   await expect(toasts(page).getByText(/No longer used/)).toBeVisible();
@@ -71,15 +72,21 @@ test("a team: weekday clicked twice sends one change, a blank or repeated name i
   await monday.dblclick();
   await expect(toasts(page).getByText(/^Changed/)).toBeVisible();
   expect(edits).toBe(1);
-  await page.getByRole("button", { name: "Edit details" }).click();
-  const form = page.getByRole("form", { name: "Edit details" });
-  await form.getByLabel("Name", { exact: true }).fill("     ");
-  await expect(form.getByRole("button", { name: "Save" })).toBeDisabled();
-  await expect(form.getByText("Name can't be empty.")).toBeVisible();
-  await form.getByLabel("Name", { exact: true }).fill("Empty team");
-  await form.getByRole("button", { name: "Save" }).click();
-  await expect(form.getByText(/already a team called Empty team/)).toBeVisible();
-  await form.getByRole("button", { name: "Cancel" }).click();
+  // S-1660: the name changes in place, through Rename; a blank or repeated name is refused there and nothing else moves.
+  await page.getByRole("button", { name: "Rename" }).click();
+  const rename = page.locator('[data-in-place="open"]');
+  const box = rename.getByRole("textbox", { name: "Name", exact: true });
+  await expect(box).toBeFocused();
+  await box.fill("     ");
+  await expect(rename.getByRole("button", { name: "Save" })).toBeDisabled();
+  await expect(rename.getByText("Name can't be empty.")).toBeVisible();
+  await box.fill("Empty team");
+  await rename.getByRole("button", { name: "Save" }).click();
+  await expect(rename.getByText(/already a team called Empty team/)).toBeVisible();
+  await expect(box).toHaveValue("Empty team");
+  await rename.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Delivery drivers" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Rename" })).toBeFocused();
   // People on the team come from a list, and each can be taken off, with Undo.
   const people = page.getByRole("region", { name: "People" });
   const first = people.getByRole("listitem").first();
@@ -105,17 +112,17 @@ test("People lists the teams, a team opens, and a person's page says their teams
   await expect(page.getByText("Kitchen and front of house").first()).toBeVisible();
 });
 
-test("an organization with nothing to list opens its edit form (T3-08)", async ({ page }) => {
+test("an organization with nothing to list opens its name to change in place (T3-08, S-1660)", async ({ page }) => {
   const orgs = await json<Array<{ id: string; name: string; side: string | null }>>(page, "api/organizations");
   const org = orgs.find((o) => o.name.startsWith("Brightwater"))!;
   await openScreen(page, `records/organization/${org.id}`);
-  await page.getByRole("button", { name: "Edit details" }).click();
-  await expect(page.getByRole("form", { name: "Edit details" }).getByLabel("Name", { exact: true })).toHaveValue(org.name);
+  await page.getByRole("button", { name: "Rename" }).click();
+  await expect(page.locator('[data-in-place="open"]').getByRole("textbox", { name: "Name", exact: true })).toHaveValue(org.name);
 });
 
 test("a count past what one list holds is refused, and People, the person's page and the menu say the same number (T3-07, T3-11)", async ({ page }) => {
   await openScreen(page, "quality");
-  await page.getByText("Count them yourself").first().click();
+  await page.getByText(/Tell .* how many it missed/).first().click();
   await page.getByLabel("Promises on your own list").fill("999999999999");
   await page.getByLabel("Of those, how many the app didn't have").fill("1");
   await expect(page.getByText(/more than one list can hold/)).toBeVisible();
@@ -148,19 +155,51 @@ test("an item with no name goes by a plain word on Stages, never its id (T3-13)"
   await expect(page.getByText("An item with no name").first()).toBeVisible();
 });
 
-test("the menu's badge beside To-dos is the number of rows on its two tabs together, and the line under the title still says what is yours (S-0539, S-1242)", async ({ page }) => {
+test("the menu's badge beside To-dos is the rows of its To-dos and Questions for you tabs together, never Asked by you, and the line under the title still says what is yours (S-0539, S-1242, S-1663)", async ({ page }) => {
   await openScreen(page, "work/open");
   const menu = await page.getByRole("navigation").getByRole("link", { name: /^To-dos/ }).first().getAttribute("aria-label");
   const badge = Number(/(\d+) open/.exec(menu ?? "")?.[1]);
   expect(badge).toBeGreaterThan(0);
   const main = page.locator("main");
-  const head = await main.innerText();
-  const yours = Number(/(\d+) yours/.exec(head)?.[1]);
-  // A tab counts the rows it holds under the filters (none here), which is the "N open" the line says; the menu's badge is both tabs.
+  // The line under the title: the open count, then what of it is overdue or due today.
+  const head = await main.locator("[data-page-header] p").first().innerText();
+  // A tab counts the rows it holds under the filters (none here), which is the "N open" the line says; the menu's badge is the two
+  // counted tabs. Asked by you waits on others: it has no number and is not in the badge.
   const open = Number(/(\d+) open/.exec(head)?.[1]);
   const todosTab = await main.getByRole("button", { name: /^To-dos/ }).innerText();
-  const questionsTab = await main.getByRole("button", { name: /^Questions/ }).innerText();
+  const questionsTab = await main.getByRole("button", { name: /^Questions for you/ }).innerText();
   expect(Number(/\d+/.exec(todosTab)?.[0])).toBe(open);
   expect(open + Number(/\d+/.exec(questionsTab)?.[0] ?? 0)).toBe(badge);
-  expect(yours).toBeLessThanOrEqual(open);
+  expect(await main.getByRole("button", { name: /^Asked by you/ }).innerText()).not.toMatch(/\d/);
+  // The four tabs stand in one row inside the column at 1024 and 1440, and the page never scrolls sideways.
+  for (const width of [1024, 1440]) {
+    await page.setViewportSize({ width, height: 768 });
+    const tabs = ["To-dos", "Questions for you", "Asked by you", "Done"].map((n) => main.getByRole("button", { name: new RegExp(`^${n}`) }));
+    const boxes = await Promise.all(tabs.map(async (tab) => (await tab.boundingBox())!));
+    const column = (await main.boundingBox())!;
+    expect(new Set(boxes.map((b) => Math.round(b.y))).size, `tabs on one row at ${width}`).toBe(1);
+    expect(Math.max(...boxes.map((b) => b.x + b.width)), `tabs inside the column at ${width}`).toBeLessThanOrEqual(column.x + column.width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `sideways scroll at ${width}`).toBeLessThanOrEqual(0);
+  }
+  const parts = [...head.matchAll(/(\d+) (?:overdue|due today)/g)].map((m) => Number(m[1]));
+  expect(parts.length, head).toBeGreaterThan(0);
+  for (const part of parts) expect(part, head).toBeLessThanOrEqual(open);
+});
+
+test("something learned that the person said is wrong is named in What changed, in plain words, with no field name or [object Object] (S-1261)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openScreen(page, "records/knowledge");
+  await page.getByRole("button", { name: /^That's wrong: / }).first().click();
+  await expect(toasts(page).getByText("Stopped using it, and noted that it was wrong.")).toBeVisible();
+  await openScreen(page, "work/changed");
+  const row = page.locator("main").getByRole("listitem").filter({ hasText: /^Took out “/ }).first();
+  await expect(row).toBeVisible();
+  const opener = row.getByRole("button", { name: /^Took out “/ });
+  if ((await opener.getAttribute("aria-expanded")) !== "true") await opener.click();
+  const detail = page.getByRole("complementary");
+  await expect(detail).toContainText("You");
+  // The person did it, so the assistant is never named in it (the screen's own heading names the assistant).
+  const text = await detail.innerText();
+  expect(text).not.toContain("Reginald");
+  expect(text + (await page.locator("main").innerText())).not.toMatch(/applies_to|kept_at|kept_by|discarded|\[object Object\]/);
 });

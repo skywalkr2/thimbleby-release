@@ -282,10 +282,11 @@ def test_the_guide_names_every_screen_and_is_found_by_its_near_names(name):
 
 def test_the_guide_has_the_owners_question_about_the_knowledge_panel():
     chosen = chosen_sections("what is the knowledge panel?")
-    # The guide's own Knowledge section answers it first (where it is and what it shows); the list of screens, which
-    # names "panel" as another word for a screen, comes with it.
-    assert chosen[0].title == "Knowledge" and "side menu" in chosen[0].text
-    assert any(c.title.startswith("The screens") and "- Knowledge:" in c.text for c in chosen)
+    # The guide's own section on what the assistant has learned answers it (where it is and what it shows), and the
+    # list of screens, which names the knowledge panel, comes with it.
+    learned = next(c for c in chosen if c.title == "What the assistant has learned")
+    assert "knowledge panel" in learned.text and "side menu" in learned.text
+    assert any(c.title.startswith("The screens") and "has learned: the knowledge panel" in c.text for c in chosen)
 
 
 def test_correcting_an_answer_records_a_signal_naming_the_answer(app):

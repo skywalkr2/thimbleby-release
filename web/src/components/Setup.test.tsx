@@ -84,22 +84,23 @@ test("the person form has a first name field; it is sent as typed, or as nothing
   const calls = fakeApi({
     "GET people": () => [person("P-1", "Ana Person", { first_name: "Anita" })],
     "GET organizations": () => [org("ORG-1", "Org one")],
-    "POST people/P-1": () => ({ ok: "P-1" }),
+    "POST people/P-1": () => ({ ok: "P-1", changeset: "CS-1" }),
+    "POST changesets/CS-1/undo": () => ({ restored: ["P-1"], skipped: [] }),
   });
   renderApp(<People />);
   const tr = (await screen.findByRole("link", { name: "Ana Person" })).closest("tr")!;
   await user.click(within(tr).getByRole("button", { name: /More actions for/ }));
   await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
   const dialog = await screen.findByRole("dialog", { name: "Edit person" });
-  const field = within(dialog).getByRole("textbox", { name: /^First name, in your words/ });
+  const field = within(dialog).getByRole("textbox", { name: /^First name/ });
   expect(field).toHaveValue("Anita");
   await user.clear(field);
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST people/P-1")).toBe(true));
   expect(calls.find((c) => c.route === "POST people/P-1")!.body).toMatchObject({ first_name: null });
   await undoToast(user);
-  await waitFor(() => expect(calls.filter((c) => c.route === "POST people/P-1")).toHaveLength(2));
-  expect(calls.filter((c) => c.route === "POST people/P-1")[1].body).toMatchObject({ first_name: "Anita" });
+  // Undo takes that change back whole, so what changed on them since is left alone.
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/undo")).toBe(true));
 });
 
 test("the project form offers Inside (never itself), Language with the inherited one as a hint, and a budget; they are saved", async () => {
@@ -187,7 +188,7 @@ test("choosing Same as for the language and clearing the budget send nothing, so
   await user.clear(within(dialog).getByRole("spinbutton", { name: /AI spending limit/ }));
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST projects/PRJ-1")).toBe(true));
-  expect(calls.find((c) => c.route === "POST projects/PRJ-1")?.body).toMatchObject({ parent: null, language: null, budget_usd: null });
+  expect(calls.find((c) => c.route === "POST projects/PRJ-1")?.body).toEqual({ language: null, budget_usd: null, read_version: 1 });
 });
 
 test("after choosing a folder the question about sharing comes first, can be gone back from, and saves nothing by itself", async () => {

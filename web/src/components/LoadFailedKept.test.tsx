@@ -25,7 +25,7 @@ const screens: Array<[string, ReactElement, string]> = [
   ["Add-ons", <Addons />, "GET packs"],
   ["Quality", <Quality onBack={noop} />, "GET quality"],
   ["Handover", <Handover />, "GET sync/handover"],
-  ["Handled for you", <AssistantCloses />, "GET silent-closes"],
+  ["Taken care of", <AssistantCloses />, "GET silent-closes"],
   ["the rules review", <RuleReview onBack={noop} />, "GET knowledge/rules/review"],
   ["the acting accounts", <ActingAccounts />, "GET acts/accounts"],
   ["Backups", <BackupsPanel local />, "GET backups"],

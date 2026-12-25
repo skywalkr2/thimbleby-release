@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { renderApp } from "../test-utils";
 import { AuthImage } from "../ui/AuthImage";
 import { openFile } from "./authed-file";
-import { onFileShown } from "./external-links";
+import { OPEN_EDITED, OPEN_UNMARKED, onFileShown } from "./external-links";
 import { resetSession } from "./session";
 
 beforeEach(() => {
@@ -123,4 +124,16 @@ test("when the window only shows a kept file in its folder, the person is told",
     off();
     delete (window as unknown as { pywebview?: unknown }).pywebview;
   }
+});
+
+test("when the window couldn't mark a file from outside, the page says so", async () => {
+  renderApp(<p>page</p>);
+  act(() => void window.dispatchEvent(new CustomEvent(OPEN_UNMARKED)));
+  expect(await screen.findByText(/couldn't mark that file as one from outside/)).toBeInTheDocument();
+});
+
+test("when the window opened the person's own edited copy, the page says so", async () => {
+  renderApp(<p>page</p>);
+  act(() => void window.dispatchEvent(new CustomEvent(OPEN_EDITED)));
+  expect(await screen.findByText(/your edited copy/)).toBeInTheDocument();
 });

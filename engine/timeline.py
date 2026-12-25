@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 from engine import day_clashes, days_off
-from engine.firm_due import firm_due
+from engine.blocked import overdue_day
 from engine.schedule import Entry, clashes_between, entry_on, work_days
 from engine.sides import (
     personal_project,
@@ -149,9 +149,12 @@ def _items(store: Any, cfg: Any, now: datetime, first: date, last: date) -> list
         if not done and data.get("due_check"):
             continue  # a date still to be checked is not a deadline
         due = date.fromisoformat(str(data["due"]))
-        firm = firm_due(data)
         state: State = (
-            "done" if done else "overdue" if firm is not None and firm < today and not data.get("on_hold") else "open"
+            "done"
+            if done
+            else "overdue"
+            if overdue_day(view, data, today, here=here, pm=cfg.workspace.user.person)
+            else "open"
         )
         kind: Kind = "promise" if data.get("promised_to") else "todo"
         owners = list(data.get("owners") or [])

@@ -9,7 +9,7 @@ const OWN = "PRJ-personal";
 const WORK = "PRJ-work";
 const business = () => ({ business: true, name: "Side one", personal: OWN, sides: [{ project: WORK, kind: "job", name: "Side one" }] });
 const member = (id: string, name: string, dates: S["SidePerson"]["dates"] = []): S["SidePerson"] => ({
-  id, name, roles: [], stance: null, org: null, org_name: null, team: null, team_name: null, why_they_matter: null, track_only: false, since: null, dates,
+  id, version: 1, name, roles: [], stance: null, org: null, org_name: null, team: null, team_name: null, why_they_matter: null, track_only: false, since: null, dates,
 });
 const birthday = { name: "Birthday", month: 3, day: 14, year: null, next_on: "2027-03-14" };
 
@@ -49,7 +49,7 @@ test("S-1007: a work side's row shows no date and offers none, and its editor ha
   expect(within(form).queryByText("Important dates")).toBeNull();
   await user.type(within(form).getByRole("textbox", { name: "Role 1" }), "peer");
   await user.click(within(form).getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(calls.find((c) => c.route === `POST sides/${WORK}/people/P-1`)?.body).toEqual({ roles: [{ name: "peer", note: null }] }));
+  await waitFor(() => expect(calls.find((c) => c.route === `POST sides/${WORK}/people/P-1`)?.body).toEqual({ roles: [{ name: "peer", note: null }], read_version: 1 }));
 });
 
 test("S-1007: Add a date opens the form with a new date and the cursor in its name and Save sends the whole list and Undo undoes it", async () => {
@@ -68,6 +68,7 @@ test("S-1007: Add a date opens the form with a new date and the cursor in its na
   await user.click(within(form).getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(calls.find((c) => c.route === `POST sides/${OWN}/people/P-1`)?.body).toEqual({
+      read_version: 1,
       dates: [
         { name: "Birthday", month: 3, day: 14, year: null },
         { name: "Anniversary", month: 2, day: 29, year: null },
@@ -104,8 +105,10 @@ test("S-1007: Another opens a text box for its own name, and removing the last d
   await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
   const form = await screen.findByRole("form", { name: "What Ana Person is here" });
   expect(within(form).getByRole("textbox", { name: "Name of date 1" })).toHaveValue("Moved in");
-  await user.click(within(form).getByRole("button", { name: "Remove date 2" }));
-  await user.click(within(form).getByRole("button", { name: "Remove date 1" }));
+  const removers = within(form).getAllByRole("button", { name: "Remove this date" });
+  expect(removers).toHaveLength(2);
+  await user.click(removers[1]);
+  await user.click(within(form).getByRole("button", { name: "Remove this date" }));
   await user.click(within(form).getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(calls.find((c) => c.route === `POST sides/${OWN}/people/P-1`)?.body).toEqual({ dates: [] }));
+  await waitFor(() => expect(calls.find((c) => c.route === `POST sides/${OWN}/people/P-1`)?.body).toEqual({ dates: [], read_version: 1 }));
 });

@@ -17,6 +17,8 @@ Flags of `tests.fake_services`:
 
 `GET /__e2e/accounts` on the plain-HTTP port lists each address and whether it fails (and how). `POST /__e2e/failing` with `{"account": N, "how": "expired"|"retrying"}` makes account N fail from then on (0 for none), so a journey can sign every account in while all are well and then have one fail.
 
+Every test server has a throwaway home folder of its own (`tests/e2e_home.py`), so a browser test never sees what is in yours.
+
 Flag of `tests.e2e_server`:
 
 | Flag | What it gives |

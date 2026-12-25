@@ -29,6 +29,8 @@ const older = (extra: Partial<S["HandledRow"]> = {}): S["HandledRow"] => ({
   rule: "Older version",
   change: "changed",
   older_version: true,
+  sender_group: "",
+  sender_name: "",
   ...extra,
 });
 
@@ -39,6 +41,7 @@ const CLOSED = (row: S["HandledRow"]): S["HandledView"] => ({
   item: null,
   kept_days: 30,
   page_rows: 25,
+  more_groups: 0,
   counts: { set_aside: 1, read: 0, work: 0 },
   kinds: [{ item: "file", count: 1 }],
   groups: [{ key: REASON, label: REASON, count: 1, items: [row] }],
@@ -64,6 +67,7 @@ const VIEW: S["VersionsView"] = {
 const CHOSEN: S["VersionChosen"] = {
   changes: [{ key: "watch.versions.not_same", before: {}, after: { shared: ["Plan.md"] }, was_default: true, is_default: false }],
   request: "REQ-a",
+  signal: "SIG-1",
 };
 
 function open(extra: Routes = {}, row: S["HandledRow"] = older()) {
@@ -107,12 +111,12 @@ test("Not the same document hands the change in after all, says so, and Undo put
   await waitFor(() => expect(body(calls, "POST versions/SRC-a/apart")).toEqual({ request: "REQ-a", read_version: 3 }));
   expect(await screen.findByText("Plan.md is a document of its own now.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(body(calls, "POST versions/undo")).toEqual({ changes: CHOSEN.changes, request: "REQ-a", asked: null }));
+  await waitFor(() => expect(body(calls, "POST versions/undo")).toEqual({ changes: CHOSEN.changes, request: "REQ-a", asked: null, signal: "SIG-1" }));
 });
 
 test("Same document as lists the files of the folder, links the one chosen, and Undo takes it back", async () => {
   const user = userEvent.setup();
-  const linked: S["VersionChosen"] = { changes: [{ key: "watch.versions.same_document", before: [], after: [{ source: "shared", files: ["Costs.md", "Plan.md"] }], was_default: true, is_default: false }] };
+  const linked: S["VersionChosen"] = { changes: [{ key: "watch.versions.same_document", before: [], after: [{ source: "shared", files: ["Costs.md", "Plan.md"] }], was_default: true, is_default: false }], signal: "SIG-1" };
   const calls = open({ "POST versions/SRC-a/same": () => linked, "POST versions/undo": () => ({ changes: [] }) });
   await menuOfRow(user);
   await user.click(await screen.findByRole("menuitem", { name: "Same document as…" }));
@@ -126,7 +130,7 @@ test("Same document as lists the files of the folder, links the one chosen, and 
   await waitFor(() => expect(body(calls, "POST versions/SRC-a/same")).toEqual({ other: "Costs.md" }));
   expect(await screen.findByText("Plan.md and Costs.md are now one document. Only the newest copy is read.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(body(calls, "POST versions/undo")).toEqual({ changes: linked.changes, request: null, asked: null }));
+  await waitFor(() => expect(body(calls, "POST versions/undo")).toEqual({ changes: linked.changes, request: null, asked: null, signal: "SIG-1" }));
 });
 
 test("a file that is not in a watched folder offers neither choice", async () => {
@@ -150,7 +154,7 @@ test("a closed row of a rule other than the older-version rule splits without ha
 
 test("the question about which copy is current lists the copies, and the answer can be undone", async () => {
   const user = userEvent.setup();
-  const made: S["VersionChosen"] = { changes: [{ key: "watch.versions.current", before: {}, after: { shared: ["Plan.md"] }, was_default: true, is_default: false }], asked: "Q-1" };
+  const made: S["VersionChosen"] = { changes: [{ key: "watch.versions.current", before: {}, after: { shared: ["Plan.md"] }, was_default: true, is_default: false }], asked: "Q-1", signal: "SIG-1" };
   const calls = fakeApi({ "POST versions/answer/Q-1": () => made, "POST versions/undo": () => ({ changes: [] }) });
   renderApp(
     <CurrentCopy
@@ -168,7 +172,7 @@ test("the question about which copy is current lists the copies, and the answer 
   await waitFor(() => expect(body(calls, "POST versions/answer/Q-1")).toEqual({ file: "Plan.md" }));
   expect(await screen.findByText("Plan.md is the current copy. The others are older versions.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(body(calls, "POST versions/undo")).toEqual({ changes: made.changes, request: null, asked: "Q-1" }));
+  await waitFor(() => expect(body(calls, "POST versions/undo")).toEqual({ changes: made.changes, request: null, asked: "Q-1", signal: "SIG-1" }));
 });
 
 test("a watched file's own page offers the same choices, and linking acts at once with Undo", async () => {

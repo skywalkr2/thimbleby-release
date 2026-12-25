@@ -1,11 +1,16 @@
 """Local search (design 7.12): the people, projects, open to-dos, files and kept knowledge whose words contain what the
-person typed. It reads the records and makes no AI call, so it costs nothing and can run on every keystroke."""
+person typed. Both sides are compared through `engine/fold.py`, so a name is found however its accents and apostrophes
+are typed. It reads the records and makes no AI call, so it costs nothing and can run on every keystroke."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
+
+from engine import contacts
+from engine.fold import folded
+from engine.secret_words import replaced
 
 #: Most results of each kind, so the list stays short enough to scan.
 PER_KIND = 5
@@ -24,23 +29,41 @@ class Hit:
 
 
 def _matches(words: list[str], *fields: Any) -> bool:
-    text = " ".join(str(f) for f in fields if f).casefold()
+    text = folded(" ".join(str(f) for f in fields if f))
     return all(w in text for w in words)
 
 
+def _person(words: list[str], person: Any) -> Hit | None:
+    """The person as a result when what was typed is in their names, their role or an address saved for them. One found
+    by an address shows that address, so it is clear why they are there."""
+    data = person.data
+    names = [data.get("full_name"), data.get("first_name"), data.get("role"), *data.get("aliases", [])]
+    if _matches(words, *names):
+        return Hit("person", person.id, data["full_name"], data.get("role"))
+    addresses = [value for value in contacts.all_values(data.get("how_to_reach")) if "@" in value]
+    if not _matches(words, *names, *addresses):
+        return None
+    rest = [w for w in words if not _matches([w], *names)]
+    shown = max(addresses, key=lambda a: sum(_matches([w], a) for w in rest))
+    return Hit("person", person.id, data["full_name"], shown)
+
+
 def search(store: Any, cfg: Any, query: str, today: date, limit: int = PER_KIND) -> list[Hit]:
+    return search_with_totals(store, cfg, query, today, limit)[0]
+
+
+def search_with_totals(
+    store: Any, cfg: Any, query: str, today: date, limit: int = PER_KIND, show_all: frozenset[str] = frozenset()
+) -> tuple[list[Hit], dict[str, int]]:
+    """The hits (each kind capped at `limit`, except the kinds in `show_all`) and how many of each kind matched."""
     from engine.open_items import open_actions
 
-    words = query.casefold().split()
+    words = folded(query).split()
     if not words:
-        return []
+        return [], {}
     view = store.read()
     out: list[Hit] = []
-    people = [
-        Hit("person", p.id, p.data["full_name"], p.data.get("role"))
-        for p in view.list("person")
-        if _matches(words, p.data.get("full_name"), p.data.get("role"), *p.data.get("aliases", []))
-    ]
+    people = [hit for p in view.list("person") if (hit := _person(words, p)) is not None]
     from engine import sides
 
     named = [str(p.data["name"]).casefold() for p in view.list("project")]
@@ -75,6 +98,25 @@ def search(store: Any, cfg: Any, query: str, today: date, limit: int = PER_KIND)
         if e.data.get("status") == "active"
         and _matches(words, e.data.get("text"), e.data.get("term"), e.data.get("meaning"))
     ]
-    for group in (people, projects, todos, files, knowledge):
-        out.extend(group[:limit])
-    return out
+    totals: dict[str, int] = {}
+    for hit in people + projects + todos + files + knowledge:
+        totals[hit.kind] = totals.get(hit.kind, 0) + 1
+    shown: dict[str, int] = {}
+    for hit in people + projects + todos + files + knowledge:
+        if hit.kind in show_all or shown.get(hit.kind, 0) < limit:
+            shown[hit.kind] = shown.get(hit.kind, 0) + 1
+            out.append(hit)
+    return _without_passwords(store, cfg, out), totals
+
+
+def _without_passwords(store: Any, cfg: Any, hits: list[Hit]) -> list[Hit]:
+    """The hits with every password and code left out of their words: a search for what one is for never shows it. A
+    person's own details are theirs to look up here."""
+    from engine.secrets_kept import GAP, look
+
+    seen = look(store, cfg)
+
+    def plain(text: str | None) -> str | None:
+        return replaced(text, seen.over(text, around=text), GAP) if text else text
+
+    return [h if h.kind == "person" else replace(h, title=plain(h.title) or "", detail=plain(h.detail)) for h in hits]

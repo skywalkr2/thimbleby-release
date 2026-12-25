@@ -5,6 +5,8 @@
 .overlay { position: fixed; inset: 0; z-index: 60; background: var(--overlay); display: flex; }
 .overlay.drawer { justify-content: flex-end; align-items: stretch; }
 .overlay.dialog { justify-content: center; align-items: center; padding: var(--space-4); }
+/* A clear overlay leaves the page as it is: the drawer alone is raised, and the page beside it is not dimmed. */
+.overlay.clear { background: transparent; }
 .overlay[data-entering] { animation: fade var(--dur-base) var(--ease-out); }
 .overlay[data-exiting] { animation: fade var(--dur-base) var(--ease-out) reverse; }
 .modal {
@@ -25,6 +27,8 @@
   border-radius: var(--radius-lg); box-shadow: var(--elev-3), var(--overlay-edge); padding: var(--overlay-pad-y) var(--overlay-pad-x);
 }
 .modal.dialog.wide { width: min(780px, 100%); }
+/* What is told in a dialog is brought into view above its footer, which lies over the foot of what scrolls. */
+.modal.dialog [role="alert"] { scroll-margin-bottom: calc(var(--btn-h) + 2 * var(--space-6)); }
 .handle { display: none; }
 
 /* The sheet: from the bottom edge, rounded at the top, with a handle. A drawer and a dialog become one on a phone; a sheet is one

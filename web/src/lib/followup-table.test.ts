@@ -50,12 +50,17 @@ const question = (id: string, title: string, sent: string | null, extra: Partial
   options: [],
   ...extra,
 });
+/** An item with its words as they go out: its own, unless the test gives others. */
+const out = <T extends { project_name?: string | null; links?: S["Link"][]; outgoing?: S["FollowupOutgoing"] | null }>(item: T, text: string): T => ({
+  ...item,
+  outgoing: item.outgoing ?? { text, project_name: item.project_name ?? "", links: item.links ?? [] },
+});
 const section = (actions: S["FollowupAction"][], questions: S["FollowupQuestion"][]): S["FollowupSection"] => ({
   person: "PER-2",
   name: "Robin Sample",
   is_pm: false,
-  questions,
-  actions,
+  questions: questions.map((q) => out(q, q.title)),
+  actions: actions.map((a) => out(a, a.text)),
   message: "",
   to_send: actions.length + questions.length,
 });
@@ -154,4 +159,16 @@ describe("a person with only their own life", () => {
     const text = toTsv(tables, own) + toHtml(tables, own);
     expect(text).not.toMatch(/not in a project|Project/);
   });
+});
+
+test("the tables hold the words that go out, never the item's own, which may hold a code", () => {
+  const kept = { text: "Set the alarm with 4471", project_name: "Studio 4471", links: [{ label: "Door 4471", url: `${WEB}files.example.com/4471` }] };
+  const outgoing = { text: "Set the alarm with [left out]", project_name: "Studio [left out]", links: [{ label: "Door [left out]", url: "[left out]" }] };
+  const tables = tablesOf(section([action("A1", kept.text, null, { ...kept, outgoing })], [question("Q1", "Is it still 4471?", null, { ...kept, outgoing: { ...outgoing, text: "Is it still [left out]?" } })]), words, TODAY);
+  const copied = toHtml(tables, words) + toTsv(tables, words);
+  expect(copied).not.toContain("4471");
+  expect(copied).toContain("Set the alarm with [left out]");
+  expect(copied).toContain("Is it still [left out]?");
+  // An item the message doesn't hold is in no table either.
+  expect(tablesOf({ ...section([], []), actions: [action("A2", "Set it to 4471", null)] }, words, TODAY)).toEqual([]);
 });

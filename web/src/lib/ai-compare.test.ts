@@ -39,7 +39,7 @@ test("the cheapest cell that passes is marked, and a lone passing cell is the on
 });
 
 test("the grid has a column for each model of each account in the order given, and the kinds of work in the order they are met", () => {
-  const model = (name: string, ids: string[]): S["AiModelSkills"] => ({ model: name, measure: null, measure_why: null, skills: ids.map((id) => cell({ id, label: id.toUpperCase() })) });
+  const model = (name: string, ids: string[]): S["AiModelSkills"] => ({ model: name, measure: null, measure_why: null, measure_done: 0, measure_total: 0, measure_cost_unknown: false, skills: ids.map((id) => cell({ id, label: id.toUpperCase() })) });
   const accounts: S["AiAccountSkills"][] = [
     { name: "a", models: [model("everyday", ["x", "y"])] },
     { name: "b", models: [model("everyday", ["y", "z"]), model("harder", ["z"])] },

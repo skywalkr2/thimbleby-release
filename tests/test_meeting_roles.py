@@ -26,6 +26,7 @@ CLOCK = ["2026-11-09T10:00:00+00:00"]
 
 @pytest.fixture
 def env(tmp_path):
+    CLOCK[0] = "2026-11-09T10:00:00+00:00"
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     cfg = ws.config(env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "UTC"})
     store = Store(ws.db_path, cfg=cfg, clock=lambda: CLOCK[0])
@@ -134,8 +135,10 @@ def test_a_prep_the_person_made_by_hand_means_no_prep_line_for_it(env):
         [{"op": "text.edit", "record": {"kind": "event", "id": found}, "field": "prep", "text": "Raise the budget."}],
         "Wrote a prep",
     )
-    assert meeting_prep.has_own_prep(store.read(), found)
     assert lines(env, FRIDAY) == []
+    # It is the prep for that date: the next one is prepared on its own.
+    (following,) = lines(env, FRIDAY + timedelta(days=7))
+    assert following.event == found and following.occurrence == "2026-11-23T09:00:00+00:00"
 
 
 def test_a_called_off_or_dropped_meeting_is_not_prepared(env):

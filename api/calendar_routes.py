@@ -19,27 +19,17 @@ from api.schemas import (
     MeetingIn,
 )
 from api.scoped import read_scoped
-from engine import add_meeting, called_off
+from engine import add_meeting, called_off, own_repeats
 from engine.applier import apply_as_person
 from engine.config import Config
-from engine.records import canonical_time, entry_time
-from engine.route_words import said
+from engine.entry_state import on_connected_calendar
+from engine.meeting_dates import same_date
+from engine.records import canonical_time
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
+from engine.today import zone
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
-
-
-def _same_moment(a: str, b: object) -> bool:
-    """Whether a stored time is the moment `b` (a day or a date-time), whatever offset it is written with."""
-    try:
-        x = entry_time(a)
-    except ValueError:
-        return False
-    if isinstance(x, datetime) and isinstance(b, datetime):
-        if x.tzinfo is None or b.tzinfo is None:
-            return x.replace(tzinfo=None) == b.replace(tzinfo=None)
-        return x == b
-    return x == b
 
 
 def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
@@ -63,19 +53,19 @@ def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Even
                 role=body.role,
             )
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         if not added.merged:
-            events.changed()
+            events.wrote()
             worker.poke()
         return MeetingAdded(**vars(added))  # type: ignore[arg-type]
 
     def own_entry(event_id: str) -> object:
-        """The calendar entry the app keeps itself; one read from a connected calendar is changed through its
-        account's acts, never here."""
+        """The calendar entry the app keeps itself, one read from a message among them; one a connected calendar holds
+        is changed through its account's acts, never here."""
         found = store.read().get("event", event_id)
         if found is None:
             raise HTTPException(status_code=404, detail=said("routes.there_is_no_such_calendar_entry"))
-        if found.data.get("source") or found.data.get("key"):
+        if on_connected_calendar(found.data):
             raise HTTPException(status_code=409, detail=said("routes.that_entry_is_on_a_connected_calendar"))
         return found
 
@@ -89,8 +79,8 @@ def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Even
         try:
             cs_id = apply_as_person(store, cfg, ops, summary, note=note)
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         worker.poke()
         return EventChanged(changeset=cs_id)
 
@@ -104,8 +94,7 @@ def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Even
             was = canonical_time(occurrence)
         except ValueError:
             raise HTTPException(status_code=409, detail=said("routes.that_isnt_a_date_of_the_entry")) from None
-        wanted = entry_time(was)
-        kept = [e for e in data.get("exceptions") or [] if _same_moment(e["was"], wanted) is False]
+        kept = [e for e in data.get("exceptions") or [] if not same_date(e["was"], was, zone(cfg))]
         exception = {
             "was": was,
             "start": change.get("start"),
@@ -134,8 +123,13 @@ def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Even
         if body.occurrence is not None:
             return one_date(event_id, found, body.occurrence, {"start": body.start, "end": body.end}, note)
         op = {"op": "event.set", "id": event_id, "start": body.start, "evidence": {"quote": note}}
-        if body.end is not None:
-            op["end"] = body.end
+        end = moment(body.end) if body.end is not None else None
+        if body.opened is not None and found.data.get("repeat"):  # type: ignore[attr-defined]
+            begins, op["moves"] = own_repeats.moved_start(found.data, body.opened, start, zone(cfg), worker.now())  # type: ignore[attr-defined]
+            end = end + (begins - start) if end is not None else None
+            op["start"], op["moves_earlier"] = begins.isoformat(), begins != start
+        if end is not None:
+            op["end"] = end.isoformat() if body.opened is not None else body.end
         return applied([op], "Moved a calendar entry", note)
 
     @r.post("/events/{event_id}/cancel")
@@ -157,8 +151,8 @@ def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Even
         try:
             cs_id = fn(store, cfg, *args)
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         worker.poke()
         return EventChanged(changeset=cs_id)
 
@@ -173,9 +167,9 @@ def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Even
                 store, cfg, event_id, body.read_version, body.where, body.repeat, body.repeat_until, body.role
             )
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         if cs_id is not None:
-            events.changed()
+            events.wrote()
             worker.poke()
         return EventChanged(changeset=cs_id)
 

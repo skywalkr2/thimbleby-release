@@ -169,3 +169,21 @@ def test_a_sign_in_from_the_apps_window_is_answered_there_and_the_browser_is_tol
     # Without a session the outcome is not readable; a sign-in started the usual way still goes back into the app.
     assert browser.get(f"{api}/sign-ins/outcome/{ticket}").status_code in (401, 403)
     assert "sign_in=done" in landing(sign_in(c, api))
+
+
+def test_a_ticket_older_than_the_pending_time_answers_expired(signing):
+    """A sign-in left in the browser is not waited for for ever: once its answer could no longer be taken, the window
+    that asks is told it took too long, and its button works again."""
+    from api import sign_in_routes
+    from api.app import create_app
+    from engine.sign_in import PENDING_SECONDS
+
+    ws, cfg, store, _ = signing
+    c = TestClient(create_app(ws, cfg, "t", start_worker=False))
+    c.headers["Authorization"] = "Bearer t"
+    api = cfg.server.base_path.rstrip("/") + "/api"
+    ticket = c.post(f"{api}/sign-ins/p18/service/start", params={"away_from_app": "true"}).json()["ticket"]
+    began, waiting = sign_in_routes.outcomes[ticket]
+    for passed, said in ((PENDING_SECONDS - 5, "waiting"), (PENDING_SECONDS + 5, "expired")):
+        sign_in_routes.outcomes[ticket] = (began - passed, waiting)
+        assert c.get(f"{api}/sign-ins/outcome/{ticket}").json()["outcome"] == said

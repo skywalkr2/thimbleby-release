@@ -1,5 +1,6 @@
 import type { S } from "./api";
 import { connectionCards, partRank } from "./connection-cards";
+import { accountStates } from "./connections";
 
 type Source = S["WatchSourceView"];
 const source = (id: string, over: Partial<Source> = {}): Source =>
@@ -36,7 +37,7 @@ test("a mailbox the app reads itself is its own card by its name; folders and fe
     source("box", { connector: "mailbox", connector_label: "A mailbox", label: "Work mail" }),
     source("feed", { reads: [], connector: "feed", connector_label: "A feed" }),
   ]);
-  expect(cards.map((c) => [c.key, c.kind])).toEqual([["Work mail", "account"], ["other", "other"]]);
+  expect(cards.map((c) => [c.name, c.kind])).toEqual([["Work mail", "account"], ["", "other"]]);
   expect(cards[1].sources.map((s) => s.id)).toEqual(["folder", "feed"]);
 });
 
@@ -51,4 +52,29 @@ test("a signed-in account that reads nothing yet is a card of its own, found by 
   expect(cards.map((c) => c.key)).toEqual([BLAKE, ALEX]);
   expect(cards[0].signedIn?.key).toBe("k2");
   expect(cards[1].sources).toEqual([]);
+});
+
+test("two calendars added by link with the same name are two cards, each with its own sides and its own state, told apart in words (S-2432)", () => {
+  const link = (id: string, over: Partial<Source>) => source(id, { label: "Calendar at calendar.example.com", connector: "calendar", connector_label: "Calendar link", reads: ["calendar"], ...over });
+  const all = [link("one", { sides: ["P1"], read_at: "2026-12-01T08:00:00Z", last: { outcome: "ok" } as never }), link("two", { sides: ["P2"], last: { outcome: "failed" } as never })];
+  const cards = connectionCards(all, [], (name, n) => `${name} (${n})`);
+  expect(cards.map((c) => c.sources.map((s) => s.id))).toEqual([["one"], ["two"]]);
+  expect(new Set(cards.map((c) => c.key)).size).toBe(2);
+  expect(cards.map((c) => c.name)).toEqual(["Calendar at calendar.example.com", "Calendar at calendar.example.com (2)"]);
+  expect(cards.map((c) => c.sides)).toEqual([["P1"], ["P2"]]);
+  expect(cards.map((c) => c.state?.fare)).toEqual(["read", "failed"]);
+  // The header names and counts them as the cards do.
+  expect(accountStates(all, (name, n) => `${name} (${n})`).map((a) => [a.key, a.name])).toEqual(cards.map((c) => [c.key, c.name]));
+});
+
+test("a connection named like an account's address is not that account (S-2432)", () => {
+  const cards = connectionCards([source("in", { account: ALEX }), source("own", { label: ALEX, connector: "mailbox" })]);
+  expect(cards.map((c) => c.sources.map((s) => s.id))).toEqual([["in"], ["own"]]);
+});
+
+test("a connection switched off keeps its place in the count, so a name on its card is the name in the header (S-2432)", () => {
+  const all = [source("a", { label: "Shared", connector: "mailbox", enabled: false }), source("b", { label: "Shared", connector: "mailbox" })];
+  const numbered = (name: string, n: number) => `${name} (${n})`;
+  expect(connectionCards(all, [], numbered).map((c) => c.name)).toEqual(["Shared", "Shared (2)"]);
+  expect(accountStates(all, numbered).map((a) => a.name)).toEqual(["Shared (2)"]);
 });

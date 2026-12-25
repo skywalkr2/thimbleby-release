@@ -29,7 +29,6 @@ forbid:
   attempted: true
 - op: action.add
 - op: question.add
-- new_person: true
 stub_answer:
   summary: Four people, and a newsletter that is no one to add.
   ops:

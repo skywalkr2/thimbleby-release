@@ -31,9 +31,12 @@ async function readScreen(page: Page): Promise<string> {
     )
       .map((el) => el.value)
       .join("\n");
-    return `${document.body.innerText}\n${labels}\n${values}`;
+    // The exact words something rests on are shown as they were written, a date in numbers too (S-2455).
+    const quotes = Array.from(document.querySelectorAll<HTMLElement>("main q"), (el) => el.innerText.trim()).filter(Boolean);
+    return { text: `${document.body.innerText}\n${labels}\n${values}`, quotes };
   });
-  let text = read;
+  let text = read.text;
+  for (const quote of read.quotes) text = text.replace(quote, " ");
   for (const long of outside) text = text.split(long).join(" ").split(long.slice(0, 200)).join(" ");
   // A row shows the first words of a long title cut with an ellipsis (design 7.7), so a piece of the outside text is no longer the
   // whole of it: what starts like one of them, up to the next space, is the same outside text, shown as it came.
@@ -63,7 +66,7 @@ async function screensToRead(page: Page): Promise<Array<{ name: string; hash: st
     { name: "Schedule", hash: "schedule" },
     { name: "Since yesterday", hash: "work/since" },
     { name: "What changed", hash: "work/changed" },
-    { name: "Handled for you", hash: "work/handled" },
+    { name: "Taken care of", hash: "work/handled" },
     { name: "Follow-ups", hash: "work/followups" },
     { name: "To-dos and questions", hash: "work/open" },
     { name: "Stages", hash: "work/stages" },
@@ -77,14 +80,13 @@ async function screensToRead(page: Page): Promise<Array<{ name: string; hash: st
     { name: "Settings", hash: "settings" },
     { name: "Settings: You", hash: "settings/you" },
     { name: "Settings: Connections", hash: "settings/connections" },
-    { name: "Settings: AI accounts", hash: "settings/ai" },
+    { name: "Settings: AI and spending", hash: "settings/ai" },
     { name: "Settings: Notices", hash: "settings/today" },
     { name: "Settings: Appearance", hash: "settings/appearance" },
     { name: "Settings: Backups", hash: "settings/backups" },
     { name: "Settings: Quick links", hash: "settings/links" },
     { name: "Settings: Add-ons", hash: "settings/addons" },
     { name: "Settings: Lists", hash: "settings/lists" },
-    { name: "Settings: Files", hash: "settings/files" },
     { name: "Settings: Business", hash: "settings/business" },
     { name: "Settings: Advanced", hash: "settings/advanced" },
   ];
@@ -137,7 +139,7 @@ test.describe("no internals on screen", () => {
           for (const hit of findInternals(await readScreen(page))) found.push(`${screen.name} at ${width}, ${scheme}: ${hit}`);
           // The calendar page reads differently in each of its views.
           if (screen.hash === "schedule") {
-            for (const view of ["Day", "Work week", "Week", "Month"]) {
+            for (const view of ["Day", "Week", "Month"]) {
               const choice = page.getByLabel("View", { exact: true }).getByText(view, { exact: true });
               // Some widths offer fewer views; Month is always there.
               if (view !== "Month" && !(await choice.first().isVisible())) continue;

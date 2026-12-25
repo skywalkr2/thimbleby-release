@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
+from engine.ai.router import takes
+
 _LEVELS = ("open", "internal", "restricted")
 _ORDINARY = "internal"
 _WHY_ORDER = ("data", "unchecked", "content", "pictures", "voice")
@@ -71,8 +73,7 @@ def backup_limits(
     sees = _sees_ordinary(provider)
     needs = _needs(cfg)
     defined = set(cfg.ai.content_levels)
-    held = provider.content_levels
-    content_gap = held is not None and not defined <= set(held)
+    content_gap = not takes(provider, frozenset(defined))
     found: list[tuple[str, str]] = []
     for tier, settings in cfg.ai.tiers.items():
         if "/" in tier:

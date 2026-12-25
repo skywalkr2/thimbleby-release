@@ -588,6 +588,125 @@ def test_a_sides_people_show_only_that_sides_roles_and_adding_editing_and_removi
         store.close()
 
 
+def test_two_changes_to_what_someone_is_on_a_side_are_both_kept_unless_they_change_the_same_part(four):
+    from fastapi.testclient import TestClient
+
+    from api.app import create_app
+    from engine import sides
+
+    job, biz = four.ids["job"], four.ids["biza"]
+    personal = sides.personal_project(four.store.read(), four.cfg)
+    person = _person(four)
+    on = [{"side": job, "roles": [{"name": "editor"}]}, {"side": biz}, {"side": personal}]
+    _set(four, person, sides=[job, biz, personal], memberships=on)
+    four.store.close()
+    client = TestClient(create_app(four.ws, four.cfg, "tok", start_worker=False))
+    client.headers["Authorization"] = "Bearer tok"
+    api = four.cfg.server.base_path.rstrip("/") + "/api"
+
+    def row(side: str) -> dict[str, Any]:
+        return next(p for p in client.get(f"{api}/sides/{side}/people").json()["people"] if p["id"] == person)
+
+    def change(side: str, **fields: Any) -> Any:
+        return client.post(f"{api}/sides/{side}/people/{person}", json={**fields, "read_version": read})
+
+    read = row(job)["version"]
+    assert change(job, roles=[{"name": "lead editor"}]).status_code == 200
+    # Another part of the same side, and the same part of another side, were not touched: both are kept.
+    assert change(job, why_they_matter="Knows the printer").status_code == 200
+    assert change(biz, roles=[{"name": "beta reader"}]).status_code == 200
+    late = change(job, roles=[{"name": "proofreader"}], stance="manage")
+    assert late.status_code == 409 and late.headers["X-Cockpit-Needs"] == "look-again"
+    now = row(job)
+    assert [r["name"] for r in now["roles"]] == ["lead editor"] and now["why_they_matter"] == "Knows the printer"
+    assert now["stance"] is None, "a refused change is refused whole"
+    assert [r["name"] for r in row(biz)["roles"]] == ["beta reader"]
+    # How they relate is kept on the person: refused with the rest of its change too.
+    assert change(personal, relation="my cousin").status_code == 200
+    both = change(personal, relation="my friend", why_they_matter="Kind")
+    assert both.status_code == 409 and both.headers["X-Cockpit-Needs"] == "look-again"
+    assert (row(personal)["relation"], row(personal)["why_they_matter"]) == ("my cousin", None)
+
+
+def _client(f: Any) -> tuple[Any, str]:
+    from fastapi.testclient import TestClient
+
+    from api.app import create_app
+
+    f.store.close()
+    client = TestClient(create_app(f.ws, f.cfg, "tok", start_worker=False))
+    client.headers["Authorization"] = "Bearer tok"
+    return client, f.cfg.server.base_path.rstrip("/") + "/api"
+
+
+def test_a_persons_details_are_refused_only_when_the_same_detail_changed_since_they_were_read(four):
+    from engine import sides
+
+    personal = sides.personal_project(four.store.read(), four.cfg)
+    person = _person(four)
+    reach = {"email": ["ana@example.com"], "phone": ["555 0100"]}
+    _set(four, person, sides=[four.ids["job"], personal], memberships=[], how_to_reach=reach, relation=None)
+    client, api = _client(four)
+
+    def row() -> dict[str, Any]:
+        return next(p for p in client.get(f"{api}/people").json() if p["id"] == person)
+
+    def dates() -> list[str]:
+        found = client.get(f"{api}/sides/{personal}/people").json()["people"]
+        return [d["name"] for d in next(p for p in found if p["id"] == person)["dates"]]
+
+    def change(**fields: Any) -> Any:
+        return client.post(f"{api}/people/{person}", json=fields)
+
+    opened = row()["version"]
+    birthday = {"name": "Birthday", "month": 3, "day": 14}
+    # Somebody else changes their relation, their phone and their dates while the form is open.
+    others = change(relation="my cousin", how_to_reach={**reach, "phone": ["555 0199"]}, dates=[birthday])
+    assert others.status_code == 200 and others.json()["changeset"]
+    # Another detail, and another kind of contact detail, were not touched: both changes are kept.
+    kept = change(
+        full_name="Ana Renamed", how_to_reach={**reach, "email": ["renamed@example.com"]}, read_version=opened
+    )
+    assert kept.status_code == 200
+    now = row()
+    assert (now["name"], now["relation"]) == ("Ana Renamed", "my cousin")
+    assert now["how_to_reach"] == {"email": ["renamed@example.com"], "phone": ["555 0199"]}
+    # The same detail changed since is refused, and nothing else of that save is kept.
+    for late in (
+        {"relation": "my friend", "first_name": "Annie"},
+        {"how_to_reach": {**reach, "phone": ["555 0111"]}, "first_name": "Annie"},
+        {"dates": [], "first_name": "Annie"},
+    ):
+        refused = change(**late, read_version=opened)
+        assert refused.status_code == 409 and refused.headers["X-Cockpit-Needs"] == "look-again", late
+    assert row() == now and dates() == ["Birthday"]
+    # Told, the person saves again on what is there now, details and dates in one change with one Undo.
+    done = change(relation="my friend", dates=[], read_version=now["version"])
+    assert done.status_code == 200 and row()["relation"] == "my friend" and dates() == []
+    assert client.post(f"{api}/changesets/{done.json()['changeset']}/undo", json={}).status_code == 200
+    assert row()["relation"] == "my cousin" and dates() == ["Birthday"]
+
+
+def test_a_role_kept_on_someones_one_side_shows_on_their_form_and_is_refused_only_when_it_changed(four):
+    job, person = four.ids["job"], _person(four)
+    _set(four, person, sides=[job], memberships=[{"side": job, "roles": [{"name": "editor"}]}])
+    client, api = _client(four)
+
+    def row() -> dict[str, Any]:
+        return next(p for p in client.get(f"{api}/people").json() if p["id"] == person)
+
+    opened = row()
+    assert opened["role"] == "editor", "a form that shows nothing would write over a role nobody saw"
+    side = f"{api}/sides/{job}/people/{person}"
+    assert client.post(side, json={"why_they_matter": "Knows the printer"}).status_code == 200
+    lead = client.post(f"{api}/people/{person}", json={"role": "lead editor", "read_version": opened["version"]})
+    assert lead.status_code == 200 and row()["role"] == "lead editor"
+    late = client.post(f"{api}/people/{person}", json={"role": "proofreader", "read_version": opened["version"]})
+    assert late.status_code == 409 and row()["role"] == "lead editor"
+    found = client.get(f"{api}/sides/{job}/people").json()["people"]
+    assert next(p for p in found if p["id"] == person)["why_they_matter"] == "Knows the printer"
+
+
 # The Monday message's recipients (6.35): only a job side's membership chooses them.
 
 
@@ -775,3 +894,143 @@ def test_a_persons_own_page_lists_the_personal_side_with_its_dates_and_a_work_si
     by_side = {x["side"]: x["person"]["dates"] for x in sides}
     assert [d["name"] for d in by_side[personal]] == ["Birthday"]
     assert by_side[job] == [], "a personal date never shows in a work view"
+
+
+def test_how_someone_relates_is_saved_from_the_personal_side_with_a_date_in_one_change_and_never_from_a_work_side(four):
+    """S-1272: the personal side's form writes the person's relation and their dates as one change with one Undo; a work
+    side's list never carries the relation and refuses to set it."""
+    from fastapi.testclient import TestClient
+
+    from api.app import create_app
+
+    personal, job = four.ids["personal"], four.ids["job"]
+    person = _person(four)
+    _set(four, person, sides=[personal, job], memberships=[{"side": personal}, {"side": job}])
+    four.store.close()
+    client = TestClient(create_app(four.ws, four.cfg, "tok", start_worker=False))
+    client.headers["Authorization"] = "Bearer tok"
+    api = four.cfg.server.base_path.rstrip("/") + "/api"
+
+    def row(side: str) -> dict[str, Any]:
+        return next(p for p in client.get(f"{api}/sides/{side}/people").json()["people"] if p["id"] == person)
+
+    assert row(personal)["relation"] is None
+    saved = client.post(
+        f"{api}/sides/{personal}/people/{person}", json={"relation": "my  daughter", "dates": [_birthday()]}
+    )
+    assert saved.status_code == 200, saved.text
+    assert row(personal)["relation"] == "my daughter" and [d["name"] for d in row(personal)["dates"]] == ["Birthday"]
+    assert row(job)["relation"] is None and row(job)["dates"] == []
+    refused = client.post(f"{api}/sides/{job}/people/{person}", json={"relation": "my daughter"})
+    assert refused.status_code == 409, refused.text
+    undone = client.post(f"{api}/changesets/{saved.json()['changeset']}/undo", json={})
+    assert undone.status_code == 200, undone.text
+    assert row(personal)["relation"] is None and row(personal)["dates"] == []
+    cleared = client.post(f"{api}/sides/{personal}/people/{person}", json={"relation": "my friend"})
+    assert cleared.status_code == 200
+    again = client.post(f"{api}/sides/{personal}/people/{person}", json={"relation": None})
+    assert again.status_code == 200 and row(personal)["relation"] is None
+
+
+# A role and an organization typed in a person's form while the sides are ticked (S-2151).
+
+
+@pytest.fixture
+def form(four):
+    """The four-sided workspace behind the screens: `client` and `api` say what a form sends, `store` is the app's."""
+    four.client, four.api = _client(four)
+    four.store = four.client.app.state.store
+    yield four
+    four.store.close()
+
+
+def _on_each(f: Any, person: str) -> dict[str, tuple[Any, Any]]:
+    """The role and the organization a person has on each side they are on, by the side's name in the fixture."""
+    data = dict(f.store.read().get("person", person).data)
+    named = {side: name for name, side in f.ids.items()}
+    assert data.get("role") is None and data.get("org") is None and not person_facts.undecided(data)
+    return {named[s]: tuple(person_facts.on_side(data, s)[k] for k in ("role", "org")) for s in data["sides"]}
+
+
+def _save(f: Any, person: str, **fields: Any) -> Any:
+    return f.client.post(f"{f.api}/people/{person}", json=fields)
+
+
+@pytest.mark.parametrize("kept", ["memberships", "flat values"])
+def test_a_role_typed_while_a_work_side_is_ticked_goes_on_that_side_and_never_on_personal(form, kept):
+    ids, person = form.ids, _person(form)
+    org = shared.make(form.store, "organization", name="Gig Press")
+    members = [{"side": ids["personal"]}] if kept == "memberships" else []
+    _set(form, person, sides=[ids["personal"]], memberships=members)
+    done = _save(form, person, sides=[ids["personal"], ids["biza"]], role="beta reader", org=org)
+    assert done.status_code == 200, done.text
+    assert _on_each(form, person) == {"personal": (None, None), "biza": ("beta reader", org)}
+    assert form.client.post(f"{form.api}/changesets/{done.json()['changeset']}/undo", json={}).status_code == 200
+    assert form.store.read().get("person", person).data["sides"] == [ids["personal"]]
+
+
+@pytest.mark.parametrize("kept", ["memberships", "flat values"])
+def test_a_role_typed_while_the_side_is_changed_goes_on_the_new_side(form, kept):
+    ids, person = form.ids, _person(form)
+    members = [{"side": ids["personal"]}] if kept == "memberships" else []
+    _set(form, person, sides=[ids["personal"]], memberships=members)
+    done = _save(form, person, sides=[ids["job"]], role="buyer")
+    assert done.status_code == 200, done.text  # it was refused with "they aren't on that side"
+    (row,) = [p for p in form.client.get(f"{form.api}/sides/{ids['job']}/people").json()["people"] if p["id"] == person]
+    assert [r["name"] for r in row["roles"]] == ["buyer"]
+
+
+def test_a_role_goes_on_the_one_work_side_someone_is_kept_on(form):
+    ids, person = form.ids, _person(form)
+    both = [{"side": ids["personal"]}, {"side": ids["job"], "stance": "manage"}]
+    _set(form, person, sides=[ids["personal"], ids["job"]], memberships=both)
+    assert _save(form, person, role="buyer").status_code == 200
+    assert _on_each(form, person) == {"personal": (None, None), "job": ("buyer", None)}
+    assert stance_of(form.store.read(), form.cfg.steward, person, ids["job"]) == "manage"
+
+
+@pytest.mark.parametrize("kept", ["memberships", "flat values"])
+def test_with_two_work_sides_a_role_goes_on_the_one_the_form_named_and_the_other_keeps_its_own(form, kept):
+    ids, person = form.ids, _person(form)
+    if kept == "memberships":
+        _set(form, person, sides=[ids["job"]], memberships=[{"side": ids["job"], "roles": [{"name": "buyer"}]}])
+    else:
+        _set(form, person, sides=[ids["job"]], role="buyer", memberships=[])
+    two = [ids["job"], ids["biza"]]
+    if kept == "memberships":
+        unsaid = _save(form, person, sides=two, role="beta reader")
+        assert unsaid.status_code == 409 and "which side" in unsaid.json()["detail"]
+        assert form.store.read().get("person", person).data["sides"] == [ids["job"]], "nothing of it was saved"
+    done = _save(form, person, sides=two, role="beta reader", part_side=ids["biza"])
+    assert done.status_code == 200, done.text
+    assert _on_each(form, person) == {"job": ("buyer", None), "biza": ("beta reader", None)}
+
+
+def test_a_side_someone_is_not_on_is_never_given_their_role(form):
+    ids, person = form.ids, _person(form)
+    _set(form, person, sides=[ids["job"]], memberships=[{"side": ids["job"]}])
+    before = form.store.read().get("person", person).data
+    refused = _save(form, person, role="beta reader", part_side=ids["biza"])
+    assert refused.status_code == 409 and form.store.read().get("person", person).data == before
+
+
+def test_someone_added_with_an_organization_and_two_sides_has_it_on_the_work_side(form):
+    """The form opened from an organization's page starts with that organization."""
+    ids = form.ids
+    org = shared.make(form.store, "organization", name="Gig Press")
+    new = {"full_name": "Fay Person", "org": org, "sides": [ids["personal"], ids["biza"]]}
+    made = form.client.post(f"{form.api}/people", json=new)
+    assert made.status_code == 200, made.text
+    assert _on_each(form, made.json()["id"]) == {"personal": (None, None), "biza": (None, org)}
+    two = {**new, "full_name": "Gil Person", "sides": [ids["job"], ids["biza"]], "part_side": ids["job"]}
+    made = form.client.post(f"{form.api}/people", json=two)
+    assert _on_each(form, made.json()["id"]) == {"job": (None, org), "biza": (None, None)}
+
+
+def test_what_was_typed_for_someone_on_file_puts_their_role_on_the_side_it_adds(form):
+    ids, person = form.ids, _person(form)
+    _set(form, person, sides=[ids["personal"]], memberships=[{"side": ids["personal"]}])
+    name = form.store.read().get("person", person).data["full_name"]
+    typed = {"full_name": name, "role": "beta reader", "sides": [ids["biza"]]}
+    assert form.client.post(f"{form.api}/people/{person}/add-details", json=typed).status_code == 200
+    assert _on_each(form, person) == {"personal": (None, None), "biza": ("beta reader", None)}

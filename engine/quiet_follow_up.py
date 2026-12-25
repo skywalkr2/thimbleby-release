@@ -10,17 +10,19 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
-from engine import greetings, people_memory
+from engine import greetings, people_memory, secrets_kept
 from engine.names import People
 
 
 @dataclass(frozen=True)
 class FollowUp:
-    """A drafted follow-up: who it is for (a person id), its subject and its body."""
+    """A drafted follow-up: who it is for (a person id), its subject and its body, and whether a password or a code in
+    the promise's words was left out of them."""
 
     person: str
     subject: str
     body: str
+    secret_left_out: bool = False
 
 
 def draft(store: Any, cfg: Any, action: str, today: date) -> FollowUp | None:
@@ -31,14 +33,15 @@ def draft(store: Any, cfg: Any, action: str, today: date) -> FollowUp | None:
         return None
     words = cfg.language.messages
     people = People(store, cfg)
+    text, gap = secrets_kept.without(quiet.text, cfg, store)
     lines = [
         greetings.opening(cfg, people, quiet.person),
         "",
         words.quiet_intro,
-        quiet.text,
+        text,
         "",
         words.nudge_ask_one,
         "",
         words.closing,
     ]
-    return FollowUp(quiet.person, words.quiet_subject.format(text=quiet.text), "\n".join(lines))
+    return FollowUp(quiet.person, words.quiet_subject.format(text=text), "\n".join(lines), gap)

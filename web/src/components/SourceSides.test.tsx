@@ -151,3 +151,15 @@ test("a tick that couldn't be saved names its box and offers Try again, which sa
   expect((state.sources[0] as { sides: string[] }).sides).toEqual(["PRJ-2"]);
   expect(within(inbox).queryByRole("alert")).toBeNull();
 });
+
+test("a connection drawn inside its account's card is named by the account when a tick couldn't be saved, never by nothing (S-2123)", async () => {
+  const user = userEvent.setup();
+  serve(async () => new Refuse(500, ""));
+  renderApp(
+    <RestartProvider hellos={1}>
+      <SourceSides sources={[SOURCE]} sides={SIDES} personal={PERSONAL} group account="alex@example.com" />
+    </RestartProvider>,
+  );
+  await user.click(await screen.findByRole("checkbox", { name: EMPLOYER }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(`alex@example.com: couldn't save ${EMPLOYER}.`);
+});

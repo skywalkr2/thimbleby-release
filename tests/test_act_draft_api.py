@@ -332,21 +332,19 @@ def test_a_free_time_avoids_what_the_calendar_holds(client):
     invite = entry(
         client, message(client, "invite"), start="2026-11-02T09:00:00+00:00", end="2026-11-02T10:00:00+00:00"
     )
-    entry(
-        client, message(client, "held"), start="2026-11-02T00:00:00+00:00", end="2026-11-02T12:00:00+00:00", key="<e2>"
-    )
+    entry(client, message(client, "held"), start="2026-11-02T00:00:00+00:00", end="2026-11-02T12:00:00+00:00", key=None)
     entry(
         client,
         message(client, "declined"),
         start="2026-11-03T09:00:00+00:00",
         end="2026-11-03T17:00:00+00:00",
-        key="<e3>",
+        key=None,
         response="declined",
     )
-    entry(client, message(client, "all-day"), start="2026-11-04", end="2026-11-04", key="<e4>")
+    entry(client, message(client, "all-day"), start="2026-11-04", end="2026-11-04", key=None)
     now = datetime(2026, 11, 1, 20, 0, tzinfo=UTC)
     client.cfg.workspace.user.timezone = "UTC"
-    found = propose_times.slots(client.store.read(), client.cfg, now, invite)
+    found = propose_times.slots(client.store, client.cfg, now, invite)
     starts = [s.start.astimezone(UTC).isoformat() for s in found]
     assert starts[0] == "2026-11-02T12:00:00+00:00"  # the held morning is skipped, the invitation itself isn't a block
     opens = rules(client.cfg).working.start.isoformat()  # the working day starts when the workspace says
@@ -360,7 +358,7 @@ def test_the_first_free_time_starts_at_the_next_round_time_after_now(client):
     client.cfg.workspace.user.timezone = "UTC"
     now = datetime(2026, 11, 2, 10, 37, 20, 123456, tzinfo=UTC)  # a Monday, inside the working day
     step = client.cfg.watch.propose_round_minutes
-    found = propose_times.slots(client.store.read(), client.cfg, now, invite)
+    found = propose_times.slots(client.store, client.cfg, now, invite)
     first = found[0].start.astimezone(UTC)
     assert first.second == 0 and first.microsecond == 0 and first.minute % step == 0
     assert now < first <= now + timedelta(minutes=step)

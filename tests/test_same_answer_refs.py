@@ -1,8 +1,9 @@
 """What a step makes can be named by the steps after it in the same answer (the #66 re-check, M-2), over the whole
 family: every op that takes a project or person reference, with the referent made earlier in the same change. A new
-project or person from an input waits for the person; every step that names
-it waits with it, and comes in, with the new record's id, when the person says yes to it. Nothing is refused for naming
-it."""
+project from an input is a question: work under it is made at once on no project and filed by the yes, and any other
+step that names it waits with it. A new person the person writes to is added at once, so every step takes their id;
+about one they never wrote to, a step that needs a name asks who that is, and one only about them goes with them.
+Nothing is refused for naming it."""
 
 from __future__ import annotations
 
@@ -13,10 +14,12 @@ import pytest
 from engine import ops as op_models
 from engine.applier import release
 from engine.names import People
+from engine.next_steps import add_project
 from engine.storage import Store
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
 from tests.test_knowledge_records import apply, source
+from tests.test_open_part import contact, dealt_with
 
 NOTE = (
     "Met with Rowan Pike about the Winter Fair, which opens on March 14 at 10am. Rowan will send the crate sizes by "
@@ -134,6 +137,8 @@ def person_samples(open_action: str = "ACT-0") -> dict[str, dict]:
 #: Ops with a project or person reference that no answer to an input names a new record with, and why.
 NOT_FROM_AN_ANSWER = {
     "act.draft": "a draft's recipient is read by its channel, which takes only people on file",
+    "person.same": "it is the person's own word on two people on file",
+    "area.reader": "it is the person's own choice on the page of an area on file",
     "file.add": "a file is the person's own upload, never an answer's step",
     "glossary.update": "it changes a term on file; a new project's terms are added with glossary.add",
     "event.guests": "it changes the guests of an entry on file, by the names an input gives",
@@ -174,16 +179,18 @@ def env(tmp_path):
     store.close()
 
 
-#: Steps that wait for a yes of their own whatever they name: a role on a project, and a way to reach someone.
-OWN_YES = {"project.role", "person.contact"}
+#: Steps that wait for a yes of their own whatever they name: a role on a project.
+OWN_YES = {"project.role"}
+#: Work made at once on no project while the project it names is a question.
+MADE_AT_ONCE = {"note", "fact", "event.add", "action.add", "question.add"}
 
 
-def came_in(store, cfg, cs_id: str, own_yes: set[str] = OWN_YES) -> dict:
+def came_in(store, cfg, cs_id: str) -> dict:
     """Say yes to step 0: step 1 comes in with it, unless it waits for a yes of its own, which is then given. Step 1 as
     it was applied."""
-    release(store, cfg, cs_id, 0)
+    add_project(store, cfg, cs_id, 0)
     step = store.read().get("changeset", cs_id).data["ops"][1]
-    if step["op"]["op"] not in own_yes:
+    if step["op"]["op"] not in OWN_YES:
         assert step["status"] == "applied", (step["op"]["op"], step.get("reason"))
     elif step["status"] == "held":
         assert not (step.get("reason") or "").startswith("Comes in with"), step.get("reason")
@@ -193,27 +200,33 @@ def came_in(store, cfg, cs_id: str, own_yes: set[str] = OWN_YES) -> dict:
 
 
 @pytest.mark.parametrize("kind", sorted(project_samples("PER-0")))
-def test_a_step_that_names_a_new_project_waits_with_it_and_comes_in_on_it(env, kind):
+def test_a_step_that_names_a_new_project_is_made_or_waits_with_it_and_ends_up_on_it(env, kind):
     ws, cfg, store = env
     sample = project_samples(People(store, cfg).pm)[kind]
     given = {"origin": "input", "trust": "untrusted", "source_id": source(store), "raw": NOTE}
     cs, done = apply(store, cfg, [NEW_PROJECT, sample], **given)
-    assert done == ["held", "held"], (kind, done)
+    at_once = kind in MADE_AT_ONCE
+    assert done == ["held", "applied" if at_once else "held"], (kind, done)
     step = came_in(store, cfg, cs)
     made = store.read().get("changeset", cs).data["ops"][0]["records"][0]["id"]
     assert step["status"] == "applied", (kind, step.get("reason"))
-    assert "$new:" not in json.dumps(step["op"]) and made in json.dumps(step["op"]), kind
+    assert "$new:" not in json.dumps(step["op"]), kind
+    written = [store.read().get(r["kind"], r["id"]).data for r in step["records"]]
+    assert made in json.dumps(written if at_once else step["op"]), kind
 
 
 @pytest.mark.parametrize("kind", sorted(person_samples()))
-def test_a_step_that_names_a_new_person_waits_with_them_and_comes_in_with_them(env, kind):
+def test_a_step_that_names_someone_added_in_the_same_answer_is_theirs(env, kind, monkeypatch):
     ws, cfg, store = env
+    dealt_with(monkeypatch, contact(ROWAN, "rowan@example.com", to_them=2))
     given = {"origin": "input", "trust": "untrusted", "source_id": source(store), "raw": NOTE}
     open_action = next(a.id for a in store.read().list("action") if a.data["status"] == "open")
     cs, done = apply(store, cfg, [NEW_PERSON, person_samples(open_action)[kind]], **given)
-    assert done == ["held", "held"], (kind, done)
-    # A question to someone else answers to its own checks too (what its answer would change, a link they can open).
-    step = came_in(store, cfg, cs, OWN_YES | {"question.add"})
+    # Outside words that don't name the to-do only suggest who owes it now.
+    assert done == ["applied", "held" if kind == "action.owners" else "applied"], (kind, done)
+    if done[1] == "held":
+        release(store, cfg, cs, 1)
+    step = store.read().get("changeset", cs).data["ops"][1]
     made = store.read().get("changeset", cs).data["ops"][0]["records"][0]["id"]
     assert step["status"] == "applied", (kind, step.get("reason"))
     assert "$new:" not in json.dumps(step["op"]), kind
@@ -222,36 +235,48 @@ def test_a_step_that_names_a_new_person_waits_with_them_and_comes_in_with_them(e
     assert made in json.dumps(step["op"]) or any(made in json.dumps(w) for w in written), (kind, written)
 
 
-def test_keeping_a_new_project_as_it_was_takes_the_steps_that_named_it_with_it(env):
+@pytest.mark.parametrize("kind", sorted(person_samples()))
+def test_a_step_that_names_someone_not_added_asks_who_they_are_or_goes_with_them(env, kind):
+    ws, cfg, store = env
+    given = {"origin": "input", "trust": "untrusted", "source_id": source(store), "raw": NOTE}
+    open_action = next(a.id for a in store.read().list("action") if a.data["status"] == "open")
+    sample = json.loads(json.dumps(person_samples(open_action)[kind]).replace(ROWAN, "$new:0"))
+    cs, done = apply(store, cfg, [NEW_PERSON, sample], **given)
+    asks = {"action.add": "applied", "action.owners": "held", "question.add": "held"}
+    assert done == ["undone", asks.get(kind, "undone")], (kind, done)
+    question = store.read().get("changeset", cs).data["ops"][1]["question"]
+    assert (question is not None) == (kind in asks)
+    if question is not None:
+        assert store.read().get("question", question).data["title"] == f"Who is “{ROWAN}”?"
+
+
+@pytest.mark.parametrize(("kind", "left"), [("series.add", "undone"), ("event.add", "applied")])
+def test_no_to_a_new_project_takes_what_waited_with_it_and_leaves_the_work_already_made(env, kind, left):
     from engine.applier import decline_held
 
     ws, cfg, store = env
     me = People(store, cfg).pm
     given = {"origin": "input", "trust": "untrusted", "source_id": source(store), "raw": NOTE}
-    cs, _ = apply(store, cfg, [NEW_PROJECT, project_samples(me)["event.add"]], **given)
+    cs, _ = apply(store, cfg, [NEW_PROJECT, project_samples(me)[kind]], **given)
     decline_held(store, cs, 0)
-    assert [o["status"] for o in store.read().get("changeset", cs).data["ops"]] == ["undone", "undone"]
+    assert [o["status"] for o in store.read().get("changeset", cs).data["ops"]] == ["undone", left]
 
 
-def test_no_to_a_new_person_leaves_nothing_of_theirs_waiting_for_ever(env):
-    """The #67 re-check (N-9): after "no" to a new person, the to-do they would own and a question to them stayed
-    waiting for ever. The question goes with the person; the to-do comes in without them, waiting for "Pick an
-    owner"; its "who is this?" question is answered by the "no"."""
-    from engine.applier import decline_held
-
+def test_someone_not_added_leaves_one_question_that_fills_all_that_waits_for_them(env):
+    """The #67 re-check (N-9): what named a new person who wasn't added stayed waiting for ever. The to-do they would
+    own is made, a question to them waits, and one "who is this?" covers both."""
     ws, cfg, store = env
     samples = person_samples()
     given = {"origin": "input", "trust": "untrusted", "source_id": source(store), "raw": NOTE}
     cs, done = apply(store, cfg, [NEW_PERSON, samples["action.add"], samples["question.add"]], **given)
-    assert done == ["held", "held", "held"]
-    decline_held(store, cs, 0)
+    assert done == ["undone", "applied", "held"]
     ops = store.read().get("changeset", cs).data["ops"]
-    assert [o["status"] for o in ops] == ["undone", "applied", "undone"], [(o["status"], o.get("reason")) for o in ops]
+    asked = [q for q in store.read().list("question") if q.data["title"] == f"Who is “{ROWAN}”?"]
+    assert [ops[1]["question"], ops[2]["question"]] == [asked[0].id] * 2 and len(asked) == 1
+    who = next(p.id for p in store.read().list("person") if p.id != People(store, cfg).pm)
+    release(store, cfg, cs, 1, person=who)
+    ops = store.read().get("changeset", cs).data["ops"]
+    assert [o["status"] for o in ops] == ["undone", "applied", "applied"], [(o["status"], o.get("reason")) for o in ops]
     action = store.read().get("action", ops[1]["records"][0]["id"]).data
-    assert action["owners"] == [] and action["status"] == "held"  # waiting for "Pick an owner"
-    open_who_is = [
-        q
-        for q in store.read().list("question")
-        if q.data["status"] == "open" and (q.data.get("resolves") or {}).get("kind") == "held-op"
-    ]
-    assert open_who_is == []
+    assert [o["person"] for o in action["owners"]] == [who] and action["status"] == "open"
+    assert store.read().get("question", asked[0].id).data["status"] != "open"

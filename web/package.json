@@ -13,7 +13,7 @@
     "typecheck": "npm run gen:api && tsc --noEmit",
     "lint": "npm run gen:api && eslint src --max-warnings 0",
     "lint:css": "stylelint \"src/**/*.css\"",
-    "build": "npm run lint:css && npm run gen:api && tsc --noEmit && vite build",
+    "build": "npm run lint:css && npm run gen:api && tsc --noEmit && vite build && node scripts/notices.mjs",
     "test": "vitest run",
     "test:tz": "TZ=America/New_York vitest run src/lib/dates.test.ts src/components/TodayFirstScreen.test.tsx",
     "e2e": "playwright test",

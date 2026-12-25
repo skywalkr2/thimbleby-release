@@ -20,6 +20,7 @@ from engine.ai.router import Router
 from engine.ai.task import AiError
 from engine.backup import restore_backup
 from engine.cli import main
+from engine.dispatcher import network_wait
 from engine.workspace import Workspace
 from tests.conftest import DEMO_B, fixture_records
 
@@ -476,7 +477,7 @@ def test_j12_a_request_run_with_no_network_waits_for_it_and_runs_once_when_it_is
             assert not [x for x in client.get("/api/today/queue").json() if x["kind"] in ("failed", "refused", "go")]
 
             set_responder(Scripted(NOTHING_TO_DO))  # the network is back
-            clock.move(seconds=worker.cfg.dispatch.offline_check_seconds)
+            clock.move(seconds=network_wait(worker.cfg, 3).total_seconds())
             assert worker.run_pending() == 1
             assert _changes(client)[item["id"]]["state"] == "review"
             assert not _lines(client, "offline")

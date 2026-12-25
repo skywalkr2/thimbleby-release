@@ -10,14 +10,15 @@ from typing import Any, Literal, get_args, get_origin
 from zoneinfo import ZoneInfo
 
 from engine import agenda as agenda_module
-from engine import entry_ties, person_facts, repeats, sides
+from engine import closes, entry_ties, person_facts, repeats, sides
+from engine.entry_state import stands
 from engine.followups import ABOUT_THE_APP, ROUTING
 from engine.history import changes_for_person
 from engine.local_day import day_text
 from engine.names import render_owner
 from engine.organizations import LINK_OP
 from engine.origin import origins
-from engine.records import ref_fields, soft_ref_paths, values_at
+from engine.records import path_field, ref_fields, soft_ref_paths, values_at
 from engine.texts import long_text_fields
 
 ACTIVITY_MAX = 60
@@ -25,7 +26,38 @@ ACTIVITY_MAX = 60
 SETUP_OP = "init"
 COMPLETED_MAX = 50
 _NAME_FIELDS = ("full_name", "name", "title", "text")
-_HIDDEN = {"id", "stage", "ext", "aliases", "agenda", "filed_by", "repeat", "occurrence_of"}
+_HIDDEN = {
+    "id",
+    "stage",
+    "ext",
+    "aliases",
+    "alias_sides",
+    "agenda",
+    "filed_by",
+    "repeat",
+    "occurrence_of",
+    "repeat_day",
+    "numbers",
+}
+
+#: The ops that only write fields: several of them in one change are that one change.
+_WRITES = {"record.edit", "record.set", "record.tidy"}
+#: Fields that only say how another one is known. A change that wrote others too is named by those.
+_HOW_KNOWN = {
+    "alias_sides",
+    "basis",
+    "by_kind",
+    "due_by_person",
+    "due_check",
+    "due_event",
+    "due_words",
+    "evidence",
+    "filed_by",
+    "more_evidence",
+    "name_verified",
+    "reply_reviewed",
+    "source",
+}
 
 
 def display_name(data: dict[str, Any]) -> str:
@@ -120,7 +152,7 @@ def page(
             continue
         found = []
         for path, target in refs:
-            if path.split(".")[0].removesuffix("[]") == field:
+            if path_field(path) == field:
                 for v in values_at({field: value}, path):
                     if isinstance(v, str):
                         gone = path in soft and removed(target, v)
@@ -174,8 +206,8 @@ def page(
             for q in questions
         ],
         "completed_actions": _completed(view, kind, record_id, name_of, place, here),
-        "facts": facts_about(view, kind, record_id),
-        "fact_source": fact_source(view, record, here) if kind == "fact" else None,
+        "facts": facts_about(view, kind, record_id, pm, cfg),
+        "fact_source": fact_source(view, record, here, pm) if kind == "fact" else None,
         "filed": sides.filed_view(view, cfg, kind, record) if cfg is not None else None,
         "agenda": _agenda(view, record, today, here),
         "tie": entry_ties.view_of(view, record, here) if kind == "action" else None,
@@ -187,9 +219,11 @@ def page(
     }
 
 
-def facts_about(view: Any, kind: str, record_id: str) -> list[dict[str, Any]]:
+def facts_about(view: Any, kind: str, record_id: str, pm: str | None = None, cfg: Any = None) -> list[dict[str, Any]]:
     """The facts recorded about this record (a fact's `about` names it), that no newer fact replaces: the ones that
-    matter most first, then the newest."""
+    matter most first, then the newest. One the person told is marked as theirs and said back to them."""
+    from engine.facts import told_by_person, told_words
+
     # The record's own facts, and for each the facts that replace it, matched in the database: the other facts are
     # never parsed.
     mine = [f for f in view.find("fact", {"about": record_id}) if not view.find("fact", {"supersedes": f.id})]
@@ -203,10 +237,11 @@ def facts_about(view: Any, kind: str, record_id: str) -> list[dict[str, Any]]:
     return [
         {
             "id": f.id,
-            "text": f.data["text"],
+            "text": told_words(view, cfg, f.data, pm),
             "as_of": str(f.data["as_of"]) if f.data.get("as_of") else None,
             "key": bool(f.data.get("key")),
             "said_by": _said_by(view, f.data),
+            "by_you": told_by_person(f.data, pm),
         }
         for f in mine
     ]
@@ -245,13 +280,14 @@ def _ids_named(view: Any, store: Any, value: Any, name_of: Any) -> list[dict[str
 
 def _meeting(view: Any, data: dict[str, Any], today: date | None, here: ZoneInfo | None) -> dict[str, Any]:
     """The meeting an item is for: its series and the day of the instance it sits on (the series' next one when it
-    names none), for the "for Thursday's print sync" label. Empty for an item on no series."""
+    names none, or one that no longer stands), for the "for Thursday's print sync" label. Empty for an item on no
+    series."""
     from engine.series import next_instance, span
 
     series = view.get("series", data["series"]) if data.get("series") else None
     entry = view.get("event", data["event"]) if data.get("event") else None
-    if entry is None and series is not None and today is not None and here is not None:
-        entry = next_instance(view, series.id, today, here)
+    if series is not None and today is not None and here is not None and (entry is None or not stands(entry.data)):
+        entry = next_instance(view, series.id, today, here) or entry
     days = span(entry.data, here or ZoneInfo("UTC")) if entry is not None else None
     if series is None and entry is not None and entry.data.get("series"):
         series = view.get("series", entry.data["series"])
@@ -279,11 +315,7 @@ def _completed(
             continue
         if not ((people & set(d.get("done_by") or [])) or (kind == "project" and d.get("project") == record_id)):
             continue
-        closed = [
-            row
-            for row in view.ledger(kind="action", record_id=a.id)
-            if row["field"] == "status" and row["after"] == "done"
-        ]
+        closed = [row for row in view.ledger(kind="action", record_id=a.id) if closes.closing(row)]
         if place is not None:
             project_name, side_name = place(d.get("project"))
         else:
@@ -304,11 +336,13 @@ def _completed(
     return found[:COMPLETED_MAX]
 
 
-def fact_source(view: Any, record: Any, here: Any = None) -> dict[str, Any]:
+def fact_source(view: Any, record: Any, here: Any = None, pm: str | None = None) -> dict[str, Any]:
     """Who a fact rests on and where it came from, for the label in its meta line: the basis (the person, someone
     else, or the assistant's inference), who said it and who reported it, the kind of input it came from and whose it
     was (never the input's own title), and the day. The day is the one the person confirmed it when they did, else the
-    day it was true as of, else the day it was filed."""
+    day it was true as of, else the day it was filed. `by_you` when it is the person's own word, and `from_you` when
+    the input it came from was theirs (mail they sent), so neither is said under their name."""
+    from engine.facts import told_by_person
     from engine.origin import origins
     from engine.titles import source_kind
     from engine.today_queue import watched_kind
@@ -342,6 +376,8 @@ def fact_source(view: Any, record: Any, here: Any = None) -> dict[str, Any]:
         "reported_by": reported_by if data.get("basis") == "said" else None,
         "kind": kind,
         "sender": author.data["full_name"] if author is not None else None,
+        "by_you": told_by_person(data, pm),
+        "from_you": bool(watched.get("by_you")) or (author is not None and author.id == pm),
         "on": on,
         "title": str(source.data.get("title") or "") or None if source is not None else None,
         "origin": origins(view, "fact", [record.id])[record.id],
@@ -399,17 +435,30 @@ def _activity(
     second_move_days: int = 14,
     here: Any = None,
 ) -> list[dict[str, Any]]:
-    """What happened to the record and to what is open with it: one entry per change, newest first. A change that only
+    """What happened to the record and to what is open with it: one entry per change (its changeset, or the version it
+    made when it has none), newest first, naming every field it changed. A change that only
     moves a date on an existing item is left out (it is not news; the ledger keeps it), except a second move of the
     same date within `second_move_days`, which says it moved again and since when. The making of a record is one entry
     (`made`), with every value written in the change that made it folded in: "added", or "setup" for what the workspace
     was started with. The link the app keeps between a side and its people is bookkeeping, and so is a person's own
     organization set to one their same change just made; neither is an entry."""
-    entries = []
+    entries: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     related = [("action", a.id) for a in actions] + [("question", q.id) for q in questions]
     if kind == "project":
         related += [("note", n.id) for n in view.list("note") if n.data.get("project") == record_id]
     made_in: dict[str, set[str]] = {}
+
+    asked: dict[str, bool] = {}
+
+    def persons(changeset: str | None) -> bool:
+        # A change the person asked for (the ask box, a reply, a to-do) is theirs, though the assistant wrote it.
+        if not changeset:
+            return False
+        if changeset not in asked:
+            from engine.closes import change_is_persons
+
+            asked[changeset] = change_is_persons(view, changeset)
+        return asked[changeset]
 
     def made_with(changeset: str) -> set[str]:
         if changeset not in made_in:
@@ -427,33 +476,34 @@ def _activity(
             if part_of_making and made:
                 continue
             made = made or part_of_making
-            entries.append(
+            op = row["op"].split("#")[0]
+            key = (ref_kind, ref_id, row.get("changeset") or f"v{row['version']}", "" if op in _WRITES else op)
+            entry = entries.setdefault(
+                key,
                 {
                     "at": str(row["at"]),
                     "kind": ref_kind,
                     "id": ref_id,
                     "name": name_of(ref_kind, ref_id),
                     "op": row["op"],
-                    "field": None if part_of_making else row.get("field"),
-                    "made": ("setup" if row["op"].split("#")[0] == SETUP_OP else "added") if part_of_making else None,
+                    "fields": [],
+                    "made": ("setup" if op == SETUP_OP else "added") if part_of_making else None,
                     "actor": row["actor"],
-                    "by_assistant": row["actor"] not in ("pm",),
-                    "moved_again": row.get("moved_again"),
-                    "moved_since": row.get("moved_since"),
-                    "seq": row["seq"],
-                }
+                    "by_assistant": row["actor"] not in ("pm",) and not persons(row.get("changeset")),
+                    "moved_again": None,
+                    "moved_since": None,
+                },
             )
-    entries.sort(key=lambda e: e["seq"], reverse=True)
-    # One entry per record and change, not per field written in it.
-    seen: set[tuple[str, str, str, str]] = set()
-    unique = []
-    for entry in entries:
-        key = (entry["kind"], entry["id"], entry["op"], entry["at"][:16])
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append({k: v for k, v in entry.items() if k != "seq"})
-    return unique[:ACTIVITY_MAX]
+            entry["seq"] = row["seq"]
+            if row.get("moved_again"):
+                entry |= {"moved_again": row["moved_again"], "moved_since": row.get("moved_since")}
+            if not part_of_making and row.get("field") and row["field"] not in entry["fields"]:
+                entry["fields"].append(row["field"])
+    newest = sorted(entries.values(), key=lambda e: e["seq"], reverse=True)[:ACTIVITY_MAX]
+    for entry in newest:
+        del entry["seq"]
+        entry["fields"] = [f for f in entry["fields"] if f not in _HOW_KNOWN] or entry["fields"]
+    return newest
 
 
 def _bookkeeping(row: dict[str, Any], made_with: Any) -> bool:

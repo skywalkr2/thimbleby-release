@@ -160,6 +160,24 @@ describe("a saved message", () => {
     });
   });
 
+  test("Forward goes to several people, and to an address typed for someone not on file", async () => {
+    const user = userEvent.setup();
+    const calls = open("source", message, routes({ "POST acts": () => drafted({ action: "forward" }) }));
+    await menu(user, "The proofs");
+    await user.click(await screen.findByRole("menuitem", { name: "Forward" }));
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Forward to" }), "PER-2");
+    // Someone picked is not offered again.
+    expect(within(await snapshotOf(screen.getByRole("combobox", { name: "Forward to" }))).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a person…"]);
+    await user.click(screen.getByRole("textbox", { name: "Or type an email address" }));
+    await user.paste("printer@example.org");
+    await user.keyboard("{Enter}");
+    expect(post(calls)).toHaveLength(0);
+    await user.type(screen.getByRole("textbox", { name: "Your note" }), "For your records.");
+    await user.click(screen.getByRole("button", { name: "Draft the forward" }));
+    await waitFor(() => expect(post(calls)).toHaveLength(1));
+    expect(post(calls)[0].body).toMatchObject({ action: "forward", recipients: [{ person: "PER-2", kind: "email", role: "to" }, { address: "printer@example.org", role: "to" }] });
+  });
+
   test.each([
     ["Archive", "archive"],
     ["Mark as read", "mark_read"],

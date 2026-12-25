@@ -7,18 +7,22 @@ in `workspace.user.timezone`.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
-from email.utils import parseaddr
+from functools import cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from engine import action_reads, called_off, deliveries, entry_rules, own_repeats, repeats
+from engine import action_reads, called_off, deliveries, entry_rules, own_repeats, repeats, sides
 from engine import agenda as agenda_module
 from engine.blocked import Blocker, blocker_of, own_wait
 from engine.connectors import moment
-from engine.contacts import all_values
+from engine.contacts import known_addresses
+from engine.entry_state import on_connected_calendar, stands
 from engine.firm_due import firm_due
+from engine.local_day import days_covered
+from engine.mail_addresses import name_and_address
 from engine.names import People
 from engine.records import entry_time
 
@@ -61,6 +65,8 @@ class AgendaItem:
     window: bool = False
     #: For an own entry the person said is the same appointment as a calendar event: that event's saved item.
     same_as: str | None = None
+    #: The calendar shows the person as free during it: it shows on the schedule and takes none of their time.
+    free: bool = False
 
 
 @dataclass
@@ -75,6 +81,8 @@ class Arrived:
     #: The bare address when `sender` is shown as a name (the name the message gives, or that of the person on file with
     #: that address); none when the sender is all there is to show.
     sender_address: str | None = None
+    #: A person on file has the address the message came from.
+    sender_known: bool = False
     #: The version of the saved message that was read, for a correction made from the list.
     version: int = 0
     #: The saved copy of the message the assistant was handed, when it was handed in: the page the row opens.
@@ -87,6 +95,8 @@ class Arrived:
 @dataclass
 class Inbox:
     items: list[Arrived]
+    total: int  # every message of the window, also those past the most that are listed
+    mailboxes: dict[str, int]  # the same, for each source they came to
     left_out: int  # closed by a triage rule in the same window: newsletters, automatic replies
     set_aside: int = 0  # put in the Set aside folder in the same window: sales and promotions, automated notices
 
@@ -112,12 +122,14 @@ def agenda(
     start: date | None = None,
     *,
     undated: bool = False,
+    every_date: bool = False,
 ) -> list[AgendaItem]:
     """Events on today and the configured days after it (or every day from `start` through `through`), earliest first;
     all-day ones first on their day. The app's own calendar entries follow the connected calendars' events, in start
     order, each on every day it covers. Counts that look ahead (open items on a series) count from today, not
     `start`. A delivery with no date yet is on no day: it is left out, or, with `undated`, listed last with no days
-    (the Today card shows those under "On its way")."""
+    (the Today card shows those under "On its way"). A repeating entry kept only for the brief shows a few days ahead;
+    `every_date` lists all its dates, for what works out when the person is busy."""
     here = zone(cfg)
     today = now.astimezone(here).date()
     first = start or today
@@ -166,13 +178,14 @@ def agenda(
                 if entry is not None and entry.id not in with_todo
                 else None,
                 agenda=agenda_module.for_entry(view, entry, today, here) if entry is not None else [],
+                free=date_["free"],
             )
             if event.get("uid"):
                 uids[id(item)] = str(event["uid"])
             found.append(item)
     found.sort(key=lambda a: (a.days[0], a.held, not a.all_day, _sort_key(a, here), a.title))
     return _one_entry_when_same(
-        [*_one_invitation_each(found, uids), *_own_entries(store, days, here, today, undated, cfg)]
+        [*_one_invitation_each(found, uids), *_own_entries(store, days, here, today, undated, cfg, every_date)]
     )
 
 
@@ -212,6 +225,7 @@ def _one_invitation_each(found: list[AgendaItem], uids: dict[int, str]) -> list[
             if held is not item and held.source != item.source:
                 if item.source not in held.also_in:
                     held.also_in.append(item.source)
+                held.free = held.free and item.free  # one calendar that shows it as busy is enough
                 continue
         out.append(item)
     return out
@@ -235,6 +249,7 @@ def _dates(event: dict[str, Any], title: str, key: str) -> list[dict[str, Any]]:
                 "title": title,
                 "where": event.get("where"),
                 "cancelled": bool(event.get("cancelled")),
+                "free": bool(event.get("free")),
                 "key": key,
             }
         ]
@@ -246,6 +261,7 @@ def _dates(event: dict[str, Any], title: str, key: str) -> list[dict[str, Any]]:
             "title": o.get("title") or title,
             "where": o.get("where") or event.get("where"),
             "cancelled": bool(o.get("cancelled")),
+            "free": bool(event.get("free") if o.get("free") is None else o["free"]),
             "key": f"{key}#{o.get('was') or o['start']}",
         }
         for o in listed
@@ -272,10 +288,17 @@ def _delivery_view(delivery: dict[str, Any] | None, cfg: Any, added: Any = ()) -
 
 
 def _own_entries(
-    store: Any, days: list[date], here: ZoneInfo, today: date, undated: bool = False, cfg: Any = None
+    store: Any,
+    days: list[date],
+    here: ZoneInfo,
+    today: date,
+    undated: bool = False,
+    cfg: Any = None,
+    every_date: bool = False,
 ) -> list[AgendaItem]:
     """The app's own calendar entries that overlap the listed days, earliest first. A range counts every day from its
-    start to its end, both included; an entry with no time of day is all-day. A delivery with no date yet is on no day:
+    start to its end, both included (an end at midnight belongs to the day before); an entry with no time of day is
+    all-day. A delivery with no date yet is on no day:
     left out, or, with `undated`, listed after the others with no days."""
     found = []
     view = store.read()
@@ -283,7 +306,7 @@ def _own_entries(
     carriers = store.plugins.delivery_carriers() if cfg is not None and getattr(store, "plugins", None) else ()
     for entry in view.list("event"):
         data = entry.data
-        if data.get("key"):
+        if on_connected_calendar(data):
             continue  # kept from a connected calendar: shown as that calendar's event, not a second time
         if data.get("dropped"):
             continue  # called off and dropped: closed, no longer on the calendar
@@ -299,14 +322,14 @@ def _own_entries(
                 starts = [(s, e, was) for s, e, was in own_repeats.dates(data, here, days[0], days[-1])]
             except (TypeError, ValueError):
                 starts = [(start, end if data.get("end") else None, None)]
-        if data.get("role") == "brief_only" and cfg is not None:
+        if data.get("role") == "brief_only" and cfg is not None and not every_date:
             # A repeating meeting kept for the brief shows only a little way ahead, so it doesn't crowd the calendar.
             limit = today + timedelta(days=cfg.steward.meetings.standup_days_ahead)
             starts = [(b, e, w) for b, e, w in starts if local_day(b, here) <= limit]
         for began, ended, was in starts:
             span_end = ended if ended is not None else began
             all_day = not isinstance(began, datetime)
-            first, last = local_day(began, here), local_day(span_end, here)
+            first, last = days_covered(began, span_end, here)
             waiting = _on_its_way(data)
             if waiting and not undated:
                 continue
@@ -337,6 +360,7 @@ def _own_entries(
                     called_off_why=data.get("called_off_why") if data.get("cancelled") else None,
                     window=bool(data.get("window")) or bool(data.get("delivery")),
                     same_as=data.get("same_as"),
+                    free=bool(data.get("free")),
                 )
             )
     return sorted(
@@ -345,17 +369,16 @@ def _own_entries(
 
 
 def _made_by_assistant(view: Any) -> set[str]:
-    """The ids of the calendar entries whose first change was an AI run's (one read of the ledger for all of them)."""
+    """The ids of the calendar entries whose first change was an AI run's (one read for all of them, of the entry that
+    made each and none of what was written to it since)."""
     runs = set(view.ids_with_run())
-    first: dict[str, str] = {}
-    for row in view.ledger(kind="event"):
-        first.setdefault(row["record_id"], row["changeset"])
-    return {record for record, changeset in first.items() if changeset in runs}
+    return {record for record, changeset in view.made_in("event").items() if changeset in runs}
 
 
 def _open_on(view: Any, entry: Any, today: date, here: ZoneInfo) -> int:
     """How many open actions and questions sit on a meeting of a series: those that name it, and, when it is the series'
-    next meeting, those on the series that name no meeting, or one that has passed (they roll to the next)."""
+    next meeting, those on the series that name no meeting, or one that has passed or no longer stands (they roll to the
+    next)."""
     from engine.series import SETTLED, next_instance, span
 
     series = entry.data["series"]
@@ -367,7 +390,7 @@ def _open_on(view: Any, entry: Any, today: date, here: ZoneInfo) -> int:
                 continue
             named = view.get("event", item.data["event"]) if item.data.get("event") else None
             days = span(named.data, here) if named is not None else None
-            sits = named.id if named is not None and days is not None and days[1] >= today else None
+            sits = named.id if days is not None and days[1] >= today and stands(named.data) else None
             if (sits or (upcoming.id if upcoming is not None else None)) == entry.id:
                 counted += 1
     return counted
@@ -416,7 +439,7 @@ def _sender_shown(sender: str | None, known: dict[str, str]) -> tuple[str | None
     person on file with the address, is shown alone; a bare address no one is on file for is shown as it is."""
     if not sender:
         return sender, None
-    display, address = parseaddr(sender)
+    display, address = name_and_address(sender)
     address = address.strip()
     if "@" not in address:
         return sender, None
@@ -427,35 +450,45 @@ def _sender_shown(sender: str | None, known: dict[str, str]) -> tuple[str | None
     return (person, address) if person else (address, None)
 
 
-def arrived(store: Any, cfg: Any, now: datetime) -> Inbox:
+def arrived(
+    store: Any,
+    cfg: Any,
+    now: datetime,
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    side: str | None = None,
+) -> Inbox:
     """Messages received within the configured hours, newest first, leaving out what a triage rule closed or set
-    aside; each is counted. Set-aside mail counts only while it is in the Set aside folder, not once confirmed."""
-    since = now - timedelta(hours=cfg.ui.today.mail_hours)
-    found, left_out, set_aside = [], 0, 0
+    aside; each is counted. Set-aside mail counts only while it is in the Set aside folder, not once confirmed. With
+    `since` and `until`, those of that stretch instead, however long ago it was. With `side`, those of the mailboxes
+    that serve it, or that serve no side. At most `ui.today.mail_max` are listed; `total` and `mailboxes` count all."""
+    since = since or now - timedelta(hours=cfg.ui.today.mail_hours)
+    until = until or now + timedelta(minutes=5)
+    found: list[tuple[datetime, Arrived]] = []
+    left_out, set_aside = 0, 0
     view = store.read()
-    known = {
-        str(v).strip().lower(): str(p.data["full_name"])
-        for p in view.list("person")
-        for v in all_values(p.data.get("how_to_reach"))
-        if "@" in str(v)
-    }
-    from engine.handled import _mail_requests
+
+    @cache
+    def on_side(source: str) -> bool:
+        serves = sides.watch_source_sides(view, cfg, source)
+        return side is None or not serves or side in serves
 
     ids: dict[int, set[str]] = {}
+    read: dict[int, Any] = {}
     # The messages that arrived in the window are read through the index on the day they arrived (from a day early, for
     # a time written with an offset); the exact moment is checked here.
     wanted = (since - timedelta(days=1)).astimezone(UTC).date().isoformat()
-    window: list[Any] = []
     for snap in view.snapshots_received_since(wanted):
         data = snap.data
         message = data.get("message")
-        if data.get("gone") or not message or not message.get("received"):
+        if data.get("gone") or not message or not message.get("received") or not on_side(data["source"]):
             continue
         try:
             received = moment(message["received"])
         except (TypeError, ValueError):
             continue
-        if not since <= received <= now + timedelta(minutes=5):
+        if not since <= received <= until:
             continue
         mark = data.get("set_aside")
         if mark:
@@ -466,31 +499,41 @@ def arrived(store: Any, cfg: Any, now: datetime) -> Inbox:
         if data.get("closed_by"):
             left_out += 1
             continue
-        window.append(snap)
-    handed = _mail_requests(view, [(s.data["source"], s.data["key"]) for s in window])
-    for snap in window:
-        data = snap.data
-        message = data["message"]
-        sender, address = _sender_shown(message.get("sender"), known)
-        held = [r for r in handed.get((data["source"], data["key"]), []) if r.data.get("source")]
         row = Arrived(
             snapshot=snap.id,
             source=data["source"],
             title=data["title"],
-            sender=sender,
+            sender=None,
             received=message["received"],
             unread=message.get("unread"),
             link=data.get("link"),
-            sender_address=address,
             version=snap.version,
-            saved=held[-1].data["source"] if held else None,
         )
         if message_ids := _message_ids(message):
             ids[id(row)] = message_ids
-        found.append(row)
-    found.sort(key=lambda a: moment(a.received), reverse=True)
-    found = _one_thread_each(found, ids)
-    return Inbox(items=found[: cfg.ui.today.mail_max], left_out=left_out, set_aside=set_aside)
+        read[id(row)] = data
+        found.append((received, row))
+    found.sort(key=lambda pair: pair[0], reverse=True)
+    rows = _one_thread_each([row for _, row in found], ids)
+    listed = rows[: cfg.ui.today.mail_max]
+    _say_who(view, listed, read)
+    mailboxes = Counter(row.source for row in rows)
+    return Inbox(items=listed, total=len(rows), mailboxes=mailboxes, left_out=left_out, set_aside=set_aside)
+
+
+def _say_who(view: Any, rows: list[Arrived], read: dict[int, Any]) -> None:
+    """Fill in what only a listed message needs: who sent it, and the saved copy of it the assistant was handed."""
+    from engine.handled import _mail_requests
+
+    known = known_addresses(view)
+    keys = {id(row): (row.source, read[id(row)]["key"]) for row in rows}
+    handed = _mail_requests(view, list(keys.values()))
+    for row in rows:
+        row.sender, address = _sender_shown(read[id(row)]["message"].get("sender"), known)
+        row.sender_address = address
+        row.sender_known = (address or name_and_address(row.sender or "")[1]).casefold() in known
+        held = [r for r in handed.get(keys[id(row)], []) if r.data.get("source")]
+        row.saved = held[-1].data["source"] if held else None
 
 
 def _message_ids(message: dict[str, Any]) -> set[str]:
@@ -505,19 +548,17 @@ def _one_thread_each(found: list[Arrived], ids: dict[int, set[str]]) -> list[Arr
     one row: a message of another source that names a message id the row already names is joined to it, newest first,
     and the source is named in `also_in`. A message with no ids, and two messages of one source, are never joined."""
     out: list[Arrived] = []
+    naming: dict[str, list[int]] = {}  # the rows that name each message id, by their place in `out`
     for row in found:
-        mine = ids.get(id(row))
-        twin = (
-            next((o for o in out if mine and mine & ids.get(id(o), set()) and o.source != row.source), None)
-            if mine
-            else None
-        )
-        if twin is None:
+        mine = ids.get(id(row)) or set()
+        joins = [place for m in mine for place in naming.get(m, []) if out[place].source != row.source]
+        place = min(joins, default=len(out))
+        if not joins:
             out.append(row)
-            continue
-        ids[id(twin)] |= mine
-        if row.source not in twin.also_in:
-            twin.also_in.append(row.source)
+        elif row.source not in out[place].also_in:
+            out[place].also_in.append(row.source)
+        for m in mine:
+            naming.setdefault(m, []).append(place)
     return out
 
 

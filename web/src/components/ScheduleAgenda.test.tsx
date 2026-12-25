@@ -38,10 +38,11 @@ async function open(content = NOT_MEETINGS, over: object = EXTRA) {
   return screen.findByRole("list", { name: "The week by day" });
 }
 
-test("a work week with no meeting is a list by day with Mon 23 headings, the due to-dos, the target, the day off and No meetings once", async () => {
+test("a work week with no meeting is a list by day with Mon 23 headings, the due to-dos, the target, the day off and nothing above them that says there is nothing", async () => {
   const list = await open();
   expect(document.querySelector("[data-grid]")).toBeNull();
-  expect(screen.getAllByText("No meetings")).toHaveLength(1);
+  expect(screen.queryByText("No entries")).toBeNull();
+  expect(document.querySelector("[data-summary]")).toHaveTextContent("2 due");
   const days = Array.from(list.querySelectorAll(":scope > li"));
   expect(days).toHaveLength(5);
   // The page's weekday-then-number form, never "26 Mon".
@@ -82,7 +83,7 @@ test("with a meeting in the week the grid stays, and the day off is hatched and 
   expect(document.querySelector(`ul[data-day="${TODAY}"]`)).not.toHaveAttribute("data-off");
   // The overdue to-do is in today's all-day band, so it is on the calendar and in its count.
   expect(await screen.findByText(/Pay the deposit/)).toBeInTheDocument();
-  expect(screen.getByText(/^1 meeting · 1 due$/)).toBeInTheDocument();
+  expect(screen.getByText(/^1 entry · 1 due$/)).toBeInTheDocument();
 });
 
 test("headings are the weekday then the number in the grid too", async () => {
@@ -92,4 +93,10 @@ test("headings are the weekday then the number in the grid too", async () => {
   const heads = Array.from(document.querySelectorAll("[data-grid] h3")).map((h) => h.textContent);
   expect(heads[0]).toBe("Today · Mon 26");
   expect(heads[1]).toBe("Tue 27");
+});
+
+test("a week that lists only a target day or a parcel doesn't say it has no entries (S-2525)", async () => {
+  await open(() => ({}), { ...EXTRA, overdue: [] });
+  expect(screen.getByRole("link", { name: "Target day: Spring catalog" })).toBeInTheDocument();
+  expect(screen.queryByText("No entries")).toBeNull();
 });

@@ -1,4 +1,4 @@
-import { calendarNames, addMonths, foldIdentical, clashGroups, type ClashLink, gridHours, hourLabel, hourOf, minutesOf, withoutAddress, mergeClashSpans, moveBy, placeOverlaps, rangeOf, rememberView, startOfMonth, startOfWeek, storedView, weekdayIndex } from "./calendar";
+import { calendarNames, addMonths, foldIdentical, clashGroups, type ClashLink, gridHours, hourLabel, hourOf, minutesOf, withoutAddress, mergeClashSpans, moveBy, placeOverlaps, rangeOf, rememberView, rememberWeekends, storedWeekends, startOfMonth, startOfWeek, storedView, weekdayIndex } from "./calendar";
 
 const MON = [0, 1, 2, 3, 4];
 
@@ -14,12 +14,12 @@ test("a week starts on the configured day and counts weekdays from Monday", () =
 
 test("each view's range: a day, the week's working days, the whole week, and six weeks for a month", () => {
   expect(rangeOf("day", "2026-10-28", 0, MON)).toEqual({ first: "2026-10-28", days: 1, shown: ["2026-10-28"] });
-  const work = rangeOf("work_week", "2026-10-28", 0, MON);
+  const work = rangeOf("week", "2026-10-28", 0, MON);
   expect([work.first, work.days, work.shown[0], work.shown.length, work.shown.at(-1)]).toEqual(["2026-10-26", 7, "2026-10-26", 5, "2026-10-30"]);
-  const week = rangeOf("week", "2026-10-28", 6, MON);
+  const week = rangeOf("week", "2026-10-28", 6, MON, undefined, true);
   expect([week.first, week.shown.length, week.shown[0], week.shown.at(-1)]).toEqual(["2026-10-25", 7, "2026-10-25", "2026-10-31"]);
   // Working days that don't start on the week's first day are still the working days.
-  expect(rangeOf("work_week", "2026-10-28", 6, MON).shown).toEqual(["2026-10-26", "2026-10-27", "2026-10-28", "2026-10-29", "2026-10-30"]);
+  expect(rangeOf("week", "2026-10-28", 6, MON).shown).toEqual(["2026-10-26", "2026-10-27", "2026-10-28", "2026-10-29", "2026-10-30"]);
   const month = rangeOf("month", "2026-10-28", 0, MON);
   expect([month.first, month.days, month.shown.length, month.shown.at(-1)]).toEqual(["2026-09-28", 42, 42, "2026-11-08"]);
 });
@@ -28,7 +28,7 @@ test("the arrows move a day, a week or a month, keeping the day of the month whe
   expect(moveBy("day", "2026-10-28", 1)).toBe("2026-10-29");
   expect(moveBy("day", "2026-10-28", -7)).toBe("2026-10-21");
   expect(moveBy("week", "2026-10-28", 1)).toBe("2026-11-04");
-  expect(moveBy("work_week", "2026-10-28", -1)).toBe("2026-10-21");
+  expect(moveBy("week", "2026-10-28", -1)).toBe("2026-10-21");
   expect(moveBy("month", "2026-10-28", 1)).toBe("2026-11-28");
   expect(addMonths("2026-01-31", 1)).toBe("2026-02-28");
   expect(addMonths("2026-03-31", -1)).toBe("2026-02-28");
@@ -73,18 +73,21 @@ test("entries that overlap share the width side by side, and ones that don't kee
 
 test("the view is remembered, and a browser that won't keep it gives the default", () => {
   window.localStorage.clear();
-  expect(storedView()).toBe("work_week");
+  expect(storedView()).toBe("week");
   rememberView("month");
   expect(storedView()).toBe("month");
   window.localStorage.setItem("cockpit:schedule-view", "fortnight");
-  expect(storedView()).toBe("work_week");
+  expect(storedView()).toBe("week");
+  // A browser that kept the work week from before the two weeks became one gets the week.
+  window.localStorage.setItem("cockpit:schedule-view", "work_week");
+  expect(storedView()).toBe("week");
   const blocked = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
     throw new Error("blocked");
   });
   const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw new Error("blocked");
   });
-  expect(storedView()).toBe("work_week");
+  expect(storedView()).toBe("week");
   expect(() => rememberView("day")).not.toThrow();
   blocked.mockRestore();
   set.mockRestore();
@@ -176,6 +179,24 @@ test("a calendar's label never says the account's address or the start of it", (
   expect(withoutAddress("Holidays", "x@example.com")).toBe("Holidays");
 });
 
+test("the start of an address is taken off only where the app wrote it, never from a name the person gave or from inside a word (S-2432)", () => {
+  const kept: Array<[string, string]> = [
+    ["Your calendar", "al@example.com"],
+    ["Planning", "ann@example.com"],
+    ["Personal", "a@example.com"],
+    ["Shared calendar", "ed@example.com"],
+    ["Home calendar", "me@example.com"],
+    ["Sam's races", "sam@example.com"],
+    ["Team Samples", "sam@example.com"],
+    ["Sam", "sam@example.com"],
+    ["Races for Sam", "sam@example.com"],
+  ];
+  for (const [label, account] of kept) expect(withoutAddress(label, account), label).toBe(label);
+  // The app's own form, and a whole address, still never show.
+  expect(withoutAddress("Your calendar, sam", "sam@example.com")).toBe("Your calendar");
+  expect(withoutAddress("Your calendar, SAM@example.com", "sam@example.com")).toBe("Your calendar");
+});
+
 test("identical entries fold into one with a count, in the order each first appears", () => {
   const items = [
     { title: "Holiday", id: 1 },
@@ -212,14 +233,41 @@ describe("calendarNames", () => {
     const names = calendarNames([cal("a", "Family", "avery.lane@example.com", ["SIDE-P"]), cal("b", "Your calendar, avery.lane.home", "avery.lane.home@example.com", ["SIDE-P"]), cal("c", "Holidays", "x@example.com", []), cal("d", "Calendar, x@example.com", "x@example.com", [])], side, words);
     expect([names.get("a"), names.get("b"), names.get("c"), names.get("d")]).toEqual(["Family", "Personal", "Holidays", "Calendar"]);
   });
+
+  test("a name the person gave stays whatever their address is, even with their own name in it (S-2432)", () => {
+    const names = calendarNames([cal("a", "Sam's races", "sam@example.com", ["SIDE-P"]), cal("b", "Planning", "ann@example.com", ["SIDE-W"]), cal("c", "Dinner @ home", "x@example.com", ["SIDE-P"])], side, words);
+    expect([names.get("a"), names.get("b"), names.get("c")]).toEqual(["Sam's races", "Planning", "Dinner @ home"]);
+  });
 });
 
-test("a work week holds the whole week when today is a day off, so no day is skipped and today is in it", () => {
+test("the week holds the whole week when today is a day off and nothing was chosen, so no day is skipped; the switch decides once chosen", () => {
   const week = ["2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13", "2026-11-14", "2026-11-15"];
   // A Saturday and a Sunday; the week starts on Monday (0) and the working days are Monday to Friday.
-  expect(rangeOf("work_week", "2026-11-14", 0, MON, "2026-11-14").shown).toEqual(week);
-  expect(rangeOf("work_week", "2026-11-15", 0, MON, "2026-11-15").shown).toEqual(week);
+  expect(rangeOf("week", "2026-11-14", 0, MON, "2026-11-14").shown).toEqual(week);
+  expect(rangeOf("week", "2026-11-15", 0, MON, "2026-11-15").shown).toEqual(week);
   // Another week, or a working day, is the working days alone.
-  expect(rangeOf("work_week", "2026-11-21", 0, MON, "2026-11-14").shown).toHaveLength(5);
-  expect(rangeOf("work_week", "2026-11-12", 0, MON, "2026-11-12").shown).toHaveLength(5);
+  expect(rangeOf("week", "2026-11-21", 0, MON, "2026-11-14").shown).toHaveLength(5);
+  expect(rangeOf("week", "2026-11-12", 0, MON, "2026-11-12").shown).toHaveLength(5);
+  // Show weekends on: all seven on any week; off: the working days even when today is a weekend day.
+  expect(rangeOf("week", "2026-11-12", 0, MON, "2026-11-12", true).shown).toEqual(week);
+  expect(rangeOf("week", "2026-11-14", 0, MON, "2026-11-14", false).shown).toHaveLength(5);
+});
+
+test("the Show weekends choice is remembered, and a browser that won't keep it says none was made", () => {
+  window.localStorage.clear();
+  expect(storedWeekends()).toBeNull();
+  rememberWeekends(true);
+  expect(storedWeekends()).toBe(true);
+  rememberWeekends(false);
+  expect(storedWeekends()).toBe(false);
+  const blocked = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+    throw new Error("blocked");
+  });
+  const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("blocked");
+  });
+  expect(storedWeekends()).toBeNull();
+  expect(() => rememberWeekends(true)).not.toThrow();
+  blocked.mockRestore();
+  set.mockRestore();
 });

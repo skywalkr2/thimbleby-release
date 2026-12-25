@@ -57,15 +57,25 @@ def test_every_replay_passes_with_its_packet_built_in_a_helper(template, monkeyp
     by_root: dict = {}
     original = dispatcher.process
 
+    built: set = set()  # the workspaces where a run asked for a packet (a run that finds nothing to ask builds none)
+
     def through_a_helper(ws, store, cfg, router, request_id, **how):
         pool = by_root.get(ws.root) or by_root.setdefault(ws.root, pools(ws.root))
+        if not hasattr(pool, "_counted"):
+            asked = pool.build
+
+            def counted(*args, **kwargs):
+                built.add(ws.root)
+                return asked(*args, **kwargs)
+
+            pool.build, pool._counted = counted, True
         return original(ws, store, cfg, router, request_id, pool=pool, **how)
 
     monkeypatch.setattr(dispatcher, "process", through_a_helper)
     report = evaluate_replays(template, stub=True, runs=1, env={})
     failed = [(r.case, r.missing + r.forbidden + [r.error or ""]) for r in report.results if not r.passed]
     assert not failed
-    assert by_root and all(p.pids() for p in by_root.values()), "a helper built them"
+    assert built and all(by_root[root].pids() for root in built), "a helper built them"
     assert [(p.fallbacks, p.rebuilds) for p in by_root.values()] == [(0, 0)] * len(by_root)
 
 

@@ -126,8 +126,19 @@ def test_with_mail_left_out_there_is_nothing_to_wait_for_and_people_is_by_hand_o
     assert _steps(c)["mail"]["skipped"] and not _steps(c)["mail"]["done"]
     assert (shown["reading"]["state"], shown["reading"]["why"]) == ("none", "no_mail")
     assert shown["people_by_hand"] is True
-    # The walkthrough accepts the waiting screen as a place to be kept.
-    assert c.post("/api/setup/walkthrough", json={"step": "reading"}).json()["step"] == "reading"
+    # The waiting screen can be kept, but with nothing being read it is never where the walkthrough resumes: it goes on
+    # to the screen after it (S-1798).
+    assert c.post("/api/setup/walkthrough", json={"step": "reading"}).json()["step"] == "people"
+
+
+def test_the_view_names_the_words_that_can_be_a_companys_from_the_setting(tmp_path):
+    """S-2405: the People step hints beside a typed name that holds one; the words are the workspace's own setting."""
+    ws, c = _fresh(tmp_path)
+    assert "bank" in _view(c)["company_words"]
+    ui = ws.config_dir / "ui.yaml"
+    kept = ui.read_text(encoding="utf-8") if ui.exists() else ""
+    ui.write_text(kept + "\nwalkthrough: {not_people_names: [Harbor, ' ', guild]}\n", encoding="utf-8")
+    assert _view(c)["company_words"] == ["guild", "harbor"]
 
 
 def test_with_no_ai_account_there_is_no_wait_even_with_mail_read(tmp_path):

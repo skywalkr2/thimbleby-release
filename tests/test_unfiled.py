@@ -129,3 +129,21 @@ def test_filing_an_item_whose_project_changed_since_the_person_saw_it_is_refused
     assert refused.status_code == 409
     assert store.read().get("action", action.id).data["project"] == projects[1]
     assert store.read().get("note", ids["note"]).data.get("project") is None, "one change: all of it or none of it"
+
+
+def test_filing_several_when_one_changed_since_it_was_read_files_none_and_says_which_reason(api):
+    """S-1496: the screen says it failed, so nothing of it is saved, and the reason is the refused item's own."""
+    client, store = api
+    ids = made(store)
+    project = store.read().list("project")[0].id
+    view = store.read()
+    items = [{"kind": k, "id": v, "read_version": view.get(k, v).version} for k, v in ids.items()]
+    fact = view.get("fact", ids["fact"])
+    with store.transaction() as tx:  # filed somewhere and taken out again since the screen was read
+        filed = tx.update("fact", fact.id, {"project": project}, PERSON, read_version=fact.version)
+        tx.update("fact", fact.id, {"project": None}, PERSON, read_version=filed.version)
+    refused = client.post("/api/unfiled/file", json={"project": project, "items": items})
+    assert refused.status_code == 409
+    assert "another change in it" not in refused.json()["detail"]
+    assert client.get("/api/unfiled").json()["count"] == 4
+    assert not [s for s in store.read().list("signal") if s.data["kind"] == "edited"]

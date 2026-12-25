@@ -8,14 +8,34 @@ when an address is looked up.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from engine.storage import WriteContext
 
+#: One email address as a person types it: no name, no brackets, never two in one.
+_ONE_ADDRESS = re.compile(r"[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+")
+
+
+def one_email_address(text: str) -> bool:
+    """Whether a text the person typed is one email address and nothing else."""
+    return _ONE_ADDRESS.fullmatch(text) is not None
+
 
 def _squash(value: Any) -> str:
     return " ".join(str(value).split())
+
+
+def known_addresses(view: Any) -> dict[str, str]:
+    """Every contact detail on file in lower case, with the full name of the person who has it."""
+    return {
+        value.casefold(): str(p.data["full_name"])
+        for p in view.list("person")
+        for values in reach_lists(p.data.get("how_to_reach")).values()
+        for value in values
+        if "@" in value
+    }
 
 
 def values_of(held: Any) -> list[str]:

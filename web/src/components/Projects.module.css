@@ -5,7 +5,16 @@
 }
 /* A project's name is in the text colour, underlined only under the pointer or the cursor: a list of names is not a list of loud links,
    and the one primary button stays the loudest thing on the page. */
+/* The dot of a heading's side stands clear of the name, by the room every side mark has. */
+.sideDot { margin-inline-end: var(--space-2); }
 .name { color: var(--text); text-decoration: none; font-weight: var(--weight-semibold); }
 .name:hover, .name:focus-visible { color: var(--accent-text); text-decoration: underline; }
 /* The status cell: the typed status, and under it the reasons the data disagrees, which wrap at their spaces on their own line. */
 .status { min-width: 9rem; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); white-space: normal; }
+/* Squeezed (a narrow window, a large text size, or beside the pane), the table gives each value one share: the status then ends
+   in an ellipsis, its whole value the cell's title, and the reasons wrap at their spaces under it, as the table's other
+   values do. */
+@container (max-width: 40rem) {
+  .status { min-width: 0; max-width: 100%; }
+  .statusPill { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+}

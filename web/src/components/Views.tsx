@@ -20,6 +20,7 @@ import { Select } from "../ui/Select";
 import { Field } from "./PersonForm";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import styles from "./Views.module.css";
+import { type UndoReport } from "../lib/undo-outcome";
 
 type View = S["WorkViewView"];
 type Part = "all" | "name" | "projects";
@@ -33,10 +34,7 @@ export function Views() {
   // A view is a list inside one side of the person's work, so there is nothing to make until they have one.
   if ((state.data?.sides ?? []).length === 0) return null;
   const rows = views.data ?? [];
-  const undoOf = (applied: S["ViewApplied"]) => async () => {
-    const report = await api.undo(applied.changeset);
-    if (!report.restored.length) throw new Error("not undone");
-  };
+  const undoOf = (applied: S["ViewApplied"]) => () => api.undo(applied.changeset);
   const menu = (v: View): MenuAction[] => [
     { id: "rename", label: t("views.rename"), run: () => setEditing({ view: v, part: "name" }) },
     { id: "projects", label: t("views.change_projects"), run: () => setEditing({ view: v, part: "projects" }) },
@@ -85,7 +83,7 @@ export function Views() {
   );
 }
 
-function ViewDrawer(props: { view?: View; part: Part; undoOf: (applied: S["ViewApplied"]) => () => Promise<void>; onClose: () => void }) {
+function ViewDrawer(props: { view?: View; part: Part; undoOf: (applied: S["ViewApplied"]) => () => Promise<UndoReport>; onClose: () => void }) {
   const { t } = useWords();
   const act = useAct();
   const first = useFirstField<HTMLFormElement>();

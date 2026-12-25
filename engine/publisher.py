@@ -29,16 +29,26 @@ import secrets
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from engine import act_sides, acts, outward
+from pydantic import ValidationError
+
+from engine import act_codes, act_sides, acts, channels_mailbox, outward
 from engine.applier import apply_for_publisher
 from engine.channels import ChannelFailed, ChannelNotSent, ChannelSent, ChannelUndone, ChannelUnknown, call_channel
 from engine.config import Config
 from engine.storage import Store, StoreError
 
 log = logging.getLogger(__name__)
+
+
+def log_place(*args: Any, **kwargs: Any) -> None:
+    """Where a channel's call failed (its type and frames, never its message), through the app's log."""
+    from engine.app_log import log_place as write
+
+    write(*args, **kwargs)
+
 
 # Acts being carried out right now in this process, by workspace database. A send claims its act before the first
 # state change and releases it when the call ends (however it ends), so a later send never settles, reopens or repeats
@@ -56,6 +66,8 @@ class SendResult:
     id: str
     status: str
     reason: str | None = None
+    #: For one taken back: its service gave no clear answer, so it may or may not have come back.
+    unclear: bool = False
 
 
 def _plain(did: Any) -> dict[str, Any] | None:
@@ -87,6 +99,8 @@ class Publisher:
         self.store, self.cfg = store, cfg
         self.now = now or (lambda: datetime.now(UTC))
         self.new_key = new_key or (lambda: secrets.token_hex(16))
+        #: The contexts kept from one act to the next while several go out (`together`), by channel and account.
+        self._kept: dict[tuple[str, str | None], Any] | None = None
 
     @contextlib.contextmanager
     def _claim(self, act_id: str) -> Iterator[bool]:
@@ -118,13 +132,50 @@ class Publisher:
 
     @contextlib.contextmanager
     def _context(self, channel: Any, account: str | None) -> Iterator[Any]:
-        """The context for one call to a channel: built for the act's own account, and its web client closed after."""
+        """The context for one call to a channel: built for the act's own account, and its web client closed after, or
+        kept for the next act on that account while several are carried out (`together`)."""
+        if self._kept is not None:
+            key = (channel.name, account)
+            if key not in self._kept:
+                self._kept[key] = self.store.plugins.channel_context(channel.name, account, self.store.path.parent)
+            yield self._kept[key]
+            return
         context = self.store.plugins.channel_context(channel.name, account, self.store.path.parent)
         try:
             yield context
         finally:
             if context.web is not None:
                 context.web.close()
+
+    @contextlib.contextmanager
+    def together(self) -> Iterator[None]:
+        """Carry out several acts, one after another on this thread, over one connection per account: each account's
+        context, and a plain mailbox's signed-in connection, is kept until the block ends."""
+        self._kept = {}
+        try:
+            with channels_mailbox.kept_open():
+                yield
+        finally:
+            kept, self._kept = self._kept, None
+            for context in kept.values():
+                if context.web is not None:
+                    context.web.close()
+
+    def pass_over(self, act_id: str, reason: str, *, unclear: bool = False) -> None:
+        """An act whose turn came couldn't be carried out: say why on it and take it out of the line. `unclear` says
+        that one asked back may have come back all the same. One another click carried out, or took back, meanwhile is
+        left as it is."""
+        with contextlib.suppress(StoreError):
+            self._op(
+                {
+                    "op": "act.passed_over",
+                    "id": act_id,
+                    "reason": reason,
+                    "unclear": unclear,
+                    "at": self.now().isoformat(),
+                },
+                "An act couldn't be carried out",
+            )
 
     # ---- sending -----------------------------------------------------------------------------------------------------
 
@@ -141,10 +192,10 @@ class Publisher:
         view = self.store.read()
         found = view.get("act", act_id)
         if found is None:
-            raise StoreError(f"act {act_id} doesn't exist")
+            raise StoreError(f"act {act_id} doesn't exist", code="missing_record")
         data = found.data
         if data["status"] != "approved" or data["approved"] is None:
-            raise StoreError(f"this act can't be sent: it is {data['status']}, not approved")
+            raise StoreError(f"this act can't be sent: it is {data['status']}, not approved", code="act_cant_go_out")
         channel = acts.channel_of(self.store.plugins, data["channel"])
         if channel is None:
             raise StoreError(f"there is no channel {data['channel']} to send it with")
@@ -155,6 +206,10 @@ class Publisher:
         if now_print != covered["fingerprint"]:
             self._stale(act_id, acts.what_changed(covered["covers"], now_parts))
             return SendResult(act_id, "stale")
+        # A password or a code the person didn't tick, stored since their yes, asks for a new one.
+        if act_codes.unseen(self.store, self.cfg, data):
+            self._stale(act_id, [act_codes.CHANGED])
+            return SendResult(act_id, "stale")
         # The sides the act uses are checked again before anything is called: each added side must still be allowed.
         if (why := act_sides.problem(view, self.cfg, data, now_parts)) is not None:
             raise StoreError(why)
@@ -164,18 +219,15 @@ class Publisher:
         outgoing = acts.outgoing(view, act_id, data)
         if (why := acts.acting_problem(self.cfg, self.store.plugins, data)) is not None:
             raise StoreError(why)
+        if (why := acts.saved_content_problem(self.store.plugins, data)) is not None:
+            raise StoreError(why)
         outward.check_outgoing(view, self.cfg, acts.part_labels(view, self.cfg, data), acts.recipient_names(view, data))
         from engine.names import People
 
-        if (
-            why := acts.audience_problem(
-                view,
-                People(self.store, self.cfg),
-                data["sources"],
-                acts.act_recipients(view, data),
-                data.get("records") or [],
-            )
-        ) is not None:
+        people = People(self.store, self.cfg)
+        why = acts.audience_problem(view, people, data["sources"], acts.act_recipients(view, data))
+        # A limit found since the yes is one the person has not passed.
+        if (why := why or acts.limit_unseen(view, people, data)) is not None:
             raise StoreError(why)
         key = self.new_key()
         self._op(
@@ -193,7 +245,7 @@ class Publisher:
             with self._context(channel, data.get("account")) as context:
                 answer = call_channel(channel.send, (outgoing, key), context)
         except Exception as err:  # a timeout or a lost connection: the act stays `sending` until the service is asked
-            log.warning("the channel %s gave no answer for act %s: %s", channel.name, act_id, type(err).__name__)
+            log_place(log, f"the channel {channel.name} gave no answer for act {act_id}", err)
             return SendResult(act_id, "sending")
         return self._answered(act_id, key, answer)
 
@@ -243,11 +295,12 @@ class Publisher:
         view = self.store.read()
         found = view.get("act", act_id)
         if found is None:
-            raise StoreError(f"act {act_id} doesn't exist")
+            raise StoreError(f"act {act_id} doesn't exist", code="missing_record")
         data = found.data
         if data["status"] != "sent" or not data.get("undo_requested_at"):
             raise StoreError(
-                f"this act can't be taken back: it is {data['status']}, and taking it back wasn't asked for"
+                f"this act can't be taken back: it is {data['status']}, and taking it back wasn't asked for",
+                code="act_cant_be_taken_back",
             )
         channel = acts.channel_of(self.store.plugins, data["channel"])
         if channel is None or channel.undo is None:
@@ -258,21 +311,29 @@ class Publisher:
             with self._context(channel, data.get("account")) as context:
                 answer = call_channel(channel.undo, (outgoing, data["service_id"]), context)
         except Exception as err:  # no clear answer: the act stays sent and the person looks in the service
-            log.warning("the channel %s gave no answer to undoing act %s: %s", channel.name, act_id, type(err).__name__)
+            log_place(log, f"the channel {channel.name} gave no answer to undoing act {act_id}", err)
             answer = None
         if isinstance(answer, ChannelUndone):
             self._op({"op": "act.undone", "id": act_id, "at": at}, "A sent act was taken back")
             return SendResult(act_id, "undone")
+        unclear = not isinstance(answer, ChannelFailed)
         failure = (
             answer
             if isinstance(answer, ChannelFailed)
             else ChannelFailed("outage", self.cfg.language.messages.undo_no_answer)
         )
         self._op(
-            {"op": "act.undo_failed", "id": act_id, "kind": failure.kind, "reason": failure.reason, "at": at},
+            {
+                "op": "act.undo_failed",
+                "id": act_id,
+                "kind": failure.kind,
+                "reason": failure.reason,
+                "unclear": unclear,
+                "at": at,
+            },
             "A sent act could not be taken back",
         )
-        return SendResult(act_id, "failed", failure.reason)
+        return SendResult(act_id, "failed", failure.reason, unclear=unclear)
 
     # ---- settling what an earlier attempt left open ------------------------------------------------------------------
 
@@ -280,12 +341,10 @@ class Publisher:
         """Ask the channel about every act left `sending` by an earlier attempt, so what it did is known before a send.
         An act this process is sending right now is left alone."""
         settled = []
-        for f in self.store.read().list("act"):
-            if f.data["status"] != "sending":
-                continue
+        for f in self.store.read().find("act", {"status": "sending"}):
             with self._claim(f.id) as got:  # an act whose delivery is still going on isn't settled
-                if got:
-                    settled.append(self._settle(f.id, f.data))
+                if got and (result := self._settle(f.id, f.data)) is not None:
+                    settled.append(result)
         return settled
 
     def resume(self) -> list[SendResult]:
@@ -298,14 +357,19 @@ class Publisher:
         """Mark every approved act stale whose yes no longer covers it (an address that moved, a template updated).
         Read before an act is shown, so the screen never offers a yes that was given on something else."""
         marked: list[SendResult] = []
-        for found in self.store.read().list("act"):
-            if found.data["status"] != "approved" or found.data["approved"] is None:
+        for found in self.store.read().find("act", {"status": "approved"}):
+            if found.data["approved"] is None:
                 continue
             view = self.store.read()
             now_print, now_parts = acts.current_fingerprint(view, self.store.plugins, found.data)
+            changed = None
             if now_print != found.data["approved"]["fingerprint"]:
+                changed = acts.what_changed(found.data["approved"]["covers"], now_parts)
+            elif act_codes.unseen(self.store, self.cfg, found.data):
+                changed = [act_codes.CHANGED]
+            if changed is not None:
                 try:
-                    self._stale(found.id, acts.what_changed(found.data["approved"]["covers"], now_parts))
+                    self._stale(found.id, changed)
                 except StoreError:
                     # Another read (or a send) changed the act first: when it is no longer approved there is nothing
                     # left to mark, and a read never fails over it. Any other refusal is raised.
@@ -315,7 +379,39 @@ class Publisher:
                 marked.append(SendResult(found.id, "stale"))
         return marked
 
-    def _settle(self, act_id: str, data: dict[str, Any]) -> SendResult:
+    def settle_open(
+        self, waiting: dict[str, tuple[int, datetime]], *, after_seconds: int, tries: int
+    ) -> list[SendResult]:
+        """One pass over the acts left `sending` with no answer: each is asked about once its wait is over, and never
+        sent again. What the channel says settles it (sent, or never went out and reopened); no answer waits twice as
+        long as the last wait, and after `tries` asks with none the act becomes `uncertain`. `waiting` is kept by the
+        caller from pass to pass: how many times each act was asked and when it is next asked. An act first seen here
+        is asked after `after_seconds`, so a delivery still going on is not asked about early."""
+        now = self.now()
+        done: list[SendResult] = []
+        open_ids = set()
+        for f in self.store.read().find("act", {"status": "sending"}):
+            open_ids.add(f.id)
+            asked, due = waiting.get(f.id, (0, now + timedelta(seconds=after_seconds)))
+            waiting.setdefault(f.id, (asked, due))
+            if now < due:
+                continue
+            with self._claim(f.id) as got:  # an act whose delivery is still going on isn't asked about
+                if not got:
+                    continue
+                result = self._settle(f.id, f.data, final=asked + 1 >= tries)
+            if result is None:
+                waiting[f.id] = (asked + 1, now + timedelta(seconds=after_seconds * 2 ** (asked + 1)))
+            else:
+                done.append(result)
+                waiting.pop(f.id, None)
+        for gone in set(waiting) - open_ids:
+            del waiting[gone]
+        return done
+
+    def _settle(self, act_id: str, data: dict[str, Any], *, final: bool = True) -> SendResult | None:
+        """What the channel says happened to an act left `sending`. With no answer it becomes `uncertain` when `final`,
+        and otherwise nothing is changed and None is returned, so it can be asked again."""
         key = data["attempt_key"]
         at = self.now().isoformat()
         channel = acts.channel_of(self.store.plugins, data["channel"])
@@ -327,16 +423,17 @@ class Publisher:
             with self._context(channel, data.get("account")) as context:
                 answer = call_channel(channel.status, (key,), context)
         except Exception as err:
-            log.warning(
-                "the channel %s couldn't say what happened to act %s: %s", channel.name, act_id, type(err).__name__
-            )
+            log_place(log, f"the channel {channel.name} couldn't say what happened to act {act_id}", err)
             answer = None
         if isinstance(answer, ChannelSent):
-            self._op(
-                {"op": "act.sent", **_sent(act_id, key, answer, at)},
-                "An act went out",
-            )
-            return SendResult(act_id, "sent")
+            try:
+                self._op({"op": "act.sent", **_sent(act_id, key, answer, at)}, "An act went out")
+                return SendResult(act_id, "sent")
+            except ValidationError as err:  # an answer that can't be read is no answer, and holds up no other act
+                log_place(log, f"the channel {channel.name} answered act {act_id} with what can't be read", err)
+                answer = None
+        if not final and not isinstance(answer, ChannelNotSent):
+            return None
         if isinstance(answer, ChannelNotSent):
             self._op({"op": "act.reopen", "id": act_id, "attempt_key": key, "at": at}, "An act never went out")
             return SendResult(act_id, "approved")

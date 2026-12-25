@@ -108,6 +108,7 @@ export function useSignInReturn(): HandedBack | null {
     void (async () => {
       let message = t(`sign_in.return.${outcome}`);
       if (outcome === "refused") message = refusedWords(error, detail, t);
+      if (outcome === "failed" && error === "unnamed") message = t("sign_in.return.no_account");
       if (outcome === "different") message = t("sign_in.return.different", { address, expected });
       if (outcome === "done") {
         message = again ? t("sign_in.return.refreshed", { address: again }) : t("sign_in.return.done_generic");

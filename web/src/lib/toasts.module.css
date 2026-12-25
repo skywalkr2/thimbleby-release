@@ -28,7 +28,7 @@
   background: transparent; color: inherit; cursor: pointer;
 }
 .action:hover, .dismiss:hover { background: var(--text-muted); }
-.toast :focus-visible { box-shadow: 0 0 0 2px var(--text), 0 0 0 4px var(--canvas); }
+.toast :focus-visible { box-shadow: 0 0 0 2px var(--text), 0 0 0 4px var(--canvas); outline: var(--focus-outline); }
 @media (prefers-reduced-motion: no-preference) {
   .toast { animation: rise var(--dur-base) var(--ease-out); }
   @keyframes rise { from { transform: translateY(8px); opacity: 0; } }

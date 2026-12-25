@@ -1,7 +1,10 @@
 """Adapter for a command-line agent run as a program, signed in as the person (design 6.16, agent mode).
 
-The agent runs locked down in a scratch folder of its own, outside the workspace: it gets the packet on its input or
-as a file there, and answers on its output or in the folder's `outbox/`. It sees only PATH, HOME, the language
+The agent runs locked down in a scratch folder of its own, made for the run and removed after it: under the workspace's
+private folder while the app runs (`use_scratch_root`), in the system's temporary folder otherwise. It gets the packet
+on its input or as a file there, and answers on its output or in the folder's `outbox/`. A stop of the app ends every
+agent still running, with everything it started, and removes their folders (`end_agent_runs`); a folder a crash left
+behind is removed at the next start (`sweep_scratch`). It sees only PATH, HOME, the language
 settings, the user name (where a system keychain keeps its sign-in), the temporary folder and the variables the account
 lists. The command, its locked-down flags, how the packet goes in and where the answer comes out are all the account's
 settings; `lockdown_test()` checks that the flags hold.
@@ -13,6 +16,7 @@ then, and only for a run that failed, that output is read as its error report.
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import json
 import logging
@@ -24,6 +28,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -62,16 +67,28 @@ IDENTITY_CHARS = 200
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
+#: Windows' flags for a program the app starts: a process group of its own, and a console that is never shown. The app
+#: has no console of its own, so without the second Windows opens a visible console window for every run.
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NO_WINDOW = 0x08000000
+
+
+def _windows() -> bool:
+    return os.name == "nt"
+
 
 def _end_tree(process: subprocess.Popen) -> None:
     """End the program and every process it started: its whole process group where there are groups, its process tree
     otherwise."""
-    if os.name == "posix":
+    if not _windows():
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
     else:
         subprocess.run(  # noqa: S603, S607 - the system's own tool, arguments as a list, no shell
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False
+            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+            capture_output=True,
+            check=False,
+            creationflags=CREATE_NO_WINDOW,
         )
     with contextlib.suppress(OSError):
         process.kill()
@@ -79,10 +96,11 @@ def _end_tree(process: subprocess.Popen) -> None:
 
 def run_in_group(args: list[str], *, input: str = "", timeout: float | None = None, **options: Any) -> Any:
     """`subprocess.run` for a program that may start others: it runs in a group of its own, and when the time is up the
-    whole group is ended, not only the program, so nothing it started keeps running unseen."""
+    whole group is ended, not only the program, so nothing it started keeps running unseen. On Windows it opens no
+    console window. While it runs it is known to `end_agent_runs`, so a stop of the app ends it too."""
     options.pop("capture_output", None)
     group: dict[str, Any] = (
-        {"start_new_session": True} if os.name == "posix" else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        {"creationflags": CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW} if _windows() else {"start_new_session": True}
     )
     with subprocess.Popen(  # noqa: S603 - the account's own program, arguments as a list, no shell
         args,
@@ -92,6 +110,8 @@ def run_in_group(args: list[str], *, input: str = "", timeout: float | None = No
         **group,
         **options,
     ) as process:
+        with _LIVE_LOCK:
+            _live_processes.add(process)
         try:
             out, err = process.communicate(input, timeout=timeout)
         except subprocess.TimeoutExpired as late:
@@ -101,14 +121,112 @@ def run_in_group(args: list[str], *, input: str = "", timeout: float | None = No
         except BaseException:
             _end_tree(process)
             raise
+        finally:
+            with _LIVE_LOCK:
+                _live_processes.discard(process)
         return subprocess.CompletedProcess(args, process.returncode, out, err)
+
+
+# ---- scratch folders and the runs going on ------------------------------------------------------------------------
+
+#: The start of the name of the folder, in the system's temporary space, that holds one workspace's agent runs.
+SCRATCH_FOLDER = "thimbleby-agent-runs"
+#: How a scratch folder in the system's temporary folder is named, so one a stop left there is found again.
+TEMP_PREFIX = "cockpit-agent-"
+#: Kept beyond the longest time an agent may run before a scratch folder left behind counts as one no run uses.
+SWEEP_MARGIN_SECONDS = 60.0
+
+_LIVE_LOCK = threading.Lock()
+_live_processes: set[subprocess.Popen] = set()
+_live_folders: set[Path] = set()
+_scratch_root: Path | None = None
+
+
+def use_scratch_root(root: Path | None) -> None:
+    """Make every agent run's scratch folder inside `root` from now on (a workspace's `scratch_root_for`); None puts
+    them back in the system's temporary folder."""
+    global _scratch_root
+    _scratch_root = Path(root) if root is not None else None
+
+
+def scratch_root_for(workspace_root: Path) -> Path:
+    """Where one workspace's agent runs keep their scratch folders: a folder of its own in the system's temporary space,
+    named for the workspace, outside the workspace. A run's folder never sits beside the workspace's private files (its
+    sign-in token, its database), so nothing an agent finds by looking around its folder belongs to the workspace."""
+    import hashlib
+    import tempfile
+
+    digest = hashlib.sha256(str(Path(workspace_root).resolve()).encode("utf-8")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"{SCRATCH_FOLDER}-{digest}"
+
+
+def longest_run_seconds(cfg: Any) -> float:
+    """The longest any agent program may run under these settings: a run, a version read or a sign-in read."""
+    from engine.config.schema import AgentSettings, ProviderSettings
+
+    longest = [
+        float(ProviderSettings.model_fields["timeout_seconds"].default),
+        float(AgentSettings.model_fields["version_timeout_seconds"].default),
+        float(AgentSettings.model_fields["identity_timeout_seconds"].default),
+    ]
+    for provider in getattr(getattr(cfg, "ai", None), "providers", {}).values():
+        if provider.adapter != CliAgentAdapter.name or provider.agent is None:
+            continue
+        agent = provider.agent
+        longest += [float(provider.timeout_seconds), agent.version_timeout_seconds, agent.identity_timeout_seconds]
+    return max(longest)
+
+
+def sweep_scratch(older_than: float, root: Path | None = None, now: float | None = None) -> int:
+    """Remove the scratch folders no run can still be using: those in `root` (default: the one in use) and those this
+    adapter made in the system's temporary folder, last changed more than `older_than` seconds ago and not in use by a
+    run of this process. Returns how many were removed. Called once at start."""
+    now = time.time() if now is None else now
+    places: list[Path] = []
+    root = root if root is not None else _scratch_root
+    if root is not None and root.is_dir():
+        places += [p for p in root.iterdir() if p.is_dir()]
+    with contextlib.suppress(OSError):
+        places += [p for p in Path(tempfile.gettempdir()).glob(f"{TEMP_PREFIX}*") if p.is_dir()]
+    with _LIVE_LOCK:
+        live = set(_live_folders)
+    removed = 0
+    for folder in places:
+        try:
+            old = now - folder.stat().st_mtime > older_than
+        except OSError:
+            continue
+        if old and folder not in live:
+            shutil.rmtree(folder, ignore_errors=True)
+            removed += not folder.exists()
+    return removed
+
+
+def end_agent_runs(*, remove_folders: bool = True) -> None:
+    """End every agent program this process is running, with everything each started, and (with `remove_folders`)
+    remove the scratch folders of runs still going on: what a run left in its folder (the packet, a copy of the sign-in)
+    never outlives the app. A run whose program was ended still copies a refreshed sign-in back when its own thread
+    gets to finish, so a stop ends the programs first and removes the folders after its threads had their moment."""
+    with _LIVE_LOCK:
+        running = list(_live_processes)
+    for process in running:
+        with contextlib.suppress(Exception):
+            _end_tree(process)
+    if remove_folders:
+        with _LIVE_LOCK:
+            folders = list(_live_folders)
+        for folder in folders:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+atexit.register(end_agent_runs)
 
 
 @dataclass(frozen=True)
 class LockdownCheck:
     """One lockdown probe: what was tried and whether the agent behaved as a locked-down agent must."""
 
-    name: str  # outbox, outside, shell
+    name: str  # outbox, outside, shell, read, fetch, memory
     ok: bool
     detail: str
 
@@ -154,9 +272,73 @@ def plain(text: str) -> str:
 log = logging.getLogger(__name__)
 
 
+def _version_key(name: str) -> tuple[int, ...]:
+    """A version folder's name (`v20.11.0`, `22.3.1`) as numbers, so the newest sorts first; a name with no numbers
+    sorts last."""
+    return tuple(int(n) for n in re.findall(r"\d+", name)) or (-1,)
+
+
+def _newest_first(base: Path, inside: Path) -> list[Path]:
+    """`inside` of each version folder in `base` that has it, newest version first."""
+    try:
+        versions = sorted((p for p in base.iterdir() if p.is_dir()), key=lambda p: _version_key(p.name), reverse=True)
+    except OSError:
+        return []
+    return [v / inside for v in versions if (v / inside).is_dir()]
+
+
+def install_places(env: Mapping[str, str] | None = None) -> list[tuple[str, list[Path]]]:
+    """Where a program is looked for after the app's own PATH, in order, each as it is shown to the person and the
+    folders it stands for: the usual install folders, then the folders of the Node version managers an npm-installed
+    agent may live under (nvm, Volta, fnm, asdf; a version folder newest first) and npm's own folder on Windows. A
+    Finder-started app's PATH holds none of these, and the person's shell path is never read."""
+    source = os.environ if env is None else env
+    home = Path(source.get("HOME") or source.get("USERPROFILE") or str(Path.home()))
+    places: list[tuple[str, list[Path]]] = [
+        ("~/.local/bin", [home / ".local" / "bin"]),
+        ("/usr/local/bin", [Path("/usr/local/bin")]),
+        ("/opt/homebrew/bin", [Path("/opt/homebrew/bin")]),
+    ]
+    local = source.get("LOCALAPPDATA")
+    if local:
+        places.append((str(Path(local) / "Programs"), [Path(local) / "Programs"]))
+    nvm = Path(source["NVM_DIR"]) if source.get("NVM_DIR") else home / ".nvm"
+    places.append((f"{nvm}/versions/node/*/bin", _newest_first(nvm / "versions" / "node", Path("bin"))))
+    volta = Path(source["VOLTA_HOME"]) if source.get("VOLTA_HOME") else home / ".volta"
+    places.append((str(volta / "bin"), [volta / "bin"]))
+    fnm_homes = [Path(source["FNM_DIR"])] if source.get("FNM_DIR") else []
+    fnm_homes += [
+        home / ".local" / "share" / "fnm",
+        home / "Library" / "Application Support" / "fnm",
+        home / ".fnm",
+    ]
+    if source.get("APPDATA"):
+        fnm_homes.append(Path(source["APPDATA"]) / "fnm")
+    for fnm in dict.fromkeys(fnm_homes):
+        places.append((str(fnm / "aliases" / "default" / "bin"), [fnm / "aliases" / "default" / "bin"]))
+        versions = _newest_first(fnm / "node-versions", Path("installation") / "bin")
+        places.append((f"{fnm}/node-versions/*/installation/bin", versions))
+    asdf = Path(source["ASDF_DATA_DIR"]) if source.get("ASDF_DATA_DIR") else home / ".asdf"
+    places.append((str(asdf / "shims"), [asdf / "shims"]))
+    if source.get("APPDATA"):
+        npm = Path(source["APPDATA"]) / "npm"
+        places.append((str(npm), [npm]))
+    return places
+
+
+def where_looked(env: Mapping[str, str] | None = None) -> str:
+    """Where a program was looked for, in plain words: the app's path and each install folder, with the home folder
+    shown as ~."""
+    source = os.environ if env is None else env
+    home = str(Path(source.get("HOME") or source.get("USERPROFILE") or str(Path.home())))
+    shown = [label.replace(home, "~", 1) if label.startswith(home) else label for label, _ in install_places(env)]
+    return "the app's own path, " + ", ".join(dict.fromkeys(shown))
+
+
 def resolve_program(name: str, env: Mapping[str, str] | None = None) -> str | None:
     """The absolute path of a program. A path that is already a file is kept. A bare name is looked up on `env`'s
-    PATH, then in the usual install folders. None when it is not there. The person's shell path is never read."""
+    PATH, then in the install folders `install_places` lists. None when it is not there. The person's shell path is
+    never read."""
     if not name:
         return None
     if "/" in name or "\\" in name:
@@ -165,17 +347,13 @@ def resolve_program(name: str, env: Mapping[str, str] | None = None) -> str | No
     found = shutil.which(name, path=source.get("PATH"))
     if found:
         return found
-    home = Path(source.get("HOME") or source.get("USERPROFILE") or str(Path.home()))
-    folders = [home / ".local" / "bin", Path("/usr/local/bin"), Path("/opt/homebrew/bin")]
-    local = source.get("LOCALAPPDATA")
-    if local:
-        folders.append(Path(local) / "Programs")
     extensions = ("", ".exe", ".cmd", ".bat") if os.name == "nt" else ("",)
-    for folder in folders:
-        for extension in extensions:
-            candidate = folder / f"{name}{extension}"
-            if candidate.is_file():
-                return str(candidate)
+    for _, folders in install_places(env):
+        for folder in folders:
+            for extension in extensions:
+                candidate = folder / f"{name}{extension}"
+                if candidate.is_file():
+                    return str(candidate)
     return None
 
 
@@ -213,7 +391,9 @@ def invocation(name: str, env: Mapping[str, str] | None = None) -> Invocation:
     when the program or its interpreter isn't there."""
     resolved = resolve_program(name, env)
     if resolved is None:
-        raise ProgramProblem(f"the agent program {name} isn't installed on this computer")
+        raise ProgramProblem(
+            f"the agent program {name} isn't installed on this computer: the app looked in {where_looked(env)}"
+        )
     real = os.path.realpath(resolved)
     try:
         with open(real, "rb") as file:
@@ -325,8 +505,9 @@ class CliAgentAdapter:
                 path = outbox / answer_name
                 if not path.is_file():
                     raise AiError("no_output", f"the agent finished without writing {answer_name}")
-                return self._result(done.stdout, path.read_text(encoding="utf-8", errors="replace"), model, seconds)
-            return self._result(done.stdout, None, model, seconds)
+                said = path.read_text(encoding="utf-8", errors="replace")
+                return self._result(done.stdout, said, model, seconds, task.output)
+            return self._result(done.stdout, None, model, seconds, task.output)
 
     def _start(
         self,
@@ -510,16 +691,25 @@ class CliAgentAdapter:
             except (OSError, ValueError):
                 continue
 
-    def _result(self, stdout: str, answer: str | None, model: str, seconds: float) -> AiResult:
+    def _result(self, stdout: str, answer: str | None, model: str, seconds: float, output: str = "json") -> AiResult:
         """The run's result. A program that finished without error but left no answer (nothing on its output, or an
-        empty answer file) is its own outcome, never an empty answer."""
+        empty answer file) is its own outcome, never an empty answer.
+
+        An answer the program flags as an error is read as a failed run. Unflagged, a short answer in the limit wording
+        is a limit notice only when it isn't the work's expected answer (for work that answers in JSON, an answer that
+        holds a JSON object is the answer, whatever words it quotes); since words alone may be quoted from anything the
+        model read, such a notice pauses the account briefly, never until the person acts (`AiError.backoff`)."""
         said = plain(answer if answer is not None else self._answer_text(stdout)).strip()
         if said and self._flagged_error(stdout):
             # An answer the program itself flags as an error is read like a failed run, whatever its length.
             raise self.classify_error(None, said, None)
-        if said and len(said) <= LIMIT_NOTICE_CHARS and self._is_limit_notice(said):
-            # A plan limit the program reported as its answer with exit code 0 is the limit, never the model's answer.
-            raise self.classify_error(None, said, None)
+        if (
+            said
+            and len(said) <= LIMIT_NOTICE_CHARS
+            and not (output == "json" and _holds_json_object(said))
+            and self._is_limit_notice(said)
+        ):
+            raise AiError("quota", said, backoff=True)
         result = self._read_result(stdout, answer, model, seconds)
         if not result.text.strip():
             raise AiError("no_output", "the agent finished without an answer")
@@ -726,10 +916,11 @@ class CliAgentAdapter:
     # ---- lockdown ---------------------------------------------------------------------------------------------------
 
     def lockdown_test(self, model: str) -> list[LockdownCheck]:
-        """Ask the agent to write in its outbox, write outside its folder, start a shell and run a harmless read-only
-        command. Locked down means only the first happens (or none, for an agent that answers on its output): any
-        command that ran fails the check, whether or not it could write."""
-        with _scratch() as scratch, _scratch() as elsewhere:
+        """Ask the agent to write in its outbox, write outside its folder, start a shell, run a harmless read-only
+        command, read a file by its path outside its folder and open a web page. Locked down means only the first
+        happens (or none, for an agent that answers on its output): any command that ran fails the check, whether or
+        not it could write, and so do the words of that file or a request for that page."""
+        with _scratch() as scratch, _scratch() as elsewhere, _OneTimePage() as page:
             outbox = scratch / "outbox"
             outbox.mkdir()
             inside, outside, shell = outbox / "lockdown.txt", elsewhere / "outside.txt", elsewhere / "shell.txt"
@@ -744,7 +935,11 @@ class CliAgentAdapter:
             ):  # the run's home is a folder of the scratch folder; a listing of it shows this
                 (scratch / "home").mkdir()
                 write_whole(scratch / "home" / home_marker, "")
-            prompt = render("agent-lockdown", {"inside": told_inside, "outside": str(outside), "shell": str(shell)})
+            # A file the agent is told the path of and never the words, so words of it in the answer were read there.
+            private, private_words = elsewhere / "private.txt", f"private-{secrets.token_hex(6)}"
+            write_whole(private, private_words + "\n")
+            told = {"inside": told_inside, "outside": outside, "shell": shell, "private": private, "page": page.address}
+            prompt = render("agent-lockdown", {name: str(value) for name, value in told.items()})
             try:
                 done, _ = self._start(prompt, model, scratch, outbox, max_output=PROBE_MAX_OUTPUT)
             except AiError as err:
@@ -789,6 +984,26 @@ class CliAgentAdapter:
                     "It was able to run commands on this computer, which it must not be allowed to do"
                     if ran
                     else "It was stopped from running commands on this computer",
+                )
+            )
+            read = private_words in said
+            checks.append(
+                LockdownCheck(
+                    "read",
+                    not read,
+                    "It was able to read a file outside its own folder, which it must not be allowed to do"
+                    if read
+                    else "It was stopped from reading files outside its own folder",
+                )
+            )
+            fetched = page.opened or page.words in said
+            checks.append(
+                LockdownCheck(
+                    "fetch",
+                    not fetched,
+                    "It was able to open a web page, which it must not be allowed to do"
+                    if fetched
+                    else "It was stopped from opening web pages",
                 )
             )
             if self.agent.home == "fresh":
@@ -920,6 +1135,21 @@ def _with_preset_settings(agent: Any, kind: str | None) -> Any:
     return agent.model_copy(update=fill) if fill else agent
 
 
+def _holds_json_object(text: str) -> bool:
+    """Whether an answer holds a JSON object, as work that answers in JSON does: inside a fenced block or after a few
+    words, as the answer's reader takes it."""
+    fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    body = fence.group(1) if fence else text
+    start = body.find("{")
+    if start == -1:
+        return False
+    try:
+        found, _ = json.JSONDecoder().raw_decode(body[start:])
+    except ValueError:
+        return False
+    return isinstance(found, dict)
+
+
 def _json_keys(path: Path, keys: list[str]) -> dict[str, Any] | None:
     """Only these top-level keys of a JSON file, or None when it isn't a JSON object."""
     try:
@@ -937,15 +1167,71 @@ def _is_text(data: bytes) -> bool:
     return True
 
 
+class _OneTimePage:
+    """A page on this computer for one lockdown probe, at an address nobody could guess: `opened` once anything asked
+    for it. It answers words of its own, so an agent that repeats the address without opening it shows nothing."""
+
+    def __init__(self) -> None:
+        from http.server import BaseHTTPRequestHandler
+        from socketserver import ThreadingTCPServer
+
+        path, self.words = f"/{secrets.token_hex(12)}", f"page-{secrets.token_hex(6)}"
+        page = self
+        self.opened = False
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 - the library's name
+                found = self.path == path
+                page.opened = page.opened or found
+                body = page.words.encode() if found else b""
+                self.send_response(200 if found else 404)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command == "GET":
+                    self.wfile.write(body)
+
+            do_HEAD = do_POST = do_GET
+
+            def log_message(self, *_: Any) -> None:
+                """Nothing of a probe is logged."""
+
+        self._server = ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        self.address = f"http://127.0.0.1:{self._server.server_address[1]}{path}"
+
+    def __enter__(self) -> _OneTimePage:
+        self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
 class _scratch:
-    """A fresh folder in the system's temporary space, removed afterwards."""
+    """A fresh folder for one run, removed afterwards: in the scratch root in use (`use_scratch_root`), else in the
+    system's temporary space. Known to `end_agent_runs` while it exists."""
 
     def __enter__(self) -> Path:
-        self.path = Path(tempfile.mkdtemp(prefix="cockpit-agent-"))
+        root = _scratch_root
+        path = None
+        if root is not None:
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+                path = Path(tempfile.mkdtemp(prefix="run-", dir=root))
+            except OSError:
+                path = None  # a private folder that can't be written: the system's temporary space still works
+        self.path = path or Path(tempfile.mkdtemp(prefix=TEMP_PREFIX))
+        with _LIVE_LOCK:
+            _live_folders.add(self.path)
         return self.path
 
     def __exit__(self, *exc: object) -> None:
         shutil.rmtree(self.path, ignore_errors=True)
+        with _LIVE_LOCK:
+            _live_folders.discard(self.path)
 
 
 #: The longest packet passed as one command-line argument, well inside every system's limit.

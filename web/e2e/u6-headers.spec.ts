@@ -36,7 +36,10 @@ test("the count line stands on the title's row when there is room", async ({ pag
   await page.setViewportSize({ width: 1440, height: 900 });
   await open(page, "schedule");
   const title = await page.locator("[data-page-header] h1").boundingBox();
-  const sub = await page.locator("[data-page-header] [data-sub-held]").first().boundingBox();
+  // The line itself, once the days are read: the bar that holds its place while they load is not it.
+  const line = page.locator("[data-page-header] [data-summary]");
+  await expect(line).toBeVisible({ timeout: 20_000 });
+  const sub = await line.boundingBox();
   expect(Math.abs(title!.y + title!.height / 2 - (sub!.y + sub!.height / 2))).toBeLessThan(title!.height);
 });
 

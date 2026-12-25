@@ -69,6 +69,7 @@ def test_every_money_setting_is_marked_once_in_the_schema():
             found[key] = extra.get("money") is True
     named = {k for k in found if k.rsplit(".", 1)[-1].endswith("_usd") and k != "ai.agents.*.cost_usd"}
     prices = {k for k in found if ".prices." in k or k.startswith("ai.prices.")}
+    prices.discard("ai.prices.*.model")  # which model the price was given for, a name and not an amount
     money_keys = {k for k, marked in found.items() if marked}
     assert {
         "ai.budgets.per_run_usd",

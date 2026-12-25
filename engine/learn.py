@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from engine import provenance
 from engine.language_words import language_words
 from engine.local_day import day_of, zone_of
 from engine.ops import ChangesetIn
@@ -202,7 +203,7 @@ EDITED_FIELDS = {
     "action": ("text", "due", "owners", "project", "promised_to", "basis"),
     "question": ("title", "text", "to", "matters_for", "projects"),
     "fact": ("key", "value", "as_of", "project"),
-    "event": ("title", "start", "end", "project"),
+    "event": ("title", "start", "end", "project", "delivery"),
     "note": ("project",),
     "act": ("parts",),
 }
@@ -370,6 +371,27 @@ def _original(reader: Any, signal: Mapping[str, Any]) -> tuple[Any | None, Any |
     return None, None
 
 
+def original_of(reader: Any, signal: Mapping[str, Any]) -> Any | None:
+    """The request whose work a correction is about, when there is one."""
+    return _original(reader, signal)[1]
+
+
+#: What a correction may name that is not a thing it is about: the work itself, and who was picked.
+_NOT_ITEMS = ("changeset", "signal", "request", "run", "person")
+
+
+def named_records(reader: Any, signal: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The records a correction names, as (kind, id): those it is about; for one about a change of the assistant's, the
+    records of the items the person sent back or undid, else every record that change touched."""
+    for ids in (signal.get("refs") or [], signal.get("corrected") or []):
+        found = [(kind, i) for i in ids if (kind := kind_of_id(reader.models, i)) and kind not in _NOT_ITEMS]
+        if found:
+            return found
+    changeset, _ = _original(reader, signal)
+    outcomes = changeset.data["ops"] if changeset is not None else []
+    return list(dict.fromkeys((r["kind"], r["id"]) for o in outcomes for r in o.get("records") or []))
+
+
 def skip_reason(store: Any, cfg: Any, request: Mapping[str, Any]) -> str | None:
     """Why a learning request has nothing to do any more, in plain words, or None: learning is off, the correction is
     gone, the work it was about keeps its own lessons, or it was about mail set aside as not work."""
@@ -393,59 +415,74 @@ def skip_reason(store: Any, cfg: Any, request: Mapping[str, Any]) -> str | None:
 
 def close(store: Any, request_id: str, why: str) -> None:
     """Finish a learning request that has nothing to do, saying why."""
-    changes = {"state": "done", "waiting": why, "cause": None}
     with store.transaction() as tx:
-        current = tx.get("request", request_id)
-        if current is not None and (current.data["state"], current.data.get("waiting")) != ("done", why):
-            tx.update("request", request_id, changes, _NETTED, read_version=current.version)
+        _close_in(tx, request_id, why)
+
+
+def _close_in(tx: Any, request_id: str, why: str) -> None:
+    changes = {"state": "done", "waiting": why, "cause": None}
+    current = tx.get("request", request_id)
+    if current is not None and (current.data["state"], current.data.get("waiting")) != ("done", why):
+        tx.update("request", request_id, changes, _NETTED, read_version=current.version)
 
 
 def net_out(store: Any, kind: str, refs: list[str], *, at: Collection[Any] | None = None) -> list[str]:
     """The person undid the act that made the newest correction of this kind naming any of `refs` (and, when `at` is
-    given, recorded at one of those times): it doesn't teach. Learning that hasn't run is cancelled. Learning that ran
-    has its changeset undone, which takes back a proposal nobody has kept yet; a held change is refused. The signal
-    itself is untouched. Returns the requests netted."""
-    from engine.applier import undo
-
-    view = store.read()
+    given, recorded at one of those times): it doesn't teach (`net_signal_in`). The signal itself is untouched. Returns
+    the requests netted. An act whose Undo knows its own signal takes that one back instead (`engine.reversal`)."""
     times = {_when(a) for a in at} if at is not None else None
     named = [
         s
-        for s in view.list("signal")
+        for s in store.read().list("signal")
         if s.data["kind"] == kind
         and set(s.data.get("refs") or []) & set(refs)
         and (times is None or _when(s.data["at"]) in times)
     ]
     if not named:
         return []
-    request = learn_request(view, max(named, key=lambda s: _number(s.id)).id)
+    with store.transaction() as tx:
+        netted, after = net_signal_in(store, tx, max(named, key=lambda s: _number(s.id)).id)
+    after()
+    return netted
+
+
+def net_signal_in(store: Any, tx: Any, signal_id: str) -> tuple[list[str], Callable[[], None]]:
+    """A correction the person took back doesn't teach, inside a transaction the caller holds. Learning that hasn't run
+    is cancelled. Learning that ran has its changeset undone, which takes back a proposal nobody has kept yet; a held
+    change is refused. Returns the requests netted and what is left to do once the transaction has ended."""
+    from engine.applier import undo_in
+
+    def nothing() -> None:
+        return None
+
+    after: Callable[[], None] = nothing
+    request = learn_request(tx, signal_id)
     if request is None or request.data.get("dismissed"):
-        return []
+        return [], after
     changeset = request.data.get("changeset")
     if changeset is None:
         if request.data["state"] == "done":
-            return []
-        close(store, request.id, NETTED_WAITING)
-        return [request.id]
-    found = view.get("changeset", changeset)
+            return [], after
+        _close_in(tx, request.id, NETTED_WAITING)
+        return [request.id], after
+    found = tx.get("changeset", changeset)
     if any(o["status"] == "applied" for o in found.data["ops"]):
-        undo(store, changeset)
-    with store.transaction() as tx:
+        _, after = undo_in(store, tx, changeset)
         found = tx.get("changeset", changeset)
-        held = [o for o in found.data["ops"] if o["status"] == "held"]
-        for outcome in held:
-            outcome["status"], outcome["reason"] = "refused", NETTED_WAITING
-        if held:
-            status = "applied" if any(o["status"] == "applied" for o in found.data["ops"]) else "rejected"
-            tx.update(
-                "changeset",
-                changeset,
-                {"ops": found.data["ops"], "status": status},
-                _NETTED,
-                read_version=found.version,
-            )
-    close(store, request.id, NETTED_WAITING)
-    return [request.id]
+    held = [o for o in found.data["ops"] if o["status"] == "held"]
+    for outcome in held:
+        outcome["status"], outcome["reason"] = "refused", NETTED_WAITING
+    if held:
+        status = "applied" if any(o["status"] == "applied" for o in found.data["ops"]) else "rejected"
+        tx.update(
+            "changeset",
+            changeset,
+            {"ops": found.data["ops"], "status": status},
+            _NETTED,
+            read_version=found.version,
+        )
+    _close_in(tx, request.id, NETTED_WAITING)
+    return [request.id], after
 
 
 def link_signal(changeset: ChangesetIn, signal_id: str | None) -> ChangesetIn:
@@ -577,6 +614,42 @@ def _record_ids(store: Any, signal: Mapping[str, Any], changeset: Any | None) ->
     return list(dict.fromkeys(found))
 
 
+def _hidden(view: Any, scope: Any, kind: str | None, record_id: str) -> bool:
+    """Whether the correction's side hides a record, as it is or as it was before it was taken away."""
+    record = view.get(kind, record_id, include_deleted=True) if scope is not None and kind else None
+    return record is not None and scope.hides_record(record)
+
+
+def _hides_op(view: Any, scope: Any, outcome: Mapping[str, Any]) -> bool:
+    """Whether the correction's side hides one item of the change it is about: by the records it made or changed, else
+    by the project it names or the record it was to change."""
+    if scope is None:
+        return False
+    touched = [(r["kind"], r["id"]) for r in outcome.get("records") or []]
+    if touched:
+        return any(_hidden(view, scope, k, i) for k, i in touched)
+    op = outcome.get("op") or {}
+    if isinstance(op.get("project"), str):
+        return scope.hides_project(op["project"])
+    return isinstance(op.get("id"), str) and _hidden(view, scope, kind_of_id(view.models, op["id"]), op["id"])
+
+
+def _hides_input(store: Any, cfg: Any, scope: Any, request: Any, records: Iterable[tuple[str, str]]) -> bool:
+    """Whether the correction's side hides what a request read: an input on a side outside it, or one whose work touched
+    an item it hides. The input one of `records` was made from is theirs."""
+    if scope is None:
+        return False
+    view = store.read()
+    source = request.data.get("source")
+    if source and any((r := view.get(k, i)) is not None and r.data.get("source") == source for k, i in records):
+        return False
+    changeset = view.get("changeset", request.data["changeset"]) if request.data.get("changeset") else None
+    if changeset is not None and any(_hides_op(view, scope, o) for o in changeset.data["ops"]):
+        return True
+    found, unknown = provenance.request_sides(store, cfg, request.data)
+    return not found <= scope.sides or (unknown and not scope.unplaced)
+
+
 def _input_block(store: Any, ws: Any, request: Any, limit: int) -> str:
     """What an input said, as outside content with when it arrived, cut at `limit` characters; a note the person typed
     with it is theirs."""
@@ -697,18 +770,23 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
             "reaches every kind of work."
         )
 
-    records = _record_ids(store, data, changeset)
+    # What the correction's own side hides stays out: the other items of a change about several sides, the words that
+    # change was summed up in, and the input it was made from, which speaks of them too.
+    scope = provenance.current()
+    every = _record_ids(store, data, changeset)
+    records = [(k, i) for k, i in every if not _hidden(view, scope, k, i)]
+    outcomes = changeset.data["ops"] if changeset is not None else []
+    kept_ops = [o for o in outcomes if not _hides_op(view, scope, o)]
+    apart = len(kept_ops) < len(outcomes)
     items = [_shown(store, k, i) for k, i in records[:12]]
     now = json.dumps(items, ensure_ascii=False, indent=1) if items else "(no record)"
     parts.append(f'# The item as it is now\n<untrusted source="records">\n{_marked(now)}\n</untrusted>')
 
     did = "(not recorded)"
     if changeset is not None:
-        ops = [
-            {k: o[k] for k in ("index", "op", "status", "reason") if o.get(k) is not None}
-            for o in changeset.data["ops"]
-        ]
-        did = json.dumps({"summary": changeset.data["summary"], "ops": ops}, ensure_ascii=False, indent=1)
+        ops = [{k: o[k] for k in ("index", "op", "status", "reason") if o.get(k) is not None} for o in kept_ops]
+        summary = "(the rest of this change is about another side, so it is left out)" if apart else None
+        did = json.dumps({"summary": summary or changeset.data["summary"], "ops": ops}, ensure_ascii=False, indent=1)
     parts.append(
         '# What the assistant did\n<untrusted source="the assistant\'s earlier answer">\n'
         f"{_marked(_cut(did, limit * 2))}\n</untrusted>"
@@ -742,18 +820,24 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
         parts.append(given_heading + "Not recorded: no run made that work.")
     else:
         given = (run.data.get("knowledge") or {}).get("given", [])
-        lines = [_entry_text(store, i) for i in given]
+        lines = [_entry_text(store, i) for i in given if not _hidden(view, scope, kind_of_id(view.models, i), i)]
         parts.append(given_heading + ("\n".join(lines) if lines else "Nothing: that run was given no lesson or rule."))
 
     level = "internal"
     if original is not None:
         level = _data_level(store, original.data)
-        block = _input_block(store, ws, original, limit) if learnable_record(view, "request", original.id) else ""
+        reads = not apart and not _hides_input(store, cfg, scope, original, records)
+        learnable = reads and learnable_record(view, "request", original.id)
+        block = _input_block(store, ws, original, limit) if learnable else ""
         if block:
             parts.append("# The input the assistant read\n" + block)
     baseline = changeset if changeset is not None else original
     if baseline is not None:
-        later = _later(store, cfg, _when(baseline.data["created_at"]), set(records), original)
+        later = [
+            (at, r)
+            for at, r in _later(store, cfg, _when(baseline.data["created_at"]), set(records), original)
+            if not _hides_input(store, cfg, scope, r, ())
+        ]
         blocks = [_input_block(store, ws, r, limit) for _, r in later]
         parts.append(
             "# Inputs that arrived after that work and are about the same items\n" + ("\n".join(blocks) or "None.")

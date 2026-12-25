@@ -43,6 +43,25 @@ test("a kept request that the rows never answer is dropped after a while, and do
   expect(screen.getByText("nothing opened")).toBeInTheDocument();
 });
 
+test("a hand-in's own row, which waits for the assistant's result, is still opened when the row arrives a minute later", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-10-26T09:00:00Z"));
+  function Own(props: { rows: string[] }) {
+    const [open, setOpen] = useState("");
+    useReveal("request", (id) => {
+      if (!props.rows.includes(id)) return false;
+      setOpen(id);
+      return true;
+    });
+    return <p>{open ? `opened ${open}` : "nothing opened"}</p>;
+  }
+  expect(revealOrKeep("request", "REQ-1")).toBe(false);
+  const view = render(<Own rows={[]} />);
+  vi.setSystemTime(new Date("2026-10-26T09:01:00Z"));
+  view.rerender(<Own rows={["REQ-1"]} />);
+  expect(screen.getByText("opened REQ-1")).toBeInTheDocument();
+});
+
 function Hiding(props: { answer: RevealResult }) {
   useReveal("question", () => props.answer);
   return <p>list</p>;

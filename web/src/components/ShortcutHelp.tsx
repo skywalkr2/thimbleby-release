@@ -4,7 +4,7 @@ import { Heading } from "react-aria-components";
 import { Button } from "../ui/Button";
 import { GroupLabel } from "../ui/GroupLabel";
 import { useWords } from "../lib/wording";
-import { ModalPanel } from "./ModalPanel";
+import { ModalPanel, DialogFooter } from "./ModalPanel";
 import styles from "./ShortcutHelp.module.css";
 
 /** The configured actions in each group. Enter and Escape are fixed keys and follow the group's configured ones. */
@@ -64,11 +64,12 @@ export function ShortcutHelp(props: { open: boolean; onClose: () => void; keys: 
           {line(t("help.escape_key"), t("help.schedule_escape"))}
         </dl>
       </section>
-      <div className={styles.end}>
+      {/* The way out stays at the foot of the window while the list scrolls, so it is always in sight. */}
+      <DialogFooter>
         <Button variant="primary" onClick={props.onClose} autoFocus>
           {t("action.close")}
         </Button>
-      </div>
+      </DialogFooter>
     </ModalPanel>
   );
 }

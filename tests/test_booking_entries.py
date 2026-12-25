@@ -16,6 +16,7 @@ import pytest
 from engine import booking_entries
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
+from engine.applier import PROJECT_WAITS
 from engine.dispatcher import process
 from engine.intake import hand_in
 from engine.ops import CHANGESET
@@ -100,6 +101,29 @@ def test_the_assistants_own_entry_for_the_same_booking_is_not_added_twice(env):
     assert [o["op"]["title"] for o in store.read().get("changeset", cs_id).data["ops"]] == [
         "Flight: Alderfield Airport to Briarford Airport"
     ]
+
+
+def test_a_project_add_held_after_the_assistants_own_duplicate_flight_entry_holds_the_project_and_applies_the_entry(
+    env,
+):
+    """The booking's own entry takes the place of the assistant's; what was found on a later step stays with it."""
+    _, _, store = env
+    quote = {"evidence": {"quote": "Alderfield Airport"}}
+    answer(
+        {"op": "event.add", "title": "Flight to Briarford", "start": "2026-11-20T09:00:00-05:00", **quote},
+        {"op": "project.add", "name": "Briarford trip"},
+        {"op": "note", "text": "The flight is booked."},
+    )
+    _, cs_id = run(env, read("flight_jsonld.html"))
+    ops = store.read().get("changeset", cs_id).data["ops"]
+    assert [(o["op"]["op"], o["status"]) for o in ops] == [
+        ("event.add", "applied"),
+        ("project.add", "held"),
+        ("note", "applied"),
+    ], ops
+    (entry,) = store.read().list("event")
+    assert entry.data["title"] == "Flight: Alderfield Airport to Briarford Airport"
+    assert ops[1]["reason"] == PROJECT_WAITS
 
 
 def test_an_entry_of_the_assistants_about_something_else_at_the_same_moment_is_kept(env):

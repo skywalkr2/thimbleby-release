@@ -2,6 +2,7 @@
 settings load, a setting no version knows is refused and named on the start screen, and nothing the person has is
 changed by opening it."""
 
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -11,10 +12,15 @@ import yaml
 from engine import desktop
 from engine.config import loader
 from engine.config.loader import ConfigError
+from engine.config.schema import FILES
 from engine.storage import Store
+from engine.storage.db import INDEXES, LATEST_BY, _make_indexes
+from engine.storage.store import _FIND_INDEXES
 from engine.workspace import init_workspace, resolve
 from tests.conftest import DEMO_A
 from tests.test_desktop import Shell, env_for
+
+ALPHA_DATABASE = Path(__file__).parent / "fixtures" / "alpha_build" / "workspace.sqlite"
 
 
 def previous_installer_workspace(tmp_path: Path) -> Path:
@@ -53,6 +59,78 @@ def test_a_workspace_from_the_previous_installer_opens_with_its_settings_and_all
     store.close()
     assert tables(ws.db_path) == before_db
     assert {p: p.read_bytes() for p in (root / "config").rglob("*.yaml")} == before_files
+
+
+def alpha_database(tmp_path: Path) -> Path:
+    """The database of a workspace the first alpha build made, with one side, two to-dos and a waiting request."""
+    path = tmp_path / "thimbleby.db"
+    shutil.copy(ALPHA_DATABASE, path)
+    return path
+
+
+def kept_indexes(db: Path) -> dict[str, str]:
+    conn = sqlite3.connect(db)
+    try:
+        return dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"))
+    finally:
+        conn.close()
+
+
+def read_through_its_indexes(store: Store) -> tuple[int, int, int]:
+    """What screens read by naming an index, which the database refuses when the index doesn't fit the read."""
+    view = store.read()
+    waiting = view.requests_unfinished()
+    for kind, fields in _FIND_INDEXES:
+        view.find(kind, dict.fromkeys(fields, "nothing"))
+    for kind, group, time in LATEST_BY:
+        view.latest_by(kind, group, time)
+    return len(waiting), len(view.find("action", {"status": "open"})), len(view.list("project"))
+
+
+def test_the_database_the_alpha_build_saved_opens_and_every_read_by_index_works(tmp_path):
+    path = alpha_database(tmp_path)
+    before = tables(path)
+    store = Store(path)
+    assert read_through_its_indexes(store) == (1, 2, 1)
+    store.close()
+    assert tables(path) == before
+    assert {n: s for n, s in kept_indexes(path).items() if n in INDEXES} == {
+        n: f"CREATE INDEX {n} {d}" for n, d in INDEXES.items()
+    }
+
+
+def test_an_index_kept_with_an_older_definition_is_made_again_and_the_reads_work(tmp_path):
+    """S-1511: an index an earlier version made for another read under the same name can't answer today's read, and
+    looking for its name alone left it in place, so the screen that names it failed in an upgraded workspace only."""
+    path = alpha_database(tmp_path)
+    conn = sqlite3.connect(path)
+    conn.execute("DROP INDEX request_unfinished")
+    conn.execute("CREATE INDEX request_unfinished ON records(kind) WHERE kind='request' AND deleted=1")
+    conn.execute("DROP INDEX action_status")  # and one an earlier version didn't have
+    conn.commit()
+    conn.close()
+    before = tables(path)
+    store = Store(path)
+    assert read_through_its_indexes(store) == (1, 2, 1)
+    store.close()
+    assert (
+        kept_indexes(path)["request_unfinished"] == f"CREATE INDEX request_unfinished {INDEXES['request_unfinished']}"
+    )
+    assert tables(path) == before
+
+
+def test_a_workspace_whose_indexes_are_right_is_opened_without_the_write_lock(tmp_path):
+    path = alpha_database(tmp_path)
+    Store(path).close()
+    writer = sqlite3.connect(path, isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        conn = sqlite3.connect(path, isolation_level=None, timeout=0)
+        _make_indexes(conn)  # with another process writing, this would be refused if it asked for the lock
+        conn.close()
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()
 
 
 def test_a_stored_mail_reach_past_fourteen_days_is_kept_and_the_file_is_not_rewritten(tmp_path):
@@ -105,6 +183,19 @@ def test_a_retired_setting_is_set_aside_and_listed_never_silently_dropped(tmp_pa
     assert "gone_setting" in path.read_text()
 
 
+def test_no_setting_in_use_has_a_name_an_earlier_version_gave_up():
+    """A reused name would be set aside at load, so what the person chose for it would never count."""
+    reused = []
+    for key in (*loader.RETIRED_KEYS, *loader.RENAMED_KEYS):
+        file, *path = key.split(".")
+        holder = FILES[file]()
+        for part in path[:-1]:
+            holder = getattr(holder, part, None)
+        if path[-1] in getattr(type(holder), "model_fields", {}):
+            reused.append(key)
+    assert reused == []
+
+
 def test_a_setting_no_version_knows_stops_the_start_with_a_screen_that_names_it_and_changes_nothing(tmp_path):
     root = previous_installer_workspace(tmp_path)
     path = root / "config" / "dispatch.yaml"
@@ -118,6 +209,6 @@ def test_a_setting_no_version_knows_stops_the_start_with_a_screen_that_names_it_
     assert desktop.run(root, tmp_path / "logs", shell, environ=env, launch=lambda *a, **k: None) == 1
     ((kind, _),) = shell.problems
     assert kind == "config"
-    assert "dispatch.knowledge.from_a_newer_version" in shell.words["desktop.problem.config.text"]
+    assert "dispatch.knowledge.from_a_newer_version" in shell.words["desktop.problem.config.text"].format(**shell.facts)
     assert {p: p.read_bytes() for p in (root / "config").rglob("*.yaml")} == before_files
     assert tables(resolve(root).db_path) == before_db

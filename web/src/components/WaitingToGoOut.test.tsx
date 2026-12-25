@@ -35,16 +35,36 @@ describe("nothing waiting", () => {
   test("the To send tab is Follow-ups' own: nothing is listed to approve and the screen says nobody is waiting", async () => {
     show([]);
     expect(screen.getByRole("heading", { level: 1, name: "Follow-ups" })).toBeInTheDocument();
-    expect(await screen.findByText("No follow-ups yet. They appear when someone else owes you an answer.")).toBeInTheDocument();
+    expect(await screen.findByText("A follow-up starts when you hand in a message or add a to-do for someone. It shows here until they answer.")).toBeInTheDocument();
     // With nothing on any tab the tabs change nothing, so they are not drawn.
-    expect(screen.queryByRole("button", { name: "To send" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^To send/ })).toBeNull();
     expect(screen.queryByRole("list", { name: "Waiting to go out" })).toBeNull();
   });
 
   test("acts that have gone out or been taken back are not listed", async () => {
     show([actFixture({ status: "sent" }), actFixture({ id: "XACT-2", status: "withdrawn" })]);
-    expect(await screen.findByText("No follow-ups yet. They appear when someone else owes you an answer.")).toBeInTheDocument();
+    expect(await screen.findByText("A follow-up starts when you hand in a message or add a to-do for someone. It shows here until they answer.")).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Waiting to go out" })).toBeNull();
+  });
+});
+
+describe("what stands beside a message before the yes", () => {
+  const mail = { source: "mail", label: "Home mail", status: "stale" as const, last_checked_at: "2026-10-18T20:10:00Z", unprocessed: 0, tied_older: 0 };
+  const coverage: S["WeekAheadView"]["coverage"] = { state: "preparing", sources: [mail], gaps: ["mail"], unprocessed: 0, new_unprocessed: 0, checked_by: mail.last_checked_at };
+  const week = { "GET week-ahead": () => ({ first: "2026-10-19", last: "2026-10-25", state: "rules", rows: [], read_again: true, days_off: [], working_days: 5, coverage }) };
+
+  test("the week's message says which source it was written without; another message doesn't", async () => {
+    show([actFixture({ week: "WEEK-1" })], week);
+    expect(await screen.findByText(/^Home mail hasn't been read since .+\. This may leave something out\.$/)).toBeInTheDocument();
+    cleanup();
+    show([actFixture()], week);
+    await screen.findByRole("checkbox", { name: "I checked every recipient and address" });
+    expect(document.querySelector("[data-source-behind]")).toBeNull();
+  });
+
+  test("one a code was left out of says so", async () => {
+    show([actFixture({ secret_left_out: true })]);
+    expect(await screen.findByText(/was left out of this draft/)).toBeInTheDocument();
   });
 });
 
@@ -70,7 +90,7 @@ describe("the To send tab holds what waits to go out with the messages to send",
     // The line opens the person's message; the Copy is in the detail, not on the line.
     expect(within(row).queryByRole("button", { name: "Copy message" })).toBeNull();
     // Both are in the one tab, and the act is the one chosen beside the list.
-    expect(screen.getByRole("button", { name: "To send" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /^To send/ })).toHaveAttribute("aria-pressed", "true");
     expect(await screen.findByRole("complementary", { name: "Message to Ana Example" })).toBeInTheDocument();
   });
 
@@ -89,7 +109,7 @@ describe("the To send tab holds what waits to go out with the messages to send",
     const user = userEvent.setup();
     show([actFixture()], { "GET followups": () => [person()] });
     await screen.findByRole("list", { name: "Waiting to go out" });
-    await user.click(screen.getByRole("button", { name: "Waiting on them" }));
+    await user.click(screen.getByRole("button", { name: /^Waiting on them/ }));
     expect(screen.queryByRole("list", { name: "Waiting to go out" })).toBeNull();
   });
 });
@@ -119,7 +139,7 @@ describe("the list", () => {
     ["failed", "Not sent", "Review and send"],
     ["uncertain", "Unsure", "Check it"],
   ] as const)("a %s act says %s, with an icon beside the word, and its button is %s", async (status, word, button) => {
-    show([actFixture({ status, failure: status === "failed" ? { kind: "outage", reason: "The service was down.", at: "2026-10-22T09:00:00Z" } : null })]);
+    show([actFixture({ status, failure: status === "failed" ? { unclear: false, kind: "outage", reason: "The service was down.", at: "2026-10-22T09:00:00Z" } : null })]);
     const row = (await screen.findByRole("list", { name: "Waiting to go out" })).querySelector("li") as HTMLElement;
     const pill = within(row).getByText(word);
     expect(pill.closest("[data-tone]")?.querySelector("svg")).not.toBeNull();
@@ -199,6 +219,75 @@ describe("Approve and send", () => {
     await user.click(within(pane).getByRole("checkbox", { name: "I know about Ana Example (ana@example.com)" }));
     await tickReview();
     expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeEnabled();
+  });
+
+  const alarm = { key: "code:alarm code", name: "the alarm code" };
+  const twoReaders = [recipient(), recipient({ key: "team@example.com", person: null, name: "team@example.com", address: "team@example.com" })];
+
+  test("a stored code is a line of its own that names it and everyone who gets it, and goes in the yes by its key", async () => {
+    const user = userEvent.setup();
+    const { calls } = show([actFixture({ codes: [alarm], recipients: twoReaders })], {
+      "POST acts/XACT-1/approve": () => ({ id: "XACT-1", status: "approved", reason: null, changeset: "CS-1" }),
+      "POST acts/XACT-1/send": () => sent(),
+    });
+    const pane = await screen.findByRole("complementary");
+    await tickReview();
+    expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeDisabled();
+    await user.click(within(pane).getByRole("checkbox", { name: "Give the alarm code to Ana Example and team@example.com" }));
+    await user.click(within(pane).getByRole("button", { name: "Approve and send" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(calls.some((c) => c.route === "POST acts/XACT-1/send")).toBe(true));
+    expect(calls.find((c) => c.route === "POST acts/XACT-1/approve")?.body).toEqual({ fingerprint: "fp-1", acknowledged: ["code:alarm code"] });
+  });
+
+  test("a tick on a code covers only the draft it was given on: a change to it asks again", async () => {
+    const user = userEvent.setup();
+    let act = actFixture({ codes: [alarm] });
+    const { client } = show([], { "GET acts": (_b, q) => actsAnswer([act], q) });
+    const line = () => screen.findByRole("checkbox", { name: "Give the alarm code to Ana Example" });
+    await user.click(await line());
+    expect(await line()).toBeChecked();
+    act = { ...act, version: 2, fingerprint: "fp-2" };
+    await inAct(() => client.invalidateQueries({ queryKey: ["acts"] }));
+    await waitFor(async () => expect(await line()).not.toBeChecked());
+  });
+
+  test.each([
+    [{ kind: "file", action: "write", folder: "Shared" }, "everyone who can open the folder Shared"],
+    [{ kind: "calendar", action: "create", calendar: "Team", title: "Studio opens" }, "everyone who can see the calendar entry"],
+    [{ kind: "calendar", action: "answer", answer: "accepted" }, "whoever sent the invitation"],
+  ] as [Partial<Act>, string][])("a code in something with no recipients says who can read it (%#)", async (what, who) => {
+    show([actFixture({ ...what, recipients: [], codes: [alarm] })]);
+    expect(await screen.findByRole("checkbox", { name: `Give the alarm code to ${who}` })).toBeInTheDocument();
+  });
+
+  test("a yes refused over a code stored since the draft was opened reads the draft again, so the code is there to tick", async () => {
+    const user = userEvent.setup();
+    let act = actFixture();
+    show([], {
+      "GET acts": (_b, q) => actsAnswer([act], q),
+      "POST acts/XACT-1/approve": () => {
+        act = { ...act, codes: [alarm] };
+        throw new Refuse(409, "tick the alarm code first");
+      },
+    });
+    const pane = await screen.findByRole("complementary");
+    await tickReview();
+    await user.click(within(pane).getByRole("button", { name: "Approve and send" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Send" }));
+    expect(await screen.findByRole("checkbox", { name: "Give the alarm code to Ana Example" })).not.toBeChecked();
+  });
+
+  test("an act that went stale over a code says so", async () => {
+    show([actFixture({ status: "stale", why: ["code"], codes: [alarm] })]);
+    expect(await screen.findByText(/the passwords and codes it gives away/)).toBeInTheDocument();
+  });
+
+  test("a recipient outside the limit of a message the draft may use is called out with that message's title", async () => {
+    show([actFixture({ recipients: [recipient({ reasons: ["limited"], limited_by: "Vendor audit" })] })]);
+    const pane = await screen.findByRole("complementary");
+    expect(within(pane).getByText(/This may use something from "Vendor audit"/)).toBeInTheDocument();
+    expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeDisabled();
   });
 
   test("an address taken from an email says so at the step that uses it, and one that was not says nothing", async () => {
@@ -309,7 +398,7 @@ describe("a message held for crediting the assistant, or without a subject", () 
     expect(screen.getByLabelText("Subject")).toHaveValue("The proofs");
     await user.clear(body);
     await user.type(body, "It ships Monday.");
-    await user.click(screen.getByRole("button", { name: "Save wording" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(calls.some((c) => c.route === "POST acts/XACT-1/edit")).toBe(true));
     expect(calls.find((c) => c.route === "POST acts/XACT-1/edit")?.body).toEqual({
       read_version: 4,
@@ -345,7 +434,6 @@ describe("an act the person sends themselves", () => {
       // Copy reads the yes back before the clipboard (S-0956): the server still holds it on the same content.
       "GET acts/XACT-1": () => byHand({ fingerprint: "fp-copy", status: "approved" }),
     });
-    await tickReview();
     await user.click(await screen.findByRole("button", { name: "Copy" }));
     await waitFor(() => expect(calls.some((c) => c.route === "POST acts/XACT-1/approve")).toBe(true));
     expect(calls.find((c) => c.route === "POST acts/XACT-1/approve")?.body).toEqual({ fingerprint: "fp-copy", acknowledged: [] });
@@ -353,29 +441,35 @@ describe("an act the person sends themselves", () => {
     expect(calls.some((c) => c.route.endsWith("/send"))).toBe(false);
   });
 
-  // S-0956: the same rule as Follow-ups' Copy (`mayCopy`); "Copy says yes on what is shown" above proves Copy after the tick.
-  test("Copy is blocked before the tick, with the check's reason, and nothing is approved or copied", async () => {
-    const user = userEvent.setup();
+  // S-1380: the person copies the text and sends it themselves, so Copy works at once; the recipient tick stays for Approve and send.
+  test("Copy needs no recipient tick: there is none beside it, Copy is enabled at once, and nothing is approved or copied until it is pressed", async () => {
     const plain = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-    const { calls } = show([byHand({ fingerprint: "fp-copy" })]);
-    const copy = await screen.findByRole("button", { name: "Copy" });
-    expect(copy).toBeDisabled();
-    expect(copy).toHaveAccessibleDescription("Tick that you checked every recipient and address first.");
-    await user.click(copy);
+    const { calls } = show([byHand({ fingerprint: "fp-copy", recipients: [] })]);
+    const pane = await screen.findByRole("complementary");
+    expect(within(pane).queryByRole("checkbox", { name: "I checked every recipient and address" })).toBeNull();
+    expect(within(pane).getByRole("button", { name: "Copy" })).toBeEnabled();
     expect(plain).not.toHaveBeenCalled();
     expect(calls.some((c) => c.route === "POST acts/XACT-1/approve")).toBe(false);
   });
 
-  test("a changed recipient address after the tick takes the tick back and Copy is blocked again", async () => {
-    let acts = [byHand({ fingerprint: "fp-1" })];
+  test("a message that Thimbleby sends still waits for the tick, and its Approve and send is blocked without it", async () => {
+    show([actFixture()]);
+    const pane = await screen.findByRole("complementary");
+    expect(within(pane).getByRole("checkbox", { name: "I checked every recipient and address" })).not.toBeChecked();
+    expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeDisabled();
+    expect(within(pane).getByRole("button", { name: "Approve and send" })).toHaveAccessibleDescription("Tick that you checked every recipient and address first.");
+  });
+
+  test("a changed recipient address after the tick takes the tick back and Approve and send is blocked again", async () => {
+    let acts = [actFixture({ fingerprint: "fp-1" })];
     const { client } = show(acts);
     await tickReview();
-    expect(await screen.findByRole("button", { name: "Copy" })).toBeEnabled();
-    acts = [byHand({ fingerprint: "fp-2", recipients: [recipient({ address: "changed@example.com" })] })];
+    expect(await screen.findByRole("button", { name: "Approve and send" })).toBeEnabled();
+    acts = [actFixture({ fingerprint: "fp-2", recipients: [recipient({ address: "changed@example.com" })] })];
     // The list is read again, as the live stream makes it.
     fakeApi({ "GET acts": (_b, q) => actsAnswer(acts, q), "GET followups": () => [] });
     await inAct(() => client.invalidateQueries());
-    await waitFor(() => expect(screen.getByRole("button", { name: "Copy" })).toBeDisabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve and send" })).toBeDisabled());
     expect(screen.getByRole("checkbox", { name: "I checked every recipient and address" })).not.toBeChecked();
   });
 
@@ -391,7 +485,6 @@ describe("an act the person sends themselves", () => {
       },
       "GET acts/XACT-1": () => byHand({ fingerprint: "fp-2", status: approved ? "approved" : "draft" }),
     });
-    await tickReview();
     const plain = vi.spyOn(navigator.clipboard, "writeText");
     await user.click(await screen.findByRole("button", { name: "Copy" }));
     expect(await screen.findByText(/changed since you looked at it/)).toBeInTheDocument();
@@ -439,7 +532,7 @@ describe("an act that went stale", () => {
 
 describe("failed and unsure", () => {
   test("a failure says why in the detail and the yes can be given again", async () => {
-    show([actFixture({ status: "failed", failure: { kind: "auth", reason: "Sign in to Work mail again", at: "2026-10-22T09:00:00Z" } })]);
+    show([actFixture({ status: "failed", failure: { unclear: false, kind: "auth", reason: "Sign in to Work mail again", at: "2026-10-22T09:00:00Z" } })]);
     const pane = await screen.findByRole("complementary");
     expect(within(pane).getByText("It didn't go out: Sign in to Work mail again")).toBeInTheDocument();
     expect(within(pane).getByText("Sign in again first, then approve it again.")).toBeInTheDocument();
@@ -472,7 +565,7 @@ describe("failed and unsure", () => {
 });
 
 describe("opened from Today", () => {
-  const two = () => [actFixture(), actFixture({ id: "XACT-2", kind: "file", folder: "Reports", parts: { body: "Totals" }, recipients: [], status: "failed", failure: { kind: "outage", reason: "Down.", at: "2026-10-22T09:00:00Z" } })];
+  const two = () => [actFixture(), actFixture({ id: "XACT-2", kind: "file", folder: "Reports", parts: { body: "Totals" }, recipients: [], status: "failed", failure: { unclear: false, kind: "outage", reason: "Down.", at: "2026-10-22T09:00:00Z" } })];
 
   test("a line asked for before the list has loaded is the one chosen when it has", async () => {
     revealOrKeep("act", "XACT-2");
@@ -612,7 +705,7 @@ describe("an act that uses information from other sides", () => {
   // compare with the fingerprint the tick returned, and a tick on an act that changed since is refused with nothing recorded.
   const byHandAcross = (over: Partial<Act> = {}) => across({ channel: "copy", channel_label: "Copy", ...over });
 
-  test("Copy after the tick for other sides copies on the first press, the yes naming the fingerprint the tick returned", async () => {
+  test("Copy after the tick for other sides copies on the first press, the yes naming the fingerprint the tick returned (no recipient tick)", async () => {
     const user = userEvent.setup();
     const { calls } = show([byHandAcross()], {
       "POST acts/XACT-1/allow-sides": (b) =>
@@ -624,7 +717,6 @@ describe("an act that uses information from other sides", () => {
     });
     const pane = await screen.findByRole("complementary");
     await user.click(within(pane).getByRole("checkbox", { name: /Allow information from/ }));
-    await tickReview();
     await user.click(within(pane).getByRole("button", { name: "Copy" }));
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe("The proofs\n\nThe proofs ship on Monday.\n\nThanks."));
     const posts = calls.filter((c) => c.route.startsWith("POST"));
@@ -646,7 +738,6 @@ describe("an act that uses information from other sides", () => {
     });
     const pane = await screen.findByRole("complementary");
     await user.click(within(pane).getByRole("checkbox", { name: /Allow information from/ }));
-    await tickReview();
     const plain = vi.spyOn(navigator.clipboard, "writeText");
     await user.click(within(pane).getByRole("button", { name: "Copy" }));
     expect(await screen.findByText(/different from the one you were shown/)).toBeInTheDocument();

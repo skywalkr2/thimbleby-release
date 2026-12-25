@@ -13,6 +13,7 @@ import { useWords } from "../lib/wording";
 import { CaptureForm } from "./CaptureForm";
 import { InvitationChanges } from "./InvitationChanges";
 import { ITEM_KINDS, PrepItems } from "./PrepItems";
+import { dateAndTime } from "./ReminderLine";
 import { Button } from "../ui/Button";
 import { Pill } from "../ui/Pill";
 type Person = S["PersonPrepView"];
@@ -63,14 +64,14 @@ function PersonBlock(props: { person: Person }) {
   );
 }
 
-function PrepNote(props: { entry: string; note: S["PrepNoteView"] }) {
+function PrepNote(props: { entry: string; occurrence?: string | null; note: S["PrepNoteView"] }) {
   const { t } = useWords();
   const act = useAct();
   const { note } = props;
   if (note.state === "none" || note.state === "kept")
     return (
       <p>
-        <Button onClick={() => void act(() => api.askPrepNote(props.entry), () => ({ message: t("meeting.note.asked") }))}>
+        <Button onClick={() => void act(() => api.askPrepNote(props.entry, props.occurrence), () => ({ message: t("meeting.note.asked") }))}>
           {t(note.state === "kept" ? "meeting.note.again" : "meeting.note.ask")}
         </Button>
       </p>
@@ -107,9 +108,10 @@ function Known(props: { known: NonNullable<S["MeetingPrepView"]["known"]> }) {
 /** Whether any words the prep shows came from outside content; the prep says so once, not beside each line. */
 const fromOutside = (prep: S["MeetingPrepView"]): boolean => prep.people.some((p) => p.last_in_touch?.untrusted || p.left_open?.untrusted);
 
-export function MeetingPrep(props: { entry: string; title: string }) {
+/** `occurrence`: the date of a repeating entry the page was opened for; without it, the next one. */
+export function MeetingPrep(props: { entry: string; occurrence?: string | null; title: string }) {
   const { t, tn } = useWords();
-  const found = useQuery({ queryKey: ["meeting-prep", props.entry], queryFn: () => api.meetingPrep(props.entry) });
+  const found = useQuery({ queryKey: ["meeting-prep", props.entry, props.occurrence ?? null], queryFn: () => api.meetingPrep(props.entry, props.occurrence) });
   const [capturing, setCapturing] = useState(false);
   const prep = found.data;
   if (!prep) return null;
@@ -124,6 +126,7 @@ export function MeetingPrep(props: { entry: string; title: string }) {
       <div className="heading">
         <h2 id="meeting-prep">{t("meeting.prep.heading")}</h2>
       </div>
+      {prep.occurrence && <p className="hint" data-prep-date="">{t("meeting.prep.date", { date: dateAndTime(prep.start) })}</p>}
       {prep.known && <Known known={prep.known} />}
       {fromOutside(prep) && (
         <p className="hint" data-outside-note="">
@@ -163,7 +166,7 @@ export function MeetingPrep(props: { entry: string; title: string }) {
       {strangers.length > 0 && (
         <p className="hint">{tn("meeting.prep.unknown", strangers.length, { names: strangers.map((g) => g.name || g.address || "").join(", ") })}</p>
       )}
-      {prep.coming.length > 0 && <PrepNote entry={prep.event} note={prep.note} />}
+      {prep.coming.length > 0 && <PrepNote entry={prep.event} occurrence={prep.occurrence} note={prep.note} />}
       {prep.over && prep.captured_at && <p className="hint">{t("meeting.capture.done", { date: day(prep.captured_at) })}</p>}
       {prep.over && !prep.captured_at && !capturing && (
         <p>
@@ -172,7 +175,7 @@ export function MeetingPrep(props: { entry: string; title: string }) {
           </Button>
         </p>
       )}
-      {capturing && <CaptureForm event={prep.event} title={props.title} onClose={() => setCapturing(false)} />}
+      {capturing && <CaptureForm event={prep.event} occurrence={prep.occurrence} title={props.title} onClose={() => setCapturing(false)} />}
     </section>
     </>
   );

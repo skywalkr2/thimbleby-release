@@ -93,7 +93,7 @@ def _client(ws, cfg, store):
     return created.state.store, client, cfg.server.base_path.rstrip("/") + "/api"
 
 
-def test_a_read_with_nothing_recorded_and_nothing_asked_closes_by_itself_and_undo_brings_it_back(tmp_path):
+def test_a_read_with_nothing_recorded_and_nothing_asked_closes_by_itself(tmp_path):
     ws, cfg, store, request, cs_id = _read(tmp_path, {"summary": "Nothing needs recording.", "ops": []})
     assert store.read().get("request", request).data["state"] == "done"
     assert store.read().get("changeset", cs_id).data["reviewed"]
@@ -101,10 +101,7 @@ def test_a_read_with_nothing_recorded_and_nothing_asked_closes_by_itself_and_und
     try:
         # A read that recorded nothing is in Handled for you, not a row of What changed (results only).
         assert all(c["id"] != request for c in client.get(f"{base}/changes").json())
-        assert client.post(f"{base}/changesets/{cs_id}/reopen").status_code == 200
-        assert store.read().get("request", request).data["state"] == "review"
-        signals = [s.data for s in store.read().list("signal") if s.data["kind"] == "pulled_back"]
-        assert [s["refs"] for s in signals] == [[request]]
+        assert store.read().get("changeset", cs_id).data["reviewed_by"] == "app"
     finally:
         store.close()
 

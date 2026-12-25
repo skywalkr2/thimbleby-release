@@ -3,6 +3,7 @@
 import { api } from "./api";
 import { useAct } from "./act";
 import { useWords } from "./wording";
+import { undone } from "./undo-outcome";
 
 export function useTie(): {
   tie: (action: string, text: string, other: string) => Promise<unknown>;
@@ -19,7 +20,7 @@ export function useTie(): {
     notThis: (action, text, other) =>
       act(
         () => api.notThisEntry(action),
-        (put) => ({ message: t("queue.tie.no_done", { text, other }), undo: () => api.undoNotNowSuggestion(put.signal) }),
+        (put) => ({ message: t("queue.tie.no_done", { text, other }), undo: () => undone(api.undoNotNowSuggestion(put.signal)) }),
       ),
   };
 }
@@ -41,7 +42,7 @@ export function useGuests(): {
     notThem: (entry, title, names) =>
       act(
         () => api.notTheseGuests(entry),
-        (put) => ({ message: t("queue.guests.no_done", { title, names }), undo: () => api.undoNotNowSuggestion(put.signal) }),
+        (put) => ({ message: t("queue.guests.no_done", { title, names }), undo: () => undone(api.undoNotNowSuggestion(put.signal)) }),
       ),
   };
 }
@@ -63,7 +64,7 @@ export function useSame(): {
     different: (entry, title, other) =>
       act(
         () => api.notSameEntry(entry),
-        (put) => ({ message: t("queue.same.no_done", { title, other }), undo: () => api.undoNotNowSuggestion(put.signal) }),
+        (put) => ({ message: t("queue.same.no_done", { title, other }), undo: () => undone(api.undoNotNowSuggestion(put.signal)) }),
       ),
   };
 }

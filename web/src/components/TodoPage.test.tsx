@@ -165,7 +165,7 @@ test("the words are the heading and not a detail again, and each fact is one row
   const details = await screen.findByRole("region", { name: "Details" });
   await within(details).findByText("Harbor");
   expect(within(details).queryByText("Wording")).toBeNull();
-  expect(within(details).getAllByRole("term").map((x) => x.textContent)).toEqual(["Owner", "Due", "Project"]);
+  expect(within(details).getAllByRole("term").map((x) => x.textContent)).toEqual(["Owner", "Due", "Side or project"]);
 });
 
 const SECTION = { name: "Draft" } as const;
@@ -246,4 +246,40 @@ test("a to-do someone else owes shows who it is promised to, and the words when 
   const details = await screen.findByRole("region", { name: "Details" });
   expect(await within(details).findByText("The words")).toBeInTheDocument();
   expect(within(details).getByText("Promised to")).toBeInTheDocument();
+});
+
+test("a to-do's page reads facts, then the ask box whole, then Activity: nothing comes between the box's parts (S-1688)", async () => {
+  fakeApi(
+    routes({
+      "GET record-pages/ACT-1?kind=action": () => ({
+        kind: "action",
+        id: "ACT-1",
+        version: 4,
+        name: "Send the headcount.",
+        details: [],
+        open_actions: [],
+        open_questions: [],
+        completed_actions: [],
+        fact_source: null,
+        activity: [{ at: "2026-10-12T09:00:00Z", kind: "action", id: "ACT-1", name: "Send the headcount.", op: "action.add#0", fields: [], actor: "assistant", by_assistant: true }],
+      }),
+    }),
+  );
+  renderApp(<RecordPage kind="action" id="ACT-1" onBack={() => {}} />);
+  const activity = await screen.findByRole("region", { name: "Activity" });
+  const conversation = document.querySelector("[data-conversation]")!;
+  const write = conversation.querySelector("textarea, input[type=text]");
+  expect(write).not.toBeNull();
+  // The ask box is one piece: its field, cost line and file button are all in it, and Activity is outside it, after it.
+  expect(conversation).not.toContainElement(activity);
+  const cost = await waitFor(() => {
+    const found = conversation.querySelector("[data-submit-disclosure]");
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  const files = within(conversation as HTMLElement).getByRole("button", { name: "Add a file or picture" });
+  const after = (a: Element, b: Element) => expect(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  after(write!, cost);
+  after(cost, files);
+  after(files, activity);
 });

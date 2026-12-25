@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from engine.config import load_config
+from engine.connectors import SourceItem
 from tests.conftest import DEMO_B
 
 NOW = datetime(2030, 3, 4, 9, 0, tzinfo=UTC)
@@ -423,6 +424,31 @@ def test_a_source_that_names_the_person_as_its_author_holds_their_own_work(tmp_p
     assert ' author="you"' in packet and "by_us" not in packet
 
 
+def test_a_calendar_organizer_or_a_feed_author_named_as_the_person_is_never_their_own_work(tmp_path):
+    # Whoever writes an invitation or a feed chooses its organizer or author: the person's address there proves nothing.
+    from types import SimpleNamespace
+
+    from engine.connectors import EventDetails
+    from engine.watch import is_own_work
+
+    address = "casey.example@example.com"
+    cfg, _ = watched_of(tmp_path, [], accounts=[address])
+    named = SourceItem(key="k", title="Walkthrough", text="Walkthrough at noon.", author=address)
+    source = SimpleNamespace(author=None, role=None, connector="fake")
+    # A service that signs the editor in still credits a change made under the person's name.
+    assert is_own_work(cfg, source, named)
+    for connector in ("feed", "calendar"):
+        assert not is_own_work(cfg, SimpleNamespace(author=None, role=None, connector=connector), named), connector
+    invite = SourceItem(
+        key="k",
+        title="Walkthrough",
+        text="Walkthrough at noon.",
+        author=address,
+        event=EventDetails(start="2026-10-19T12:00:00+00:00", end="2026-10-19T13:00:00+00:00"),
+    )
+    assert not is_own_work(cfg, source, invite)
+
+
 def test_a_change_made_under_one_of_the_persons_names_is_theirs_and_the_apps_own_names_are_kept_apart(tmp_path):
     items = [
         {"key": "mine", "title": "Mine", "text": "One.", "author": "Casey  Example"},
@@ -543,7 +569,7 @@ def test_a_plugin_adds_a_triage_matcher_and_a_crash_counts_as_no_match(tmp_path,
             "rule": "Cards",
             "reason": "it is a card",
         }
-        assert "triage matcher p19/cards failed: broken" in caplog.text and store.plugins.active("p19")
+        assert "triage matcher p19/cards failed" in caplog.text and store.plugins.active("p19")
     finally:
         store.close()
 
@@ -840,10 +866,10 @@ def test_an_items_title_in_a_watched_blocks_attribute_cannot_open_or_close_a_tag
 
 
 def test_a_services_own_reply_is_never_the_sentence_a_person_reads():
-    from engine.watch import _problem, advice_for, plain_what
+    from engine.watch import advice_for, plain_what, problem_sentence
 
     reply = "A17 NO [AUTHENTICATIONFAILED] Application-specific password required: " + "step " * 60
-    plain = _problem(plain_what("auth", reply), advice_for("auth"))
+    plain = problem_sentence(plain_what("auth", reply), advice_for("auth"))
     assert (
         reply[:20] not in plain and plain.startswith("Its sign-in stopped working.") and "Sign in to it again" in plain
     )

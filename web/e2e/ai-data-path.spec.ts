@@ -15,9 +15,6 @@ test("in setup, under Something else, every option shows where its data goes, at
     await page.setViewportSize({ width, height: 900 });
     await openScreen(page, "setup");
     await expect(page.locator("[data-walkthrough]")).toBeVisible(LOADED);
-    // A setup that has not begun opens on Welcome, whose one button starts it.
-    const start = page.getByRole("button", { name: "Start", exact: true });
-    if (await start.isVisible()) await start.click();
     // The step list is a row of buttons on a wide window and a menu on a phone: the AI step is reached by its own button.
     const step = page.locator('nav button[data-screen="ai"]');
     if (!(await step.isVisible())) await page.getByRole("button", { name: "Steps", exact: true }).click();
@@ -30,7 +27,9 @@ test("in setup, under Something else, every option shows where its data goes, at
       if ((await line.count()) === 0) continue;
       if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
     }
-    // Every option under a line shows its path, visibly, in words, before it is chosen.
+    // Every option under a line has its Details folded under it; opened, each shows its path, in words, before it is chosen.
+    const summaries = main.locator(".else-body [data-radio-details] > summary");
+    for (let i = (await summaries.count()) - 1; i >= 0; i--) await summaries.nth(i).click();
     const paths = main.locator(".else-body [data-data-path]");
     const count = await paths.count();
     expect(count).toBeGreaterThan(0);

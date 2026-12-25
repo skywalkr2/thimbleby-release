@@ -1,5 +1,5 @@
 // What Today's queue holds, counted and grouped in one place so the heading, the menu's count and the rows agree
-// (design 7.7): the lines the engine ranks, the lines running plugins add, the stage tasks waiting for a go and what failed or is unsure on its way out. A line
+// (design 7.7): the lines the engine ranks and every other row Today draws (`today-rows.ts`). A line
 // folded away (the week) is not counted.
 import { useQuery } from "@tanstack/react-query";
 import { api, type S } from "./api";
@@ -8,6 +8,9 @@ import { onAnySide, onSide, sideOfChoice, useSideFilter, type SideChoice } from 
 import { useStageToday } from "../components/StageToday";
 import { useActToday } from "./acts";
 import { sidesOfAccount, useAccountHealth, useAccountToday } from "./account-today";
+import { useReadingOff } from "./reading-off";
+import { useReminderWhere } from "./reminder-where";
+import { ofNoSide, rowsOf, type TodayRow } from "./today-rows";
 
 /** How many lines a card of Today's rail holds before one line says how many more there are, so the rail is never longer than
  * the queue beside it, when the setting (`ui.today.rail_rows`) is not known yet. */
@@ -43,6 +46,12 @@ export function tuckedLines(lines: QueueLine[], rows: number, opened: ReadonlySe
   return tucked;
 }
 
+/** From this many questions about people, they stand together under one row that says how many there are; fewer are plain rows. */
+export const QUESTIONS_FOLD_FROM = 3;
+
+/** Whether a line asks who something is from, which side it or they are on, or whether two entries are one person. */
+export const asksAboutPeople = (line: QueueLine): boolean => line.kind === "whose" || line.kind === "same_person";
+
 export type QueueLine = S["QueueLineView"];
 export type QueueGroupName = QueueLine["group"];
 
@@ -68,9 +77,7 @@ const COUNTED: ReadonlySet<QueueLine["kind"]> = new Set([
   "offline",
   "overdue",
   "review",
-  "learned",
   "people_offers",
-  "catch_up",
   "send",
   "sends",
   "nudge",
@@ -117,20 +124,43 @@ export function useQueue(side: SideChoice = "all") {
   });
 }
 
-/** How many lines need the person: the queue's (setup gaps aside), the plugins', the stages', the acts' and the accounts that are
- * not being read. Null until the queue has answered, so the
- * menu shows no number rather than a wrong one. `decisionsOnly` leaves out the lines that only ask the person to look over
- * what was done (the review group): What changed counts the decisions that wait, and its own views list what is unchecked. */
-export function useTodayCount(side: SideChoice = "all", decisionsOnly = false): number | null {
-  const queue = useQueue(side);
+/** The reads besides the queue's own that Today's rows come from, each with the words for it when it fails. */
+interface Source {
+  key: "sends" | "addons" | "stages" | "reminders" | "sources";
+  reads: ReadonlyArray<{ isPending: boolean; isError: boolean; data: unknown; error: unknown; refetch: () => unknown }>;
+}
+
+/** Every row Today draws besides the queue's lines, in the order drawn, with the reads they come from: the list draws `rows`, the count is
+ * their number, and the empty card waits for `sources`. All three come from here, so none can leave out what another has. */
+export function useTodayRows(side: SideChoice = "all"): { rows: TodayRow[]; sources: Source[] } {
   const plugins = useQuery({ queryKey: ["plugin-today"], queryFn: api.pluginToday });
+  const health = useAccountHealth();
+  const { accounts } = useAccountToday(side);
   const stage = useStageToday();
   const outgoing = useActToday();
-  const accounts = useAccountToday(side);
+  const reminders = useReminderWhere();
+  const readingOff = useReadingOff();
+  return {
+    rows: rowsOf({ accounts, stage, acts: outgoing.lines, reminders: reminders.data, readingOff: readingOff.off, plugins: plugins.data ?? [] }),
+    sources: [
+      { key: "sends", reads: [outgoing.read] },
+      { key: "addons", reads: [plugins] },
+      { key: "stages", reads: stage.reads },
+      { key: "reminders", reads: [reminders] },
+      { key: "sources", reads: [health, ...readingOff.reads.filter((read) => read !== health)] },
+    ],
+  };
+}
+
+/** How many lines need the person: the queue's (setup gaps aside) and every other row Today draws. Null until the queue has answered, so the
+ * menu shows no number rather than a wrong one. Every place that says how much needs the person asks this, so all say one number. */
+export function useTodayCount(side: SideChoice = "all"): number | null {
+  const queue = useQueue(side);
+  const { rows } = useTodayRows(side);
   const failed = useTodayReadFailures().length > 0;
   const pending = useTodayReadsPending();
   if (!queue.data) return null;
-  const count = queue.data.filter((line) => !isSetupLine(line) && !(decisionsOnly && line.group === "review")).length + (plugins.data?.length ?? 0) + stage.count + outgoing.count + accounts.count;
+  const count = queue.data.filter((line) => !isSetupLine(line)).length + rows.length;
   // A read that failed or has not answered counts as nothing known, never as nothing: a zero from reads that could not
   // answer yet is "can't tell", so the empty card waits until every read has answered.
   return count === 0 && (failed || pending) ? null : count;
@@ -139,16 +169,13 @@ export function useTodayCount(side: SideChoice = "all", decisionsOnly = false): 
 /** Whether any read Today's count depends on is still loading (no answer yet, and not failed). */
 export function useTodayReadsPending(): boolean {
   const queue = useQuery({ queryKey: ["today", "queue", "all"], queryFn: () => api.todayQueue() });
-  const plugins = useQuery({ queryKey: ["plugin-today"], queryFn: api.pluginToday });
-  const watch = useAccountHealth();
-  const stage = useStageToday();
-  const outgoing = useActToday();
-  return [queue, plugins, watch, outgoing.read, ...stage.reads].some((read) => read.isPending);
+  const { sources } = useTodayRows();
+  return queue.isPending || sources.some((source) => source.reads.some((read) => read.isPending));
 }
 
 /** A read Today depends on that failed, with the words for what it was and the error it failed with. */
 export interface ReadFailure {
-  key: "sends" | "addons" | "stages" | "sources";
+  key: Source["key"];
   /** The wording-sheet key of what could not be checked ("queue.read_failed.sends"). */
   wording: string;
   error: unknown;
@@ -156,22 +183,12 @@ export interface ReadFailure {
 }
 
 /** The reads besides the queue's own that Today's count and empty card depend on, as far as they have failed and not answered since:
- * what waits to go out, the add-ons' lines, the stages' tasks and the sources. Empty when every one answered. */
+ * what waits to go out, the add-ons' lines, the stages' tasks, how reminders go and the sources. Empty when every one answered. */
 export function useTodayReadFailures(): ReadFailure[] {
-  const plugins = useQuery({ queryKey: ["plugin-today"], queryFn: api.pluginToday });
-  const watch = useAccountHealth();
-  const stage = useStageToday();
-  const outgoing = useActToday();
-  const found: ReadFailure[] = [];
-  const add = (key: ReadFailure["key"], reads: ReadonlyArray<{ isError: boolean; data: unknown; error: unknown; refetch: () => unknown }>) => {
+  return useTodayRows().sources.flatMap(({ key, reads }) => {
     const bad = reads.find((read) => read.isError);
-    if (bad) found.push({ key, wording: `queue.read_failed.${key}`, error: bad.error, retry: () => reads.forEach((read) => void read.refetch()) });
-  };
-  add("sends", [outgoing.read]);
-  add("addons", [plugins]);
-  add("stages", stage.reads);
-  add("sources", [watch]);
-  return found;
+    return bad ? [{ key, wording: `queue.read_failed.${key}`, error: bad.error, retry: () => reads.forEach((read) => void read.refetch()) }] : [];
+  });
 }
 
 /** A side is picked and nothing of its own needs the person: what remains is the app's own lines, which belong to no side and stay
@@ -179,16 +196,15 @@ export function useTodayReadFailures(): ReadFailure[] {
 export function useSideBare(): boolean {
   const filter = useSideFilter();
   const queue = useQueue(filter.picked);
-  const accounts = useAccountToday(filter.picked);
+  const { rows } = useTodayRows(filter.picked);
   const count = useTodayCount(filter.picked);
   const own = (queue.data ?? []).filter((line) => !isSetupLine(line));
   return (
     filter.choice !== "all" &&
     count !== null &&
     count > 0 &&
-    count === own.length + accounts.count &&
     own.every((line) => line.side == null && !(line.sides ?? []).length) &&
-    accounts.accounts.every((account) => sidesOfAccount(account).length === 0)
+    rows.every((row) => ofNoSide(row, sidesOfAccount))
   );
 }
 

@@ -21,12 +21,9 @@ history:
 - input:
     received: '2026-10-12'
     project: PRJ-1
-    pasted: |-
-      From: Theo Brandt
-
-      Not me, ask Ines Duarte. She owns the advance-copy reviewer list and I only hear about it afterwards.
+    note: Questions about the advance-copy reviewer list go to Ines Duarte. Theo Brandt only hears about it afterwards.
     answer:
-      summary: Theo passed the reviewer list on to Ines.
+      summary: Questions about the reviewer list go to Ines.
       topic: the advance-copy reviewer list
       ops:
       - op: routing.add
@@ -35,7 +32,7 @@ history:
         person: PER-5
         applies_to: {scope: projects, projects: [PRJ-1]}
         evidence:
-          quote: Not me, ask Ines Duarte. She owns the advance-copy reviewer list
+          quote: Questions about the advance-copy reviewer list go to Ines Duarte
       - op: routing.add
         text: Theo Brandt does not answer questions about the advance-copy reviewer list.
         topic: advance-copy reviewer list
@@ -43,8 +40,7 @@ history:
         negative: true
         applies_to: {scope: projects, projects: [PRJ-1]}
         evidence:
-          quote: I only hear about it afterwards
-- keep_all: true
+          quote: Theo Brandt only hears about it afterwards
 - input:
     received: '2026-10-13'
     project: PRJ-1
@@ -105,6 +101,7 @@ history:
 - input:
     received: '2026-10-16'
     project: PRJ-1
+    label: marlow
     pasted: |-
       From: Sam Rivera
 
@@ -121,6 +118,7 @@ history:
           quote: Please confirm the final files for it by the 28th
 - correct:
     kind: sent_back
+    of: marlow
     note: Marlow is our name for the second printing at Harrowgate, not a visit.
   learn:
     summary: Marlow is the second printing.

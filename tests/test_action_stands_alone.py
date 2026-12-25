@@ -68,6 +68,11 @@ def test_an_action_that_names_what_it_is_about_is_not(env, text):
     assert problems(env, text) == []
 
 
+@pytest.mark.parametrize("text", ["請款單寄給客戶", "寄請款單", "請求書をお客様に送る", "ส่งใบแจ้งหนี้ให้ลูกค้า"])
+def test_an_action_in_a_script_written_without_spaces_is_not_counted_as_one_word(env, text):
+    assert problems(env, text) == []
+
+
 def test_words_quoted_from_the_input_are_still_the_actions_own_words(env):
     # Unlike a wording lint on the app's own words, this reads what the action says, whoever first wrote it.
     assert len(problems(env, "Tell the editor about it", quote="about it")) == 1
@@ -99,7 +104,7 @@ def test_on_the_persons_own_action_it_only_warns_and_on_someone_elses_it_returns
     assert [p.severity for p in theirs] == ["return"], "they are told it, so it is worded for them"
 
 
-def test_a_still_failing_action_for_someone_else_is_held(env):
+def test_a_still_failing_action_for_someone_else_is_made_with_a_warning(env):
     from engine.applier import _held_after_return
 
     _, cfg, store = env
@@ -109,7 +114,8 @@ def test_a_still_failing_action_for_someone_else_is_held(env):
     ).ops[0]
     ctx = Context(store, cfg, People(store, cfg), ("action.add",), Inputs("REQ-1", None, "", "", "trusted"))
     found = problems(env, "Send it", owners=(OTHER,))
-    assert _held_after_return(op, found, ctx)
+    # Nothing goes out without the person's yes on its exact words, so the wording never keeps the to-do out of sight.
+    assert not _held_after_return(op, found, ctx)
     own = problems(env, "Send it")
     assert not _held_after_return(op.model_copy(update={"owners": ["me"]}), own, ctx)
 

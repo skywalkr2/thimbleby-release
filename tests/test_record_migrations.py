@@ -85,11 +85,13 @@ def test_opening_the_workspace_runs_the_migration_once_and_the_record_can_be_edi
         entries = [
             e for e in store.read().ledger(kind="person", record_id=PERSON) if e["op"] == "migrate.rename-display-name"
         ]
-        # The rewrite also gives an earlier record the memberships list every person now has, empty.
+        # The rewrite also gives an earlier record the lists every person now has, empty.
         assert [(e["field"], e["before"], e["after"]) for e in entries] == [
+            ("alias_sides", None, []),
             ("display_name", "Second Fixture", None),
             ("full_name", None, "Second Fixture"),
             ("memberships", None, []),
+            ("not_same_as", None, []),
         ]
         assert all(e["actor"] == "engine" and e["changeset"] is None for e in entries)
         assert store.read().sql("SELECT schema FROM record_schema WHERE kind='person'").fetchone()["schema"] == 2

@@ -38,9 +38,10 @@ plugins:
     collect_file_mb: 25
     collect_total_mb: 100
   jobs: {}   # e.g. {example/tidy: {every_minutes: 120}}
-  failures_before_off: 3   # a plugin call may fail this many times in a row before the plugin is turned off
+  failures_before_off: 3   # a plugin call may fail this many separate times before it is turned off
+  failure_backoff_seconds: 60   # a failure at the same place within this long (doubling) counts once
   job_retry_minutes: 10   # a job that failed or found no network is tried again after this many minutes, or its own interval if shorter
-  catalog: {enabled: true, shipped_feed: true, feeds: [], own_feeds: [], keys: [], refresh_hours: 24, release_tokens: {}}   # where Add-ons finds packs
+  catalog: {enabled: true, shipped_feed: true, feeds: [], own_feeds: [], keys: [], refresh_hours: 24, refused_retry_minutes: 10, release_tokens: {}}   # where Add-ons finds packs
   secrets: {}   # e.g. {mail-plugin: {token: env:MAIL_TOKEN}}: references only, never the secret
 our_accounts: [Cockpit assistant]   # names this app publishes under on watched sources
 demo: true   # made-up example data: the screens say so

@@ -335,6 +335,12 @@ def test_the_watched_check_is_a_setting_and_a_role_of_design_or_run_is_not_watch
 # ---- another team's item ------------------------------
 
 
+def test_the_op_list_says_a_facts_day_and_its_kind_are_given_together():
+    from engine.packet import reference_for
+
+    assert '"on" never goes without "on_kind"' in " ".join(reference_for(["fact"]).split())
+
+
 def test_another_teams_action_is_returned_then_held_and_never_applied(env):
     _, cfg, store = env
     them = outsider(cfg)
@@ -342,6 +348,9 @@ def test_another_teams_action_is_returned_then_held_and_never_applied(env):
     op = action(cfg, them, quote, PLAIN)
     (found,) = problems(env, op, quote, "other-team-item")
     assert found.severity == "return" and "record it as a fact" in found.message
+    # The message says what that fact looks like, in words the person can read too when the action is held.
+    assert "The fact's words say who does what and by which day; it gets no date of its own" in found.message
+    assert "on_kind" not in found.message
     _, result = from_input(env, [op], quote)
     assert result == ["held"]
     assert actions_on(store, PLAIN) == []

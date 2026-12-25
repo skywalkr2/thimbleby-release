@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { Refuse, besidePane, fakeApi, renderApp, taskDisclosure } from "../test-utils";
+import { useTodayRows } from "../lib/today";
 import { PluginRows, usePluginToday } from "./PluginToday";
 import { QueueGroup } from "./QueueGroup";
 import { WhatChanged } from "./WhatChanged";
@@ -13,7 +14,7 @@ function line(extra: Partial<S["TodayLineView"]> = {}): S["TodayLineView"] {
 /** Today's own placing of the lines, as the queue does it: the ones naming no group under the fallback heading. */
 function PluginToday(props: { onOpenRecord?: (kind: string, id: string) => void }) {
   const plugins = usePluginToday(props.onOpenRecord);
-  const loose = plugins.in(null);
+  const loose = useTodayRows().rows.flatMap((row) => (row.kind === "plugin" && row.place === "apart" ? [row.line] : []));
   return (
     <>
       {loose.length > 0 && (
@@ -44,7 +45,7 @@ const proposal = (): S["ActionProposalView"] => ({
 test("nothing shows when no plugin has a line", async () => {
   const calls = fakeApi({ "GET plugin-today": () => [] });
   renderApp(<PluginToday />);
-  await waitFor(() => expect(calls.length).toBe(1));
+  await waitFor(() => expect(calls.some((c) => c.route === "GET plugin-today")).toBe(true));
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
   });

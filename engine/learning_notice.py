@@ -25,6 +25,8 @@ class Learning:
     until: str | None = None
     #: For a hold that waits on the service, its kind (throttled, outage or offline): the same word the card tells.
     why: str | None = None
+    #: Messages still to read (waiting, running or held), of the days now and of older mail; 0 when none is left.
+    left: int = 0
 
 
 def from_snapshot(found: Acquisition, cfg: Any, now: datetime) -> Learning:
@@ -35,11 +37,18 @@ def from_snapshot(found: Acquisition, cfg: Any, now: datetime) -> Learning:
         c = h.counts
         if h.stopped_reason:
             return Learning(
-                True, "held", c.done, 0 if h.finding else c.found, h.stopped_reason, h.stopped_until, h.stopped_why
+                True,
+                "held",
+                c.done,
+                0 if h.finding else c.found,
+                h.stopped_reason,
+                h.stopped_until,
+                h.stopped_why,
+                h.left,
             )
         if h.finding:
-            return Learning(True, "finding", c.done)
-        return Learning(True, "reading", c.done, c.found)
+            return Learning(True, "finding", c.done, left=h.left)
+        return Learning(True, "reading", c.done, c.found, left=h.left)
     if h.complete and h.finished_at:
         here = zone(cfg)
         if datetime.fromisoformat(h.finished_at).astimezone(here).date() == now.astimezone(here).date():

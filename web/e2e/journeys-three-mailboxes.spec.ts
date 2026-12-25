@@ -26,7 +26,7 @@ test.describe.serial("journey: one sent message in three mailboxes", () => {
     const addresses = ((await (await fetch(`${FAKE}/__e2e/accounts`)).json()) as { accounts: Array<{ address: string }> }).accounts.map((a) => a.address);
     expect(addresses).toHaveLength(3);
     await page.goto(`?token=${info.token}`);
-    await expect(page.getByRole("heading", { level: 2, name: "Welcome", exact: true })).toBeVisible(LOADED);
+    await expect(page.getByRole("heading", { level: 2, name: "You", exact: true })).toBeVisible(LOADED);
     await pressStart(page);
     const main = page.locator("main#main");
     await expect(main.getByRole("heading", { level: 2, name: "You" })).toBeVisible(LOADED);
@@ -37,7 +37,7 @@ test.describe.serial("journey: one sent message in three mailboxes", () => {
     await expect(main.getByRole("heading", { level: 2, name: "Your AI account" })).toBeVisible(LOADED);
     await main.getByRole("radio", { name: /Something else/ }).check();
     await main.getByRole("button", { name: /^Another service/ }).click();
-    await main.getByLabel(/^Another service/).check();
+    await main.getByLabel(/^Another service/).click();
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
@@ -101,7 +101,7 @@ test.describe.serial("journey: one sent message in three mailboxes", () => {
     await continueBackups(main);
     // The sign-ins changed the settings while the step was open; Continue saves on what the server holds now, so the
     // step goes on with no refusal and no reload.
-    await expect(main.getByRole("heading", { level: 2, name: "Where things stand" })).toBeVisible(LOADED);
+    await expect(main.getByRole("heading", { level: 2, name: "You're set." })).toBeVisible(LOADED);
     await main.getByRole("button", { name: "Go to Today" }).click();
     await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible(LOADED);
     // Setting up never asks for a restart: everything setup saves is taken in at once.

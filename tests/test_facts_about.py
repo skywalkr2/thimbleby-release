@@ -145,7 +145,14 @@ def test_the_page_route_lists_the_facts(env, tmp_path):
     with TestClient(application, headers={"Authorization": "Bearer t"}) as client:
         found = client.get(f"/api/record-pages/{todo}", params={"kind": "action"}).json()
         assert found["facts"] == [
-            {"id": found["facts"][0]["id"], "text": QUOTE, "as_of": "2026-10-10", "key": False, "said_by": None}
+            {
+                "id": found["facts"][0]["id"],
+                "text": QUOTE,
+                "as_of": "2026-10-10",
+                "key": False,
+                "said_by": None,
+                "by_you": False,
+            }
         ]
 
 

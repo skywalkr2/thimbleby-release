@@ -88,10 +88,9 @@ def seed_rules(store: Any) -> list[str]:
 
 
 def add_rule(tx: Any, store: Any, op: Any, w: WriteContext, st: Any, *, evidence: Any) -> list[dict[str, Any]]:
-    """Apply `rule.add`: check the name and the code check it names, then create the rule. From the person's own
-    words it is active at once; from anyone else it is a proposal, which merges into an active or proposed rule that
-    says the same, and is kept as discarded when it is close to a rule the person discarded recently. Returns the
-    records touched."""
+    """Apply `rule.add`: check the name and the code check it names, then create the rule. Only the person makes a
+    rule: in their own words, or by saying yes to a step held for them. One from anyone else that says what a rule in
+    use says merges into it, and one the person took out is kept as set aside. Returns the records touched."""
     stage_checks = store.plugins.stage_checks
     if op.check is not None and op.check not in stage_checks:
         raise StoreError(f"there is no check called {op.check}")
@@ -110,23 +109,30 @@ def add_rule(tx: Any, store: Any, op: Any, w: WriteContext, st: Any, *, evidence
         "pauses": op.pauses,
         "until": " ".join(op.until.split()) if op.until else None,
         "origin": st.origin,
-        "trust": st.trust,
-        "status": "active" if kept else "proposed",
+        "trust": "trusted" if kept else st.trust,  # they wrote it, or read this wording and said yes to it
+        "status": "active",
         "evidence": evidence,
         "learned_at": st.now,
         "kept_by": st.pm if kept else None,
-        "kept_at": st.now if kept else None,
+        "kept_at": st.now,
     }
+    if kept:
+        from engine import sender_rules
+
+        given = (op.sender, op.side) if w.actor == "pm" else (None, None)  # only the person's own act says them
+        data.update(sender_rules.fields_of(tx, store.plugins.cfg, data["text"], *given))
     if not kept:
-        from engine.knowledge import close_to_discard, merge_into
+        from engine.knowledge import GIVES_POWER, WAITS, WaitsForYes, merge_into, set_aside_reason
         from engine.proposals import duplicate_of
 
         existing = duplicate_of(tx, "rule", data, cfg=st.cfg)
         if existing is not None:
             merge_into(tx, "rule", existing, _as_knowledge_evidence(tx, evidence, st), w)
             return [{"kind": "rule", "id": existing.id}]
-        if (close := close_to_discard(tx, "rule", data, st)) is not None:
-            data.update(status="discarded", discard_reason=close)
+        aside = set_aside_reason(tx, "rule", {**data, "evidence": _as_knowledge_evidence(tx, evidence, st)}, st)
+        if aside is None:
+            raise WaitsForYes(WAITS[GIVES_POWER])
+        data.update(status="discarded", discard_reason=aside, kept_at=None)
     taken = {r.data["name"] for r in tx.list("rule", include_deleted=True)}
     name = op.name
     if name is not None:

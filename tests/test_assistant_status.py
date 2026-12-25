@@ -237,3 +237,11 @@ def test_the_status_reads_the_queued_requests_once_and_the_days_runs_once(tmp_pa
     runs = [s for s in looked if "FROM records" in s and "substr(json_extract(data, '$.started_at')" in s]
     assert len(queued) == 2, queued
     assert len(runs) == 1, runs
+
+
+def test_the_limits_start_over_at_a_time_on_the_persons_own_clock(served):
+    client, _, _ = served
+    spend = client.get("/api/status").json()["spend"]
+    # The day is counted in UTC, so it starts over at 9 in the morning in Tokyo; the screen shows the hour as written.
+    assert spend["day_resets_at"].endswith("T09:00:00+09:00")
+    assert spend["month_resets_at"].endswith("-01T09:00:00+09:00")

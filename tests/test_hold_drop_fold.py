@@ -25,6 +25,7 @@ from engine.followups import put_on_hold, sections
 from engine.intake import hand_in
 from engine.names import People
 from engine.ops import OP_MODELS, reference_for
+from engine.origin import written_from_outside
 from engine.owners import suggest_owner
 from engine.packet import _open_actions
 from engine.storage import Store, StoreError, WriteContext
@@ -110,10 +111,11 @@ def test_action_hold_writes_what_the_persons_hold_writes_records_no_signal_and_u
     assert result == ["applied"]
     hold = data(store, "action", target)["on_hold"]
     assert hold["waiting_for"] == "the printer's quote"
+    assert hold.get("source"), "hold words read from an input keep it, so every run shows them as outside content"
     assert not store.read().has("signal"), "what the assistant applies is its own work, not a correction"
     put_on_hold(store, person_held, "an answer", here=zone(cfg))  # as the screen holds it: on the person's own day
     assert (
-        set(hold) == set(data(store, "action", person_held)["on_hold"])
+        set(hold) - {"source"} == set(data(store, "action", person_held)["on_hold"])
         and hold["since"] == (data(store, "action", person_held)["on_hold"]["since"])
     )
     assert undo(store, cs_id).restored == [0]
@@ -141,11 +143,10 @@ def test_hold_and_drop_need_evidence_that_is_in_the_input_and_an_open_action(env
         {"op": "action.drop", "id": DONE["id"], "reason": "x"},
     ):
         assert any("already done" in p.message for p in problems(env, op, "targets", actor="pm"))
-    for op in (
-        {"op": "action.hold", "id": HELD["id"], "waiting_for": "x"},
-        {"op": "action.drop", "id": HELD["id"], "reason": "x"},
-    ):
-        assert any("waiting for an owner" in p.message for p in problems(env, op, "targets", actor="pm"))
+    waiting = {"op": "action.hold", "id": HELD["id"], "waiting_for": "x"}
+    assert any("waiting for an owner" in p.message for p in problems(env, waiting, "targets", actor="pm"))
+    # One with no owner yet can still be dropped, by the person or by words that say it is no longer needed.
+    assert not problems(env, {"op": "action.drop", "id": HELD["id"], "reason": "x"}, "targets", actor="pm")
     for op in (
         {"op": "action.hold", "id": "ACT-999", "waiting_for": "x"},
         {"op": "action.drop", "id": "ACT-999", "reason": "x"},
@@ -379,6 +380,23 @@ def test_folding_declines_the_held_action_logs_it_on_the_target_records_held_dec
     assert len(signals(store, "held_declined")) == 1, "taking back their own choice teaches nothing"
 
 
+def test_words_a_mail_wrote_stay_a_strangers_in_the_notes_a_fold_adds_them_to(env):
+    _, cfg, store = env
+    near, held, question, cs_id = with_a_near_action(env)
+    mail = WriteContext(actor="engine", trust="untrusted", op="test.mail")
+    with store.transaction() as tx:
+        at = tx.get("action", held).version
+        tx.update("action", held, {"text": "Pay the new account"}, mail, read_version=at)
+    folded = fold_unowned(store, cfg, cs_id, 0, near, store.read().get("action", near).version)
+    view = store.read()
+    target = view.get("action", near)
+    assert "Pay the new account" in target.data["notes"]
+    assert written_from_outside(view, target, "notes") and not written_from_outside(view, target, "text")
+    assert undo(store, folded).restored == [0]
+    view = store.read()
+    assert not written_from_outside(view, view.get("action", near), "notes")
+
+
 def test_folding_is_refused_for_a_target_that_changed_is_closed_or_is_the_action_itself_or_one_that_has_an_owner(env):
     _, cfg, store = env
     near, held, question, cs_id = with_a_near_action(env)
@@ -554,6 +572,113 @@ def test_a_stale_owner_question_whose_action_is_gone_refuses_an_owner_plainly_an
         pick_owner(store, qid, other_of(cfg))
     apply_as_person(store, cfg, [{"op": "question.drop", "id": qid, "reason": "Not needed"}], "Drop")
     assert data(store, "question", qid)["status"] == "dropped"
+
+
+def test_answering_an_owner_question_a_second_time_never_reopens_the_finished_to_do(env):
+    _, cfg, store = env
+    action, qid = unowned_action(store, cfg)
+    pick_owner(store, qid, other_of(cfg))
+    apply_as_person(store, cfg, [{"op": "action.close", "id": action}], "Done")
+    assert data(store, "action", action)["status"] == "done"
+    with pytest.raises(StoreError, match="already answered"):
+        pick_owner(store, qid, other_of(cfg, skip=(other_of(cfg),)))
+    after = data(store, "action", action)
+    assert after["status"] == "done" and [o["person"] for o in after["owners"]] == [other_of(cfg)]
+
+
+def test_a_yes_taken_back_given_again_and_taken_back_again_leaves_nothing_it_made(env):
+    from engine.applier import unrelease_held
+
+    _, cfg, store = env
+    cs_id, result = from_input(store, cfg, [{"op": "project.add", "name": "Hall hire"}])
+    assert result == ["held"]
+    for _ in range(2):
+        release(store, cfg, cs_id, 0)
+        assert [p.id for p in store.read().list("project") if p.data["name"] == "Hall hire"]
+        report = unrelease_held(store, cs_id, 0)
+        assert report.restored == [0], report.skipped
+        assert not [p for p in store.read().list("project") if p.data["name"] == "Hall hire"]
+        assert store.read().get("changeset", cs_id).data["ops"][0]["status"] == "held"
+
+
+def test_undoing_one_part_after_undoing_another_part_on_the_same_to_do_puts_that_part_back(env):
+    _, cfg, store = env
+    action = next(a["id"] for a in OPEN if a.get("due"))
+    before = data(store, "action", action)
+    moved = (datetime.fromisoformat(before["due"]) + timedelta(days=9)).date().isoformat()
+    cs_id = apply_as_person(
+        store,
+        cfg,
+        [
+            {"op": "action.move", "id": action, "due": moved},
+            {"op": "action.hold", "id": action, "waiting_for": "the quote"},
+        ],
+        "Move and pause",
+    )
+    assert (data(store, "action", action)["due"], bool(data(store, "action", action)["on_hold"])) == (moved, True)
+    assert undo(store, cs_id, [1]).restored == [1]
+    assert not data(store, "action", action)["on_hold"]
+    assert undo(store, cs_id, [0]).restored == [0]
+    after = data(store, "action", action)
+    assert (after["due"], bool(after["on_hold"])) == (before["due"], False), "each part says undone and is put back"
+    assert store.read().get("changeset", cs_id).data["status"] == "undone"
+
+
+def test_two_parts_that_set_one_date_are_each_put_back_when_undone_newest_first(env):
+    _, cfg, store = env
+    action = next(a["id"] for a in OPEN if a.get("due"))
+    before = data(store, "action", action)
+    first = (datetime.fromisoformat(before["due"]) + timedelta(days=3)).date().isoformat()
+    second = (datetime.fromisoformat(before["due"]) + timedelta(days=10)).date().isoformat()
+    cs_id = apply_as_person(
+        store,
+        cfg,
+        [{"op": "action.move", "id": action, "due": first}, {"op": "action.move", "id": action, "due": second}],
+        "Move it twice",
+    )
+    assert data(store, "action", action)["due"] == second
+    assert undo(store, cs_id, [1]).restored == [1]
+    assert data(store, "action", action)["due"] == first
+    assert undo(store, cs_id, [0]).restored == [0]
+    assert data(store, "action", action)["due"] == before["due"], "the first part says undone and is put back"
+    assert store.read().get("changeset", cs_id).data["status"] == "undone"
+
+
+def test_undoing_a_mails_change_after_a_yes_on_its_other_part_was_taken_back_puts_the_first_part_back(env):
+    from engine.applier import unrelease_held
+
+    _, cfg, store = env
+    made = {
+        "op": "action.add",
+        "text": "Send the proof to the printer",
+        "owners": [other_of(cfg)],
+        "evidence": {"quote": "Notes for the item."},
+    }
+    _, _, action = made_by_a_run(env, made, "action")
+    cs_id, result = from_input(store, cfg, [hold_op(action), drop_op(action)])
+    assert result == ["applied", "held"] and data(store, "action", action)["on_hold"]
+    release(store, cfg, cs_id, 1)
+    assert unrelease_held(store, cs_id, 1).restored == [1]
+    assert data(store, "action", action)["status"] == "open"
+    assert undo(store, cs_id, [0]).restored == [0]
+    assert not data(store, "action", action)["on_hold"], "the pause the mail put on is taken off"
+
+
+def test_yes_on_a_waiting_item_whose_to_do_is_gone_says_it_no_longer_applies_and_release_all_does_the_rest(env):
+    from engine.answer_groups import release_all
+
+    _, cfg, store = env
+    gone, kept = [a["id"] for a in OPEN if a["owners"][0]["person"] != pm_of(cfg)][:2]
+    cs_id, result = from_input(store, cfg, [drop_op(gone), drop_op(kept)])
+    assert result == ["held", "held"]
+    with store.transaction() as tx:
+        tx.delete("action", gone, _TEST, read_version=tx.get("action", gone).version)
+    with pytest.raises(StoreError, match="no longer applies"):
+        release(store, cfg, cs_id, 0)
+    assert store.read().get("changeset", cs_id).data["ops"][0]["status"] == "held"
+    done = release_all(store, cfg, cs_id)
+    assert done.released == [1] and "no longer applies" in done.skipped[0]["reason"]
+    assert data(store, "action", kept)["status"] == "dropped"
 
 
 def test_undoing_a_later_hold_keeps_the_owner_picked_earlier(env):

@@ -1,15 +1,18 @@
 """Series of calendar entries (design 6.7, follow-on changes): an entry can be one instance of a series, and an item
-(an action or a question) on a series sits on its next instance. When an instance has passed with the item still open,
-the item moves to the next instance, and the move is a ledger entry like any other change. Nothing here calls AI."""
+(an action or a question) on a series sits on its next instance. When an instance has passed, or no longer stands (it
+was called off or dropped, or the person declined it), with the item still open, the item moves to the next instance
+that stands, and the move is a ledger entry like any other change. Nothing here calls AI."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import date, datetime
+from dataclasses import replace
+from datetime import date
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from engine.records import entry_time
+from engine.entry_state import stands
+from engine.local_day import days_covered
 from engine.storage.store import WriteContext
 
 #: Who writes the move of an item from a passed instance to the next one.
@@ -19,20 +22,13 @@ ROLL = WriteContext(actor="engine", trust="trusted", op="series.roll")
 SETTLED: dict[str, tuple[str, ...]] = {"action": ("done", "dropped"), "question": ("answered", "dropped")}
 
 
-def _local_day(value: date | datetime, here: ZoneInfo) -> date:
-    if isinstance(value, datetime):
-        return (value if value.tzinfo else value.replace(tzinfo=here)).astimezone(here).date()
-    return value
-
-
 def span(entry: dict[str, Any], here: ZoneInfo) -> tuple[date, date] | None:
-    """The first and last day an entry covers, in the person's days; None when its times can't be read."""
+    """The first and last day an entry covers, in the person's days (an end at midnight belongs to the day before);
+    None when its times can't be read."""
     try:
-        start = entry_time(entry["start"])
-        end = entry_time(entry["end"]) if entry.get("end") else start
+        return days_covered(entry["start"], entry.get("end"), here)
     except (KeyError, TypeError, ValueError):
         return None
-    return _local_day(start, here), _local_day(end, here)
 
 
 def instances(view: Any, series: str, here: ZoneInfo) -> list[Any]:
@@ -47,9 +43,11 @@ def instances(view: Any, series: str, here: ZoneInfo) -> list[Any]:
 
 
 def next_instance(view: Any, series: str, today: date, here: ZoneInfo) -> Any | None:
-    """The first instance of the series that hasn't ended before `today` (one on `today` counts); None when there is
-    none."""
+    """The first instance of the series that stands and hasn't ended before `today` (one on `today` counts); None when
+    there is none."""
     for entry in instances(view, series, here):
+        if not stands(entry.data):
+            continue
         days = span(entry.data, here)
         if days is not None and days[1] >= today:
             return entry
@@ -95,9 +93,9 @@ def link_problem(view: Any, event: str, series: str | None) -> str | None:
 
 
 def roll_items(store: Any, today: date, here: ZoneInfo, changed: Callable[[], None] | None = None) -> list[str]:
-    """Move every open item on a series that sits on no entry, or on one that has passed, to the series' next
-    instance. An item whose series has no later instance stays where it is: it never rolls to nowhere. Running it
-    again changes nothing. Returns the ids moved."""
+    """Move every open item on a series that sits on no entry, on one that has passed or on one that no longer stands
+    to the series' next instance. An item whose series has no later instance stays where it is: it never rolls to
+    nowhere. Running it again changes nothing. Returns the ids moved."""
     view = store.read()
     moves: list[tuple[str, str, str]] = []
     for kind, settled in SETTLED.items():
@@ -107,7 +105,7 @@ def roll_items(store: Any, today: date, here: ZoneInfo, changed: Callable[[], No
                 continue
             current = view.get("event", item.data["event"]) if item.data.get("event") else None
             days = span(current.data, here) if current is not None else None
-            if days is not None and days[1] >= today:
+            if days is not None and days[1] >= today and (stands(current.data) or _due_at_it(item)):
                 continue
             target = next_instance(view, series, today, here)
             if target is not None and target.id != item.data.get("event"):
@@ -122,3 +120,33 @@ def roll_items(store: Any, today: date, here: ZoneInfo, changed: Callable[[], No
     if changed is not None:
         changed()
     return [item_id for _, item_id, _ in moves]
+
+
+def _due_at_it(item: Any) -> bool:
+    """Whether an item is due at the very meeting it sits on: it waits for that meeting's new date with it, so a
+    meeting called off never moves it."""
+    return bool(item.data.get("due_event")) and item.data.get("due_event") == item.data.get("event")
+
+
+def move_on(tx: Any, entry: Any, today: date, here: ZoneInfo, w: WriteContext) -> list[tuple[str, str]]:
+    """Move the open items of a meeting that no longer stands to the series' next one that does, inside the change that
+    ended it, so its Undo brings them back. An item stays when there is no later meeting. Returns what moved, each as
+    its kind and id."""
+    series = entry.data.get("series")
+    if not series or stands(entry.data):
+        return []
+    target = next_instance(tx, series, today, here)
+    if target is None:
+        return []
+    writer = replace(w, op=ROLL.op + (f"#{w.op.partition('#')[2]}" if "#" in w.op else ""))
+    moved = []
+    for kind, settled in SETTLED.items():
+        for item in tx.list(kind):
+            d = item.data
+            if d.get("event") != entry.id or d.get("series") != series or d.get("status") in settled:
+                continue
+            if _due_at_it(item):
+                continue
+            tx.update(kind, item.id, {"event": target.id}, writer, read_version=item.version)
+            moved.append((kind, item.id))
+    return moved

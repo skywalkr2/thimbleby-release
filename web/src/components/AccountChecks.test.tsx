@@ -90,8 +90,8 @@ function server(extra: Record<string, (body: unknown) => unknown> = {}) {
   return {
     calls,
     /** What the account list holds after the account stood in. */
-    standsIn: () => {
-      accounts = accounts.map((a) => (a.name === NEW ? { ...a, backup_for: ["routine", "deep"], checked_for: ["routine", "deep"] } : a));
+    standsIn: (over: object = {}) => {
+      accounts = accounts.map((a) => (a.name === NEW ? { ...a, backup_for: ["routine", "deep"], checked_for: ["routine", "deep"], ...over } : a));
     },
   };
 }
@@ -110,8 +110,7 @@ function Page() {
 async function fillAndAdd(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("radio", { name: /Service A/ }));
   await user.type(screen.getByLabelText("Access key"), "secret-value");
-  await user.click(screen.getByRole("button", { name: "Check" }));
-  await screen.findByLabelText("AI model for everyday work");
+  // One button checks the key and adds the account.
   await user.click(screen.getByRole("button", { name: /Add and check/ }));
 }
 
@@ -183,9 +182,8 @@ test("a check that fails says what failed on the row, with one toast, and offers
   const user = userEvent.setup();
   const s = server({
     [`POST ai/accounts/${NEW}/test?tier=routine&model=everyday`]: () => answer(false, "The key was refused."),
-    "POST settings": () => SAVED,
     [`POST ai/accounts/${NEW}`]: () => {
-      s.standsIn();
+      s.standsIn({ accepted_unchecked: true });
       return SAVED;
     },
   });
@@ -198,10 +196,35 @@ test("a check that fails says what failed on the row, with one toast, and offers
   // Where the choice exists, it is one button, in plain words about what it means.
   expect(within(row).getByText(/won't be told if it fails/)).toBeInTheDocument();
   await user.click(within(row).getByRole("button", { name: "Use it anyway" }));
-  await waitFor(() => expect(s.calls.find((c) => c.route === `POST ai/accounts/${NEW}`)?.body).toMatchObject({ backup: { routine: "everyday", deep: "everyday" } }));
-  const accepted = s.calls.filter((c) => c.route === "POST settings").map((c) => c.body);
-  expect(accepted).toContainEqual(expect.objectContaining({ changes: { [`ai.providers.${NEW}.accepted_unchecked`]: true } }));
+  await waitFor(() => expect(s.calls.find((c) => c.route === `POST ai/accounts/${NEW}`)?.body).toMatchObject({ accept_unchecked: true, backup: { routine: "everyday", deep: "everyday" } }));
   await waitFor(() => expect(within(row).queryByRole("button", { name: "Use it anyway" })).toBeNull());
+});
+
+test("undoing Use anyway clears the accepted-unchecked mark and the backup", async () => {
+  const user = userEvent.setup();
+  const mark = `ai.providers.${NEW}.accepted_unchecked`;
+  const change = (key: string, before: unknown, after: unknown) => ({ key, before, after, was_default: true, is_default: false });
+  const s = server({
+    [`POST ai/accounts/${NEW}/test?tier=routine&model=everyday`]: () => answer(false, "The key was refused."),
+    [`POST ai/accounts/${NEW}`]: () => {
+      s.standsIn({ accepted_unchecked: true });
+      return { ...SAVED, changes: [change(mark, false, true), change("ai.tiers.routine.fallback", [], [`${NEW}/everyday`]), change("ai.tiers.deep.fallback", [], [`${NEW}/everyday`])] };
+    },
+    "POST settings": () => {
+      s.standsIn({ accepted_unchecked: false, backup_for: [], checked_for: [] });
+      return { ...SAVED, fingerprint: "fp-3" };
+    },
+  });
+  renderApp(<Page />);
+  await fillAndAdd(user);
+  const row = await rowOf("Service A account");
+  await user.click(await within(row).findByRole("button", { name: "Use it anyway" }));
+  await waitFor(() => expect(within(row).queryByText(/The key was refused\./)).toBeNull());
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  // One save takes back the mark and both backups, and the question is asked again where it was.
+  await waitFor(() => expect(s.calls.filter((c) => c.route === "POST settings")).toHaveLength(1));
+  expect(s.calls.find((c) => c.route === "POST settings")?.body).toMatchObject({ changes: {}, reset: [mark, "ai.tiers.routine.fallback", "ai.tiers.deep.fallback"] });
+  expect(await within(row).findByRole("button", { name: "Use it anyway" })).toBeInTheDocument();
 });
 
 test("Use it anyway is in the menu of an account whose check failed, and not for one already accepted or one that does the work", async () => {
@@ -250,8 +273,6 @@ test("an account added to do nothing yet is checked at once for each kind of wor
   renderApp(<Page />);
   await user.click(await screen.findByRole("radio", { name: /Service A/ }));
   await user.type(screen.getByLabelText("Access key"), "secret-value");
-  await user.click(screen.getByRole("button", { name: "Check" }));
-  await screen.findByLabelText("AI model for everyday work");
   await user.click(screen.getByRole("radio", { name: /Nothing yet/ }));
   await user.click(screen.getByRole("button", { name: "Add account" }));
   expect(await screen.findByText("Added Service A account, but its check didn't pass: The key was refused.")).toBeInTheDocument();

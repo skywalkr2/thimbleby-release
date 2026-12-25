@@ -5,8 +5,10 @@ import type { S } from "./api";
 
 type Entry = S["AgendaItemView"];
 
-/** Whether a timed entry has ended by `now`; an all-day entry never has, for the card's day. */
-export const hasEnded = (e: Entry, now: Date): boolean => !e.all_day && new Date(e.end ?? e.start).getTime() <= now.getTime();
+/** Whether a timed entry has ended by `now`; an all-day entry never has, for the card's day. One with no end lasts `minutes`, the usual
+ * length of a meeting (`useEventMinutes`). */
+export const hasEnded = (e: Entry, now: Date, minutes: number): boolean =>
+  !e.all_day && (e.end ? new Date(e.end).getTime() : new Date(e.start).getTime() + minutes * 60_000) <= now.getTime();
 
 export interface DayLayout {
   /** All-day entries, in the order given. */
@@ -17,13 +19,14 @@ export interface DayLayout {
   upcoming: Entry[];
 }
 
-/** One day's entries in time order, split into what has passed and what has not (`now` is the moment the card is drawn at). */
-export function layOutDay(events: readonly Entry[], now: Date): DayLayout {
+/** One day's entries in time order, split into what has passed and what has not (`now` is the moment the card is drawn at, `minutes` how
+ * long an entry with no end lasts). */
+export function layOutDay(events: readonly Entry[], now: Date, minutes: number): DayLayout {
   const at = (e: Entry) => new Date(e.start).getTime();
   const timed = events.filter((e) => !e.all_day).sort((a, b) => at(a) - at(b) || a.title.localeCompare(b.title));
   return {
     allDay: events.filter((e) => e.all_day),
-    past: timed.filter((e) => hasEnded(e, now)),
-    upcoming: timed.filter((e) => !hasEnded(e, now)),
+    past: timed.filter((e) => hasEnded(e, now, minutes)),
+    upcoming: timed.filter((e) => !hasEnded(e, now, minutes)),
   };
 }

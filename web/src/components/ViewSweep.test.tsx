@@ -276,7 +276,7 @@ test("What changed, with its first change chosen and the others one line, says n
   sweep(view.container);
   // Each filter shows more rows (the done and stopped ones), swept as well.
   const user = userEvent.setup();
-  for (const name of ["Needs a decision", "Unchecked", "Checked", "All outcomes"]) {
+  for (const name of ["Needs you", "New", "All"]) {
     await user.click(screen.getByRole("button", { name }));
     sweep(view.container);
   }
@@ -348,7 +348,7 @@ test("Follow-ups, by person on each tab and by project, with a person's message 
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   await screen.findByRole("textbox", { name: /Message to Robin Sample/ });
   sweep(view.container);
-  await user.click(screen.getByRole("button", { name: "Waiting on them" }));
+  await user.click(screen.getByRole("button", { name: /^Waiting on them/ }));
   await screen.findByText("Who prints the cover?");
   // Each person's line chooses them, and the detail beside the list is swept for each.
   for (const open of screen.queryAllByRole("button", { name: /^(Dana Whitlock|Robin Sample)/ })) {
@@ -359,7 +359,7 @@ test("Follow-ups, by person on each tab and by project, with a person's message 
   await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
   await screen.findByRole("textbox", { name: /nudge|Message/i });
   sweep(view.container);
-  await user.click(screen.getByRole("button", { name: "Later" }));
+  await user.click(screen.getByRole("button", { name: /^Put off/ }));
   await screen.findByText("Which proof round is this?");
   sweep(view.container);
   await user.click(screen.getByRole("radio", { name: "By project" }));
@@ -553,7 +553,7 @@ test("Since yesterday, with every kind of act and reason, says names, dates and 
     "POST since-yesterday/seen": () => ({ ok: "seen" }),
     "GET today/queue": () => [],
   });
-  const view = renderApp(<SinceYesterday onOpenRecord={vi.fn()} onBack={() => undefined} />);
+  const view = renderApp(<SinceYesterday onOpenRecord={vi.fn()} />);
   await screen.findByRole("group", { name: "What changed since yesterday" });
   expect(screen.getAllByRole("listitem").length).toBeGreaterThanOrEqual(entries.length);
   sweep(view.container);
@@ -581,6 +581,8 @@ test("Handled for you, with every kind of group, chip and filter, says names, da
     rule: null,
     change: null,
     older_version: false,
+    sender_group: "",
+    sender_name: "",
     ...over,
   });
   const kinds: S["HandledRow"]["kind"][] = ["bills", "orders", "deliveries", "personal", "sales", "notices", "other"];
@@ -627,6 +629,8 @@ test("Handled for you, a rule's closes on the set-aside tab and the assistant's 
     rule: "Spacing only",
     change: "changed",
     older_version: false,
+    sender_group: "",
+    sender_name: "",
   };
   fakeApi({
     "GET handled?tab=set_aside&q=": () => ({
@@ -663,7 +667,7 @@ test("Handled for you, a rule's closes on the set-aside tab and the assistant's 
 const WORKSPACE: S["Scope"] = { scope: "workspace", task_kinds: [], records: [], filter: {}, projects: [], people: [], except: [] };
 
 function lesson(id: string, text: string, over: Partial<S["KnowledgeView"]> = {}): S["KnowledgeView"] {
-  return { id, kind: "lesson", version: 4, text, status: "active", learned_from: "person", trust: "trusted", learned_at: at("2026-10-01", 9), applies_to: WORKSPACE, id_patterns: [], used: 0, given: 0, messages: 0, asks: over.status === "proposed", ...over };
+  return { id, kind: "lesson", version: 4, text, status: "active", learned_from: "person", trust: "trusted", learned_at: at("2026-10-01", 9), applies_to: WORKSPACE, id_patterns: [], used: 0, given: 0, messages: 0, ...over };
 }
 function rule(id: string, name: string, text: string, over: Partial<S["RuleView"]> = {}): S["RuleView"] {
   return { id, version: 2, name, text, status: "active", learned_from: "seed", trust: "trusted", learned_at: at("2026-09-20", 9), applies_to: WORKSPACE, constrains: [], enforced: false, used: 0, given: 0, ...over };
@@ -686,12 +690,13 @@ test("Knowledge, with lessons, rules and their scopes and evidence, says names, 
   fakeApi({
     "GET knowledge": () => entries,
     "GET knowledge/rules": () => rules,
+    "GET knowledge/documents": () => [],
     "GET knowledge/rules/review": () => ({ days: 30, flagged: [{ id: "RULE-1", name: "question-names-reader", text: "Every question names its reader.", version: 2, applied: 3, present: 0, applies_to: WORKSPACE }], stable_chars: 100, stable_budget: 6000, moved: 2, due: true }),
     "GET projects": () => [{ id: "PRJ-1", name: "Spring book" }, { id: "PRJ-2", name: "Autumn book" }],
     "GET people": () => [{ id: "PER-1", name: "Sample Person" }, { id: "PER-2", name: "Robin Sample" }],
   });
   const view = renderApp(<Knowledge onOpenReview={vi.fn()} />);
-  await screen.findByRole("list", { name: "Waiting for your OK" });
+  await screen.findByText("Release dates come from the schedule.");
   const user = userEvent.setup();
   sweep(view.container);
   // What was not used in a while and what was retired are behind one link.
@@ -731,10 +736,11 @@ test("Files, with a project, a built file, a replaced file and one whose project
 test("Handover, in each state, says names, dates and words", async () => {
   const side = (computer: string, changes: number, latest: string) => ({ computer, changes, latest });
   const states: S["HandoverView"][] = [
-    { state: "diverged", here: side("Desk", 7, at("2026-10-10", 16, 10)), folder: side("Laptop", 1, at("2026-10-09", 9, 5)), computer: "", last_seen: null, minutes_left: 0, chosen: null, folder_set: false, last_checked: null },
-    { state: "chosen", here: null, folder: null, computer: "", last_seen: null, minutes_left: 0, chosen: "folder", folder_set: false, last_checked: null },
-    { state: "elsewhere", here: null, folder: null, computer: "Laptop", last_seen: at("2026-10-10", 16, 10), minutes_left: 6, chosen: null, folder_set: false, last_checked: null },
-    { state: "clear", here: null, folder: null, computer: "", last_seen: null, minutes_left: 0, chosen: null, folder_set: false, last_checked: null },
+    { state: "diverged", here: side("Desk", 7, at("2026-10-10", 16, 10)), folder: side("Laptop", 1, at("2026-10-09", 9, 5)), computer: "", last_seen: null, minutes_left: 0, chosen: null, folder_set: false, last_checked: null, problem: "" },
+    { state: "chosen", here: null, folder: null, computer: "", last_seen: null, minutes_left: 0, chosen: "folder", folder_set: false, last_checked: null, problem: "" },
+    { state: "elsewhere", here: null, folder: null, computer: "Laptop", last_seen: at("2026-10-10", 16, 10), minutes_left: 6, chosen: null, folder_set: false, last_checked: null, problem: "" },
+    { state: "clear", here: null, folder: null, computer: "", last_seen: null, minutes_left: 0, chosen: null, folder_set: false, last_checked: null, problem: "" },
+    { state: "unreadable", here: null, folder: null, computer: "", last_seen: null, minutes_left: 0, chosen: null, folder_set: true, last_checked: null, problem: "The synced folder's history can't be read: entry 3 isn't whole. Nothing was loaded." },
   ];
   for (const state of states) {
     fakeApi({
@@ -829,7 +835,7 @@ test("Stages, as a board and as a list, says names, dates and words", async () =
 
 // ---- Add-ons -------------------------------------------------------------------------------------------------------
 
-test("Add-ons, available and installed, says names, dates and words", async () => {
+test("Add-ons, in one list, says names, dates and words", async () => {
   const none: S["PackSummary"] = { adds: { item_types: [], screens: 0, today: 0, ai_work: 0, actions: 0, setup_steps: 0, sources: 0 }, reaches: { sign_ins: [], hosts: [], programs: [], keys: 0 }, keeps: "open" };
   const pack = (id: string, over: Partial<S["PackView"]> = {}): S["PackView"] => ({
     id, name: `Name of ${id}`, summary: `What ${id} does`, publisher: `Publisher of ${id}`, maintainers: false, updated: "2026-09-01", version: "1.0.0", price: { model: "free", amount: null, currency: "USD", period: null, note: "" },
@@ -849,11 +855,9 @@ test("Add-ons, available and installed, says names, dates and words", async () =
       ],
     }),
   });
-  const user = userEvent.setup();
   const view = renderApp(<Addons onBack={vi.fn()} />);
   await screen.findByText("Name of a");
   sweep(view.container);
-  await user.click(screen.getByRole("tab", { name: "Installed" }));
   await screen.findByText("Does alpha things");
   sweep(view.container);
 });
@@ -886,7 +890,7 @@ test("a long text's versions and the review of a pending draft say names, dates 
       kind: KIND, id: "CHP-1", version: 4, name: "The harbor",
       details: [{ field: "owner", value: "PER-2", type: "text", refs: [{ kind: "person", id: "PER-2", name: "Robin Example" }] }],
       open_actions: [], open_questions: [], completed_actions: [], fact_source: null,
-      activity: [{ at: at("2026-10-09", 14), kind: KIND, id: "CHP-1", name: "The harbor", op: "text.propose", field, actor: "assistant", by_assistant: true }],
+      activity: [{ at: at("2026-10-09", 14), kind: KIND, id: "CHP-1", name: "The harbor", op: "text.propose", fields: [field], actor: "assistant", by_assistant: true }],
     }),
     [`GET texts?kind=${encodeURIComponent(KIND)}&id=CHP-1&field=${field}`]: () => ({
       text: "First paragraph.\n\nSecond paragraph.",

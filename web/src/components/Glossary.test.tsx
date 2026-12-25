@@ -33,7 +33,6 @@ function entry(over: Partial<Item> = {}): Item {
     meaning: "a page number",
     activated: null,
     messages: 0,
-    asks: false,
     ...over,
   };
 }
@@ -142,4 +141,61 @@ test("when the plain words can't be edited, a word needs its meaning", async () 
   expect(screen.getByRole("button", { name: "Add word" })).toBeDisabled();
   await user.type(screen.getByLabelText("What it means"), "a name");
   expect(screen.getByRole("button", { name: "Add word" })).toBeEnabled();
+});
+
+describe("the list of plain words is changed, never sent whole from what was drawn (S-2459)", () => {
+  test("two words removed one after the other are both gone", async () => {
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    const calls = fakeSettings(items(["alpha", "beta", "gamma"]), {}, () => held);
+    renderApp(<Glossary entries={[]} now={new Date()} onActed={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Remove alpha" }));
+    // The first is still on its way, so the list on screen still holds both.
+    await user.click(screen.getByRole("button", { name: "Remove beta" }));
+    answer();
+    await screen.findByText("Took beta out of your words.");
+    expect(calls.value(KEY)).toEqual(["gamma"]);
+  });
+
+  test("Undo brings back the word that was removed, and leaves a word added since where it is", async () => {
+    const calls = fakeSettings(items(["alpha", "beta"]));
+    renderApp(<Glossary entries={[]} now={new Date()} onActed={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Remove alpha" }));
+    await screen.findByText("Took alpha out of your words.");
+    calls.elsewhere(KEY, ["beta", "delta"]);
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(calls.value(KEY)).toEqual(["beta", "delta", "alpha"]));
+  });
+
+  test("a word added in another window meanwhile stays, whether one is added or removed here", async () => {
+    const calls = fakeSettings(items(["alpha", "beta"]));
+    renderApp(<Glossary entries={[]} now={new Date()} onActed={vi.fn()} />);
+    const user = userEvent.setup();
+    const remove = await screen.findByRole("button", { name: "Remove alpha" });
+    calls.elsewhere(KEY, ["alpha", "beta", "delta"]);
+    await user.click(remove);
+    await waitFor(() => expect(calls.value(KEY)).toEqual(["beta", "delta"]));
+    calls.elsewhere(KEY, ["beta", "delta", "epsilon"]);
+    await user.type(screen.getByLabelText("A word"), "zeta");
+    await user.click(screen.getByRole("button", { name: "Add word" }));
+    await waitFor(() => expect(calls.value(KEY)).toEqual(["beta", "delta", "epsilon", "zeta"]));
+  });
+
+  test("the next word typed while one is being saved stays in the box", async () => {
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    const calls = fakeSettings(items(), {}, () => held);
+    renderApp(<Glossary entries={[]} now={new Date()} onActed={vi.fn()} />);
+    const user = userEvent.setup();
+    const box = await screen.findByLabelText("A word");
+    await user.type(box, "zed{enter}");
+    await waitFor(() => expect(posted(calls)).toHaveLength(1));
+    await user.clear(box);
+    await user.type(box, "next one");
+    answer();
+    await screen.findByText("Added zed to your words.");
+    expect(box).toHaveValue("next one");
+  });
 });

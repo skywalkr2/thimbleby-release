@@ -263,9 +263,6 @@ def test_changes_the_assistant_proposes_are_listed_with_the_answer_and_dropping_
     assert "Check the proof" not in texts() and "Confirm the print date" in texts()
     (after,) = c.get(f"/api/records/action/{ACTION['id']}/conversation").json()["turns"]
     assert {o["index"]: o["status"] for o in after["ops"]} == {first["index"]: "applied", second["index"]: "undone"}
-    kept = c.post(f"/api/changesets/{turn['changeset']}/looks-good")
-    assert kept.status_code == 200
-    assert c.get(f"/api/records/action/{ACTION['id']}/conversation").json()["turns"][0]["reviewed"] is True
     assert [s.data["kind"] for s in store.read().list("signal")].count("undone") >= 1
 
 
@@ -432,7 +429,8 @@ def test_without_a_record_a_continued_ask_becomes_a_thread_and_each_reply_names_
     assert c.post("/api/asks/REQ-none/continue").status_code == 404
 
 
-def test_a_threads_next_packet_holds_the_question_back_and_nothing_from_another_side(app_in_a_workspace):
+@pytest.mark.parametrize("read_both", [False, True])
+def test_a_threads_next_packet_holds_the_question_back_and_nothing_from_another_side(app_in_a_workspace, read_both):
     import hashlib
 
     from engine.storage import WriteContext
@@ -466,7 +464,11 @@ def test_a_threads_next_packet_holds_the_question_back_and_nothing_from_another_
         tx.update(
             "request",
             first,
-            {"state": "done", "pointed": {"read": [{"source": mine}, {"source": theirs}], "unread": []}},
+            {
+                "state": "done",
+                "pointed": {"read": [{"source": i} for i in ([mine, theirs] if read_both else [mine])], "unread": []},
+                "provenance": {"sides": [here], "level": "internal", "unknown": False, "bound": True},
+            },
             WriteContext("pm", "trusted", "ui"),
             read_version=cur.version,
         )
@@ -475,5 +477,7 @@ def test_a_threads_next_packet_holds_the_question_back_and_nothing_from_another_
     assert store.read().get("request", first).data["carries"] == [mine], "the other side's input is never carried"
     second = c.post("/api/ask", json={"question": "The first one.", "thread": first}).json()["id"]
     text = packets.build(ws, store, cfg, second, NOW.date()).task.request
-    assert "You asked them: Which one?" in text
+    # What an ask that read the other side's input answered and asked back may hold that side's words (S-2562).
+    assert ("You asked them: Which one?" in text) is not read_both
+    assert ("Something is." in text) is not read_both and "What is booked?" in text
     assert "Fictional words from this side only." in text and "from the other side only" not in text

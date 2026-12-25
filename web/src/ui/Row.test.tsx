@@ -103,7 +103,6 @@ test("the slot's width is the one token, so no row can draw it another width", (
   const tokens = readFileSync(join(__dirname, "..", "theme", "tokens.css"), "utf8");
   expect(tokens).toMatch(/--row-lead-w: var\(--target-min\)/);
   expect(tokens).toMatch(/--target-min: 24px/);
-  expect(css).toMatch(/\.row \{[^}]*grid-template-columns: var\(--row-lead-w\) minmax\(0, 1fr\) auto/s);
   expect(css).toMatch(/\.lead \{[^}]*width: var\(--row-lead-w\)/s);
 });
 
@@ -111,7 +110,6 @@ test("a list in which no row has a mark takes no width for the slot; one mark an
   const css = readFileSync(join(__dirname, "Row.module.css"), "utf8");
   // The rule is written on the list: it holds only while no row's slot has content.
   expect(css).toMatch(/:where\(:not\(:has\(> \.row > \.lead:not\(:empty\)\)\)\) > \.row > \.lead \{ display: none; \}/);
-  expect(css).toMatch(/> \.row \{ grid-template-columns: minmax\(0, 1fr\) auto; \}/);
   render(
     <ul>
       <Row title="Plain" />
@@ -121,6 +119,15 @@ test("a list in which no row has a mark takes no width for the slot; one mark an
   const [plain, marked] = screen.getAllByRole("listitem");
   expect(plain.querySelector("[data-row-lead]")).toBeEmptyDOMElement();
   expect(marked.querySelector("[data-row-lead]")).not.toBeEmptyDOMElement();
+});
+
+test("the words of a row keep half of it: with less, its buttons go on a line under them, by one rule in the shared row", () => {
+  // The widths themselves are measured in a browser (web/e2e/row-words.spec.ts).
+  const css = readFileSync(join(__dirname, "Row.module.css"), "utf8");
+  const tokens = readFileSync(join(__dirname, "..", "theme", "tokens.css"), "utf8");
+  expect(css).toMatch(/\.row \{[^}]*display: flex; flex-wrap: wrap/s);
+  expect(css).toMatch(/\.main \{[^}]*flex: 1 1 var\(--row-words-min\)/s);
+  expect(tokens).toMatch(/--row-words-min: calc\(50% \+ var\(--row-px\)\)/);
 });
 
 test("the buttons and the menu are separate parts of the row, so a phone can put the menu at the top right and the buttons under the words", () => {

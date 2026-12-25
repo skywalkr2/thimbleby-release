@@ -12,7 +12,11 @@ is namespaced `<plugin>/<name>`.
 Plugins run in the host's process: enabling one trusts its code. A plugin that breaks its contract, or whose callback
 raises an unexpected exception, is turned off for the run with the reason in its status; core work and other plugins
 carry on. Today lines, interface items, event handlers and jobs are contained per call: a failing call is skipped and
-noted, and the plugin is turned off only after `workspace.plugins.failures_before_off` failures in a row there.
+noted, the same failure again within `workspace.plugins.failure_backoff_seconds` (doubling each time) counts once, and
+after `workspace.plugins.failures_before_off` separate failures there a call that only reads or shows (Today lines,
+interface items, a panel, a triage matcher) is turned off on its own while the plugin runs on; any other turns the
+plugin off. Either is a Today line with the reason, and the person's Start again runs it again. A Today line that
+breaks the line rules is shortened (a `text` over 300 characters) or left out and noted; it never counts as a failure.
 
 To try a plugin without touching a real workspace, make a new workspace in a throwaway folder (`thimbleby init <a new
 folder>`), link or copy the plugin's folder into that workspace's `plugins/` folder and add its name to
@@ -53,7 +57,7 @@ from engine.tasks import TaskKind
 from engine.texts import LongText, Unit
 from engine.tools import ToolBox, ToolError, ToolResult
 
-PLUGIN_API_VERSION = "0.3.111"
+PLUGIN_API_VERSION = "0.3.118"
 
 #: The earlier minor version this core still serves (one minor back). A pack whose range reaches the end of that minor
 #: stays on, marked "Built for an earlier version"; the window ends with the next minor release. Every name the core
@@ -137,6 +141,7 @@ FAILURE_CODES: dict[str, str] = {
     "stage_approval_is_core": "A plugin tried to approve a stage's task; approval belongs to the core.",
     "still_referred_to": "A record can't be deleted while another record refers to it.",
     "undeclared_interface": "A plugin read another plugin's records without a declared interface.",
+    "not_for_plugins": "A plugin read a kind of record the core keeps to itself (the person's passwords and codes).",
     "use_set_text": "A long text field was written as a plain value; write it with `writer.set_text`.",
     "use_stage_move": "A record's stage was changed outside the `stage.move` op.",
 }
@@ -183,6 +188,10 @@ class Change:
     source: str = ""
 
 
+#: The kinds of record no plugin reads: a password or a code the person marked is told to nobody but them.
+_NEVER_READ = frozenset({"kept_secret"})
+
+
 class ReadView:
     """Read core records and this plugin's records, never another plugin's tables."""
 
@@ -192,6 +201,8 @@ class ReadView:
     def _allow(self, kind: str) -> None:
         if "/" in kind and not kind.startswith(self.__plugin + "/"):
             raise PluginMisuse("another plugin's records require a declared interface", code="undeclared_interface")
+        if kind in _NEVER_READ:
+            raise PluginMisuse(f"a plugin can't read {kind} records", code="not_for_plugins")
 
     def get(self, kind: str, record_id: str, /) -> Stored | None:
         """A live record by kind and id, or None. Reading another plugin's kind raises PluginMisuse."""
@@ -295,11 +306,12 @@ class ReadView:
 
     def person_name_part(self, person_id: str | None = None) -> Part:
         """A person's display name as a packet `Part`, for a packet that names someone. Its `trusted` is False when
-        the name was read only from outside content (the record was made by work on a mail or page, and the person has
-        neither made it nor confirmed it), so the packet marks it as material, never instructions, and the run's
-        changeset is untrusted. It is True for the workspace's own person, for a name the person entered or
-        confirmed, and when there is no such person (the text is then empty). Use `person_name` for a byline or a
-        signature, which is the person's own text; use this where a name goes into what a model reads."""
+        the name was read only from outside content (the record was made by work on a mail or page, whether or not the
+        person let it in, and they haven't written the name themselves), so the packet marks it as material, never
+        instructions, and the run's changeset is untrusted. It is True for the workspace's own person, for a name the
+        person entered or whose spelling they confirmed, and when there is no such person (the text is then empty).
+        Use `person_name` for a byline or a signature, which is the person's own text; use this where a name goes into
+        what a model reads."""
         from engine.origin import name_from_outside
 
         person = self.get("person", person_id or self.user or "")
@@ -844,8 +856,10 @@ class EventContext(ReadView):
     def apply_op(self, op: dict[str, Any]) -> None:
         """Stage one of this plugin's own ops (a dict, as in a Proposal), applied through the applier after this
         handler or job returns, as a changeset from the plugin the person sees and can undo: a check result, a
-        record that something ran. It is treated like work from outside content: a system op, a person-only value
-        or anything a validator refuses waits for the person or is refused; core ops can't be staged this way."""
+        record that something ran. It is treated like work from outside content: a system op, a person-only value,
+        a change to a record the person added themselves (it waits for their Keep), or anything a validator refuses
+        waits for the person or is refused; a change to a record the plugin made applies at once, with Undo. Core
+        ops can't be staged this way."""
         self.commands.append(("op", dict(op)))
 
     def emit(self, event: str, payload: dict[str, Any]) -> None:
@@ -870,9 +884,10 @@ SEARCH_KINDS = ("facts", "inputs", "records", "knowledge")
 class SearchResult:
     """One result of `PacketContext.search`, with its source. `place` is where it was found (one of `SEARCH_KINDS`),
     `kind` the record kind it is (`fact`, `rule`, `action`, `source` for a past input), `id` its id, `text` its words
-    (a passage for a past input, cut short), `project` the project it belongs to (or None), `untrusted` whether it
-    rests on outside content (put it in a `Part` that isn't trusted), and `replaced_by` the newer fact that replaced
-    it. Searching never marks anything: the part you build from it carries its own marks."""
+    (a passage for a past input, cut around what matched), `project` the project it belongs to (or None), `untrusted`
+    whether it rests on outside content (put it in a `Part` that isn't trusted), `replaced_by` the newer fact that
+    replaced it, and `state` how a to-do, a question or a calendar entry stands, in words ("done on 2026-10-09; owner
+    Ana Ruiz"), or None. Searching never marks anything: the part you build from it carries its own marks."""
 
     place: str
     kind: str
@@ -882,6 +897,7 @@ class SearchResult:
     untrusted: bool = False
     replaced_by: str | None = None
     score: float = 0.0
+    state: str | None = None
 
 
 class PacketContext(ReadView):
@@ -1201,7 +1217,8 @@ class TodayLine:
     over or approve) or "send" (something to send or follow up). Within its group the core ranks lines (its own first,
     then plugins' by `until`, earliest first), so a plugin can't put itself first, and the line names its plugin quietly
     in its second line. A line with no `group` shows under "More for today" at the end, and the plugin check warns
-    about it; any other value fails the contributor like any bad line."""
+    about it; any other value leaves the line out with a note, like any bad line. A `text` over 300 characters is
+    shortened to fit."""
 
     id: str
     text: str
@@ -2270,7 +2287,7 @@ class Registrar:
         among the core's own lines of that kind. A line that counts several items ("three runs wait for your go")
         names the one record its button acts on as `about`; when no single record fits, use "open" on the most
         relevant one, or leave `action` unset and let the line inform. A line naming a core action with the wrong
-        `about` fails the contributor like any bad line."""
+        `about` is left out with a note, like any bad line."""
         self._name(name)
         if name in self.today_lines or not callable(lines):
             raise RegistrationRefused("today", "duplicate Today contributor or invalid lines function")
@@ -2509,13 +2526,16 @@ class Registrar:
         over the size limit raises `AnswerTooLarge`, a `ConnectorError` a connector may catch to skip that item as
         `Unreadable(..., kind="too_large")`. Its `kind` is `outage`, so code that sorts errors by kind tests for the
         class first.
-        Raise `ConnectorError(kind, detail)` with kind `auth`, `no_access`, `not_found`, `outage`, `offline` or
-        `throttled` (with `retry_after=` seconds). The core compares, keeps snapshots and hands in what is new,
+        Raise `ConnectorError(kind, detail)` with kind `auth`, `no_access`, `not_found`, `outage`, `offline`,
+        `throttled` (with `retry_after=` seconds) or `certificate` (this computer doesn't trust the service's
+        certificate). The core compares, keeps snapshots and hands in what is new,
         changed or gone (for a read that lists only changes, the keys in `Poll.removed`); the connector never writes
         records. `context.web` (when `requires.network` lists hosts) reaches only those hosts, over HTTPS:
         `context.web.get(url, params=..., headers=...)`, `.post(...)`, `.put(...)`, `.patch(...)` and `.delete(...)`
         return a response with `status`, `headers`,
-        `content`, `.text` and `.json()`, and raise `ConnectorError` for no connection (offline), timeouts and 5xx
+        `content`, `.text` and `.json()`, check certificates against this computer's own trusted ones, and raise
+        `ConnectorError` for no connection (offline), a certificate this computer doesn't trust (certificate),
+        timeouts and 5xx
         (outage), 401 (auth), 403 (no_access), 404 (not_found), and 429 or 503 with a Retry-After (throttled, with
         the wait). Those errors carry the answer's `status`, `headers` and `body` (`err.json()`), so a connector can
         read the service's own error code and raise a better kind: a 403 that means "slow down" is `throttled`, with

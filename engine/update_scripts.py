@@ -63,8 +63,12 @@ def _sh(value: object) -> str:
     return shlex.quote(str(value))
 
 
+#: The single quotes PowerShell ends a quoted string at: the plain one and the typographic ones it treats the same.
+_PS_QUOTES = "'\u2018\u2019\u201a\u201b"
+
+
 def _ps(value: object) -> str:
-    return "'" + str(value).replace("'", "''") + "'"
+    return "'" + "".join(c + c if c in _PS_QUOTES else c for c in str(value)) + "'"
 
 
 def _hex(value: str, size: int | None, what: str) -> str:
@@ -343,7 +347,7 @@ Say 'running the setup'
 $Process = $null
 try {{
   $Process = Start-Process -FilePath $Setup -PassThru -ArgumentList @(
-    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER',
+    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/MERGETASKS="!signin,!desktopicon"',
     ('/DIR="' + $App + '"'), ('/LOG="' + $SetupLog + '"')
   )
   # Reading the handle keeps the exit code readable after the process ends.

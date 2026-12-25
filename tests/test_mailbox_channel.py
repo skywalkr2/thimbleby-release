@@ -9,6 +9,7 @@ import email.policy
 import hashlib
 import imaplib
 import smtplib
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -139,6 +140,8 @@ class Mail:
         # What the server does instead of a UID command: an answer (NO), an exception (the connection drops), or a
         # function that gives either, or None to carry on as usual.
         self.refuse: dict[str, Any] = {}
+        # Whether a search for part of a header finds it, as the standard says. Some services match only a whole id.
+        self.matches_part = True
 
     def put(self, folder: str, id: str) -> Stored:
         found = Stored(id)
@@ -161,6 +164,9 @@ def imap_class(mail: Mail):
         def login(self, user, password):
             mail.logins += 1
             mail.commands.append(("login", user))
+
+        def noop(self):
+            return "OK", [b"done"]
 
         def logout(self):
             mail.commands.append(("logout",))
@@ -188,7 +194,8 @@ def imap_class(mail: Mail):
             here = mail.folders[self.folder]
             if command == "SEARCH":
                 wanted = args[-1].strip('"')
-                return "OK", [" ".join(str(m.uid) for m in here if wanted in m.id).encode()]
+                hits = [m for m in here if (wanted in m.id if mail.matches_part else wanted == m.id)]
+                return "OK", [" ".join(str(m.uid) for m in hits).encode()]
             found = next(m for m in here if str(m.uid) == args[0])
             refusal = mail.refuse.get(command)
             if callable(refusal):
@@ -197,6 +204,8 @@ def imap_class(mail: Mail):
                 raise refusal
             if refusal is not None:
                 return refusal
+            if command == "FETCH" and "MESSAGE-ID" in args[1]:
+                return "OK", [(f"1 (UID {found.uid} BODY[]".encode(), f"Message-ID: {found.id}\r\n\r\n".encode()), b")"]
             if command == "FETCH":
                 return "OK", [f"1 (UID {found.uid} FLAGS ({' '.join(sorted(found.flags))}))".encode()]
             if command == "MOVE":
@@ -336,6 +345,26 @@ def test_a_reply_carries_in_reply_to_and_references_from_the_originals_service_i
     for n in (0, 1):
         sent = sent_message(outgoing, n)
         assert sent["In-Reply-To"] == ORIGINAL and sent["References"] == ORIGINAL
+
+
+def test_a_replys_references_holds_the_parents_chain(servers):
+    """A mail program puts a reply in its thread by the whole chain, not the last message alone."""
+    outgoing, _ = servers
+    chain = ("<first@example.com>", "<second@example.com>")
+    about = (OutgoingAbout(id="source-1", service_id=ORIGINAL, message_id=ORIGINAL, references=chain),)
+    channel().send(message_act("reply", about=about), "key-1")
+    sent = sent_message(outgoing)
+    assert sent["References"].split() == [*chain, ORIGINAL] and sent["In-Reply-To"] == ORIGINAL
+
+
+def test_a_reply_never_names_as_a_message_id_what_isnt_one(servers):
+    """A message read by another service has that service's own id, which means nothing in a mail header."""
+    outgoing, _ = servers
+    channel().send(message_act("reply", about=(OutgoingAbout(id="source-1", service_id="18c2f0a9"),)), "key-1")
+    known = OutgoingAbout(id="source-1", service_id="18c2f0a9", message_id=ORIGINAL)
+    channel().send(message_act("reply", about=(known,)), "key-2")
+    assert sent_message(outgoing, 0)["In-Reply-To"] is None and sent_message(outgoing, 0)["References"] is None
+    assert sent_message(outgoing, 1)["In-Reply-To"] == ORIGINAL and sent_message(outgoing, 1)["References"] == ORIGINAL
 
 
 def test_a_forward_quotes_the_approved_quoted_part_as_plain_text_and_is_no_reply(servers):
@@ -507,6 +536,29 @@ def test_status_finds_the_message_id_in_the_sent_folder_and_otherwise_cannot_say
     assert ("select", "Sent Items", True) in mail.of("select")  # read-only: nothing there changes
 
 
+def test_a_message_sent_as_the_connection_dropped_is_found_where_only_a_whole_id_matches(servers):
+    """The person's path: the message went out, the answer was lost, and the copy is in the sent folder. Asked what
+    happened, the app says it was sent, so the person doesn't send it again."""
+    outgoing, mail = servers
+    mail.matches_part = False
+    assert channel().send(message_act(), "key-1") == ChannelSent(message_id("key-1", ME))
+    mail.put("Sent Items", "<key-10@example.com>")
+    assert channel().status("key-1") == ChannelSent(message_id("key-1", ME))
+    assert channel().status("key-2") == ChannelUnknown(), "another attempt's copy is never taken as this one's"
+
+
+def test_a_sending_address_changed_since_never_reads_as_not_sent(servers):
+    _, mail = servers
+    old = message_id("key-1", "me@old.example.org")
+    mail.put("Sent Items", old)
+    # A server that matches part of a header still finds the copy, and it is named by the id it really has.
+    assert channel().status("key-1") == ChannelSent(old)
+    # One that matches only a whole id can't be asked for an id nobody knows any more: no clear answer.
+    mail.matches_part = False
+    answer = channel().status("key-1")
+    assert answer == ChannelUnknown() and not isinstance(answer, ChannelNotSent)
+
+
 def test_status_looks_only_in_mailboxes_acting_is_on_for_and_a_failure_is_unknown(servers, monkeypatch):
     _, mail = servers
     nobody = MailboxChannel(lambda account: settings(), lambda: [], lambda: NOW)
@@ -553,7 +605,7 @@ def test_archive_with_no_archive_folder_is_refused_with_a_plain_reason(servers):
     mail.listing = [b'(\\HasNoChildren) "/" "INBOX"']
     mail.put("INBOX", ORIGINAL)
     answer = channel().send(mailbox_act("archive"), "key-1")
-    assert isinstance(answer, ChannelFailed) and answer.kind == "refused" and "archive folder" in answer.reason
+    assert isinstance(answer, ChannelFailed) and answer.kind == "no_folder" and "archive folder" in answer.reason
     assert mail.ids("INBOX") == [ORIGINAL] and uid_commands(mail, "MOVE") == []
 
 
@@ -605,6 +657,38 @@ def test_a_folder_that_does_not_exist_is_refused(servers):
     answer = channel().send(mailbox_act("move", folder="Nowhere"), "key-1")
     assert isinstance(answer, ChannelFailed) and answer.kind == "refused"
     assert mail.ids("INBOX") == [ORIGINAL]
+
+
+def test_a_folder_the_server_cannot_open_just_now_is_an_outage_never_a_missing_folder(servers, monkeypatch):
+    _, mail = servers
+    mail.put("INBOX", ORIGINAL)
+    base = imaplib.IMAP4_SSL
+
+    class Busy(base):  # type: ignore[misc, valid-type]
+        def select(self, folder, readonly=False):
+            if folder.strip('"') == "INBOX":
+                return "NO", [b"[UNAVAILABLE] Mailbox doesn't exist just now"]
+            return super().select(folder, readonly)
+
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", Busy)
+    answer = channel().send(mailbox_act("archive"), "key-1")
+    assert isinstance(answer, ChannelFailed) and answer.kind == "outage", answer
+    assert "there is no folder" not in answer.reason
+    assert mail.ids("INBOX") == [ORIGINAL] and uid_commands(mail, "MOVE") == []
+
+
+def test_a_server_that_stops_answering_is_a_clear_no_only_while_nothing_was_changed(servers):
+    """Lost before the first change was asked for, nothing went; lost on the change itself, nobody knows."""
+    _, mail = servers
+    mail.put("INBOX", ORIGINAL)
+    mail.refuse["FETCH"] = TimeoutError("no answer")
+    before = channel().send(mailbox_act("mark_read"), "key-1")
+    assert isinstance(before, ChannelFailed) and before.kind == "outage" and uid_commands(mail, "STORE") == []
+    again = channel().send(replace(mailbox_act("mark_read"), did={"flagged": [ORIGINAL]}), "key-2")
+    assert again == ChannelUnknown()  # an earlier attempt had changed something
+    mail.refuse = {"STORE": TimeoutError("no answer")}
+    on_it = channel().send(mailbox_act("mark_read"), "key-3")
+    assert isinstance(on_it, ChannelUnknown) and on_it.reason
 
 
 def test_a_mailbox_act_never_deletes_and_a_refused_sign_in_is_auth(servers, monkeypatch):
@@ -763,6 +847,32 @@ def test_a_reply_through_the_publisher_is_handed_the_saved_messages_own_id(env, 
     act_id = ready_target(env, target, parts=BODY, in_reply_to=original, channel="mailbox")
     assert env.publisher.send(act_id).status == "sent"
     assert sent_message(outgoing)["In-Reply-To"] == ORIGINAL
+
+
+def test_a_reply_through_the_publisher_carries_the_thread_its_message_was_read_with(env, servers):
+    """The thread's references are kept with the message as it was read; a yes covers the act with or without them."""
+    outgoing, _ = servers
+    original = saved_message(env, "thread")
+    target = {"kind": "message", "action": "reply", "recipients": [{"person": env.ana, "kind": "email"}]}
+    act_id = ready_target(env, target, parts=BODY, in_reply_to=original, channel="mailbox")
+    covered = env.fingerprint(act_id)
+    watched = env.store.read().get("source", original).data["watched"]
+    with env.store.transaction() as tx:
+        tx.create(
+            "snapshot",
+            {
+                "source": watched["source"],
+                "key": watched["key"],
+                "title": "The proofs",
+                "content_hash": "0" * 64,
+                "seen_at": env.clock.text(),
+                "message": {"message_id": ORIGINAL, "references": ["<first@example.com>", "not an id", ORIGINAL]},
+            },
+            _ENGINE,
+        )
+    assert env.fingerprint(act_id) == covered
+    assert env.publisher.send(act_id).status == "sent"
+    assert sent_message(outgoing)["References"].split() == ["<first@example.com>", ORIGINAL]
 
 
 def test_a_lost_answer_is_settled_by_asking_the_sent_folder_and_never_sent_twice(env, servers, monkeypatch):

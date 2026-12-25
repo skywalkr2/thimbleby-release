@@ -16,6 +16,7 @@ from engine.names import People
 from engine.sides import word
 from engine.storage import StoreError, WriteContext
 from engine.today import zone
+from engine.written_dates import day_words
 
 KIND = "meeting_ready"
 _ENGINE = WriteContext(actor="engine", trust="trusted", op="meeting.ask")
@@ -56,7 +57,7 @@ def ask(store: Any, cfg: Any, now: datetime) -> list[str]:
         ]
         if not line.no_agenda and not away:
             continue
-        shown = day.strftime("%a %b ") + str(day.day)
+        shown = day_words(day, "%a %b %d", now.astimezone(here).date())
         text = " ".join(
             [
                 *([word(cfg, "meeting_ask.no_agenda")] if line.no_agenda else []),

@@ -82,7 +82,7 @@ test("with no synced folder it says what one is for and offers to choose, withou
   const sync = await section("Synced folder");
   expect(await within(sync).findByText(/Keep a readable copy of your work/)).toBeInTheDocument();
   expect(within(sync).getByRole("button", { name: "Choose a folder" })).toBeInTheDocument();
-  expect(within(sync).queryByText(/status didn't load/)).toBeNull();
+  expect(within(sync).queryByText(/status couldn't be loaded/)).toBeNull();
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(calls.some((c) => c.route === "GET sync")).toBe(false);
 });
@@ -244,12 +244,98 @@ test("whether others can change the folder is shown, switched with a save that n
   expect(within(sync).getByText("The folder is shared, so these may be someone else's changes.")).toBeInTheDocument();
 });
 
+test("the box stays ticked while and after a save whose answer says only that a setting changed, and the hint appears (S-1436)", async () => {
+  const user = userEvent.setup();
+  let shared = false;
+  let answer: () => void = () => undefined;
+  others({
+    "GET sync": () => syncView({ shared }),
+    "GET jobs": () => [],
+    "POST settings": async () => {
+      await new Promise<void>((done) => (answer = done));
+      shared = true;
+      return { changes: [{ key: "storage.sync.shared", before: false, after: true, was_default: true, is_default: false }], fingerprint: "fp-2", needs_restart: false };
+    },
+  });
+  // The server names what a write changed: a saved setting, and nothing else.
+  const plain = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await plain(input, init);
+    if (init?.method === "POST") response.headers.set("X-Changed-Kinds", "setting_change");
+    return response;
+  });
+  renderApp(<SyncPanel />);
+  const sync = await section("Synced folder");
+  const box = await within(sync).findByRole("checkbox", { name: "Mark this folder as editable by others" });
+  await user.click(box);
+  // While the save is out the box already shows what was chosen.
+  expect(box).toBeChecked();
+  await waitFor(() => expect(answer.name).not.toBe("answer"));
+  answer();
+  expect(await within(sync).findByText(/You'll review changes from this folder as information/)).toBeInTheDocument();
+  expect(box).toBeChecked();
+});
+
+test("the box goes back and says why when its save is refused (S-1436)", async () => {
+  const user = userEvent.setup();
+  others({ "GET sync": () => syncView(), "GET jobs": () => [], "POST settings": () => new Refuse(422, "The folder can't be marked.") });
+  renderApp(<SyncPanel />);
+  const sync = await section("Synced folder");
+  const box = await within(sync).findByRole("checkbox", { name: "Mark this folder as editable by others" });
+  await user.click(box);
+  expect(await within(sync).findByRole("alert")).toHaveTextContent("The folder can't be marked.");
+  expect(box).not.toBeChecked();
+});
+
 test("when the copies need settling the folder panel links to the page that settles it", async () => {
   others({ "GET sync": () => syncView({ handover: "diverged" }), "GET jobs": () => [] });
   renderApp(<SyncPanel />);
   const sync = await section("Synced folder");
   const link = await within(sync).findByRole("link", { name: "Choose which copy to keep" });
   expect(link.getAttribute("href")).toMatch(/#handover$/);
+});
+
+
+test("a folder whose history can't be read links to why syncing is paused, and the folder can be stopped from here with Undo and a restart", async () => {
+  const user = userEvent.setup();
+  const calls = others({
+    "GET sync": () => syncView({ handover: "unreadable" }),
+    "GET jobs": () => [],
+    "POST settings": () => ({
+      changes: [{ key: "storage.sync.folder", before: "/shared/Cockpit", after: "", was_default: false, is_default: true }],
+      fingerprint: "fp-2",
+      needs_restart: true,
+    }),
+  });
+  renderApp(
+    <RestartProvider hellos={1}>
+      <RestartNotice />
+      <SyncPanel />
+    </RestartProvider>,
+  );
+  const sync = await section("Synced folder");
+  const link = await within(sync).findByRole("link", { name: "See why syncing is paused" });
+  expect(link.getAttribute("href")).toMatch(/#handover$/);
+  expect(within(sync).getByText(/files in the folder are left as they are/)).toBeInTheDocument();
+  await user.click(within(sync).getByRole("button", { name: "Stop using this folder" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST settings")?.body).toEqual({ changes: { "storage.sync.folder": "" }, reset: [], fingerprint: "fp-1" }));
+  expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+  const live = screen.getAllByRole("status").find((el) => el.classList.contains("restart-slot"))!;
+  await waitFor(() => expect(live).toHaveTextContent("Restart to finish this change?"));
+});
+
+
+test("choosing a folder and the folder in use both say what stays readable in other apps and what is locked", async () => {
+  others({ "GET jobs": () => [] }, "");
+  const unset = renderApp(<SyncPanel />);
+  const choosing = await section("Synced folder");
+  expect(await within(choosing).findByText(/What stays readable in other apps: your projects and their files, notes, to-dos and people's names\./)).toBeInTheDocument();
+  expect(within(choosing).getByText(/What is locked with your backup key: mail and other saved messages, the words quoted from them, and the history of changes\./)).toBeInTheDocument();
+  unset.unmount();
+  others({ "GET sync": () => syncView(), "GET jobs": () => [] });
+  renderApp(<SyncPanel />);
+  const inUse = await section("Synced folder");
+  expect(await within(inUse).findByText(/Anyone who can open the folder can read what stays readable\./)).toBeInTheDocument();
 });
 
 

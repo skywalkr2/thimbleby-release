@@ -7,6 +7,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
+import { openAccountsFold } from "./accounts-fold";
 import { choicesOf, choose } from "./choose";
 import { collectProblems, fakeAddress, pressStart, showSteps, type Info, toToday } from "./journey-helpers";
 import { pickSide, sideFilter } from "./side-pick";
@@ -32,12 +33,21 @@ async function signIn(page: Page, address: string, first: boolean) {
   const section = page.locator("section", { has: page.locator("#sign-ins-title") }).first();
   const card = page.getByRole("region", { name: address, exact: true });
   const button = first ? section.getByRole("button", { name: "Sign in to Example mail", exact: true }) : section.getByRole("button", { name: "Add another account to Example mail", exact: true });
+  await openAccountsFold(section);
   const [popup] = await Promise.all([page.waitForEvent("popup"), button.click()]);
   // The service's own page asks which account; the made-up one lists each address as a link.
   await popup.getByRole("link", { name: address, exact: true }).click();
   await popup.waitForEvent("close", { timeout: 30_000 }).catch(() => undefined);
   // The account is a card of its own once it is signed in.
   await expect(card).toBeVisible(LOADED);
+}
+
+/** With several accounts each card is one short row; presses Details on every card that is closed, so its connections show. */
+async function showAllDetails(page: Page) {
+  await expect(page.locator("[data-connection-card]").first()).toBeVisible(LOADED);
+  const closed = page.getByRole("button", { name: /^Show details for / });
+  // Each press renames its button, so the first still closed is pressed until none is.
+  while ((await closed.count()) > 0) await closed.first().click();
 }
 
 const connections = (page: Page) => page.getByRole("list", { name: "Connections", exact: true }).first();
@@ -67,6 +77,12 @@ test.describe.serial("several accounts", () => {
     await go(page, "settings/connections");
     await expect(page.getByRole("heading", { level: 2, name: "Connections" })).toBeVisible(LOADED);
     for (const [n, address] of addresses.entries()) await signIn(page, address, n === 0);
+    // A card has its Details button only once its connections are listed, which comes after the card of an account just signed in:
+    // the details are pressed until all three accounts show theirs.
+    await expect(async () => {
+      await showAllDetails(page);
+      for (const address of addresses) await expect(connections(page).getByRole("listitem", { name: `Your inbox, ${address}` })).toBeVisible({ timeout: 2_000 });
+    }).toPass(LOADED);
     // Six connections, each named by its account; none of them is just "Your inbox".
     for (const address of addresses) {
       await expect(connections(page).getByRole("listitem", { name: `Your inbox, ${address}` })).toBeVisible(LOADED);
@@ -130,9 +146,9 @@ test.describe.serial("several accounts", () => {
     await expect(review.first()).toContainText(/From Your calendar( \(\d\))?, also in Your calendar/);
     await expect(review.first()).toContainText(/Your calendar \(\d\)/);
     for (const address of addresses) await expect(review.first()).not.toContainText(address.split("@")[0]);
-    // The legend: the calendars are one button that opens their list; in it, a button for each calendar with its name,
+    // The legend: the calendars are in the one Showing menu; in it, a button for each calendar with its name,
     // pressed while its entries show.
-    await page.getByRole("button", { name: /^Calendars \(\d+\)/ }).click();
+    await page.getByRole("button", { name: /^Showing: / }).click();
     const legend = page.getByRole("list", { name: "Calendars", exact: true });
     await expect(legend.getByRole("button")).toHaveCount(3);
     for (const name of CALENDAR_NAMES) await expect(legend.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -177,10 +193,10 @@ test.describe.serial("several accounts", () => {
     test.setTimeout(120_000);
     await page.goto(`?token=${info.token}`);
     await go(page, "settings/business");
-    await page.getByRole("button", { name: "Add a business" }).click();
-    const form = page.getByRole("dialog", { name: "Add a business" });
+    await page.getByRole("button", { name: "Add a job or business" }).click();
+    const form = page.getByRole("dialog", { name: "Add a job or business" });
     await form.getByRole("textbox", { name: /^Business name/ }).fill("Harborview Community Support Partnership Incorporated");
-    await form.getByRole("button", { name: "Add the business" }).click();
+    await form.getByRole("button", { name: "Add" }).click();
     const ask = page.getByRole("dialog", { name: /^Which of your connections serve/ });
     await expect(ask).toBeVisible(LOADED);
     // Every connected mailbox and calendar is a tick; the second account's two serve the business.
@@ -205,6 +221,7 @@ test.describe.serial("several accounts", () => {
     await ask.getByRole("button", { name: "Done" }).click();
     // Later, the same sides are in the connection's own change form, beside the rest of its settings.
     await go(page, "settings/connections");
+    await showAllDetails(page);
     const row = connections(page).getByRole("listitem", { name: `Your inbox, ${addresses[1]}` });
     await row.getByRole("button", { name: `More actions for Your inbox, ${addresses[1]}` }).click();
     await page.getByRole("menuitem", { name: "Change" }).click();
@@ -219,7 +236,7 @@ test.describe.serial("several accounts", () => {
     await page.goto(`?token=${info.token}#settings/business`);
     const label = page.getByRole("heading", { level: 3, name: "Your jobs and businesses" });
     await expect(label).toBeVisible(LOADED);
-    const buttons = (await page.getByRole("button", { name: "Add a job" }).boundingBox())!;
+    const buttons = (await page.getByRole("button", { name: "Add a job or business" }).boundingBox())!;
     const words = (await label.boundingBox())!;
     const rows = (await page.locator("[data-side]").first().boundingBox())!;
     // Measured: 32px (a section's gap) under the buttons, at most 12px between the label and its first row.
@@ -265,6 +282,7 @@ test.describe.serial("several accounts", () => {
     await fetch(`${FAKE}/__e2e/failing`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ account: 2, how: "expired" }) });
     await page.goto(`?token=${info.token}`);
     await go(page, "settings/connections");
+    await showAllDetails(page);
     const failing = addresses[1];
     // Read it now: the service refuses the second account's sign-in.
     for (const label of [`Your inbox, ${failing}`, `Your calendar, ${failing}`]) {
@@ -285,7 +303,7 @@ test.describe.serial("several accounts", () => {
     }
     // The other accounts are read.
     for (const address of [addresses[0], addresses[2]]) await expect(connections(page).getByRole("listitem", { name: `Your inbox, ${address}` })).toContainText("Read");
-    // A restart waiting would take the header's place ("Restart to finish" outranks a failed connection), and it is not what this
+    // A restart waiting would take the header's place ("Restart to apply changes" outranks a failed connection), and it is not what this
     // test is about: if one waits, the failure names what it is for (settings keys, or "code") instead of showing a wrong chip.
     const waiting = (await (await page.request.get("api/status", { headers: { Authorization: `Bearer ${info.token}` } })).json()) as { restart_needed?: string | null; restart_for?: string[] };
     expect(waiting.restart_needed ?? null, `a restart waits for: ${(waiting.restart_for ?? []).join(", ") || "nothing named"}`).toBeNull();
@@ -307,12 +325,12 @@ test.describe.serial("several accounts", () => {
     await go(page, "today");
     await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible(LOADED);
     await expect(page.locator('[data-queue-line="source_unread"]')).toHaveCount(1, LOADED);
-    // Neither it nor the account's At risk line says any part of the address: the account is named by its service (S-0543).
+    // The connection's line never says the address; the account's At risk line does, since there are several of the service (S-1368).
     await expect(page.locator('[data-queue-line="source_unread"]')).not.toContainText(failing.split("@")[0]);
     const accountLine = page.locator("[data-account-line]");
     await expect(accountLine).toHaveCount(1, LOADED);
     await expect(accountLine).toContainText(/Your .* account (\(\d\) )?|isn't being read|aren't being read/);
-    await expect(accountLine).not.toContainText(failing.split("@")[0]);
+    await expect(accountLine).toContainText(failing);
   });
 
   test("VC13. with one of three accounts failing the header says 1 account needs you, and its popover is one state row for each account, not a wall of red lines", async ({ page }) => {
@@ -370,12 +388,12 @@ test.describe.serial("several accounts", () => {
     // The month: the third calendar's one entry is an all-day holiday three days ahead, which the day view of today never shows.
     // The shortcut is the Schedule's own, so the screen is drawn before it is pressed.
     await expect(page.getByRole("heading", { level: 1, name: "Schedule" })).toBeVisible(LOADED);
-    await page.locator("body").press("4");
-    // When the toggles don't fit in a row they are one "Calendars (n)" button that opens them in a popover.
-    const folded = page.getByRole("button", { name: /^Calendars \(\d+\)/ });
+    await page.locator("body").press("3");
+    // The calendars are in the one Showing menu (the sides are the header's Filter by side).
+    const folded = page.getByRole("button", { name: /^Showing: / });
     const toggles = page.getByRole("list", { name: "Calendars", exact: true });
-    await expect(toggles.or(folded).first()).toBeVisible(LOADED);
-    if (await folded.isVisible()) await folded.click();
+    await expect(folded).toBeVisible(LOADED);
+    await folded.click();
     await expect(toggles.getByRole("button")).toHaveCount(3, LOADED);
     // The third calendar's one entry is the all-day holiday. Entries are coloured by their side, not their calendar (S3), so its
     // toggle is found by what it does: the one whose press hides the holiday.
@@ -424,8 +442,8 @@ test.describe.serial("several accounts", () => {
     await page.getByRole("tab", { name: "Month" }).click();
     const mine = page.locator("main [data-entry-key]").filter({ hasText: title });
     await expect(mine.first()).toBeVisible(LOADED);
-    // The reviewer's "Calendars (3)" is now four: the three accounts' and the app's own.
-    await page.getByRole("button", { name: /^Calendars \(\d+\)/ }).click();
+    // The Showing menu lists four: the three accounts' and the app's own.
+    await page.getByRole("button", { name: /^Showing: / }).click();
     const legend = page.getByRole("list", { name: "Calendars", exact: true });
     await expect(legend.getByRole("button")).toHaveCount(4);
     const own = legend.getByRole("button", { name: "The app's own calendar" });
@@ -496,7 +514,7 @@ test.describe.serial("several accounts", () => {
     await page.getByRole("navigation", { name: "Setup steps" }).getByRole("button", { name: /^Mail and calendar/ }).click();
     const result = page.locator("[data-mail-result]");
     await expect(result).toBeVisible(LOADED);
-    const rows = result.getByRole("list", { name: "The accounts being read" }).getByRole("listitem");
+    const rows = result.getByRole("list", { name: "What you connected" }).getByRole("listitem");
     await expect(rows).toHaveCount(3);
     for (const [n, address] of addresses.entries()) await expect(rows.nth(n)).toContainText(address);
     // Measured once each account's full-read choice has its counts: while they load the rows are shorter than they settle.
@@ -546,6 +564,7 @@ test.describe.serial("several accounts", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`?token=${info.token}`);
     await go(page, "settings/connections");
+    await showAllDetails(page);
     for (const label of [`Your inbox, ${failing}`, `Your calendar, ${failing}`]) {
       const row = connections(page).getByRole("listitem", { name: label });
       await row.getByRole("button", { name: `More actions for ${label}` }).click();
@@ -618,11 +637,13 @@ test.describe.serial("several accounts", () => {
     for (const choice of [calendar, mail]) {
       // What the reviewer read: signed in, yet told one is missing.
       await expect(choice).not.toContainText(/Needs a (signed-in calendar|connected mailbox)/);
-      await expect(choice).toContainText("not switched on to act");
-      await expect(choice).toHaveAttribute("data-missing", "acting_off");
+      // The stand-in service's add-on files mail and does nothing else, so switching an account on would not help: that is what is said,
+      // the connection is offered, and no switch is (S-1892; a switch that does help is in the unit tests of the row).
+      await expect(choice).toHaveAttribute("data-missing", "no_channel");
+      await expect(choice).toContainText(/can't (make calendar entries|send mail) yet/);
+      await expect(choice.getByRole("button", { name: /^Switch on / })).toHaveCount(0);
+      await expect(choice.getByRole("link", { name: "Sign in" })).toBeVisible();
     }
-    // The way to put it right is one link, to where acting is switched on.
-    await expect(calendar.getByRole("link", { name: "Switch it on" })).toBeVisible();
   });
 
   test("X53. after a person's own sign-out the rows and the status say signed out, and the header says so as a warning: not Read, not All good, not Connection failed", async ({ page }) => {
@@ -636,6 +657,7 @@ test.describe.serial("several accounts", () => {
     const out = await page.request.delete(`api/sign-ins/${signIn.name}?account=${encodeURIComponent(account.key)}`, { headers: auth });
     expect(out.ok()).toBe(true);
     await go(page, "settings/connections");
+    await showAllDetails(page);
     for (const label of [`Your inbox, ${addresses[1]}`, `Your calendar, ${addresses[1]}`]) {
       const row = connections(page).getByRole("listitem", { name: label });
       await expect(row).toContainText(/Not read (since|yet)/, LOADED);

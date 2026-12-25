@@ -22,7 +22,7 @@ from engine.plugin_manifest import Manifest, read_manifest
 from engine.storage import Store, StoreError, WriteContext
 from engine.storage.export import export_data, import_data
 from engine.workspace import init_workspace
-from tests.conftest import without_first_go
+from tests.conftest import apart, without_first_go
 
 EXAMPLE = read_manifest(BUNDLED / "example" / "plugin.yaml")
 KIND = EXAMPLE.provides.record_types[0]
@@ -241,6 +241,7 @@ def test_crashing_handler_stages_nothing_and_disables_plugin(workspace):
         raise RuntimeError("handler failed")
 
     registrar.handlers["record.changed"] = crash
+    apart(store.plugins)
     with store.transaction() as tx:
         record = tx.create("note", {"text": "Committed before handler"}, WRITE)
     assert store.read().get("note", record.id)

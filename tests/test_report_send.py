@@ -3,6 +3,7 @@ exactly the person's words, reply address, version, system, the lines shown and 
 and says why when it did not go."""
 
 import json
+import ssl
 from pathlib import Path
 
 import httpx
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 
 import engine.net
 from api.app import create_app
-from engine import report_send
+from engine import failing_steps, problems, report_send, run_record, slow_screens
 from engine.legacy_names import private_dir
 from engine.reminder_content import own_address
 from engine.storage import WriteContext
@@ -51,7 +52,8 @@ def test_a_report_carries_five_parts_and_the_optional_details_and_no_identifier(
     assert done.ok is True
     ((url, body),) = seen
     assert url == LOCAL_FORM
-    assert sorted(body) == ["problems", "reply_to", "system", "version", "words"]
+    assert sorted(body) == ["kind", "problems", "reply_to", "system", "version", "words"]
+    assert body["kind"] == "problem"
     assert body["words"] == WORDS and body["problems"] == LINES and body["version"] == "9.8.7"
     assert body["system"] == report_send.system_text()
     seen.clear()
@@ -64,8 +66,34 @@ def test_a_report_carries_five_parts_and_the_optional_details_and_no_identifier(
         details="2026-01-01 WARNING engine.x: slow",
     )
     ((_, with_details),) = seen
-    assert sorted(with_details) == ["details", "problems", "reply_to", "system", "version", "words"]
+    assert sorted(with_details) == ["details", "kind", "problems", "reply_to", "system", "version", "words"]
     assert with_details["details"] == "2026-01-01 WARNING engine.x: slow"
+
+
+@pytest.mark.parametrize("kind", ["comment", "numbers"])
+def test_an_idea_and_the_numbers_go_as_what_they_are_and_carry_no_problem_or_log_lines(monkeypatch, kind):
+    """S-1993: whatever is handed to the send, only the words, the address, the version and the system leave."""
+    seen: list = []
+    monkeypatch.setattr(engine.net, "TRANSPORT", serve(200, seen))
+    done = report_send.send(
+        LOCAL_FORM,
+        kind=kind,
+        words=WORDS,
+        reply_to="sam@example.com",
+        version="9.8.7",
+        problems=LINES,
+        details="2026-01-01 WARNING engine.x: slow",
+    )
+    assert done.ok is True
+    ((_, body),) = seen
+    assert body == {
+        "kind": kind,
+        "words": WORDS,
+        "reply_to": "sam@example.com",
+        "version": "9.8.7",
+        "system": report_send.system_text(),
+        "problems": "",
+    }
 
 
 def test_the_limits_are_the_forms_copy_and_every_one_is_a_positive_number():
@@ -172,6 +200,15 @@ def test_no_connection_says_offline(monkeypatch):
     assert (done.ok, done.why) == (False, "offline")
 
 
+def test_a_certificate_this_computer_doesnt_trust_is_said_as_one_never_as_the_forms_fault(monkeypatch):
+    def refuse(request):
+        raise httpx.ConnectError("refused", request=request) from ssl.SSLCertVerificationError(1, "self-signed")
+
+    monkeypatch.setattr(engine.net, "TRANSPORT", httpx.MockTransport(refuse))
+    done = report_send.send(LOCAL_FORM, words=WORDS, reply_to="", version="1", problems="")
+    assert (done.ok, done.why) == (False, "certificate")
+
+
 def make_client_for(tmp_path, address: str):
     """The same workspace again, as after a restart."""
     ws = Workspace(tmp_path / "ws")
@@ -220,12 +257,79 @@ def test_the_facts_offer_the_persons_own_address_and_a_send_reaches_the_form_onc
     ((url, body),) = seen
     assert url == LOCAL_FORM
     assert body == {
+        "kind": "problem",
         "words": WORDS,
         "reply_to": "a@example.com",
         "version": facts["version"],
         "system": facts["system"],
         "problems": LINES,
     }
+
+
+@pytest.mark.parametrize("kind", ["comment", "numbers"])
+def test_an_idea_and_the_numbers_gather_no_lines_and_leave_todays_offers_to_report_alone(tmp_path, monkeypatch, kind):
+    """S-1993: the facts of an idea never read the log, the problems or a kept answer; a send drops whatever a screen
+    put beside the words; and an idea is no report of the fault Today offers to report."""
+    seen: list = []
+    monkeypatch.setattr(engine.net, "TRANSPORT", serve(200, seen))
+    client, _app, _cfg = make_client(tmp_path, LOCAL_FORM)
+
+    def never(*args, **kwargs):
+        raise AssertionError("gathered or set aside for a kind that carries only the person's words")
+
+    with client:
+        mine = client.get("/api/report/facts").json()["reply_to"]
+        for module, name in (
+            (report_send, "details_for"),
+            (problems, "last_stopped_answer"),
+            (problems, "private_material"),
+            (slow_screens, "offers"),
+            (slow_screens, "mark_reported"),
+            (run_record, "set_aside_ended"),
+            (failing_steps, "set_aside"),
+        ):
+            monkeypatch.setattr(module, name, never)
+        facts = client.get(f"/api/report/facts?kind={kind}").json()
+        assert (facts["details"], facts["answer"], facts["slow_screens"], facts["removed_lines"]) == ("", "", [], 0)
+        assert facts["enabled"] is True and facts["reply_to"] == mine and facts["version"] and facts["words_max"]
+        sent = client.post(
+            "/api/report/send",
+            json={
+                "kind": kind,
+                "words": WORDS,
+                "reply_to": "a@example.com",
+                "problems": LINES,
+                "details": "a log line",
+                "include_answer": True,
+                "answer_block": "an answer",
+                "slow": ["people@2026-12-14"],
+            },
+        )
+    assert sent.json() == {"ok": True, "why": None, "removed_lines": 0}
+    ((_, body),) = seen
+    assert body == {
+        "kind": kind,
+        "words": WORDS,
+        "reply_to": "a@example.com",
+        "version": facts["version"],
+        "system": facts["system"],
+        "problems": "",
+    }
+
+
+def test_a_kind_the_form_does_not_know_is_refused_and_an_idea_over_the_limit_never_leaves(tmp_path, monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(engine.net, "TRANSPORT", serve(200, seen))
+    client, _app, _cfg = make_client(tmp_path, LOCAL_FORM)
+    with client:
+        assert client.post("/api/report/send", json={"kind": "praise", "words": WORDS}).status_code == 422
+        assert client.get("/api/report/facts?kind=praise").status_code == 422
+        long = "x" * (report_send.LIMITS["words"] + 1)
+        assert client.post("/api/report/send", json={"kind": "comment", "words": long}).status_code == 422
+        # The form counts a wide character twice: words it would refuse for that are not sent either.
+        wide = "\U0001f600" * (report_send.LIMITS["words"] // 2 + 1)
+        assert client.post("/api/report/send", json={"kind": "comment", "words": wide}).json()["why"] == "refused"
+    assert seen == []
 
 
 def test_a_refusal_and_empty_words_are_answered_without_sending(tmp_path, monkeypatch):
@@ -324,7 +428,7 @@ def test_off_nothing_of_the_answer_is_sent_and_on_exactly_the_previewed_text_is(
     assert off["details"] == details
     assert on["details"] == f"{details}\n\n{shown}" and ANSWER in on["details"]
     assert on_alone["details"] == shown
-    assert all(set(body) <= set(report_send.LIMITS) for _url, body in seen)
+    assert all(set(body) <= {"kind", *report_send.LIMITS} for _url, body in seen)
 
 
 def test_a_long_log_and_the_longest_answer_still_fit_the_form(tmp_path, monkeypatch):

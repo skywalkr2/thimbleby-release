@@ -12,7 +12,6 @@ AI, and the words come from the language settings. Reads only, except `link`, wh
 from __future__ import annotations
 
 import re
-from datetime import UTC
 from typing import Any
 
 from engine.connectors import EventDetails, EventPerson, SourceItem
@@ -82,15 +81,21 @@ class Plain:
 
     def __init__(self, view: Any, cfg: Any, source_id: str):
         self.mine, self.names = identity(view, cfg)
+        self.promised: set[str] = set()
+        entries = view.find("event", {"source": source_id})
+        if not entries:
+            return  # a mailbox, a feed or a folder keeps no calendar entries, so no promise is looked up for its read
         due_at = {
             a.data["due_event"]
-            for a in view.list("action")
+            for a in view.shared_having("action", ("due_event",))
             if a.data.get("due_event") and a.data.get("status") in ("open", "held")
         }
-        self.promised: set[str] = set()
-        for entry in view.find("event", {"source": source_id}):
+        for entry in entries:
             if entry.id in due_at and entry.data.get("key"):
-                self.promised.add(str(entry.data["key"]).split("#", 1)[0])
+                # A single event's entry has its item's key; a series' date has it with `#` and the date after it.
+                # The item's own key may hold `#` too, so it is never cut at the first one.
+                key = str(entry.data["key"])
+                self.promised.update({key, key.rpartition("#")[0]} - {""})
 
     def of(self, item: SourceItem) -> bool:
         """Whether the rules file this item by themselves, with no read by the assistant."""
@@ -132,7 +137,7 @@ def people_named(title: str, people: list[Any], pm: str | None) -> list[str]:
     return sorted(weak) if len(weak) == 1 else []
 
 
-def link(tx: Any, entry_id: str, writer: Any, pm: str | None, here: Any = None) -> None:
+def link(tx: Any, entry_id: str, writer: Any, pm: str | None, here: Any) -> None:
     """Propose the known people a plain, kept calendar entry's title names as its guests (`proposed_guests`; the person
     or the assistant confirms them into `people`), and propose the entry to each
     open, untied promise due on its day whose words the title names, or that names the title's words
@@ -144,7 +149,7 @@ def link(tx: Any, entry_id: str, writer: Any, pm: str | None, here: Any = None) 
     entry = tx.get("event", entry_id)
     if entry is None or not entry.data.get("plain") or entry.data.get("cancelled"):
         return
-    title, day = str(entry.data["title"]), day_text(entry.data["start"], here or UTC)
+    title, day = str(entry.data["title"]), day_text(entry.data["start"], here)
     confirmed = entry.data.get("people") or []
     named = [p for p in people_named(title, tx.list("person"), pm) if p not in confirmed]
     if named and entry_guests.subject(entry_id, named) in entry_guests.declined(tx):
@@ -156,7 +161,7 @@ def link(tx: Any, entry_id: str, writer: Any, pm: str | None, here: Any = None) 
         d = action.data
         if d.get("status") != "open" or d.get("due_event") or str(d.get("due") or "") != day:
             continue
-        if d.get("proposed_event") == entry_id or entry_ties.pending(tx, action, refused, here) is not None:
+        if d.get("proposed_event") == entry_id or entry_ties.pending(tx, action, here, refused) is not None:
             continue
         if entry_ties.subject(action.id, entry_id) in refused:
             continue

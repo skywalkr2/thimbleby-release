@@ -25,6 +25,7 @@ from engine import sides
 from engine.ai.data_path import UNKNOWN, of_account
 from engine.ai.router import accounts
 from engine.language_words import language_words
+from engine.storage import WriteContext
 
 
 def area_of(view: Any, project_id: str | None) -> str | None:
@@ -226,9 +227,24 @@ def _own_items(view: Any, cfg: Any, personal: str) -> list[tuple[str, str, int, 
     return found
 
 
-def _offered_ids(view: Any) -> set[str]:
-    """The ids of the items an offer already holds, whatever became of it: they are not offered again."""
-    return {i["id"] for o in view.list("area_offer") for i in o.data["items"]}
+def lapsed(view: Any, cfg: Any, own: list[tuple[str, str, int, str]] | None = None) -> set[str]:
+    """The ids of the offers that wait but no longer stand: fewer than two of their items are still filed under the
+    personal project and open. Nobody turned them down, so they hold neither their name nor their items any more."""
+    personal = sides.personal_project(view, cfg)
+    if personal is None:
+        return set()
+    waiting = [o for o in view.list("area_offer") if o.data["status"] == "offered"]
+    if not waiting:
+        return set()
+    here = {(i[0], i[1]) for i in (own if own is not None else _own_items(view, cfg, personal))}
+    return {o.id for o in waiting if sum((i["kind"], i["id"]) in here for i in o.data["items"]) < 2}
+
+
+def _offered_ids(view: Any, cfg: Any, own: list[tuple[str, str, int, str]] | None = None) -> set[str]:
+    """The ids of the items an offer holds, whatever became of it: they are not offered again. An offer that no longer
+    stands (`lapsed`) holds none."""
+    gone = lapsed(view, cfg, own)
+    return {i["id"] for o in view.list("area_offer") if o.id not in gone for i in o.data["items"]}
 
 
 def narrowed(view: Any, cfg: Any) -> list[Candidate]:
@@ -250,8 +266,9 @@ def narrowed(view: Any, cfg: Any) -> list[Candidate]:
         if project.id in _inside(view, personal) and project.id != personal
         for word in _overlap_words(str(project.data["name"]))
     } | {str(p.data["name"]).strip().lower() for p in view.list("project")}
-    held = _offered_ids(view)
-    items = [i for i in _own_items(view, cfg, personal) if i[1] not in held]
+    own = _own_items(view, cfg, personal)
+    held = _offered_ids(view, cfg, own)
+    items = [i for i in own if i[1] not in held]
     words: dict[str, set[str]] = {}
     for _kind, record_id, _, text in items:
         for word in _overlap_words(text):
@@ -338,8 +355,9 @@ class Kept:
 def keep(store: Any, cfg: Any, offer_id: str, name: str | None = None) -> Kept:
     """Start the area an offer names under the personal project and file its items under it as the person's own edit,
     and mark the offer kept. Taking the assistant's own offer corrects nothing, so the filing writes no correction.
-    Two changes, so the screen can undo both. Raises `StoreError` when the offer no longer stands or an item changed
-    since it was offered. `name` is the name the person chose for the area; the offer's own when it
+    Two changes, so the screen can undo both; but all or nothing: when the filing fails the area is taken back, so no
+    empty area is left and the offer stands again. Raises `StoreError` when the offer no longer stands or an item
+    changed since it was offered. `name` is the name the person chose for the area; the offer's own when it
     is empty."""
     from engine.applier import apply_as_person
     from engine.storage import StoreError
@@ -377,17 +395,36 @@ def keep(store: Any, cfg: Any, offer_id: str, name: str | None = None) -> Kept:
             "read_version": record.version,
         }
     )
-    filed = apply_as_person(
-        store, cfg, ops, f"Filed {len(offer.items)} items under the area {chosen}", edit_signals="none"
-    )
+    try:
+        filed = apply_as_person(
+            store, cfg, ops, f"Filed {len(offer.items)} items under the area {chosen}", edit_signals="none"
+        )
+    except Exception:
+        # The filing was refused (an item changed since it was offered): the area just made is taken back at once,
+        # so a failure leaves no empty area and the offer still stands to be tried again.
+        _take_back(store, started)
+        raise
     return Kept(project, filed, started)
+
+
+def _take_back(store: Any, changeset: str) -> None:
+    """Undo the change that started an area, when the filing that was to follow it failed. A failure to undo leaves the
+    area as it is; the error the person sees is the filing's, never this one."""
+    from engine.dispatcher import undo_changeset
+
+    try:
+        undo_changeset(store, changeset)
+    except Exception:  # noqa: BLE001 - the original failure is the one to report
+        return
 
 
 def dismiss(store: Any, cfg: Any, offer_id: str) -> str:
     """Turn an offer down for good, as the person's own edit with Undo: the offer is marked dismissed, so the line
     leaves Today and no later reading offers an area made of the same items (an offer's items are never narrowed to
-    again, whatever became of it) or one with the same name (a dismissed offer's name stays taken). Raises `StoreError`
-    when the offer no longer stands. Returns the change to undo."""
+    again, whatever became of it) or one with the same name (a dismissed offer's name stays taken). It also reaches the
+    senders and conversations of its items: while the decline's lesson is in use, a later offer made mostly of the
+    same mail is not made (`area_offers.declined_reach`). Raises `StoreError` when the offer no longer stands. Returns
+    the change to undo."""
     from engine.applier import apply_as_person
     from engine.storage import StoreError
 
@@ -409,8 +446,130 @@ def dismiss(store: Any, cfg: Any, offer_id: str) -> str:
         f"Turned down the suggested area {record.data['name']}",
         edit_signals="none",
     )
-    # Turning the assistant's offer down is recorded as the person's answer to it; it teaches nothing more than that.
+    # Turning the assistant's offer down is recorded as the person's answer to it, and as one describing lesson that
+    # shows in Handled for you, where "That's wrong" (or Undo) sets it aside and so lifts its wider reach.
     from engine.dispatcher import signal
 
-    signal(store, "dismissed", [offer_id], note="Turned down for good", changeset=changeset)
+    lesson = _decline_lesson(store, cfg, offer_id, str(record.data["name"]))
+    signal(
+        store,
+        "dismissed",
+        [offer_id],
+        note="Turned down for good",
+        changeset=changeset,
+        learned=[lesson] if lesson else None,
+    )
     return changeset
+
+
+#: The most senders a decline's lesson names, so it stays one short sentence.
+_MOST_SENDERS = 3
+
+
+def _sender_names(view: Any, cfg: Any, offer_id: str) -> str:
+    """The senders of the mail an offer's items came from, by the name each message gave and never an address, most
+    items first; empty when none came from mail. The person's own mail names nobody. A name that would make the lesson
+    more than a description (one that is itself a web address, say) is left out."""
+    from collections import Counter
+
+    from engine.filing import by_person, sender_name_of
+    from engine.learning_effects import name_grants_power
+    from engine.untrusted import neutralize
+
+    counted: Counter[str] = Counter()
+    for item in view.get("area_offer", offer_id).data["items"]:
+        record = view.get(item["kind"], item["id"])
+        if record is None or by_person(view, cfg, record.data):
+            continue
+        name = sender_name_of(view, record.data)
+        shown = " ".join(neutralize(name).split())[:40] if name else ""
+        if shown and not name_grants_power(shown):
+            counted[shown] += 1
+    return ", ".join(name for name, _ in counted.most_common(_MOST_SENDERS))
+
+
+_DECLINED = WriteContext(actor="engine", trust="trusted", op="areas.declined_lesson")
+
+
+def _declined_words(view: Any, cfg: Any, offer_id: str, name: str) -> str:
+    text = sides.word(cfg, "areas.declined_lesson").format(interest=name)
+    if senders := _sender_names(view, cfg, offer_id):
+        text += " " + sides.word(cfg, "areas.declined_lesson.mail").format(interest=name, senders=senders)
+    return text
+
+
+def forget_own_senders(store: Any, cfg: Any) -> int:
+    """Set aside each lesson of a turned-down area that an earlier version wrote with the person themselves among the
+    senders, as if mail from them needed no tracking. What they did say, that they don't want this area, is kept in a
+    lesson without them, and the Undo of their answer takes that one back too. One the person kept is their own words
+    and stays. Returns how many."""
+    view = store.read()
+    done = 0
+    for offer in view.list("area_offer"):
+        lesson = view.get("lesson", offer.data["lesson"]) if offer.data.get("lesson") else None
+        if offer.data["status"] != "dismissed" or lesson is None or lesson.data.get("status") != "active":
+            continue
+        if lesson.data.get("kept_by") or not _names_the_person(view, cfg, offer, str(lesson.data["text"])):
+            continue
+        text = _declined_words(view, cfg, offer.id, str(offer.data["name"]))
+        kept = {k: v for k, v in lesson.data.items() if k not in ("id", "version")} | {"text": text}
+        wrong = {"status": "discarded", "discard_reason": sides.word(cfg, "areas.declined_lesson.yours")}
+        with store.transaction() as tx:
+            made = tx.create("lesson", kept, _DECLINED).id
+            tx.update("lesson", lesson.id, wrong, _DECLINED, read_version=lesson.version)
+            tx.update("area_offer", offer.id, {"lesson": made}, _DECLINED, read_version=offer.version)
+            for said in view.list("signal"):
+                if lesson.id in (said.data.get("learned") or []):
+                    learned = [*said.data["learned"], made]
+                    tx.update("signal", said.id, {"learned": learned}, _DECLINED, read_version=said.version)
+        done += 1
+    return done
+
+
+def _names_the_person(view: Any, cfg: Any, offer: Any, text: str) -> bool:
+    """Whether the words about a turned-down area's senders name the person: under a name their own mail in it gives,
+    or their name on file when no other sender in it has that name."""
+    from engine.filing import by_person, sender_name_of
+
+    said = text.removeprefix(sides.word(cfg, "areas.declined_lesson").format(interest=str(offer.data["name"])))
+    if said in ("", text):
+        return False
+    records = [r for i in offer.data["items"] if (r := view.get(i["kind"], i["id"])) is not None]
+    own = {sender_name_of(view, r.data) for r in records if by_person(view, cfg, r.data)}
+    others = {sender_name_of(view, r.data) for r in records if not by_person(view, cfg, r.data)}
+    me = view.get("person", cfg.workspace.user.person) if cfg.workspace.user.person else None
+    if me is not None:
+        own.add(str(me.data["full_name"]))
+    return any(name in said for name in own - others if name)
+
+
+def _decline_lesson(store: Any, cfg: Any, offer_id: str, name: str) -> str | None:
+    """The one describing lesson a decline writes, active at once (it only describes the person's own answer), kept on
+    the offer. It names the interest, never an address (a lesson that names a destination would grant power). None when
+    learning is off."""
+    from engine import knowledge
+    from engine.names import People
+    from engine.ops import LessonAddOp
+    from engine.records import Scope
+
+    if not cfg.dispatch.knowledge.learn:
+        return None
+    standing = knowledge.Standing(
+        person=False,
+        pm=People(store, cfg).pm,
+        origin="assistant",
+        trust="trusted",
+        source=None,
+        request=None,
+        now=store.clock(),
+        hold_days=cfg.dispatch.knowledge.discards_hold_days,
+        alike=cfg.dispatch.knowledge.discard_similarity,
+        corrected=True,
+        cfg=cfg,
+    )
+    text = _declined_words(store.read(), cfg, offer_id, name)
+    with store.transaction() as tx:
+        lesson = knowledge.apply(tx, LessonAddOp(text=text, applies_to=Scope()), _DECLINED, standing)[0]["id"]
+        current = tx.get("area_offer", offer_id)
+        tx.update("area_offer", offer_id, {"lesson": lesson}, _DECLINED, read_version=current.version)
+    return lesson

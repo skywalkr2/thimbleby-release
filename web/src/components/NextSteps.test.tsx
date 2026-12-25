@@ -4,7 +4,7 @@ import { vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { besidePane, fakeApi, renderApp, snapshotOf } from "../test-utils";
+import { besidePane, fakeApi, Refuse, renderApp, snapshotOf } from "../test-utils";
 import { AskChooser } from "./AskChooser";
 import { ChangeRow, WhatChanged } from "./WhatChanged";
 import { HeldDetail } from "./HeldDetail";
@@ -29,6 +29,7 @@ const done: S["NewPersonDone"] = {
   undo: ["CS-3", "CS-2"],
   changeset: "CS-1",
   released: [0, 1],
+  filled: [],
 };
 
 const whoIs = { id: "Q-1", about: "held-op", name: "Jordan", options: [] };
@@ -38,7 +39,7 @@ const personRoutes = {
   "GET organizations": () => [{ id: "ORG-1", name: "Sample Org", aliases: [], notes: null, people: 2 }],
   "GET questions/Q-1/new-person": () => prefill,
   "POST questions/Q-1/new-person": () => done,
-  "POST changesets/CS-1/undo": () => ({ restored: [0, 1], skipped: [] }),
+  "POST questions/Q-1/answer/undo": () => ({ ok: "Q-1" }),
   "POST changesets/CS-2/undo": () => ({ restored: [0], skipped: [] }),
   "POST changesets/CS-3/undo": () => ({ restored: [0], skipped: [] }),
 };
@@ -65,7 +66,7 @@ test("Add a person… in the list opens a form with the cursor in the full name,
   expect(screen.queryByRole("textbox", { name: "Full name" })).toBeNull();
 });
 
-test("adding the person sends the form, says what went ahead and Undo takes the released items back first", async () => {
+test("adding the person sends the form, says what went ahead and Undo takes the answer back first", async () => {
   const user = userEvent.setup();
   const calls = fakeApi(personRoutes);
   renderApp(<AskChooser ask={whoIs} />);
@@ -86,11 +87,60 @@ test("adding the person sends the form, says what went ahead and Undo takes the 
   expect(screen.queryByRole("textbox", { name: "Full name" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/undo")).map((c) => c.route)).toEqual([
-    "POST changesets/CS-1/undo",
+    "POST questions/Q-1/answer/undo",
     "POST changesets/CS-3/undo",
     "POST changesets/CS-2/undo",
   ]));
-  expect(calls.find((c) => c.route === "POST changesets/CS-1/undo")?.body).toEqual({ ops: [0, 1] });
+});
+
+test("a person whose answer can't be taken back stays, and the person is told why", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    ...personRoutes,
+    "POST questions/Q-1/answer/undo": () => new Refuse(409, "It was changed since, so it stays as it is now."),
+  });
+  renderApp(<AskChooser ask={whoIs} />);
+  await addAPerson(user);
+  await user.click(await screen.findByRole("button", { name: "Add and use" }));
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(await screen.findByText(/It was changed since, so it stays as it is now/)).toBeInTheDocument();
+  expect(calls.filter((c) => /changesets.*undo/.test(c.route))).toEqual([]);
+});
+
+test.each([
+  ["a person", async (user: ReturnType<typeof userEvent.setup>) => user.click(await screen.findByRole("button", { name: "This is me" })), { person: "PER-1" }],
+  ["a business", async (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole("button", { name: "It’s a business, not a person" })), { business: true }],
+])("an answer that it is %s has one Undo for everything it did", async (_what, answer, body) => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "GET people": () => [{ id: "PER-1", name: "Robin Vale", is_pm: true }],
+    "POST questions/Q-1/answer": () => ({ ok: "Q-1" }),
+    "POST questions/Q-1/answer/undo": () => ({ ok: "Q-1" }),
+  });
+  renderApp(<AskChooser ask={whoIs} />);
+  await answer(user);
+  await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-1/answer")?.body).toEqual(body));
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST questions/Q-1/answer/undo")).toBe(true));
+});
+
+test("before they answer, the person reads which other messages the answer settles", () => {
+  fakeApi({ "GET people": () => [] });
+  const many = Array.from({ length: 8 }, (_, i) => `Order ${i + 1}`);
+  renderApp(<AskChooser ask={{ ...whoIs, status: "open", about: "held-op", also_person: ["Order 1"], also_business: many }} />);
+  const listed = (heading: string) => within(screen.getByText(heading)).getAllByRole("listitem").map((li) => li.textContent);
+  expect(listed("Your answer also settles 1 other message with this name:")).toEqual(["Order 1"]);
+  expect(listed("If it’s a business, that also settles 8 other messages with this name:")).toEqual([...many.slice(0, 5), "and 3 more"]);
+});
+
+test("a to-do nobody was named for offers first who the message said does it, with the words, and picks nobody", async () => {
+  fakeApi({ "GET people": () => [{ id: "PER-1", name: "Robin Vale" }, { id: "PER-2", name: "Wren Harrow" }] });
+  const suggestion = { person: "PER-2", person_name: "Wren Harrow", why: "Wren Harrow does the lanterns" };
+  renderApp(<AskChooser ask={{ id: "Q-2", about: "owner", options: [], suggestion }} />);
+  expect(await screen.findByText("Wren Harrow is suggested because of these words: “Wren Harrow does the lanterns”")).toBeInTheDocument();
+  const picker = screen.getByRole("combobox", { name: "Who owns this?" });
+  expect(within(within(await snapshotOf(picker)).getByRole("group", { name: "Likely" })).getAllByRole("option").map((o) => o.textContent)).toEqual(["Wren Harrow"]);
+  expect(picker).toHaveValue("");
 });
 
 test("a blank contact value sends no kind, and the add button waits for a name", async () => {
@@ -122,7 +172,7 @@ test("Add a person… is in the owner list too: the form opens in place and the 
     ...personRoutes,
     "GET people": () => people,
     "POST people": () => {
-      people = [{ id: "PER-9", name: "Casey Moor", role: null, org: null, org_name: null, aliases: [], status: "active", is_pm: false, track_only: false, open_items: 0, waiting_on_them: 0, how_to_reach: {} } as S["PersonView"]];
+      people = [{ id: "PER-9", version: 1, name: "Casey Moor", role: null, org: null, org_name: null, aliases: [], status: "active", is_pm: false, track_only: false, open_items: 0, waiting_on_them: 0, how_to_reach: {} } as S["PersonView"]];
       return { id: "PER-9" };
     },
     "POST questions/Q-2/answer": () => ({ request: null }),

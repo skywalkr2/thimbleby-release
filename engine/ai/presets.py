@@ -61,6 +61,13 @@ def _price(info: ModelInfo | None) -> float | None:
     return info.input_per_million + info.output_per_million
 
 
+def newest_priced(family: str, ids: list[str], info: Mapping[str, ModelInfo] | None = None) -> str | None:
+    """The newest model of a family to suggest: the newest one whose price is known, so nobody is asked to look a
+    price up, or simply the newest when none of the family has one."""
+    priced = [i for i in ids if _price((info or {}).get(i)) is not None]
+    return match_family(family, priced, info) or match_family(family, ids, info)
+
+
 def plan_tiers(
     entry: Mapping[str, Any],
     models: Mapping[str, str],
@@ -73,12 +80,13 @@ def plan_tiers(
 
     `models` is the account's models by short name; `tiers` the tiers as they stand and `stand_in` the names of those
     still on the stand-in account (the only ones a new account takes over). With presets, each preset tier takes the
-    newest model whose id holds its family word, by what the service states (`engine/ai/family.py`: the listing's
-    release date, else the version in the id, else the order of `models`); `listed` is the service's listing, asked
-    once and only when a family has more than one model. A command-line agent that lists no models is matched against
-    the entry's examples. Without presets, the cheapest priced model goes to `routine` and the dearest to `deep` when
-    those are on the stand-in; `prices` is only called then. A preset tier that is not in the settings is made when
-    its family matches, and the tier before it escalates to it when both were filled here and the one before names none.
+    newest model whose id holds its family word and whose price is known (`newest_priced`), by what the service states
+    (`engine/ai/family.py`: the listing's release date, else the version in the id, else the order of `models`);
+    `listed` is the service's listing, asked once and only when a family has more than one model. A command-line agent
+    that lists no models is matched against the entry's examples. Without presets, the cheapest priced model goes to
+    `routine` and the dearest to `deep` when those are on the stand-in; `prices` is only called then. A preset tier
+    that is not in the settings is made when its family matches, and the tier before it escalates to it when both were
+    filled here and the one before names none.
     """
     plan = TierPlan()
     presets = clean_presets(entry.get("tier_presets"))
@@ -103,7 +111,7 @@ def plan_tiers(
                 previous = ""  # on another account the person chose: it stays where they put it
                 continue
             several = len([i for i in ids if preset["family"].casefold() in i.casefold()]) > 1
-            hit = match_family(preset["family"], ids, dates() if several else None)
+            hit = newest_priced(preset["family"], ids, dates() if several else None)
             if hit is None:
                 plan.unmatched.append(tier)
                 previous = ""
@@ -147,16 +155,17 @@ def suggest_models(
 ) -> tuple[str | None, str | None]:
     """The model for everyday work and the one for harder work to offer for a service, from its listing alone: only
     usable models (never one in `avoid`, the models the service already refused as retired). The service's preset
-    families come first (`routine` and `deep`), else the cheapest and dearest priced model. The first listed is
-    offered only for a server on this computer, which costs nothing: a service lists its newest (and often dearest)
-    model first, so on a paid one the person picks. Either is None when nothing fits."""
+    families come first (`routine` and `deep`), each with its newest model whose price is known, else the cheapest and
+    dearest priced model. The first listed is offered only for a server on this computer, which costs nothing: a
+    service lists its newest (and often dearest) model first, so on a paid one the person picks. Either is None when
+    nothing fits."""
     usable = {i: info for i, info in usable_models(listing).items() if i not in avoid}
     ids = list(usable)
     if not ids:
         return None, None
     presets = clean_presets((entry or {}).get("tier_presets"))
-    easy = match_family(presets["routine"]["family"], ids, usable) if "routine" in presets else None
-    hard = match_family(presets["deep"]["family"], ids, usable) if "deep" in presets else None
+    easy = newest_priced(presets["routine"]["family"], ids, usable) if "routine" in presets else None
+    hard = newest_priced(presets["deep"]["family"], ids, usable) if "deep" in presets else None
     if easy is None or hard is None:
         priced = [(p, i) for i in ids if (p := _price(usable[i])) is not None]
         if priced:

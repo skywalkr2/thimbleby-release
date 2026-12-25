@@ -92,13 +92,13 @@ def _save_counts(four, monkeypatch, per_side: int) -> tuple[int, int, str]:
 
     _fill(four, per_side)
     builds = {"n": 0}
-    real_build = provenance._project_side_lookup
+    real_build = provenance.project_sides
 
     def counted_build(view, cfg):
         builds["n"] += 1
         return real_build(view, cfg)
 
-    monkeypatch.setattr(provenance, "_project_side_lookup", counted_build)
+    monkeypatch.setattr(provenance, "project_sides", counted_build)
     counters: list[CountingView] = []
     real_read = Store.read
 

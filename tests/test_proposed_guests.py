@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from engine import entry_guests
-from engine.applier import Context, Inputs, apply_changeset, check
+from engine.applier import MADE_WAITS, Context, Inputs, apply_changeset, check, release
 from engine.dispatcher import undo_changeset
 from engine.meeting_guests import guests
 from engine.names import People
@@ -141,6 +141,12 @@ def test_the_assistant_sees_the_proposal_and_confirms_it_with_the_words_that_say
     )
     assert [p.message for p in check(cs, ctx) if p.severity == "refuse"] == []
     cs_id = apply_changeset(cs, [], ctx, run=None)
+    # The entry is the person's own, kept from the calendar they connected: who is on it, read from a message, waits
+    # for their Keep, and the person keeps it.
+    (outcome,) = store.read().get("changeset", cs_id).data["ops"]
+    assert (outcome["status"], outcome["reason"]) == ("held", MADE_WAITS)
+    assert store.read().get("event", found.id).data["people"] == []
+    release(store, cfg, cs_id, 0)
     done = store.read().get("event", found.id).data
     assert (done["people"], done["proposed_guests"]) == ([KNOWN["id"]], [])
     ledger = [r for r in store.read().changes_of(cs_id) if r["kind"] == "event"]

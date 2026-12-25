@@ -7,10 +7,12 @@ import httpx
 import pytest
 
 from engine.ai import shipped_prices
+from engine.ai.presets import plan_tiers, suggest_models
 from engine.ai.router import BudgetReached
 from engine.ai.task import ModelInfo
 from tests.test_ai import NOW, TASK, cfg, ok_body, router_with, store  # noqa: F401  (fixtures)
 
+SERVICE = next(iter(shipped_prices._table()))
 TABLE = {
     "made-up-service": {
         "models": [
@@ -54,6 +56,27 @@ def test_every_shipped_price_is_complete_and_readable():
         for entry in service["models"]:
             assert entry["family"] and shipped_prices._version(entry["version"])
             assert entry["input"] > 0 and entry["output"] > 0
+
+
+def test_the_newest_models_have_the_prices_the_services_page_gives():
+    listed = [
+        (e["version"], e["input"], e["output"], e["cached_input"]) for e in shipped_prices._table()[SERVICE]["models"]
+    ]
+    newest = [("5.2", 8, 40, 0.2), ("5.2", 8, 40, 0.2), ("5.6", 2, 10, 0.1), ("5.6", 4, 20, 0.2)]
+    assert sorted(row for row in listed if row[0] in ("5.2", "5.6")) == newest
+
+
+def test_setup_suggests_the_newest_model_whose_price_is_known(table):
+    """A model newer than the price list would make the person look its price up, so the newest priced one is offered,
+    by the picker and by the setup that fills the kinds of work itself."""
+    entry = {"tier_presets": {"routine": {"family": "fit"}, "deep": {"family": "fit"}}}
+    listing = shipped_prices.with_prices("made-up-service", {"fit-3": ModelInfo(), "fit-2-5": ModelInfo()})
+    assert suggest_models(entry, listing) == ("fit-2-5", "fit-2-5")
+    models = {"a": "fit-3", "b": "fit-2-5"}
+    plan = plan_tiers(entry, models, {"routine": None}, {"routine"}, lambda: listing, lambda: listing)
+    assert plan.use["routine"] == "b"
+    # With no price for any of the family, the newest is still offered, and the form asks for its price.
+    assert suggest_models(entry, {"fit-3": ModelInfo(), "fit-4": ModelInfo()})[0] == "fit-4"
 
 
 def test_runs_on_a_service_that_lists_no_prices_count_against_the_daily_limit(cfg, store, table):  # noqa: F811

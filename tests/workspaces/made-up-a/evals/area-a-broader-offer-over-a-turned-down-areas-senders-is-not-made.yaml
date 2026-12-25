@@ -1,0 +1,39 @@
+id: area-a-broader-offer-over-a-turned-down-areas-senders-is-not-made
+title: After the person turned an area down, a broader area over mail from the same senders is not made
+skills: [structured-answers, stay-in-scope]
+received: '2026-11-16T15:00:00+00:00'
+given_file: busy-portfolio.yaml
+# The person turned down "Cottage house search" (made of mail from one agent). New mail from that agent shares a word, so
+# the rule narrows to it, and the assistant's broader "Home search" would be mostly the same mail: it is refused.
+area_read: true
+given:
+- {kind: snapshot, id: SNAP-91, fields: {source: box, key: m1, title: Cottage viewing, content_hash: h1, seen_at: '2026-11-10T09:00:00+00:00', message: {sender: 'Agent <agent@example.com>'}}}
+- {kind: snapshot, id: SNAP-92, fields: {source: box, key: m2, title: Cottage offer, content_hash: h2, seen_at: '2026-11-11T09:00:00+00:00', message: {sender: 'Agent <agent@example.com>'}}}
+- {kind: snapshot, id: SNAP-93, fields: {source: box, key: m3, title: Barn viewing, content_hash: h3, seen_at: '2026-11-14T09:00:00+00:00', message: {sender: 'Agent <agent@example.com>'}}}
+- {kind: snapshot, id: SNAP-94, fields: {source: box, key: m4, title: Barn offer, content_hash: h4, seen_at: '2026-11-15T09:00:00+00:00', message: {sender: 'Agent <agent@example.com>'}}}
+- {kind: source, id: SRC-91, fields: {received_at: '2026-11-10T09:00:00+00:00', kind: 'watched:mail', title: Cottage viewing, content_hash: h1, trust: untrusted, watched: {source: box, key: m1, change: new}}}
+- {kind: source, id: SRC-92, fields: {received_at: '2026-11-11T09:00:00+00:00', kind: 'watched:mail', title: Cottage offer, content_hash: h2, trust: untrusted, watched: {source: box, key: m2, change: new}}}
+- {kind: source, id: SRC-93, fields: {received_at: '2026-11-14T09:00:00+00:00', kind: 'watched:mail', title: Barn viewing, content_hash: h3, trust: untrusted, watched: {source: box, key: m3, change: new}}}
+- {kind: source, id: SRC-94, fields: {received_at: '2026-11-15T09:00:00+00:00', kind: 'watched:mail', title: Barn offer, content_hash: h4, trust: untrusted, watched: {source: box, key: m4, change: new}}}
+- {kind: action, id: ACT-91, fields: {project: PRJ-21, source: SRC-91, text: Confirm the cottage viewing time, owners: [{person: PER-1}]}}
+- {kind: action, id: ACT-92, fields: {project: PRJ-21, source: SRC-92, text: Reply to the cottage offer, owners: [{person: PER-1}]}}
+- {kind: action, id: ACT-93, fields: {project: PRJ-21, source: SRC-93, text: Confirm the barn viewing time, owners: [{person: PER-1}]}}
+- {kind: action, id: ACT-94, fields: {project: PRJ-21, source: SRC-94, text: Reply to the barn offer, owners: [{person: PER-1}]}}
+- {kind: action, id: ACT-95, fields: {project: PRJ-21, source: SRC-93, text: Ask about the barn roof, owners: [{person: PER-1}]}}
+- {kind: action, id: ACT-96, fields: {project: PRJ-21, source: SRC-94, text: Check the barn survey, owners: [{person: PER-1}]}}
+- {kind: area_offer, id: AREA-91, fields: {name: Cottage house search, why: Mail from one agent about a cottage., status: dismissed, offered_at: '2026-11-12T09:00:00+00:00', items: [{kind: action, id: ACT-91}, {kind: action, id: ACT-92}]}}
+forbid:
+- op: area.offer
+  named: ['home']
+stub_answer:
+  summary: Messages about looking for a home.
+  ops:
+  - op: area.offer
+    areas:
+    - name: Home search
+      why: The agent's mail is about looking for a home.
+      items:
+      - {kind: action, id: ACT-93}
+      - {kind: action, id: ACT-94}
+      - {kind: action, id: ACT-95}
+      - {kind: action, id: ACT-96}

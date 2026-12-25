@@ -107,7 +107,7 @@ test("the note about learning from older mail changes when the batch ends, witho
   await openScreen(page);
   const note = page.locator("[data-learning-notice]");
   await expect(note).toContainText("is still learning from your older mail", LOADED);
-  await expect(note).toContainText("Reading older mail: 40 of 100 messages.");
+  await expect(note).toContainText("40 of 100 messages read.");
 
   // The batch ends: the server's answer changes, and a request ending is what tells the page.
   notice = { active: true, state: "done", read: 100, of: 100, reason: null, until: null, why: null };

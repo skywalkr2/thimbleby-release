@@ -6,8 +6,12 @@ readable export, the text of what came in, the files, the settings and the priva
 this workspace in the folders backups go to, finished or not. `plan` lists exactly that, each with how many files and
 how much space; `erase` deletes what the plan lists, and only after the person has seen it: it takes the plan's
 `token`, a hash of the list, and refuses (deleting nothing) when what would go is no longer what they saw. A place the
-app can't remove is reported, never skipped silently, and the rest still goes. What the app can't reach is said too:
-the synced folder is shared with another computer, so its files stay until the person removes them.
+app can't remove is reported, never skipped silently, and the rest still goes. What stays is said too, each with why:
+the synced folder is shared with another computer, so its files stay until the person removes them; a workspace restored
+from a copy beside the original (or yet to say whether it was moved) leaves the copies made at another place, which may
+be the original's; a backup place that isn't connected may hold copies nobody can reach now; a place backups went to
+earlier still holds this workspace's copies; and a workspace set aside when it couldn't be opened is a folder of its own
+beside this one.
 """
 
 from __future__ import annotations
@@ -18,12 +22,14 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from engine.backup import local_folder, owned_copies, unfinished_copies
+from engine import kept_copies
+from engine.backup import LOCAL_KEY, leaves_copies_made_elsewhere, made_elsewhere, unfinished_copies, used_earlier
 from engine.config import Config
+from engine.startup_recovery import left_beside
 from engine.storage import StoreError
 from engine.workspace import Workspace
 
@@ -32,6 +38,9 @@ WORKSPACE = "workspace"  # an entry of the workspace folder
 BACKUP = "backup"  # a finished backup copy of this workspace
 UNFINISHED = "unfinished_backup"  # a backup copy that was never finished
 SYNCED = "synced_folder"  # the folder kept in step with another computer (stays)
+AWAY = "backup_place_away"  # a place backups go or went to that isn't connected or doesn't answer (stays)
+EARLIER = "backup_place_earlier"  # a place backups went to earlier that still holds copies of this workspace (stays)
+LEFT = "set_aside_folder"  # the workspace as it was set aside beside this one when it couldn't be opened (stays)
 
 
 class EraseRefused(StoreError):
@@ -46,6 +55,7 @@ class Item:
     files: int
     bytes: int
     commits: int | None = None  # for the workspace's own history: how many changes it holds, when it can be counted
+    elsewhere: bool = False  # for a backup copy: it says it was made while the workspace was at another place
 
 
 @dataclass(frozen=True)
@@ -53,7 +63,10 @@ class Plan:
     workspace: str  # the workspace folder's path
     name: str  # its name, which the person types to confirm at the command line
     items: list[Item]  # what goes
-    stays: list[Item]  # what the app can't remove, said so the person knows
+    # what stays, said so the person knows: the synced folder, the copies made at another place when this workspace was
+    # restored beside the original or is yet to say whether it was moved (a backup with `elsewhere` set), and the places
+    # that couldn't be read, were used earlier or were set aside
+    stays: list[Item]
     token: str  # a hash of the list of what goes
 
 
@@ -107,27 +120,45 @@ def plan(ws: Workspace, cfg: Config) -> Plan:
         items.append(
             Item(WORKSPACE, str(entry), entry.name, files, size, _commits(root) if entry.name == ".git" else None)
         )
+    stays = []
+    # A workspace restored beside the original (or yet to say whether it was moved) may share its id with the original,
+    # which still runs elsewhere: the copies made at another place are left and said, never deleted from here.
+    leave_elsewhere = leaves_copies_made_elsewhere(ws)
+    settings = cfg.storage.backups
     seen: set[Path] = set()
-    places = [Path(t.path).expanduser() for t in cfg.storage.backups.targets]
-    places.append(local_folder(ws, cfg.storage.backups))
-    for base in places:
-        try:
-            real = base.resolve()
-        except OSError:
-            continue
-        if real in seen or not base.is_dir() or real.is_relative_to(root):
+    for key, _name, base, _keep in kept_copies.places(ws, settings):
+        real = base.resolve()
+        if real.is_relative_to(root):
             continue
         seen.add(real)
         # Only this workspace's own copies, and ones that name no owner but carry its folder's name: never another
         # workspace's, even when its folder has the same name.
-        mine, unchecked = owned_copies(base, ws)
+        copies = kept_copies.copies_in(ws, base)
+        if copies is None:
+            # The folder beside the workspace is on this disk, so when it isn't there it holds nothing.
+            if key != LOCAL_KEY or settings.local_folder.strip():
+                stays.append(Item(AWAY, str(base), base.name, 0, 0))
+            continue
+        mine, unchecked = copies
         found = [(BACKUP, p) for p in [*mine, *unchecked]] + [(UNFINISHED, p) for p in unfinished_copies(base, ws)]
         for kind, folder in sorted(found, key=lambda x: x[1].name):
             if folder.is_symlink():
                 continue
             files, size = _size(folder)
-            items.append(Item(kind, str(folder), folder.name, files, size))
-    stays = []
+            item = Item(kind, str(folder), folder.name, files, size, elsewhere=made_elsewhere(folder, ws))
+            (stays if leave_elsewhere and item.elsewhere else items).append(item)
+    for base in used_earlier(ws, settings):
+        real = base.resolve()
+        if real in seen or real.is_relative_to(root):
+            continue
+        seen.add(real)
+        copies = kept_copies.copies_in(ws, base)
+        if copies is None:
+            stays.append(Item(AWAY, str(base), base.name, 0, 0))
+        elif held := [*copies[0], *copies[1], *unfinished_copies(base, ws)]:
+            sizes = [_size(p) for p in held]
+            stays.append(Item(EARLIER, str(base), base.name, sum(f for f, _ in sizes), sum(b for _, b in sizes)))
+    stays += [Item(LEFT, str(folder), folder.name, *_size(folder)) for folder in left_beside(root)]
     shared = (cfg.storage.sync.folder or "").strip()
     if shared:
         folder = Path(shared).expanduser()
@@ -141,8 +172,9 @@ def _token(items: list[Item]) -> str:
     return hashlib.sha256(listed.encode()).hexdigest()[:32]
 
 
-def _remove(path: Path) -> str | None:
-    """Remove a file or folder; the reason it stayed, or None."""
+def _remove(path: Path, held: Path | None = None) -> str | None:
+    """Remove a file or folder; the reason it stayed, or None. `held` is a file the running app keeps open until it has
+    stopped: it and the folders it is in may stay for now without being a reason."""
     try:
         if path.is_symlink() or path.is_file():
             path.unlink()
@@ -150,7 +182,8 @@ def _remove(path: Path) -> str | None:
             errors: list[str] = []
 
             def note(_func: Callable[..., object], failed: str, exc: BaseException) -> None:
-                errors.append(f"{failed}: {exc}")
+                if held is None or not held.exists() or not held.is_relative_to(failed):
+                    errors.append(f"{failed}: {exc}")
 
             shutil.rmtree(path, onexc=note)
             if errors:
@@ -160,10 +193,19 @@ def _remove(path: Path) -> str | None:
         return str(err)
 
 
-def erase(ws: Workspace, cfg: Config, token: str, *, before: Callable[[], None] | None = None) -> Result:
+def erase(
+    ws: Workspace,
+    cfg: Config,
+    token: str,
+    *,
+    before: Callable[[], None] | None = None,
+    held: Path | None = None,
+) -> Result:
     """Delete what `plan` lists, for the plan whose `token` the person was shown. `before` runs once the list has been
-    checked and just before anything is removed (the running app lets go of its database there). Backups go first, then
-    the workspace's own entries, then the folder itself when nothing is left in it."""
+    checked and just before anything is removed (the running app lets go of its database there; it may refuse, and then
+    nothing is deleted). Backups go first, then the workspace's own entries, then the folder itself when nothing is
+    left in it. `held` is the one file the running app keeps open until it has stopped (some systems don't delete an
+    open file); `sweep` takes it, with anything written back meanwhile, once the app has let go of it."""
     now = plan(ws, cfg)
     if token != now.token:
         raise EraseRefused("What would be deleted has changed since you looked, so nothing was deleted. Look again.")
@@ -171,7 +213,7 @@ def erase(ws: Workspace, cfg: Config, token: str, *, before: Callable[[], None] 
         before()
     removed, failed = [], []
     for item in sorted(now.items, key=lambda i: i.kind == WORKSPACE):
-        why = _remove(Path(item.path))
+        why = _remove(Path(item.path), held)
         if why is None:
             removed.append(item.path)
         else:
@@ -183,6 +225,27 @@ def erase(ws: Workspace, cfg: Config, token: str, *, before: Callable[[], None] 
     except FileNotFoundError:
         pass
     except OSError as err:
-        if not any(p == str(root) for p, _ in failed):
+        if not (held is not None and held.exists()) and not any(p == str(root) for p, _ in failed):
             failed.append((str(root), str(err)))
     return Result(removed, failed)
+
+
+def sweep(root: Path, paths: Iterable[str], held: Path | None = None) -> list[str]:
+    """Once the app has stopped, delete what is still there of `paths` (what an `erase` was to delete: a file that was
+    open then, or one a last answer wrote back). While the app still keeps `held` open, that file stays for
+    `sweep_held`. Returns what stayed."""
+    home = root.resolve()
+    left = [str(p) for p in map(Path, paths) if p.resolve() != home and _remove(p, held) is not None]
+    with contextlib.suppress(OSError):
+        root.rmdir()
+    return left
+
+
+def sweep_held(root: Path, held: Path) -> None:
+    """The last of a deleted workspace, once the app has let go of the one file it kept open: that file, and the folders
+    it was in when nothing else is in them, so a workspace made there meanwhile is never touched."""
+    with contextlib.suppress(OSError):
+        held.unlink(missing_ok=True)
+    for folder in (held.parent, root):
+        with contextlib.suppress(OSError):
+            folder.rmdir()

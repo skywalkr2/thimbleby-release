@@ -19,14 +19,14 @@ type Account = S["ActAccountView"];
 
 const sameAccount = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-export function ActingAccounts() {
+/** Turns acting on or off for one account, as the switch on each account does: a signed-in account asks the service for the
+ * wider access in a window of its own, a plain mailbox just saves; either way the person gets a toast with Undo. Shared by the
+ * list of accounts and by the places that offer "Switch it on" in place. */
+export function useActAccount() {
   const { t } = useWords();
   const client = useQueryClient();
   const afterSave = useAfterSave();
   const fingerprint = useFreshFingerprint();
-  const base = useId();
-  const accounts = useQuery({ queryKey: ["act-accounts"], queryFn: api.actAccounts });
-  const failure = useLoadFailure(accounts);
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState("");
 
@@ -89,6 +89,7 @@ export function ActingAccounts() {
         );
       }
       await client.invalidateQueries({ queryKey: ["act-accounts"] });
+      await client.invalidateQueries({ queryKey: ["reminder-where"] });
     } catch (err) {
       closeWindow();
       setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
@@ -96,6 +97,16 @@ export function ActingAccounts() {
       setBusy(null);
     }
   };
+
+  return { busy, problem, change };
+}
+
+export function ActingAccounts() {
+  const { t } = useWords();
+  const base = useId();
+  const accounts = useQuery({ queryKey: ["act-accounts"], queryFn: api.actAccounts });
+  const failure = useLoadFailure(accounts);
+  const { busy, problem, change } = useActAccount();
 
   return (
     <section className={styles.section} aria-labelledby={`${base}-title`} data-acting-accounts="">
@@ -140,5 +151,31 @@ export function ActingAccounts() {
         </p>
       )}
     </section>
+  );
+}
+
+/** The same switch inside an account's own card on Connections, in its open view: one line for the account it belongs to, nothing
+ * when the account is not one the assistant can act on. */
+export function AccountActing(props: { address: string }) {
+  const { t } = useWords();
+  const id = useId();
+  const accounts = useQuery({ queryKey: ["act-accounts"], queryFn: api.actAccounts });
+  const { busy, problem, change } = useActAccount();
+  const mine = (accounts.data?.accounts ?? []).find((a) => sameAccount(a.id, props.address));
+  if (!mine) return null;
+  return (
+    <div data-account-acting="">
+      <label className="check-line" htmlFor={id}>
+        <input id={id} type="checkbox" checked={mine.acting} disabled={busy !== null || (!mine.can_act && !mine.acting)} onChange={(e) => void change(mine, e.target.checked)} />
+        <span>{t("acting.switch")}</span>
+      </label>
+      {!mine.can_act && <p className="hint">{t("acting.cant", { label: mine.label })}</p>}
+      {mine.can_act && !mine.acting && mine.sign_in && <p className="hint">{t("acting.on_hint")}</p>}
+      {problem && (
+        <p className="problem-note" role="alert">
+          {problem}
+        </p>
+      )}
+    </div>
   );
 }

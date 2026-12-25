@@ -1,19 +1,22 @@
 """The core's web client for connectors and plugins: it reaches only the hosts allowed (a plugin's `requires.network`,
 or a core source's own address), over HTTPS except on this computer, with a timeout and a size limit, and turns
-failures into the connector error kinds. Plugins never open connections themselves.
+failures into the connector error kinds. Plugins never open connections themselves. An address the person typed may
+have moved to another host of its own site, and is followed there; one that moved anywhere else is refused by name.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
-from engine.connectors import ConnectorError
+from engine.connectors import ConnectorError, certificate_error
 from engine.gate import reason_code
+from engine.tls import certificate_problem, trusted
 
 LOCAL = {"localhost", "127.0.0.1", "::1"}
 DEFAULT_TIMEOUT = 20.0
@@ -53,11 +56,45 @@ def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
     return (url.scheme, url.host, url.port)
 
 
+#: Endings of names that only this computer or a private network answers to.
+_PRIVATE_NAMES = (".localhost", ".local", ".lan", ".internal", ".intranet", ".home", ".corp", ".home.arpa")
+
+
+def _public_name(host: str) -> bool:
+    """Whether a host is a name on the public internet: not an address in numbers, and not a name that only this
+    computer or a private network answers to."""
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return False
+    except ValueError:
+        return "." in host and not host.endswith(_PRIVATE_NAMES)
+
+
+def _same_site(typed: str, target: httpx.URL) -> bool:
+    """Whether an address the person typed may be followed to this one: a host of the same registered domain, both
+    public names, over https at its usual port."""
+    from engine.handled import registrable_domain
+
+    typed, host = typed.lower().rstrip("."), _host(target)
+    if target.scheme != "https" or target.port is not None or not (_public_name(typed) and _public_name(host)):
+        return False
+    return registrable_domain(typed) == registrable_domain(host)
+
+
+def _host(url: httpx.URL) -> str:
+    """A host as the network is asked for it, so a name in look-alike letters shows as what it is."""
+    return url.raw_host.decode("ascii", "replace").lower().rstrip(".")
+
+
 class WebClient:
-    """GET, POST, PUT, PATCH and DELETE to allowed hosts only. Raises ConnectorError: offline (no connection could be
-    made), outage (timeouts, server errors), auth (401), no_access (403), not_found (404), throttled (429, or 503 with a
-    Retry-After; `retry_after` is the wait in seconds). Errors from an answer carry its status, headers and body.
-    Every other status comes back as a Response for the caller to read."""
+    """GET, POST, PUT, PATCH and DELETE to allowed hosts only, checking certificates against this computer's own trusted
+    ones (`engine.tls`). Raises ConnectorError: offline (no connection could be made), certificate (this computer
+    doesn't trust the service's certificate), outage (timeouts, server errors), auth (401), no_access (403),
+    not_found (404), throttled (429, or 503 with a Retry-After; `retry_after` is the wait in seconds). Errors from an
+    answer carry its status, headers and body. Every other status comes back as a Response for the caller to read.
+    With `same_site`, `allowed` is the host of an address the person typed: a redirect to another host of the same
+    registered domain is followed as well, with nothing of the request sent along, and one to anywhere else says where
+    the address now points."""
 
     def __init__(
         self,
@@ -67,26 +104,33 @@ class WebClient:
         max_bytes: int = MAX_BYTES,
         transport: httpx.BaseTransport | None = None,
         gates: Any = None,
+        same_site: bool = False,
     ):
         self.allowed = list(allowed)
+        self.same_site = same_site
         #: The gates of the account this client reads as (`engine.gate.Gates`), or None for a client with no account.
         self.gates = gates
         self._hosts_used: set[str] = set()
         self.max_bytes = max_bytes
-        self._client = httpx.Client(timeout=timeout, follow_redirects=False, transport=transport or TRANSPORT)
+        self._client = httpx.Client(
+            timeout=timeout, follow_redirects=False, transport=transport or TRANSPORT, verify=trusted()
+        )
 
-    def _check(self, url: str) -> None:
+    def _check(self, url: str, site: bool = False) -> None:
+        """Refuse an address this client may not reach. `site` says it was led to within the typed address's site."""
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
-        if not host or not host_allowed(host, self.allowed):
+        if not host or not (site or host_allowed(host, self.allowed)):
             raise ConnectorError("no_access", f"{host or url} isn't a host this may reach")
         if parts.scheme != "https" and not (parts.scheme == "http" and host in LOCAL):
             raise ConnectorError("no_access", "only https addresses are reached, except on this computer")
 
     def request(self, method: str, url: str, **kwargs: Any) -> Response:
-        """One request. A redirect is followed only to an allowed host, at most five times."""
+        """One request. A redirect is followed only to an allowed host (or, for a typed address, within its site), at
+        most five times."""
+        site = False
         for _ in range(6):
-            self._check(url)
+            self._check(url, site)
             gate = self._gate(url)
             if gate is not None:
                 gate.acquire()
@@ -95,6 +139,16 @@ class WebClient:
                     if response.is_redirect and response.headers.get("location"):
                         target = response.url.join(response.headers["location"])
                         keeps_body = response.status_code not in (301, 302, 303)
+                        elsewhere = _host(target) != _host(response.url)
+                        if elsewhere and self.same_site:
+                            site = not keeps_body and any(_same_site(typed, target) for typed in self.allowed)
+                            if not site and target.scheme == "https" and _public_name(_host(target)):
+                                raise ConnectorError(
+                                    "no_access",
+                                    f"this address now points to {_host(target)}",
+                                    advice_key="sources.advice.address_moved",
+                                )
+                            self._client.cookies.clear()  # what one host set stays with it
                         if keeps_body and _origin(target) != _origin(response.url):
                             # A 307 or 308 resends the body and headers (a sign-in code, a refresh token, a key); they
                             # were meant for this host only, so another host is never sent them, allowed or not.
@@ -115,6 +169,8 @@ class WebClient:
                     gate.close(err.retry_after, err.status, reason_code(err))
                 raise
             except (httpx.ConnectError, httpx.ConnectTimeout) as err:  # no connection could be made, in time or not
+                if certificate_problem(err) is not None:
+                    raise certificate_error(err) from None
                 raise ConnectorError("offline", f"couldn't connect: {err}") from None
             except httpx.TimeoutException:
                 raise ConnectorError("outage", "it didn't answer in time") from None

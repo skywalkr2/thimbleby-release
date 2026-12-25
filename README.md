@@ -29,6 +29,11 @@ uv run thimbleby
 
 The first run makes your workspace and opens a setup walkthrough. Nothing is spent on AI until you press Start.
 
+## What it doesn't do yet
+
+The alpha's known gaps are one list in [`CHANGELOG.md`](CHANGELOG.md), "What this alpha doesn't do yet": English only, an AI
+account of your own, only on the computer it is installed on, and the rest. The app has the same list under Help.
+
 ## What leaves your computer
 
 - **The AI service you chose** gets the text the assistant reads for each job: the item, what goes with it and your rules. It goes to the address you set for that account.
@@ -48,8 +53,8 @@ npm --prefix web test && npm --prefix web run build && npm --prefix web run e2e
 
 ## Releases
 
-Each version is a tag here. Its release on the Releases page carries the installers for an Apple-chip Mac, an Intel Mac and
-Windows, the package file with its install scripts, and a `SHA256SUMS` file for each installer. The installers are
+Each version is a tag here. Its release on the Releases page carries the installers for a Mac with an Apple chip and for
+Windows (this alpha has none for an Intel Mac), the package file with its install scripts, and a `SHA256SUMS` file for each installer. The installers are
 unsigned; [`docs/install.md`](docs/install.md) says how to open them the first time. A release's notes are that version's section of [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Reporting a bug

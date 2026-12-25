@@ -2,8 +2,9 @@
 // 7.7). The title is the item as a question with the item named in quotes; the primary button names what it does, and the
 // other answer is as specific, so nobody has to read the title again to know what they are agreeing to.
 import type { S } from "./api";
-import { clockDay, clockTime, day, wallWhen, writtenTime } from "./dates";
-import { shortTitle } from "./title-dates";
+import { clockDay, clockTime, day, dayWithYear, wallWhen, writtenTime } from "./dates";
+import { reachSentences } from "./rule-reach";
+import { answerTitle, shortTitle } from "./title-dates";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 type Tn = (key: string, n: number, vars?: Record<string, string | number>) => string;
@@ -39,15 +40,87 @@ function factKind(held: S["HeldAsk"], t: T): string {
   return t(`queue.held.fact_kind.${held.day && kinds.includes(held.day) ? held.day : "other"}`);
 }
 
+/** The kinds of day that are often years away: a question about one always says its year, this year's too. */
+const YEARS_AWAY = new Set(["renewal", "expiry", "warranty"]);
+
+/** The day a question about a found date names. */
+export function factDay(kind: string | null | undefined, value: string | null | undefined): string {
+  return kind && YEARS_AWAY.has(kind) ? dayWithYear(value) : day(value);
+}
+
 /** What yes does for a detail about a saved person: the value saved, for whom and on which side, in one sentence. */
 function personEffect(held: S["HeldAsk"], t: T): string {
   const values = { value: held.value ?? "", kind: held.detail_kind ?? "", name: held.item, side: held.side_name ?? "" };
   return t(`queue.held.will.${held.ask}${held.side_name ? "" : "_plain"}`, values);
 }
 
-/** A held line's title: the item as a question, named in quotes (design 7.6). */
+/** A stored value as words: a day or a moment as it is read everywhere in the app, never as it is stored. */
+export function spoken(value: unknown): string {
+  const text = String(value ?? "");
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) return `${day(clockDay(text))}, ${clockTime(text)}`;
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? day(text) : text;
+}
+
+/** A value longer than this isn't said in the question or on a button: it is shown whole where the question says what yes does. */
+const SAID_WHOLE = 48;
+
+/** What a step has beside its own words: the sentences that name one more value than every step of its kind has. */
+const FULLER: Record<string, Partial<Record<"q" | "k" | "will", "value" | "from_value" | "to_name" | "until">>> = {
+  set: { will: "from_value" },
+  set_long: { will: "from_value" },
+  clear: { will: "from_value" },
+  event_move: { k: "from_value", will: "from_value" },
+  event_end: { will: "from_value" },
+  event_cancel: { q: "value" },
+  series_add: { q: "value" },
+  action_add: { will: "to_name" },
+  unhold: { will: "value" },
+  tie: { will: "from_value" },
+  repeat: { q: "value" },
+  question_add: { q: "to_name", will: "to_name" },
+  away: { q: "until", will: "until" },
+  stage: { k: "from_value", will: "from_value" },
+};
+
+/** The words of any other step that waits: one sentence for the question, one for each answer and one for what yes does, by
+ * the kind of step, with the item and the values it would change named. */
+function stepWords(held: S["HeldAsk"], part: "q" | "a" | "k" | "will", t: T): string {
+  const long = held.step === "set" && Math.max((held.value ?? "").length, (held.from_value ?? "").length) > SAID_WHOLE;
+  const step = long ? "set_long" : (held.step ?? "other");
+  const fuller = part === "a" ? undefined : FULLER[step]?.[part];
+  const field = held.field ?? "";
+  const named = t(`queue.held.field.${field}`);
+  const words = (value: string | null | undefined) => {
+    if (step === "stance" && value) return t(`stance.${value}`);
+    if (value === "True" || value === "False") return t(value === "True" ? "queue.held.on" : "queue.held.off");
+    // A value kept as a short code ("on_hold") reads as words.
+    return /^[a-z]+([_-][a-z]+)+$/.test(value ?? "") ? (value ?? "").replace(/[_-]/g, " ") : spoken(value);
+  };
+  return t(`queue.held.${part}.step.${step}${fuller && held[fuller] ? ".full" : ""}`, {
+    item: part === "q" ? answerTitle(held.item) : shortTitle(held.item),
+    field: named === `queue.held.field.${field}` ? field.replace(/_/g, " ") : named,
+    value: words(held.value),
+    from: words(held.from_value),
+    until: words(held.until),
+    name: held.to_name ?? "",
+  });
+}
+
+/** The kinds of record with a page where the person can change what the question is about. */
+const OPENS = new Set(["action", "question", "event", "project", "person", "note", "fact", "decision"]);
+
+/** The item a held question is about, when it can be opened to change it: never for a rule question, whose answers are about
+ * the rule itself. */
+export function heldItem(held: S["HeldAsk"]): { kind: string; id: string } | null {
+  if (!held.record || held.ask === "contradiction" || held.ask === "typed_rule") return null;
+  const kind = held.record_kind ?? "action";
+  return OPENS.has(kind) ? { kind, id: held.record } : null;
+}
+
+/** A held line's title: the item as a question, named in quotes and by all its words, since they are what the person decides on
+ * (design 7.6, 7.7). */
 export function heldTitle(held: S["HeldAsk"], t: T): string {
-  const item = shortTitle(held.item);
+  const item = answerTitle(held.item);
   switch (held.ask) {
     case "ending":
       return t("queue.held.e.ending", { who: endingWho(held, t), item });
@@ -72,7 +145,7 @@ export function heldTitle(held: S["HeldAsk"], t: T): string {
     case "contradiction":
       return t("queue.held.q.contradiction", { item });
     case "fact_date":
-      return t("queue.held.q.fact_date", { item, date: held.value ? day(held.value) : "", kind: factKind(held, t) });
+      return t("queue.held.q.fact_date", { item, date: factDay(held.day, held.value), kind: factKind(held, t) });
     case "organization":
       return t("queue.held.q.organization", { item });
     case "contact":
@@ -81,6 +154,12 @@ export function heldTitle(held: S["HeldAsk"], t: T): string {
       return t("queue.held.q.relation", { name: held.item });
     case "sender":
       return t("queue.held.q.sender", { name: held.item });
+    case "person":
+      return t("queue.held.q.person", { name: held.item });
+    case "typed_rule":
+      return t("queue.held.q.typed_rule", { item: held.item });
+    case "step":
+      return stepWords(held, "q", t);
     default:
       return item;
   }
@@ -89,6 +168,11 @@ export function heldTitle(held: S["HeldAsk"], t: T): string {
 /** What happens if the person says yes to a held decision, in one sentence naming the item: the same words on Today's line, in
  * the inspector, in a batch and wherever else the decision is shown (design 7.6). */
 export function heldEffect(held: S["HeldAsk"], t: T): string {
+  const passed = held.day_passed ? ` ${t("queue.held.day_passed", { date: day(held.day_passed) })}` : "";
+  return `${whatYesDoes(held, t)}${passed}`;
+}
+
+function whatYesDoes(held: S["HeldAsk"], t: T): string {
   const item = shortTitle(held.item);
   const from = held.from_value ?? "";
   switch (held.ask) {
@@ -113,13 +197,19 @@ export function heldEffect(held: S["HeldAsk"], t: T): string {
     case "contradiction":
       return t("queue.held.will.contradiction", { item });
     case "fact_date":
-      return t("queue.held.will.fact_date", { item, date: held.value ? day(held.value) : "", kind: factKind(held, t) });
+      return t("queue.held.will.fact_date", { item, date: factDay(held.day, held.value), kind: factKind(held, t) });
     case "organization":
       return t("queue.held.will.organization", { item });
     case "contact":
     case "relation":
     case "sender":
       return personEffect(held, t);
+    case "person":
+      return t("queue.held.will.person", { name: held.item });
+    case "typed_rule":
+      return [t("queue.held.will.typed_rule", { item: held.item }), ...reachSentences(held, t)].join(" ");
+    case "step":
+      return stepWords(held, "will", t);
     default:
       return t("queue.held.will.close", { item });
   }
@@ -150,7 +240,7 @@ export function heldAnswers(held: S["HeldAsk"], t: T): { primary: string; other:
       // A drop of something that reached people is the one path that also tells them.
       return { primary: t(held.told && held.told.length > 0 ? "queue.held.a.drop_tell" : "queue.held.a.drop"), other: t("queue.held.k.drop") };
     case "move":
-      return { primary: t("queue.held.a.move"), other: held.from_value ? t("queue.held.k.date", { date: day(held.from_value) }) : t("queue.held.k.move") };
+      return { primary: t("queue.held.a.move", { when: moveWhen(held, t) }), other: held.from_value ? t("queue.held.k.date", { date: day(held.from_value) }) : t("queue.held.k.move") };
     case "part":
       return { primary: t("queue.held.a.part"), other: t("queue.held.k.part") };
     case "effort":
@@ -166,7 +256,11 @@ export function heldAnswers(held: S["HeldAsk"], t: T): { primary: string; other:
     case "contact":
     case "relation":
     case "sender":
+    case "person":
+    case "typed_rule":
       return { primary: t(`queue.held.a.${held.ask}`), other: t(`queue.held.k.${held.ask}`) };
+    case "step":
+      return { primary: stepWords(held, "a", t), other: stepWords(held, "k", t) };
     default:
       return { primary: t("queue.held.a.close"), other: t("queue.held.k.close") };
   }
@@ -207,6 +301,15 @@ export function afterMove(line: S["QueueLineView"], t: T): string {
     : t("queue.moved.because", { title: after.title, date: after.to ? day(after.to) : "" });
 }
 
+/** Who a message is from, as a line names them: the name, with the address beside it when nobody known has that address, since
+ * whoever writes chooses the name and a colleague's name proves nothing. */
+export function senderShown(name: string | null | undefined, address: string | null | undefined, t: T): string {
+  const said = (name ?? "").trim();
+  const from = (address ?? "").trim();
+  if (!from || said.toLowerCase().includes(from.toLowerCase())) return said;
+  return said ? t("sender.with_address", { name: said, address: from }) : from;
+}
+
 /** An item's title by the title rule ("Email from <person> · <topic>"), the same words on Today and in What changed;
  * nothing when the item has none. With no topic the title says so, never a piece of the input's first sentence. Work the
  * app started is named by its kind of task and what it is about ("Filing notes · Launch reading"); `has` tells which
@@ -222,10 +325,15 @@ export function titleWords(title: S["ItemTitle"] | null | undefined, t: T, has?:
     const byWhat = title.task && about && has?.(`queue.title.task_what.${title.task}`) ? t(`queue.title.task_what.${title.task}`, { topic: about }) : "";
     return byWhat || (about ? t("queue.title.with_topic", { head, topic: about }) : head);
   }
-  const who = title.person_name ?? title.sender ?? t("queue.title.someone");
+  const who = titleWho(title, t);
   const head = t(`queue.title.${title.kind}`, { who });
   // With no topic worth showing, the title is the kind and who it came from, never a cut-off sentence.
   return title.topic ? t("queue.title.with_topic", { head, topic: title.topic }) : head;
+}
+
+/** Who a title is from: the known person, else the sender with their address beside the name. */
+export function titleWho(title: S["ItemTitle"], t: T): string {
+  return title.person_name ?? (senderShown(title.sender, title.sender_address, t) || t("queue.title.someone"));
 }
 
 /** The kept organizations a named one could be, each as an answer: "It's Harbor Works (Day Job, harbor.example.org)". */

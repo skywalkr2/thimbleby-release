@@ -795,3 +795,51 @@ def test_the_api_withdraws_an_act_and_takes_the_persons_answers_for_one_it_canno
     api.fake.mode = "succeed"
     answered = api.post(f"/api/acts/{again}/settle", json={"answer": "again"}).json()
     assert answered["status"] == "sent" and len(api.fake.delivered) == 3
+
+
+# ---- S-1434: the card shows exactly what goes out --------------------------------------------------------------------
+
+
+def _refusals(env, op: dict) -> list[tuple[str, str]]:
+    changeset, ctx = env.as_assistant([op], trust="trusted", origin="pm")
+    return [(p.check, p.message) for p in check(changeset, ctx) if p.severity == "refuse"]
+
+
+def test_a_mail_draft_with_a_part_the_channel_does_not_carry_is_refused(env):
+    parts = {"subject": "The proofs", "body": "They ship on Monday.", "attachment": "The price list"}
+    ((name, why),) = _refusals(env, env.message(parts=parts))
+    assert name == "act-content" and "attachment" in why
+    with pytest.raises(StoreError, match="attachment"):
+        env.draft(parts=parts)  # the person's own is refused before it becomes a card too
+    assert env.store.read().list("act") == []
+    act_id = env.draft()
+    edit = {"op": "act.edit", "id": act_id, "read_version": env.store.read().get("act", act_id).version, "parts": parts}
+    with pytest.raises(StoreError, match="attachment"):
+        apply_as_person(env.store, env.cfg, [edit], "Reworded")
+    # what the person copies carries every part it has
+    assert _refusals(env, env.message(parts=parts, channel="copy")) == []
+
+
+@pytest.mark.parametrize("body", [None, "", "  \n", "\u200b"])
+def test_a_mail_draft_with_an_empty_body_is_refused(env, body):
+    parts = {"subject": "The proofs"} | ({} if body is None else {"body": body})
+    assert [name for name, _ in _refusals(env, env.message(parts=parts))] == ["act-content"]
+    assert [name for name, _ in _refusals(env, env.message(parts=parts, channel="copy"))] == ["act-content"]
+    act_id = env.draft()
+    edit = {"op": "act.edit", "id": act_id, "read_version": env.store.read().get("act", act_id).version, "parts": parts}
+    with pytest.raises(StoreError, match="says nothing yet"):
+        apply_as_person(env.store, env.cfg, [edit], "Emptied")
+
+
+def test_an_empty_message_approved_before_never_reaches_the_channel(env):
+    act_id = env.ready()
+    with env.store.transaction() as tx:
+        found = tx.get("act", act_id)
+        emptied = {**found.data, "parts": {"subject": "The proofs", "body": " "}}
+        now, covers = acts.current_fingerprint(tx, env.store.plugins, emptied)
+        approved = {**found.data["approved"], "fingerprint": now, "covers": covers}
+        changes = {"parts": emptied["parts"], "approved": approved}
+        tx.update("act", act_id, changes, _TEST, read_version=found.version)
+    with pytest.raises(StoreError, match="says nothing yet"):
+        env.publisher.send(act_id)
+    assert env.fake.calls == []

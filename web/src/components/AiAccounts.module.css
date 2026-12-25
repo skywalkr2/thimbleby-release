@@ -1,6 +1,8 @@
 /* The AI accounts section (design 7.16): the heading with its two buttons, the line saying who does the work, and one row per account. */
 .count { margin-left: var(--space-2); color: var(--text-muted); font-weight: var(--weight-regular); }
 .summary { display: grid; gap: var(--space-1); padding: var(--space-3) var(--space-4); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.checks { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); background: var(--surface-sunk); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.check { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
 .sentence { margin: 0; font-size: var(--text-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
 .quiet { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
 .list { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }

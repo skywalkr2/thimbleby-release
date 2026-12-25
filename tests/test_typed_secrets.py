@@ -18,6 +18,16 @@ from tests.test_setup import client, make
 #: What a test types where a secret goes. Written so no scan takes it for a real one.
 TYPED = "typed-" + "secret-value-1"
 
+#: The names of variables the tests give as where a secret is kept. A name is taken only when a secret is set under it
+#: in the app's environment, so the tests that give one set it first (`named`).
+NAMED = ("MY_KEY", "HOSTED_KEY", "BACKUP_KEY", "SOME_KEY", "OTHER_KEY")
+
+
+@pytest.fixture
+def named(monkeypatch):
+    for name in NAMED:
+        monkeypatch.setenv(name, "set-for-" + name.lower())
+
 
 def mailbox_kind(c, api):
     return next(k for k in c.get(f"{api}/watch/kinds").json() if k["name"] == "mailbox")
@@ -55,6 +65,7 @@ def test_a_kinds_form_marks_the_settings_that_hold_a_secret(tmp_path):
     assert {i["key"]: i["secret"] for i in calendar["items"]}["address"] is True
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_a_pasted_password_is_kept_in_a_private_file_and_only_the_reference_is_written(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -77,7 +88,11 @@ def test_a_pasted_password_is_kept_in_a_private_file_and_only_the_reference_is_w
     assert TYPED not in c.get(f"{api}/settings").text
 
 
-def test_a_changed_password_is_kept_beside_the_old_one_and_a_reference_the_person_names_is_left_as_it_is(tmp_path):
+@pytest.mark.usefixtures("mail_server_out_of_reach")
+def test_a_changed_password_is_kept_beside_the_old_one_and_a_reference_the_person_names_is_left_as_it_is(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MAIL_PASSWORD", "made-up-value")
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
@@ -167,6 +182,7 @@ def test_a_pasted_value_for_a_setting_that_is_not_secret_or_given_twice_is_refus
     assert source_ids(ws) == before and not (ws.private_dir / "keys").exists()
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_a_source_that_fails_its_checks_leaves_nothing_kept(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -200,6 +216,7 @@ def _added_with_password(c, api):
     return added.json(), fingerprint
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_a_refused_save_leaves_the_kept_password_and_the_settings_as_they_were(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -213,6 +230,7 @@ def test_a_refused_save_leaves_the_kept_password_and_the_settings_as_they_were(t
     assert (ws.private_dir / "keys" / kept[0]).read_text().strip() == TYPED
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_undoing_a_password_change_brings_back_the_password_that_worked(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -316,7 +334,7 @@ def test_an_addons_secret_typed_on_the_screen_is_kept_privately_and_only_the_ref
     assert resolve_secret(workspace_secrets(ws)["api-key"]) == TYPED
 
 
-def test_typing_one_secret_leaves_the_add_ons_other_secrets_as_they_were(tmp_path):
+def test_typing_one_secret_leaves_the_add_ons_other_secrets_as_they_were(tmp_path, named):
     ws, cfg, store = addon_workspace(tmp_path)
     c, api = client(ws, cfg, store)
     first = c.post(addon_url(api, "api-key"), json={"reference": "MY_KEY", "fingerprint": fingerprint_of(c, api)})
@@ -381,7 +399,7 @@ def test_a_refused_save_of_an_addon_secret_leaves_no_file_behind_and_keeps_the_o
     assert sorted(p.name for p in (ws.private_dir / "keys").iterdir()) == [secret_name("addon", ADDON, "api-key")]
 
 
-def test_a_hosted_app_refuses_a_typed_addon_secret_but_takes_where_it_is_kept(tmp_path):
+def test_a_hosted_app_refuses_a_typed_addon_secret_but_takes_where_it_is_kept(tmp_path, named):
     ws, cfg, store = addon_workspace(tmp_path, hosted=True)
     c, api = client(ws, cfg, store)
     refused = c.post(addon_url(api, "api-key"), json={"value": TYPED, "fingerprint": fingerprint_of(c, api)})
@@ -448,7 +466,7 @@ def test_replacing_the_backup_key_keeps_the_old_one_so_older_backups_can_still_b
     assert encrypt_setting(ws) == f"file:{new.resolve()}"
 
 
-def test_a_backup_key_can_be_given_as_a_place_it_is_kept_and_not_both(tmp_path):
+def test_a_backup_key_can_be_given_as_a_place_it_is_kept_and_not_both(tmp_path, named):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
     both = c.post(
@@ -486,7 +504,7 @@ def test_make_one_for_me_keeps_a_strong_key_and_shows_it_once_in_that_answer_onl
     assert kept.read_text().strip() == key
 
 
-def test_a_hosted_app_refuses_a_typed_or_made_backup_key(tmp_path):
+def test_a_hosted_app_refuses_a_typed_or_made_backup_key(tmp_path, named):
     ws, cfg, store = make(tmp_path)
     update = {"mode": "hosted", "public_url": "https" + "://app.example.com"}
     cfg = cfg.__class__(files={**cfg.files, "server": cfg.server.model_copy(update=update)}, sources={})
@@ -511,6 +529,7 @@ def test_a_refused_save_of_the_backup_key_leaves_no_file_behind(tmp_path):
 # ---- the core's own mailbox and calendar ----------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_the_mailbox_password_and_the_calendars_private_address_are_typed_kept_and_never_written_elsewhere(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -589,3 +608,237 @@ def test_a_calendar_takes_a_typed_address_or_a_file_on_this_computer_not_both(tm
     assert changed.status_code == 200, changed.text
     assert address not in changed.text and everywhere_but_the_keys(ws, address) == []
     assert (ws.private_dir / "keys" / "source-team-address").read_text().strip() == address
+
+
+# ---- a key pasted where only a place is taken is refused, never saved ------------------------------------------------
+
+LOOKS_LIKE_THE_KEY = "That looks like the key itself; paste it in the other box."
+PASTED_KEYS = ["sk-" + "pasted-key-0123456789", "abc def ghi", "Bearer " + "x" * 30, "hooks.example.com/a/b?k=1 2"]
+
+
+@pytest.mark.parametrize("pasted", PASTED_KEYS)
+def test_a_key_pasted_as_where_it_is_kept_is_refused_on_the_backup_key_route(tmp_path, pasted):
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    refused = c.post(f"{api}/backup-key", json={"reference": pasted, "fingerprint": fingerprint_of(c, api)})
+    assert refused.status_code == 400 and LOOKS_LIKE_THE_KEY in refused.text and pasted not in refused.text
+    assert encrypt_setting(ws) == "" and everywhere_but_the_keys(ws, pasted) == []
+
+
+@pytest.mark.parametrize("pasted", PASTED_KEYS)
+def test_a_key_pasted_as_where_it_is_kept_is_refused_on_an_addons_secret(tmp_path, pasted):
+    ws, cfg, store = addon_workspace(tmp_path)
+    c, api = client(ws, cfg, store)
+    refused = c.post(addon_url(api, "api-key"), json={"reference": pasted, "fingerprint": fingerprint_of(c, api)})
+    assert refused.status_code == 400 and LOOKS_LIKE_THE_KEY in refused.text
+    assert workspace_secrets(ws) == {} and everywhere_but_the_keys(ws, pasted) == []
+
+
+@pytest.mark.parametrize("pasted", PASTED_KEYS)
+def test_a_key_pasted_into_a_secret_setting_on_the_settings_screen_is_refused(tmp_path, pasted):
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    refused = c.post(
+        f"{api}/settings", json={"changes": {"storage.backups.encrypt": pasted}, "fingerprint": fingerprint_of(c, api)}
+    )
+    assert refused.status_code in (400, 422) and LOOKS_LIKE_THE_KEY in refused.text
+    assert encrypt_setting(ws) == "" and everywhere_but_the_keys(ws, pasted) == []
+
+
+def test_the_places_a_secret_can_be_kept_are_still_taken_on_the_settings_screen(tmp_path, named):
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    for typed, held in (("BACKUP_KEY", "env:BACKUP_KEY"), ("env:BACKUP_KEY", "env:BACKUP_KEY")):
+        done = c.post(
+            f"{api}/settings",
+            json={"changes": {"storage.backups.encrypt": typed}, "fingerprint": fingerprint_of(c, api)},
+        )
+        assert done.status_code == 200, done.text
+        assert encrypt_setting(ws) == held
+    from engine.secrets import NotAPlace, checked_reference
+
+    assert checked_reference("file:/home/someone/keys/backup") == "file:/home/someone/keys/backup"
+    for typed in ("file:abc123", "env:has space"):
+        with pytest.raises(NotAPlace) as refused:
+            checked_reference(typed)
+        assert refused.value.unset is False
+
+
+# ---- an AI account's "saved access key" field takes only a place (re-check 5, item 6, S-1696) ----------------------
+
+
+def ai_settings_files(ws):
+    """The text of the settings file the AI accounts are written to, empty when there is none."""
+    path = ws.config_dir / "ai.yaml"
+    return path.read_text() if path.is_file() else ""
+
+
+@pytest.mark.parametrize("pasted", PASTED_KEYS)
+@pytest.mark.usefixtures("services_out_of_reach")
+def test_a_key_pasted_as_an_ai_accounts_saved_key_is_refused_on_every_route_and_never_written(tmp_path, pasted, named):
+    from engine.setup import known_endpoints
+
+    paid = next(e for e in known_endpoints() if e["base_url"] and not e["local"] and not e["program"])
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    models = {"everyday": "model-a"}
+    made = {"name": "kept", "adapter": paid["adapter"], "endpoint": paid["id"], "key_ref": "env:SOME_KEY"}
+    done = c.post(f"{api}/ai/accounts", json={**made, "models": models, "fingerprint": fingerprint_of(c, api)})
+    assert done.status_code == 200, done.text
+    before = ai_settings_files(ws)
+    key_ref = "env:" + pasted
+    # The routes that save take the settings' fingerprint; the ones that only check a key don't.
+    asked = [
+        ("ai/accounts", {**made, "name": "other", "key_ref": key_ref, "models": models}, True),
+        ("ai/accounts/kept", {"key_ref": key_ref}, True),
+        ("ai/accounts/kept/billing", {"key_ref": key_ref}, True),
+        ("ai/models", {"endpoint": paid["id"], "key_ref": key_ref}, False),
+        ("ai/account-check", {"endpoint": paid["id"], "key_ref": key_ref, "models": models}, False),
+        ("ai/accounts/kept/billing-keys", {"key_ref": key_ref}, False),
+    ]
+    for route, body, saves in asked:
+        sent = {**body, "fingerprint": fingerprint_of(c, api)} if saves else body
+        refused = c.post(f"{api}/{route}", json=sent)
+        assert refused.status_code == 400 and LOOKS_LIKE_THE_KEY in refused.text, (route, refused.text)
+        assert pasted not in refused.text, route
+    assert ai_settings_files(ws) == before and everywhere_but_the_keys(ws, pasted) == []
+
+
+@pytest.mark.usefixtures("services_out_of_reach")
+def test_an_ai_accounts_saved_key_given_by_name_is_kept_as_the_place_it_names(tmp_path, named):
+    from engine.setup import known_endpoints
+
+    paid = next(e for e in known_endpoints() if e["base_url"] and not e["local"] and not e["program"])
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    body = {"name": "kept", "adapter": paid["adapter"], "endpoint": paid["id"], "models": {"everyday": "model-a"}}
+    done = c.post(f"{api}/ai/accounts", json={**body, "key_ref": "SOME_KEY", "fingerprint": fingerprint_of(c, api)})
+    assert done.status_code == 200, done.text
+    assert load_config(ws.config_dir, env={}).ai.providers["kept"].auth == "env:SOME_KEY"
+    changed = c.post(
+        f"{api}/ai/accounts/kept", json={"key_ref": "env:OTHER_KEY", "fingerprint": fingerprint_of(c, api)}
+    )
+    assert changed.status_code == 200, changed.text
+    assert load_config(ws.config_dir, env={}).ai.providers["kept"].auth == "env:OTHER_KEY"
+
+
+# ---- a key shaped like a variable's name is refused too: nothing is set under it (the fix check, gap 6, S-1806) ----
+
+NO_SUCH_SECRET = "No secret of that name is set. If this is the key itself, paste it in the other box."
+
+
+def word_shaped_keys():
+    """Made-up keys in the shapes the fix check saved through the field: letters, digits and underscores only, so each
+    reads as a variable's name. Each carries its own mark, so a search finds only that one."""
+    hexes = "0123456789abcdef"
+    return {
+        "aiza": "AIza" + "Sy" + "Q7mark1" + "x" * 26,
+        "underscored": "gsk" + "_" + "mark2" + "Q" * 47,
+        "hex": "e3" + (hexes * 4)[:62],
+        "letters-and-digits": "mark4" + "Zx9" * 9,
+        "base64-plain": "bWFyazU" + "Kq2" * 11,
+    }
+
+
+def eight_routes(paid, models, key_ref):
+    """The eight routes that take a saved key's place, each with the body that reaches the place's check. The last
+    flag: whether the route saves (and so takes the settings' fingerprint)."""
+    made = {"name": "other", "adapter": paid["adapter"], "endpoint": paid["id"], "models": models}
+    return [
+        ("ai/accounts", {**made, "key_ref": key_ref}, True),
+        ("ai/accounts/kept", {"key_ref": key_ref}, True),
+        ("ai/accounts/kept/switch-estimate", {"key_ref": key_ref}, True),
+        ("ai/accounts/kept/switch-check", {"key_ref": key_ref}, True),
+        ("ai/accounts/kept/billing", {"key_ref": key_ref}, True),
+        ("ai/accounts/kept/billing-keys", {"key_ref": key_ref}, False),
+        ("ai/models", {"endpoint": paid["id"], "key_ref": key_ref}, False),
+        ("ai/account-check", {"endpoint": paid["id"], "key_ref": key_ref, "models": models}, False),
+    ]
+
+
+@pytest.mark.parametrize("shape", sorted(word_shaped_keys()))
+@pytest.mark.usefixtures("services_out_of_reach")
+def test_a_key_shaped_like_a_name_is_refused_on_all_eight_routes_and_found_in_no_file_answer_or_log(
+    tmp_path, named, caplog, shape
+):
+    from engine.setup import known_endpoints
+
+    caplog.set_level(logging.DEBUG)
+    pasted = word_shaped_keys()[shape]
+    paid = next(e for e in known_endpoints() if e["base_url"] and not e["local"] and not e["program"])
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    models = {"everyday": "model-a"}
+    kept = {"name": "kept", "adapter": paid["adapter"], "endpoint": paid["id"], "key_ref": "env:SOME_KEY"}
+    done = c.post(f"{api}/ai/accounts", json={**kept, "models": models, "fingerprint": fingerprint_of(c, api)})
+    assert done.status_code == 200, done.text
+    before = ai_settings_files(ws)
+    answers = []
+    for key_ref in ("env:" + pasted, pasted):
+        for route, body, saves in eight_routes(paid, models, key_ref):
+            sent = {**body, "fingerprint": fingerprint_of(c, api)} if saves else body
+            refused = c.post(f"{api}/{route}", json=sent)
+            answers.append(refused.text)
+            assert refused.status_code == 400 and NO_SUCH_SECRET in refused.text, (route, key_ref, refused.text)
+    answers.append(c.get(f"{api}/settings").text)
+    assert ai_settings_files(ws) == before
+    assert everywhere_but_the_keys(ws, pasted) == []
+    assert not [a for a in answers if pasted in a]
+    assert pasted not in caplog.text
+
+
+@pytest.mark.usefixtures("services_answer")
+def test_a_variable_that_is_set_is_still_taken_by_name_and_shown_by_its_name(tmp_path, monkeypatch):
+    from engine.setup import known_endpoints
+
+    paid = next(e for e in known_endpoints() if e["base_url"] and not e["local"] and not e["program"])
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    body = {"name": "kept", "adapter": paid["adapter"], "endpoint": paid["id"], "models": {"everyday": "model-a"}}
+    unset = c.post(f"{api}/ai/accounts", json={**body, "key_ref": "MY_AI_KEY", "fingerprint": fingerprint_of(c, api)})
+    assert unset.status_code == 400 and NO_SUCH_SECRET in unset.text
+    monkeypatch.setenv("MY_AI_KEY", "set-for-my-ai-key")
+    done = c.post(f"{api}/ai/accounts", json={**body, "key_ref": "MY_AI_KEY", "fingerprint": fingerprint_of(c, api)})
+    assert done.status_code == 200, done.text
+    assert load_config(ws.config_dir, env={}).ai.providers["kept"].auth == "env:MY_AI_KEY"
+    again = c.post(f"{api}/ai/accounts/kept", json={"key_ref": "env:MY_AI_KEY", "fingerprint": fingerprint_of(c, api)})
+    assert again.status_code == 200, again.text
+    # A file's place is taken by its path, and the key in it is what the service is asked with.
+    kept = tmp_path / "model-key"
+    kept.write_text("set-in-a-file", encoding="utf-8")
+    path = c.post(f"{api}/ai/accounts/kept", json={"key_ref": f"file:{kept}", "fingerprint": fingerprint_of(c, api)})
+    assert path.status_code == 200, path.text
+    assert load_config(ws.config_dir, env={}).ai.providers["kept"].auth == f"file:{kept}"
+
+
+@pytest.mark.parametrize("typed", ["sk-ab12cd34ef56gh78", "abcdefghijklmnop", "env:ABCDEFGH1234"])
+@pytest.mark.usefixtures("mail_server_out_of_reach")
+def test_a_password_pasted_as_the_place_a_sources_password_is_kept_is_refused_and_never_written(
+    tmp_path, caplog, typed
+):
+    caplog.set_level(logging.DEBUG)
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    new = new_source(mailbox_kind(c, api))
+    with_place = {**new, "settings": {**new["settings"], "password": typed}}
+    added = c.post(f"{api}/watch/sources", json={**with_place, "fingerprint": fingerprint_of(c, api)})
+    assert added.status_code == 400, added.text
+    made = c.post(
+        f"{api}/watch/sources",
+        json={**new, "secrets": {"password": TYPED}, "fingerprint": fingerprint_of(c, api)},
+    )
+    assert made.status_code == 200, made.text
+    kept = sources(ws)[-1]
+    changed = c.post(
+        f"{api}/watch/sources/{kept.id}",
+        json={"settings": {**kept.settings, "password": typed}, "fingerprint": fingerprint_of(c, api)},
+    )
+    assert changed.status_code == 400, changed.text
+    same = c.post(
+        f"{api}/watch/sources/{kept.id}",
+        json={"label": "Post", "settings": kept.settings, "fingerprint": fingerprint_of(c, api)},
+    )
+    assert same.status_code == 200, same.text  # the place it has already is not typed again
+    word = typed.removeprefix("env:")
+    assert everywhere_but_the_keys(ws, word) == []
+    assert word not in added.text + changed.text + caplog.text

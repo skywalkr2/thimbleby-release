@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from engine import called_off, today_queue
+from engine import called_off, sides, today_queue
 from engine.dispatcher import undo_changeset
 from engine.storage import Store, StoreError, WriteContext
 from engine.workspace import init_workspace
@@ -57,6 +57,10 @@ def test_a_meeting_the_person_calls_off_is_held_with_its_tied_todos_and_never_do
     assert called_off.is_held(held)
     hold = data(store, "action", tied)["on_hold"]
     assert hold["entry"] == meeting and "Walkthrough" in hold["waiting_for"]
+    # The reason is a thing it waits for, so it reads on after "Waiting for" and "Paused:".
+    title = data(store, "event", meeting)["title"]
+    line = sides.word(cfg, "followups.next.hold").format(what=hold["waiting_for"])
+    assert line == f"Waiting for a new date for {title}."
     assert data(store, "action", tied)["status"] == "open"  # held, never done
     assert data(store, "action", own_hold)["on_hold"]["waiting_for"] == "the venue"  # a hold of its own stays
 
@@ -182,3 +186,49 @@ def test_in_a_list_of_meetings_booked_ones_come_first_and_held_ones_last(env):
     called_off.call_off(store, cfg, held)
     titles = [(a.title, a.held) for a in today.agenda(store, cfg, NOW) if a.snapshot in (held, booked)]
     assert titles == [("Standup", False), ("Walkthrough", True)]
+
+
+def test_a_called_off_meeting_whose_day_has_passed_still_asks_while_a_todo_is_held_for_it(env):
+    ws, cfg, store = env
+    meeting = entry(store, start="2026-11-12T14:00:00+00:00")
+    tied = todo(store, meeting)
+    called_off.call_off(store, cfg, meeting)
+    later = datetime(2026, 11, 14, 9, 0, tzinfo=UTC)  # two days past the old date
+    lines = {line.key: line for line in today_queue.queue(ws, store, cfg, later)}
+    assert f"called_off:{meeting}" in lines and lines[f"called_off:{meeting}"].count == 1
+    assert data(store, "action", tied)["on_hold"]["entry"] == meeting
+
+
+def test_a_called_off_meeting_whose_day_has_passed_with_nothing_held_asks_nothing(env):
+    ws, cfg, store = env
+    meeting = entry(store, start="2026-11-12T14:00:00+00:00")
+    called_off.call_off(store, cfg, meeting)
+    later = datetime(2026, 11, 14, 9, 0, tzinfo=UTC)
+    assert f"called_off:{meeting}" not in {line.key for line in today_queue.queue(ws, store, cfg, later)}
+
+
+@pytest.mark.parametrize("answer", ["keep_todos", "drop_todos"])
+def test_an_answer_about_several_held_todos_changes_all_of_them_or_none(env, monkeypatch, answer):
+    """S-1496: one to-do changed while the answer was being saved, so it is refused and every one still waits."""
+    _, cfg, store = env
+    meeting = entry(store)
+    both = [todo(store, meeting, text="Send the agenda"), todo(store, meeting, text="Print the slides")]
+    called_off.call_off(store, cfg, meeting)
+    called_off.drop(store, cfg, meeting, "The client withdrew")
+    read, changed_since = called_off.held_todos, []
+
+    def read_then_changed(view, entry_id):
+        found = read(view, entry_id)
+        with store.transaction() as tx:
+            last = tx.get("action", found[-1].id)
+            changed_since.append(last.id)
+            changed = {"due": "2026-11-20"} if answer == "keep_todos" else {"status": "done"}
+            tx.update("action", last.id, changed, _PM, read_version=last.version)
+        return found
+
+    monkeypatch.setattr(called_off, "held_todos", read_then_changed)
+    with pytest.raises(StoreError):
+        getattr(called_off, answer)(store, cfg, meeting)
+    monkeypatch.undo()
+    first = data(store, "action", next(a for a in both if a != changed_since[0]))
+    assert first["status"] == "open" and first["on_hold"]["entry"] == meeting

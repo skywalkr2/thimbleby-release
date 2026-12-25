@@ -76,8 +76,8 @@ def test_a_message_lists_who_else_is_on_it_from_its_to_and_cc_headers():
     )
     assert raw != MESSAGE.decode()
     details = message_item(raw.encode()).message
-    assert details.participants == (to, "Last, First <other@example.com>", "plain@example.com"), (
-        "to then cc, each person once, the address with the name when there is one"
+    assert details.participants == (to, '"Last, First" <other@example.com>', "plain@example.com"), (
+        "to then cc, each person once, the address with the name when there is one, quoted when it holds a comma"
     )
     assert message_item(MESSAGE).message.participants == (to,)
     bare = b"Message-ID: <m3@x>\r\nFrom: a@example.com\r\nSubject: S\r\n\r\nBody\r\n"
@@ -114,7 +114,7 @@ class FakeImap:
 
     def select(self, folder, readonly=False):
         FakeImap.asked.append(("select", folder, readonly))
-        return ("OK", [b"3"]) if folder == '"INBOX"' else ("NO", [b""])
+        return ("OK", [b"3"]) if folder == '"INBOX"' else ("NO", [b"[NONEXISTENT] Unknown Mailbox"])
 
     def response(self, name):
         return name, [b"42"]
@@ -124,6 +124,8 @@ class FakeImap:
         if command == "SEARCH":
             low = int(args[1].split()[1].split(":")[0]) if args[1].startswith("UID") else 1
             return "OK", [b" ".join(str(u).encode() for u in self.messages if u >= low)]
+        if args[1] == "(INTERNALDATE)":
+            return "OK", [None]  # a server that gives no times: its messages are read in the order of the folder
         return "OK", [(b"1 (BODY[] {10}", self.messages[int(args[0])]), b")"]
 
     def logout(self):
@@ -138,9 +140,15 @@ def test_new_messages_are_read_without_marking_them(tmp_path, monkeypatch):
     settings = MailboxSettings(host=N["mail_host"], user=N["mail_user"], password="env:MAIL_PASSWORD", first_read=2)
     first = read_mailbox(settings, {}, ConnectorContext(tmp_path))
     assert [i.key for i in first.items] == ["<msg-2@mail.example.com>", "<msg-3@mail.example.com>"]
-    assert first.state == {"validity": "42", "last_uid": 9} and first.capped is True and first.complete is False
+    assert (
+        first.state == {"validity": "42", "last_uid": 9, "begun": True}
+        and first.capped is True
+        and first.complete is False
+    )
     assert ("select", '"INBOX"', True) in FakeImap.asked
-    assert all("PEEK" in a[2] for a in FakeImap.asked if a[0] == "FETCH" and "SIZE" not in a[2])
+    # Its size and when it arrived mark nothing read; every fetch of a message's text is a PEEK.
+    meta = ("(RFC822.SIZE)", "(INTERNALDATE)")
+    assert all("PEEK" in a[2] for a in FakeImap.asked if a[0] == "FETCH" and a[2] not in meta)
     again = read_mailbox(settings, first.state, ConnectorContext(tmp_path))
     assert again.items == []
 

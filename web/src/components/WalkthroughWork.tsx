@@ -11,7 +11,7 @@
 // business page of Settings always, asking each time whether its projects and to-dos move to Personal or end with it. It
 // stays one counted step.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { api, ApiError, type S } from "../lib/api";
 import { clearDrafts, useDraftState, useRestored } from "../lib/draft";
 import { problemText } from "../lib/problem";
@@ -22,7 +22,7 @@ import { useWords } from "../lib/wording";
 import { insideLines, sideSummary, workLines } from "../lib/work-lines";
 import { Skeleton } from "../ui/Skeleton";
 import { Button } from "../ui/Button";
-import { EmptyState } from "../ui/EmptyState";
+import { LoadFailed } from "../ui/LoadFailed";
 import { FormField } from "../ui/FormField";
 import { FormBlock } from "../ui/FormBlock";
 import { Actions } from "../ui/Actions";
@@ -33,6 +33,7 @@ import { TickCard } from "./TickCard";
 import styles from "./WalkthroughWork.module.css";
 import { RowMenu } from "./RowMenu";
 import { useConnection } from "../lib/connection";
+import { undoInOrder, undone } from "../lib/undo-outcome";
 type Side = S["SideView"];
 /** A group of what a business works on: its name and which of the typed lines are in it. */
 type Group = { name: string; picked: string[] };
@@ -45,6 +46,8 @@ export function WorkStep(props: { onContinue?: () => void; done?: boolean } = {}
   const { t } = useWords();
   const client = useQueryClient();
   const hasSlot = useHasContinueSlot();
+  // In setup the question is the kind and the name; what a business does and its projects wait in a closed line.
+  const inSetup = hasSlot;
   const state = useQuery({ queryKey: ["business"], queryFn: api.business });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   // What is typed here is kept as a draft in this tab until it is saved, so a reload brings it back.
@@ -140,7 +143,7 @@ export function WorkStep(props: { onContinue?: () => void; done?: boolean } = {}
           }
           for (const side of savedBusinesses) {
             if (aboutChanged(side)) {
-              await api.editProject(side.project, { summary: sideSummary(moreAbout[side.project]) || null });
+              await api.editProject(side.project, { summary: sideSummary(moreAbout[side.project]) || null, read_version: side.version });
               setMoreAbout((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== side.project)));
             }
             const text = more[side.project] ?? "";
@@ -166,7 +169,7 @@ export function WorkStep(props: { onContinue?: () => void; done?: boolean } = {}
 
   useContinue(hasSlot ? { run: async () => (changed ? save() : true), disabled: !!missing, why: missing } : null);
 
-  if (!state.data) return state.isError ? <EmptyState text={t("welcome.failed")} /> : <Skeleton rows={2} />;
+  if (!state.data) return state.isError ? <LoadFailed menu={false} message={t("welcome.failed")} onRetry={() => void state.refetch()} /> : <Skeleton rows={2} />;
 
   const toggleBusiness = (on: boolean) => {
     setBusinessOn(on);
@@ -246,9 +249,13 @@ export function WorkStep(props: { onContinue?: () => void; done?: boolean } = {}
               {t("walkthrough.work.choice.business")}
             </TickCard>
           </div>
-          <p className="hint" id="work-also-note">
-            {t("walkthrough.work.also_note")}
-          </p>
+          {alone ? (
+            <p className="hint" id="work-also-note">
+              {t("walkthrough.work.also_note")}
+            </p>
+          ) : (
+            <span id="work-also-note" hidden />
+          )}
         </div>
         {saved.length > 0 && <p className="hint">{t("walkthrough.work.stays")}</p>}
       </FormBlock>
@@ -271,7 +278,7 @@ export function WorkStep(props: { onContinue?: () => void; done?: boolean } = {}
                   }}
                 />
               </RowList>
-              {businessTicked && side.kind === "business" && savedFields(side)}
+              {businessTicked && side.kind === "business" && <Optional folded={inSetup}>{savedFields(side)}</Optional>}
             </div>
           ))}
         </section>
@@ -318,6 +325,7 @@ export function WorkStep(props: { onContinue?: () => void; done?: boolean } = {}
                   {t("walkthrough.work.business_name_hint")}
                 </p>
               </FormField>
+              <Optional folded={inSetup}>
               <FormField id={`${id}-about`} label={label ? t("walkthrough.work.about", { name: label }) : t("walkthrough.work.about_unnamed")}>
                 <textarea
                   id={`${id}-about`}
@@ -351,6 +359,7 @@ export function WorkStep(props: { onContinue?: () => void; done?: boolean } = {}
                   onChange={(group) => draftGroup(draft.key, group)}
                 />
               </FormField>
+              </Optional>
               {rows > 1 && (
                 <Actions align="end">
                   <Button variant="quiet" size="sm"
@@ -390,6 +399,19 @@ export function WorkStep(props: { onContinue?: () => void; done?: boolean } = {}
         </Actions>
       )}
     </form>
+  );
+}
+
+/** What a business does and the projects it has: in setup a closed, optional line under its name, so the step stays one question;
+ * elsewhere the fields stand open. */
+function Optional(props: { folded: boolean; children: ReactNode }) {
+  const { t } = useWords();
+  if (!props.folded) return <>{props.children}</>;
+  return (
+    <details className="more-options" data-optional-fields="">
+      <summary>{t("walkthrough.work.optional")}</summary>
+      {props.children}
+    </details>
   );
 }
 
@@ -471,6 +493,8 @@ export function SavedSide(props: {
   /** The page of Settings: Rename and Remove are in the row's menu (one place for a row's actions), the meta is one line
    * ("Job · 2 items"), and nothing can be changed while the app is offline. */
   inMenu?: boolean;
+  /** Settings: a control kept in the row before its menu (when the assistant may add to Today for this side). */
+  extra?: ReactNode;
 }) {
   const { t, tn } = useWords();
   const offline = useConnection().offline;
@@ -496,7 +520,7 @@ export function SavedSide(props: {
     setBusy(true);
     props.onClear();
     try {
-      await api.editProject(side.project, { name: next });
+      await api.editProject(side.project, { name: next, read_version: side.version });
       setRenaming(false);
       await props.onChanged();
     } catch (err) {
@@ -516,8 +540,9 @@ export function SavedSide(props: {
       push({
         message: t("walkthrough.work.removed", { name: side.name }),
         undo: async () => {
-          await api.restoreSide(side.project, { kind: side.kind, position: props.position, hours: side.hours ?? null });
+          const came = await undone(api.restoreSide(side.project, { kind: side.kind, position: props.position, hours: side.hours ?? null }));
           await props.onChanged();
+          return came;
         },
       });
     } catch (err) {
@@ -544,12 +569,11 @@ export function SavedSide(props: {
         undo: async () => {
           // The one Undo also takes back the notes the ending drafted, while none has gone out, and the organization that
           // went with it (first, as it was removed last).
-          const reports = [];
-          for (const companion of done.companions ?? []) reports.push(await api.undo(companion));
-          reports.push(await api.undo(done.changeset));
+          const came = await undoInOrder([...(done.companions ?? []), done.changeset].map((one) => () => api.undo(one)));
           await props.onChanged();
           // A note the ending drafted that already went, or still can, is said once, in the shared Undo words.
-          sayKept({ kept: reports.flatMap((r) => r.kept ?? []) });
+          if ("kept" in came) sayKept({ kept: came.kept });
+          return came;
         },
       });
     } catch (err) {
@@ -592,8 +616,8 @@ export function SavedSide(props: {
       }
       titleId={renaming ? undefined : `${base}-name`}
       metaLines={props.inMenu ? [
-        // What is under it: its items, else its projects, and "nothing" only when it has neither.
-        [t(`walkthrough.work.kind.${side.kind}`), (side.filed ?? 0) > 0 ? tn("walkthrough.work.filed_short", side.filed ?? 0) : props.inside.length > 0 ? tn("walkthrough.work.projects_short", props.inside.length) : t("walkthrough.work.empty_short")].join(" · "),
+        // What is under it, in one line: its projects, else what is filed, and "nothing" only when it has neither.
+        [t(`walkthrough.work.kind.${side.kind}`), props.inside.length > 0 ? tn("walkthrough.work.projects_short", props.inside.length) : (side.filed ?? 0) > 0 ? tn("walkthrough.work.filed_short", side.filed ?? 0) : t("walkthrough.work.empty_short")].join(" · "),
         props.inside.length > 0 ? t("walkthrough.work.projects", { names: props.inside.join(", ") }) : null,
       ] : [
         t(`walkthrough.work.kind.${side.kind}`),
@@ -625,7 +649,7 @@ export function SavedSide(props: {
       }
       actions={
         <>
-          {props.inMenu && !renaming ? null : renaming ? (
+          {props.inMenu && !renaming ? props.extra ?? null : renaming ? (
             <>
               <Button variant="primary" size="sm" disabled={busy || !name.trim()} onClick={() => void rename()}>
                 {t("walkthrough.work.rename_save")}

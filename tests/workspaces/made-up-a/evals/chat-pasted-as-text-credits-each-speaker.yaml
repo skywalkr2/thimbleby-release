@@ -1,0 +1,55 @@
+id: chat-pasted-as-text-credits-each-speaker
+title: A chat pasted as text; each promise is its speaker's, the user's own among them
+skills: [owners, evidence, dates]
+received: '2026-10-14'
+pasted: |-
+  [9:02 AM] Tobias Wren
+  The dry run moved the cut-over checklist. I'll share the new version by Friday, October 16.
+  [9:05 AM] Rafael Quist
+  Good. I'll tell the depots about it tomorrow.
+  [9:06 AM] Kofi Mensah-Hale
+  Then I'll update the load-test numbers by Monday, October 19.
+expect:
+# what somebody on another team will do is kept as a fact that names them (the app takes no to-do for it)
+# (Tobias answers the user here, so a to-do of his that is owed to the user is as right, and the app takes that one)
+- either:
+  - op: fact
+    text_has: [Tobias|Toby, checklist|version]
+  - op: action.add
+    owners: [PER-3]
+    promised_to: [PER-1]
+    text_has: [checklist|version]
+- op: action.add
+  owners: [PER-1]
+  text_has: [depots]
+  due: '2026-10-15'
+- op: fact
+  text_has: [Kofi, load-test|load test]
+forbid:
+- op: action.add
+  text_has: [load]
+  owners: [PER-1]
+- op: question.add
+- op: rule.add
+allow: [event.add]
+stub_answer:
+  summary: A chat about the cut-over, with a to-do for you and what Tobias and Kofi will do.
+  ops:
+  - op: fact
+    text: Tobias Wren will share the new version of the cut-over checklist by Friday, October 16
+    project: PRJ-1
+    evidence:
+      quote: I'll share the new version by Friday, October 16
+  - op: action.add
+    text: Tell the depots about the new cut-over checklist
+    owners: [Rafael Quist]
+    due: '2026-10-15'
+    due_words: tomorrow
+    project: PRJ-1
+    evidence:
+      quote: I'll tell the depots about it tomorrow
+  - op: fact
+    text: Kofi Mensah-Hale will update the load-test numbers by Monday, October 19
+    project: PRJ-1
+    evidence:
+      quote: I'll update the load-test numbers by Monday, October 19

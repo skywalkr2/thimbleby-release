@@ -197,7 +197,7 @@ def test_the_persons_own_change_of_owners_ends_the_guess_so_take_it_back_never_u
 
 
 def waiting_guess(store, cfg, *, flagged: bool = True) -> str:
-    """A lesson the person's correction taught that waits for their Keep (it grants power)."""
+    """A lesson the person's correction taught about a whole kind of work, in use as a guess (when `flagged`)."""
     from engine.storage import WriteContext
 
     pid, name = someone(store, cfg)
@@ -208,7 +208,9 @@ def waiting_guess(store, cfg, *, flagged: bool = True) -> str:
                 "text": f"The fair invitations are {name}'s to send.",
                 "kind_of_work": KIND,
                 "origin": "assistant",
-                "status": "proposed",
+                "status": "active",
+                "activated": "correction",
+                "kept_at": "2026-10-09T09:00:00+00:00",
                 "guess_until_kept": flagged,
                 "learned_at": "2026-10-09T09:00:00+00:00",
                 "applies_to": {},
@@ -217,22 +219,28 @@ def waiting_guess(store, cfg, *, flagged: bool = True) -> str:
         ).id
 
 
-def test_what_a_correction_taught_and_waits_for_keep_is_given_as_a_guess_and_marks_what_it_decides(env):
-    """The #67 re-check (N-3): row 10's lesson stayed proposed, so row 11's letters came to the person. Until it is
-    kept, a run is given it only as a guess, and the to-do it decides is marked with Take it back."""
+def test_what_a_correction_taught_about_a_kind_of_work_is_given_as_a_guess_and_marks_what_it_decides(env):
+    """What a correction taught about a whole kind of work decides for items the person never saw: a run is given it
+    as a guess, and the to-do it decides is marked with Take it back."""
     from engine.knowledge_section import _guess_line
 
     ws, cfg, store = env
     entry = waiting_guess(store, cfg)
     line = _guess_line(store.read().get("lesson", entry))
-    assert "Not yet kept" in line and '"by_kind"' in line and KIND in line
+    assert "Apply it only as a guess" in line and '"by_kind"' in line and KIND in line
     outcome, action = letters(store, cfg, entry)
     assert action["by_kind"]["entry"] == entry and action["by_kind"]["owners_before"] == [People(store, cfg).pm]
 
 
-def test_a_proposal_that_is_not_from_the_persons_correction_is_never_given_or_marked(env):
+def test_an_entry_the_person_took_out_marks_nothing_and_decides_nothing(env):
     ws, cfg, store = env
-    entry = waiting_guess(store, cfg, flagged=False)
+    from engine.storage import WriteContext
+
+    entry = waiting_guess(store, cfg)
+    with store.transaction() as tx:
+        found = tx.get("lesson", entry)
+        w = WriteContext("pm", "trusted", "test")
+        tx.update("lesson", entry, {"status": "discarded"}, w, read_version=found.version)
     outcome, action = letters(store, cfg, entry)
     assert action.get("by_kind") is None
 
@@ -255,7 +263,7 @@ def given_run(store, cfg, entry: str) -> str:
         return tx.create("run", data, WriteContext("engine", "trusted", "test")).id
 
 
-def test_a_to_do_owned_by_whom_a_not_yet_kept_lesson_names_is_marked_even_when_the_run_says_nothing(env):
+def test_a_to_do_owned_by_whom_a_guessed_lesson_names_is_marked_even_when_the_run_says_nothing(env):
     """The #68 re-check (N-4): the mark came only when the model listed the step in "by_kind", so a run that applied
     the lesson without saying so gave the owner with no mark and no Take it back. A run given the lesson whose to-do
     goes to someone only the lesson names is marked all the same."""
@@ -295,20 +303,19 @@ def test_a_to_do_whose_owner_the_input_names_or_a_run_not_given_the_lesson_is_ne
     assert action.data.get("by_kind") is None
 
 
-def test_discarding_a_not_yet_kept_lesson_offers_its_guesses_and_one_step_takes_them_all_back_teaching_nothing(api):
-    """The #68 re-check (N-5): discarding the lesson left its earlier guesses in place, each needing its own Take it
-    back. Its guesses are counted for the discard, and one step takes them all back as one change with one Undo, with
-    no correction of its own: the discard already taught."""
+def test_saying_a_lesson_is_wrong_offers_its_guesses_and_one_step_takes_them_all_back_teaching_nothing(api):
+    """Saying the lesson is wrong counts the guesses it left in place, and one step takes them all back as one change
+    with one Undo, with no correction of its own: "That's wrong" already taught."""
     client, cfg, store = api
     entry = waiting_guess(store, cfg)
     first, _ = letters(store, cfg, entry)
     second, _ = letters(store, cfg, entry)
     marked = [first["records"][0]["id"], second["records"][0]["id"]]
     lesson = store.read().get("lesson", entry)
-    assert client.post(f"/api/knowledge/{entry}/discard", json={"read_version": lesson.version}).status_code == 200
+    assert client.post(f"/api/knowledge/{entry}/wrong", json={"read_version": lesson.version}).status_code == 200
     assert client.get(f"/api/knowledge/{entry}/guesses").json() == {"entry": entry, "count": 2}
     signals = len(store.read().list("signal"))
-    proposed = len([x for x in store.read().list("lesson") if x.data.get("status") == "proposed"])
+    lessons = len(store.read().list("lesson"))
     done = client.post(f"/api/knowledge/{entry}/take-back-guesses")
     assert done.status_code == 200
     me = People(store, cfg).pm
@@ -317,7 +324,7 @@ def test_discarding_a_not_yet_kept_lesson_offers_its_guesses_and_one_step_takes_
         assert after.get("by_kind") is None and [o["person"] for o in after["owners"]] == [me]
     assert store.read().get("changeset", done.json()["changeset"]).data["ops"][1]["status"] == "applied"
     assert len(store.read().list("signal")) == signals
-    assert len([x for x in store.read().list("lesson") if x.data.get("status") == "proposed"]) == proposed
+    assert len(store.read().list("lesson")) == lessons
     assert client.get(f"/api/knowledge/{entry}/guesses").json()["count"] == 0
     assert client.post(f"/api/knowledge/{entry}/take-back-guesses").status_code == 409
 

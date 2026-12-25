@@ -23,6 +23,10 @@ _GENERATED_REPLY = {
 _SUBJECT = re.compile(rf"^(?:{'|'.join(_MARKERS['subject_phrases'])})(?=$|\s*[:：])", re.I)
 
 
+#: The kinds no person wrote. A list or a bulk mark says how a message was sent, never that nobody wrote it.
+AUTOMATIC_KINDS = frozenset({"auto_reply", "generated", "bounce"})
+
+
 @dataclass(frozen=True)
 class Classification:
     kind: Literal["auto_reply", "generated", "bounce", "bulk", "list", "none"]

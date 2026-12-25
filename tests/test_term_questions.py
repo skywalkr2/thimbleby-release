@@ -13,12 +13,12 @@ from engine import new_terms
 from engine.ai.adapters.stub import set_responder
 from engine.applier import apply_as_person
 from engine.evaluate import load_cases as load_eval_cases
-from engine.storage import Store
+from engine.storage import Store, WriteContext
 from engine.today_queue import queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_A, DEMO_B, fixture_records
 from tests.test_evaluate_harness import run_edited
-from tests.test_learn_input import NOW, asked, scan
+from tests.test_learn_input import NOW, api, asked, entries, scan  # noqa: F401
 
 CASE_IDS = ("common-words-raise-no-term-question", "acronym-with-local-meaning-on-file-is-never-asked")
 ASKED_ONCE = "unknown-acronym-asked-once"
@@ -298,3 +298,139 @@ def test_a_term_question_is_the_one_line_on_today_that_opens_the_words(env):
     made = scan_at(env, "The QBR and CAB are new.")
     (line,) = [each for each in queue(ws, store, cfg, NOW) if each.kind == "terms"]
     assert line.questions == made and line.count == 2
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "I don't know",
+        "I don’t know.",
+        "No idea, sorry",
+        "not sure",
+        "Dunno",
+        "I don't know what HHH means",
+        "Honestly, I have no idea what that is",
+        # An answer with no letters, or one that only shrugs (S-2555).
+        "?",
+        "??",
+        "-",
+        "\N{WHITE QUESTION MARK ORNAMENT}",
+        "n/a",
+        "N/A.",
+        "Haven't a clue",
+        "Not a clue",
+        "unknown",
+        "Ignore it",
+        "skip",
+        "Skip, thanks",
+        "Doesn't matter",
+        "Not relevant",
+        "What?",
+        "You tell me",
+        "Yes",
+        "No",
+        "ok",
+        "Ok, no idea",
+        "Unsure",
+        "Weiß nicht",
+        "HHH",
+    ],
+)
+def test_not_knowing_closes_the_question_keeps_nothing_and_it_isnt_asked_again(api, words):  # noqa: F811
+    client, store, cfg, ws = api
+    (qid,) = scan((ws, cfg, store), "The HHH gateway is new.")[1]
+    before = len(entries(store, "glossary_entry"))
+    done = client.post(f"/api/questions/{qid}/answer", json={"text": words})
+    assert done.status_code == 200, done.text
+    assert len(entries(store, "glossary_entry")) == before  # not knowing is no meaning
+    question = store.read().get("question", qid).data
+    assert (question["status"], question["answer"]) == ("answered", words)  # closed, with what they typed
+    # There is nothing in it to read or to learn from, so no work starts from it.
+    assert done.json()["request"] is None
+    assert not [s for s in entries(store, "signal") if qid in (s.data.get("refs") or [])]
+    month = NOW + timedelta(days=30)
+    assert scan((ws, cfg, store), "The HHH gateway is mentioned again.", month)[1] == []
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "I don't know, ask the printer",
+        "Unsure, the printer set it up",
+        "Not sure who uses it",
+        "Not sure what that gateway does",
+        "I'm not sure if final",
+        "Ask {name}",
+        "ask the printer",
+        "Skip it, ask {name}",
+    ],
+)
+def test_not_knowing_with_something_more_is_no_meaning_and_is_read(api, words):  # noqa: F811
+    client, store, cfg, ws = api
+    (qid,) = scan((ws, cfg, store), "The HHH gateway is new.")[1]
+    with store.transaction() as tx:
+        tx.create(
+            "person", {"full_name": "Hedda Fictional"}, WriteContext(actor="pm", trust="trusted", op="test.terms")
+        )
+    said = words.format(name="Hedda")
+    done = client.post(f"/api/questions/{qid}/answer", json={"text": said}).json()
+    assert not [e for e in entries(store, "glossary_entry") if e.data["term"] == "HHH"]
+    assert done["request"]  # the assistant reads what else they said
+
+
+@pytest.mark.parametrize("kind", ["person", "project", "organization", "team"])
+def test_a_typed_meaning_is_kept_though_the_word_is_part_of_a_name(api, kind):  # noqa: F811
+    client, store, cfg, ws = api
+    (qid,) = scan((ws, cfg, store), "The HHH gateway is new.")[1]
+    with store.transaction() as tx:
+        name = {"full_name": "Hedda HHH"} if kind == "person" else {"name": "HHH Rollout"}
+        tx.create(kind, name, WriteContext(actor="pm", trust="trusted", op="test.terms"))
+    client.post(f"/api/questions/{qid}/answer", json={"text": "the house handling hub"})
+    (entry,) = [e for e in entries(store, "glossary_entry") if e.data["term"] == "HHH"]
+    assert (entry.data["meaning"], entry.data["status"], entry.data["origin"]) == (
+        "the house handling hub",
+        "active",
+        "person",
+    )
+
+
+def test_a_meaning_that_only_mentions_not_knowing_is_kept(api):  # noqa: F811
+    client, store, cfg, ws = api
+    (qid,) = scan((ws, cfg, store), "The HHH gateway is new.")[1]
+    said = "the box for orders whose sender we don't know"
+    client.post(f"/api/questions/{qid}/answer", json={"text": said})
+    (entry,) = [e for e in entries(store, "glossary_entry") if e.data["term"] == "HHH"]
+    assert entry.data["meaning"] == said
+
+
+@pytest.mark.parametrize(
+    ("term", "said"),
+    [
+        ("HHH", "Unsure if final"),
+        ("HHH", "Skip the first proof"),
+        ("HHH", "No later than Friday"),
+        ("HHH", "Yes list for the launch"),
+        ("HHH", "OK to print"),
+        ("HHH", "Unknown sender folder"),
+        ("HHH", "Ask price at the auction"),
+        ("HHH", "Pass for the loading dock"),
+        ("AMA", "Ask me anything"),
+        ("IDK", "I don't know"),
+        ("NTK", "Nothing to know"),
+    ],
+)
+def test_a_meaning_that_opens_with_such_a_word_is_kept_as_typed(api, term, said):  # noqa: F811
+    client, store, cfg, ws = api
+    (qid,) = scan((ws, cfg, store), f"The {term} gateway is new.")[1]
+    client.post(f"/api/questions/{qid}/answer", json={"text": said})
+    (entry,) = [e for e in entries(store, "glossary_entry") if e.data["term"] == term]
+    assert entry.data["meaning"] == said
+
+
+def test_a_word_the_glossary_already_has_keeps_its_meaning(api):  # noqa: F811
+    client, store, cfg, ws = api
+    (qid,) = scan((ws, cfg, store), "The HHH gateway is new.")[1]
+    knows = {"op": "glossary.add", "term": "HHH", "text": "HHH: the first", "meaning": "the first"}
+    apply_as_person(store, cfg, [{**knows, "confidence": "confirmed"}], "Added")
+    client.post(f"/api/questions/{qid}/answer", json={"text": "the second"})
+    assert [e.data["meaning"] for e in entries(store, "glossary_entry") if e.data["term"] == "HHH"] == ["the first"]

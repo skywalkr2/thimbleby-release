@@ -4,15 +4,16 @@ reason. No AI account is involved and nothing is queued; what the words become i
 
 from __future__ import annotations
 
-from email import policy
-from email.parser import BytesParser
+import hashlib
 from typing import Any
 
+from engine import document_author
 from engine.config import Config
 from engine.connectors import SourceItem
-from engine.connectors.mailbox import attachments, body_text
-from engine.extract import GENERIC, media_type_of, read_file
-from engine.extract.attached import with_files_read
+from engine.connectors.mailbox import saved_message
+from engine.extract import GENERIC, MESSAGE, bounds_of, media_type_of
+from engine.extract.attached import FileRead, with_files_read
+from engine.extract.bounded import read_bounded
 from engine.extract.core import ExtractError
 from engine.files import add_file
 from engine.storage import Store
@@ -22,25 +23,42 @@ from engine.workspace import Workspace
 def read_text(ws: Workspace, store: Store, cfg: Config, data: bytes, name: str, media_type: str) -> str:
     """The words in a handed-in file, a saved mail message included. Raises `ExtractError` (with a plain `reason`) when
     no reader can take it or it holds no text."""
+    return read_whole(ws, store, cfg, data, name, media_type)[0]
+
+
+def read_whole(
+    ws: Workspace, store: Store, cfg: Config, data: bytes, name: str, media_type: str
+) -> tuple[str, FileRead]:
+    """The words in a handed-in file, as `read_text` gives them, with what is known of the file itself (the names its
+    own fields say wrote it). A saved mail message starts with its own header lines, and what is known of it is when it
+    was sent and who its From line names."""
     limits = cfg.storage.files
-    if name.lower().endswith(".eml") or media_type == "message/rfc822":
-        message = BytesParser(policy=policy.default).parsebytes(data)
-        mail_text = "\n".join(
-            part for part in (f"Subject: {message.get('Subject') or ''}".strip(), body_text(message)) if part
-        )
-        item = SourceItem(name, name, mail_text, files=attachments(message))
-        text = with_files_read(ws, store, cfg, item, f"handed-in file {name}").text
-        if not text.strip():
+    digest = hashlib.sha256(data).hexdigest()
+    if name.lower().endswith(".eml") or media_type == MESSAGE:
+        saved = saved_message(data)
+        if saved.empty:
             raise ExtractError("the message has no text in it")
-        return text
-    return read_file(
+        item = SourceItem(name, name, saved.text, files=saved.files)
+        text = with_files_read(ws, store, cfg, item, f"handed-in file {name}").text
+        return text, FileRead(name, digest, "message", document_author.named_in(store, cfg, saved.sender), saved.sent)
+    read = read_bounded(
         data,
         name,
         media_type,
         max_chars=limits.read_max_chars,
         max_bytes=int(limits.read_max_mb * 1024 * 1024),
+        seconds=limits.read_seconds,
+        memory_mb=limits.read_memory_mb,
         plugin=store.plugins.read_with_plugins,
-    ).text
+        bounds=bounds_of(limits),
+    )
+    return read.text, FileRead(name, digest, read.kind, read.authors)
+
+
+def as_source(name: str, text: str, file: FileRead) -> str:
+    """The text of the source a file handed in on its own becomes: a mail stands as it is, so its header lines are the
+    first lines, and any other file between two lines that name it."""
+    return text if file.kind == "message" else f"Attached file: {name}\n{text}\nEnd of attached file: {name}"
 
 
 def keep_unread(
@@ -56,10 +74,7 @@ def keep_unread(
 ) -> Any:
     """Keep a file no reader could take in the person's files, as an opaque download when its type isn't one the app
     keeps by name. Returns the kept file's record."""
-    stored_type = media_type_of(name, media_type)
-    keep_generic = stored_type in GENERIC or stored_type not in cfg.storage.files.accepted_types
-    if keep_generic:
-        stored_type = "application/octet-stream"
+    stored_type, keep_generic = kept_type(cfg, name, media_type)
     return add_file(
         store,
         cfg,
@@ -71,3 +86,11 @@ def keep_unread(
         data_level=data_level,
         preserve_generic=keep_generic,
     )
+
+
+def kept_type(cfg: Config, name: str, media_type: str) -> tuple[str, bool]:
+    """The type a file no reader could take is kept as, and whether that is an opaque download."""
+    stored_type = media_type_of(name, media_type)
+    if stored_type in GENERIC or stored_type not in cfg.storage.files.accepted_types:
+        return "application/octet-stream", True
+    return stored_type, False

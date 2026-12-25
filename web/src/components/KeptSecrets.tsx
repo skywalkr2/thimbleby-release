@@ -154,8 +154,31 @@ export function AddonSecrets(props: { plugin: string; name?: string; /** Nothing
   );
 }
 
+/** The backup key on Settings, Backups. It is a closed, optional fold while there is nothing to lock. While copies go to a
+    folder the person chose with no key, which is what Today's "Lock your backups" asks about, it is open and not called
+    optional; it stays open once opened, so a key just made is still in sight to copy. */
+export function BackupKeyFold() {
+  const { t } = useWords();
+  const backups = useQuery({ queryKey: ["backups"], queryFn: api.backups });
+  const state = useQuery({ queryKey: ["backup-key"], queryFn: api.backupKey });
+  const unlocked = (backups.data?.targets?.length ?? 0) > 0 && !!state.data && heldOf(state.data) === null;
+  const [open, setOpen] = useState(false);
+  const [asked, setAsked] = useState(false);
+  if (unlocked && !asked) {
+    setAsked(true);
+    setOpen(true);
+  }
+  const title = t("backup_key.title");
+  return (
+    <details className="more-options" data-optional="backup-key" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>{unlocked ? title : t("backups.optional", { name: title })}</summary>
+      <BackupKey bare />
+    </details>
+  );
+}
+
 /** The key that locks every backup copy: typed, or made by the app and shown once, or as where it is kept. */
-export function BackupKey() {
+export function BackupKey(props: { bare?: boolean }) {
   const { t } = useWords();
   const afterSave = useAfterSave();
   const fingerprint = useFreshFingerprint();
@@ -183,8 +206,8 @@ export function BackupKey() {
     }
   };
   return (
-    <section className="kept-secrets backups-block" aria-labelledby={`${base}-title`}>
-      <h3 id={`${base}-title`}>{t("backup_key.title")}</h3>
+    <section className="kept-secrets backups-block" aria-labelledby={props.bare ? undefined : `${base}-title`} aria-label={props.bare ? t("backup_key.title") : undefined}>
+      {!props.bare && <h3 id={`${base}-title`}>{t("backup_key.title")}</h3>}
       <p className="hint">{t("backup_key.intro")}</p>
       {held && local && !made && <p className="hint">{t("backup_key.replace_note")}</p>}
       {/* Once a key has been made, the typed field and Make stay away until the person has copied it, so there is one thing to do. */}

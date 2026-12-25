@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from engine import promises
+from engine import promises, secrets_kept
 from engine.firm_due import firm_due
 from engine.followups import compose_nudge, sections
 from engine.names import People
@@ -119,7 +119,7 @@ def test_a_date_to_check_on_someone_elses_action_is_chased_as_undated_and_never_
     )
     assert rows[sure]["chase_due"] is True
 
-    nudge = compose_nudge(section, cfg, People(store, cfg), TODAY)
+    nudge = compose_nudge(section, cfg, People(store, cfg), TODAY, secrets_kept.door(store, cfg))
     assert nudge is not None and {checked, sure} <= set(nudge.action_ids)
     said = [line for line in nudge.text.splitlines() if "was due" in line]
     assert any("Send the quote" in line for line in said)
@@ -127,7 +127,7 @@ def test_a_date_to_check_on_someone_elses_action_is_chased_as_undated_and_never_
 
     confirm(store, checked)
     section = next(s for s in sections(store, cfg, TODAY) if s.person == them)
-    nudge = compose_nudge(section, cfg, People(store, cfg), TODAY)
+    nudge = compose_nudge(section, cfg, People(store, cfg), TODAY, secrets_kept.door(store, cfg))
     assert any("Send the floor plan" in line and "was due" in line for line in nudge.text.splitlines())
 
 

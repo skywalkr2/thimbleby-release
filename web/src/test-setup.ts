@@ -1,9 +1,12 @@
 import "@testing-library/jest-dom/vitest";
 import userEvent from "@testing-library/user-event";
 import { configure, waitFor } from "@testing-library/react";
+import { answeredWrites } from "./lib/api";
+import { holdPresentYear } from "./lib/dates";
 import { closeEveryEditor } from "./lib/one-editor";
 import { setFilterBarMin } from "./lib/filterbar";
 import { allDrafts, clearDraft } from "./lib/correction-draft";
+import { forgetEditedMessages } from "./lib/edited-message";
 import { forgetPlaces } from "./lib/review-place";
 import { forgetView } from "./lib/changes-place";
 import { listClosed, openList } from "./test-lists";
@@ -25,6 +28,10 @@ beforeEach(() => window.localStorage.removeItem("cockpit:schedule-all-hours"));
 // The menu remembers whether Stages was listed; each test starts from a browser that hasn't seen it.
 beforeEach(() => window.localStorage.removeItem("cockpit:nav:stages"));
 
+// The made-up records are of 2026, so a day of theirs reads with no year whenever the tests are run; a test about the year lets the
+// clock say it (`holdPresentYear(null)`).
+beforeEach(() => holdPresentYear(2026));
+
 // A test of a screen's filters uses a short list; the bar is drawn over it unless the test asks for the real minimum
 // (`setFilterBarMin(FILTER_BAR_MIN)`, in the tests of the rule itself).
 beforeEach(() => setFilterBarMin(0));
@@ -32,9 +39,13 @@ beforeEach(() => setFilterBarMin(0));
 // A correction note one test was writing and the place it was at in a review are not there in the next.
 beforeEach(() => {
   for (const [key] of allDrafts()) clearDraft(key);
+  forgetEditedMessages();
   forgetPlaces();
   forgetView();
 });
+
+// What one test saved was not saved by the person in the next.
+beforeEach(() => void answeredWrites.entries.splice(0));
 
 // And an editor one test left open is not open in the next.
 beforeEach(() => closeEveryEditor());

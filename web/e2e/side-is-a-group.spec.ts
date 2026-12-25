@@ -50,10 +50,10 @@ test.describe("a business is a group, not a project", () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await go(page, "settings/business");
     await expect(page.getByRole("heading", { level: 2, name: "Your business", exact: true })).toBeVisible(LOADED);
-    await expect(page.getByLabel(/^Words that mean/)).toHaveCount(0);
+    await expect(page.getByLabel(/^Words that mark something as/)).toHaveCount(0);
     await go(page, "settings/advanced");
     await page.getByRole("button", { name: /Filing$/ }).click();
-    const label = `Words that mean ${SIDE}`;
+    const label = `Words that mark something as ${SIDE}`;
     const box = page.getByLabel(label, { exact: true });
     await expect(box).toBeVisible(LOADED);
     await box.fill("catalog");

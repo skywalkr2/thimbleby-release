@@ -28,6 +28,7 @@ const project: S["ProjectView"] = {
   no_end: false,
   side: false,
   id: "P-1",
+  version: 1,
   name: "Harbor project",
   group: null,
   status: null,
@@ -118,28 +119,50 @@ test("one row per file, with its facts in words and Open as the one primary acti
 test("with no files it says so, and offers adding one", async () => {
   fakeApi({ "GET files": () => [], "GET projects": () => [], "GET plugin-actions": () => [] });
   renderApp(<Files />);
-  const card = (await screen.findByText(/^A document, picture or sound file you add appears here/)).closest("[data-empty]") as HTMLElement;
+  const card = (await screen.findByText(/^Files you add appear here\./)).closest("[data-empty]") as HTMLElement;
   // The same empty state as every page: the mark, one sentence, and the one action the header's Add a file is.
   expect(card.querySelector("[data-brand-mark]")).not.toBeNull();
   expect(within(card).getByRole("button", { name: "Add a file" })).toBeInTheDocument();
-  // The button shows once: the card's, not the header's as well (U6-11).
-  expect(screen.getAllByRole("button", { name: "Add a file" })).toHaveLength(1);
+  // The header's Add a file is there in every state, filled; the card's is the quiet one.
+  const adds = screen.getAllByRole("button", { name: "Add a file" });
+  expect(adds).toHaveLength(2);
+  expect(adds.filter((b) => b.getAttribute("data-variant") === "primary")).toHaveLength(1);
+  expect(adds.find((b) => b.getAttribute("data-variant") === "primary")?.closest("[data-page-header]")).not.toBeNull();
   expect(screen.queryByText("New piece")).toBeNull();
 });
 
-test("a file dropped on the empty page opens the Add form with it", async () => {
-  fakeApi({
+test("a file dropped on the empty page is added at once, with nothing else asked", async () => {
+  const calls = fakeApi({
+    "POST files?name=plan.txt&kind=attachment": () => ({ id: "FILE-9", name: "plan.txt" }),
     "GET files": () => [],
     "GET projects": () => [],
     "GET plugin-actions": () => [],
     "GET file-kinds": () => [{ name: "attachment", label: "Attachment", accept: ["text/plain"], max_mb: 1, details_schema: { type: "object", properties: {} } }],
   });
   renderApp(<Files />);
-  const card = (await screen.findByText(/^A document, picture or sound file you add appears here/)).closest("[data-empty-drop]") as HTMLElement;
+  const card = (await screen.findByText(/^Files you add appear here\./)).closest("[data-empty-drop]") as HTMLElement;
   const dropped = new File(["x"], "plan.txt", { type: "text/plain" });
   fireEvent.drop(card, { dataTransfer: { files: [dropped] } });
-  expect(await screen.findByRole("dialog", { name: /Add a file/ })).toBeInTheDocument();
-  expect(await screen.findByText("plan.txt")).toBeInTheDocument();
+  await waitFor(() => expect(calls.some((c) => c.route === "POST files?name=plan.txt&kind=attachment")).toBe(true));
+  expect(await screen.findByText("Added plan.txt.")).toBeInTheDocument();
+});
+
+test("a file's row says where it belongs from its menu, at once, with Undo", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    ...editable(),
+    "GET projects": () => [{ id: "P-1", name: "Harbor project" }],
+    "POST files/FILE-1/edit": () => ({ changeset: "CS-1", refused: null }),
+  });
+  renderApp(<Files />);
+  await openMenu(user);
+  await user.click(screen.getByRole("menuitem", { name: "Say where it belongs…" }));
+  const where = await screen.findByRole("combobox", { name: "Side or project" });
+  expect(where).toHaveFocus();
+  await user.selectOptions(where, "P-1");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Saved where notes.txt belongs.")).toBeInTheDocument();
+  expect(calls.find((c) => c.route === "POST files/FILE-1/edit")?.body).toEqual({ read_version: 1, project: "P-1" });
 });
 
 test("when the files don't load it says so and Try again asks again", async () => {
@@ -155,7 +178,7 @@ test("when the files don't load it says so and Try again asks again", async () =
     "GET plugin-actions?kind=file&id=FILE-1": () => [],
   });
   renderApp(<Files />);
-  expect(await screen.findByText(/The files didn't load\./)).toBeInTheDocument();
+  expect(await screen.findByText(/The files couldn't be loaded\./)).toBeInTheDocument();
   ok = true;
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("listitem", { name: "notes.txt" })).toBeInTheDocument();
@@ -228,7 +251,7 @@ test("a file's menu offers Rename, Edit description and Remove; a kind with no d
   fakeApi(editable());
   renderApp(<Files />);
   await openMenu(user);
-  expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Rename…", "Edit description…", "Remove", "Remove and forget its stored copy"]);
+  expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Rename…", "Edit description…", "Say where it belongs…", "Remove", "Remove and forget its stored copy"]);
 });
 
 test("a kind that keeps no description has no Edit description", async () => {
@@ -236,7 +259,7 @@ test("a kind that keeps no description has no Edit description", async () => {
   fakeApi(editable({ description: null }));
   renderApp(<Files />);
   await openMenu(user);
-  expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Rename…", "Remove", "Remove and forget its stored copy"]);
+  expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Rename…", "Say where it belongs…", "Remove", "Remove and forget its stored copy"]);
 });
 
 test("Rename opens a field with the cursor in it, renames at once, and Undo puts the name back", async () => {
@@ -294,7 +317,7 @@ test("Remove acts at once with Undo, and a file something still uses says why it
   refused = false;
   await openMenu(user);
   await user.click(screen.getByRole("menuitem", { name: "Remove" }));
-  expect(await screen.findByText("Removed notes.txt. Its history is kept until you delete the workspace.")).toBeInTheDocument();
+  expect(await screen.findByText("Removed notes.txt. Its history is kept.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
   expect(calls.filter((c) => c.route === "POST files/FILE-1/remove").map((c) => c.body)).toEqual([{ read_version: 1 }, { read_version: 1 }]);
 });

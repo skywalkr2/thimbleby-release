@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import userEvent from "@testing-library/user-event";
@@ -388,9 +388,9 @@ test("a review card whose every change was refused says so instead of counting n
 
 test("a review card whose every item was refused has Correct as its button and Dismiss in its menu, which lets it go with Undo", async () => {
   const user = userEvent.setup();
-  const { calls } = show([line("review", { key: "review:REQ-3", count: 2, request: "REQ-3", changeset: "CS-3", outcome: { refused: 2 } })], {
+  const { calls } = show([line("review", { key: "review:REQ-3", count: 2, request: "REQ-3", changeset: "CS-3", changesets: ["CS-3"], outcome: { refused: 2 } })], {
     "POST changesets/dismiss": () => ({ changesets: ["CS-3"], signals: ["SIG-3"] }),
-    "POST changesets/unconfirm": () => ({ reopened: 1 }),
+    "POST changesets/bring-back": () => ({ reopened: 1 }),
   });
   const card = await screen.findByText("Not done: 2 things Helper found couldn't be recorded");
   expect(within(row("review")).getByRole("button", { name: "Correct" })).toBeInTheDocument();
@@ -399,15 +399,15 @@ test("a review card whose every item was refused has Correct as its button and D
   await user.click(await screen.findByRole("menuitem", { name: "Dismiss" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/dismiss")?.body).toEqual({ changesets: ["CS-3"] }));
   await user.click(await screen.findByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/unconfirm")?.body).toEqual({ changesets: ["CS-3"], signals: ["SIG-3"] }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/bring-back")?.body).toEqual({ changesets: ["CS-3"], signals: ["SIG-3"] }));
   expect(card).toBeDefined();
 });
 
-test("Look over opens the batch in the details, and All looks good there confirms it with Undo", async () => {
+test("Look over opens the batch in the details, and Dismiss there lets it go with Undo; nothing in it asks to be kept", async () => {
   const user = userEvent.setup();
   const { calls, onView } = show([review], {
-    "POST changesets/confirm": () => ({ changesets: ["CS-1"], signals: ["SIG-1"] }),
-    "POST changesets/unconfirm": () => ({ reopened: 1 }),
+    "POST changesets/dismiss": () => ({ changesets: ["CS-1"], signals: ["SIG-1"] }),
+    "POST changesets/bring-back": () => ({ reopened: 1 }),
   });
   await user.click(await screen.findByRole("button", { name: "Look over" }));
   const open = opened("review");
@@ -418,10 +418,10 @@ test("Look over opens the batch in the details, and All looks good there confirm
   expect(corrections[0]).toHaveAttribute("data-variant", "quiet");
   expect(calls.filter((c) => c.route.startsWith("POST"))).toEqual([]);
   expect(onView).not.toHaveBeenCalled();
-  await user.click(within(open).getByRole("button", { name: /^Keep (it|all \d+)$/ }));
-  await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/confirm")?.body).toEqual({ changesets: ["CS-1"] }));
+  await user.click(within(open).getByRole("button", { name: "Dismiss" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/dismiss")?.body).toEqual({ changesets: ["CS-1"] }));
   await user.click(await screen.findByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/unconfirm")?.body).toEqual({ changesets: ["CS-1"], signals: ["SIG-1"] }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/bring-back")?.body).toEqual({ changesets: ["CS-1"], signals: ["SIG-1"] }));
 });
 
 test("the open review's items carry no raw dates: a date in the words reads as a day", async () => {
@@ -454,24 +454,39 @@ const intakeReview: Line = line("intake_review", {
 test("what a new source's intake found is one review line that counts it in plain words", async () => {
   show([intakeReview]);
   // The title counts what its own words list (3 to-dos, 2 questions and 4 waiting), not the inputs they were found in.
-  expect(await screen.findByText("Look over what was found in Inbox: 9 items")).toBeInTheDocument();
-  expect(within(row("intake_review")).getByText("3 to-dos, 2 questions, 4 waiting for you")).toBeInTheDocument();
+  expect(await screen.findByText("9 items found in Inbox")).toBeInTheDocument();
+  expect(within(row("intake_review")).getByText("3 to-dos, 2 questions, 4 to answer")).toBeInTheDocument();
 });
 
 test("an intake with 2 to-dos and 3 held suggestions says 5 items, the number of rows it opens (S-1114)", async () => {
   const user = userEvent.setup();
   const held = (i: number): Line => line("held", { key: `held:CS-1:${i}`, request: "REQ-1", changeset: "CS-1", op: i, text: `Held ${i}`, waiting: "Add it, or say where this belongs?" });
   show([{ ...intakeReview, count: 2, outcome: { actions_added: 2, held: 3 }, changesets: ["CS-1"], items: [todo(0, "One"), todo(1, "Two"), held(2), held(3), held(4)] }]);
-  expect(await screen.findByText("Look over what was found in Inbox: 5 items")).toBeInTheDocument();
-  expect(within(row("intake_review")).getByText("2 to-dos, 3 waiting for you")).toBeInTheDocument();
+  expect(await screen.findByText("5 items found in Inbox")).toBeInTheDocument();
+  expect(within(row("intake_review")).getByText("2 to-dos, 3 to answer")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Look over" }));
   expect(await within(opened("intake_review")).findByText("One")).toBeInTheDocument();
   expect(opened("intake_review").querySelectorAll("ul li")).toHaveLength(5);
 });
 
+test("an intake whose panel also lists what could not be recorded says as many items as the panel lists (S-1263)", async () => {
+  const rows = Array.from({ length: 20 }, (_, n) => todo(n, `Thing ${n}`, n === 19 ? { what: "refused" } : {}));
+  show([{ ...intakeReview, count: 19, outcome: { actions_added: 19, refused: 1 }, changesets: ["CS-1"], items: rows }]);
+  expect(await screen.findByText("20 items found in Inbox")).toBeInTheDocument();
+});
+
+test("the look-over line says its verb once, in the button, and says what waits and leaves what couldn't be recorded to the panel (S-1262)", async () => {
+  show([{ ...intakeReview, count: 3, outcome: { actions_added: 2, held: 16, refused: 1 }, items: [] }]);
+  await screen.findByText("19 items found in Inbox");
+  const line = row("intake_review");
+  expect(line).toHaveTextContent("2 to-dos, 16 to answer");
+  expect(line).not.toHaveTextContent(/waiting for you|couldn't be recorded/);
+  expect(line.textContent?.match(/look over/gi) ?? []).toHaveLength(1);
+});
+
 test("the intake line's number is the number of things its words count, and a source named Your inbox reads naturally mid-sentence (X87, X69)", async () => {
   show([{ ...intakeReview, subject: "Your inbox", count: 3, outcome: { actions_added: 4 } }]);
-  expect(await screen.findByText("Look over what was found in your inbox: 4 items")).toBeInTheDocument();
+  expect(await screen.findByText("4 items found in your inbox")).toBeInTheDocument();
   expect(within(row("intake_review")).getByText("4 to-dos")).toBeInTheDocument();
 });
 
@@ -482,7 +497,7 @@ test("Look over on an intake opens its items in the details: nothing is marked s
     changesets: ["CS-1", "CS-2"],
     items: [todo(0, "Send the headcount"), todo(1, "Book the hall", { key: "item:CS-2:0", changeset: "CS-2", request: "REQ-2" })],
   };
-  const { calls, onView } = show([found], { "POST changesets/confirm": () => ({ changesets: ["CS-1", "CS-2"], signals: ["SIG-1", "SIG-2"] }) });
+  const { calls, onView } = show([found], { "POST changesets/dismiss": () => ({ changesets: ["CS-1", "CS-2"], signals: ["SIG-1", "SIG-2"] }) });
   await user.click(await screen.findByRole("button", { name: "Look over" }));
   const open = opened("intake_review");
   expect(await within(open).findByText("Send the headcount")).toBeInTheDocument();
@@ -490,11 +505,11 @@ test("Look over on an intake opens its items in the details: nothing is marked s
   expect(calls.filter((c) => c.route.startsWith("POST"))).toEqual([]);
   expect(onView).not.toHaveBeenCalled();
   expect(window.location.hash).not.toMatch(/changed/);
-  await user.click(within(open).getByRole("button", { name: /^Keep (it|all \d+)$/ }));
-  await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/confirm")?.body).toEqual({ changesets: ["CS-1", "CS-2"] }));
+  await user.click(within(open).getByRole("button", { name: "Dismiss" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/dismiss")?.body).toEqual({ changesets: ["CS-1", "CS-2"] }));
 });
 
-test("what the first look back over the mail found is one line, Look over what was found, with its count, and Look over opens the review", async () => {
+test("what the first look back over the mail found is one line, with its count, and Look over opens the review", async () => {
   const user = userEvent.setup();
   const found: Line = {
     ...intakeReview,
@@ -504,17 +519,17 @@ test("what the first look back over the mail found is one line, Look over what w
     items: [todo(0, "Send the headcount"), todo(1, "Book the hall", { key: "item:CS-2:0", changeset: "CS-2", request: "REQ-2" })],
   };
   show([found]);
-  expect(await screen.findByText("Look over what was found in Inbox: 2 items")).toBeInTheDocument();
+  expect(await screen.findByText("2 items found in Inbox")).toBeInTheDocument();
   expect(document.querySelectorAll('[data-queue-line="intake_review"]')).toHaveLength(1);
   expect(screen.queryByText("Send the headcount")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Look over" }));
   const open = opened("intake_review");
   expect(await within(open).findByText("Send the headcount")).toBeInTheDocument();
-  expect(within(open).getByRole("button", { name: /^Keep (it|all \d+)$/ })).toBeInTheDocument();
+  expect(within(open).getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
   expect(within(open).getAllByRole("button", { name: /^Correct: / }).length).toBeGreaterThan(0);
 });
 
-test("the intake line has no Mark as seen: the only way off Today is to look it over and say it looks good", async () => {
+test("the intake line has no Mark as seen: what it holds is behind Look over", async () => {
   const user = userEvent.setup();
   show([intakeReview]);
   await screen.findByRole("button", { name: "Look over" });
@@ -543,7 +558,7 @@ test("the note to send an item back with asks about the item's words, with no st
   expect(await screen.findByRole("textbox", { name: "What should Helper do differently about: Bring the floor plan?" })).toBeInTheDocument();
 });
 
-test("batches left unopened are one line, and each opens with its own All looks good, oldest first", async () => {
+test("batches left unopened are one line, and each opens with its own Dismiss, oldest first", async () => {
   const user = userEvent.setup();
   const older: Line = { ...review, key: "review:REQ-0", request: "REQ-0", changeset: "CS-0", changesets: ["CS-0"], items: [todo(0, "Return the proofs", { key: "item:CS-0:0", changeset: "CS-0", request: "REQ-0" })] };
   const folded = line("batches", { key: "batches", group: "review", count: 2, at: "2026-10-15T09:00:00Z", parts: [older, review], changesets: ["CS-0", "CS-1"] });
@@ -557,7 +572,7 @@ test("batches left unopened are one line, and each opens with its own All looks 
   expect(sections).toHaveLength(2);
   expect(within(sections[0]).getByText("Return the proofs")).toBeInTheDocument();
   expect(within(sections[1]).getByText("Send two spine options")).toBeInTheDocument();
-  expect(within(open).getAllByRole("button", { name: /^Keep (it|all \d+)$/ })).toHaveLength(2);
+  expect(within(open).getAllByRole("button", { name: "Dismiss" })).toHaveLength(2);
 });
 
 test("what came from outside is said once in the details, and a list line carries no Outside tag", async () => {
@@ -579,14 +594,21 @@ test("the first go is one line with its price, and Go starts the tasks", async (
   await waitFor(() => expect(calls.some((c) => c.route === "POST runs/first-go")).toBe(true));
 });
 
-test("with no AI account the first go's line offers to add one and never Start (sweep X76)", async () => {
-  const user = userEvent.setup();
-  const { calls } = show([line("first_go", { key: "first_go", count: 3, estimate_usd: 0.3 })], { "GET status": () => statusFixture({}, { ai: { state: "not_set_up", detail: null } }) });
-  expect(await screen.findByText("3 items are waiting for an AI account")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
-  expect(screen.queryByText(/Start the assistant/)).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Add an AI account" }));
-  expect(calls.some((c) => c.route === "POST runs/first-go")).toBe(false);
+test("with no AI account, or only the practice assistant, the first go's line asks to add one, under setup and never Decide, never Start (sweep X76, S-1680)", async () => {
+  for (const state of ["not_set_up", "stand_in"] as const) {
+    const user = userEvent.setup();
+    const { calls } = show([line("first_go", { key: "first_go", count: 3, estimate_usd: 0.3 })], { "GET status": () => statusFixture({}, { ai: { state, detail: null } }) });
+    const title = await screen.findByText(/^Add an AI account so .+ can work$/);
+    const row = (title.closest("li") ?? document.body) as HTMLElement;
+    expect(within(row).getByText("3 things are waiting for one")).toBeInTheDocument();
+    expect(within(row).queryByText("Decide")).toBeNull();
+    expect(screen.queryByText(/Waiting for you to start/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+    expect(screen.queryByText(/Start the assistant/)).toBeNull();
+    await user.click(within(row).getByRole("button", { name: "Add one" }));
+    expect(calls.some((c) => c.route === "POST runs/first-go")).toBe(false);
+    cleanup();
+  }
 });
 
 const PAY_PER_USE = { "GET ai/accounts": () => [{ name: "paid", subscription: null } as unknown as S["AiAccountView"]] };
@@ -657,7 +679,7 @@ test("a card's menu has Look closer and Correct, which opens the note to send th
   await user.click(await screen.findByRole("button", { name: /More actions for Look over 3 to-dos/ }));
   await user.click(await screen.findByRole("menuitem", { name: "Correct" }));
   // The note to send it back with, beside the one-line meeting form under the agenda.
-  expect((await screen.findAllByRole("textbox")).some((box) => !box.closest('[aria-label="Add a meeting"]'))).toBe(true);
+  expect((await screen.findAllByRole("textbox")).some((box) => !box.closest('[aria-label="Add entry"]'))).toBe(true);
   expect(screen.getByRole("button", { name: "Send correction" })).toBeDisabled();
 });
 
@@ -767,14 +789,14 @@ test("lines that arrive while the person is working in the queue wait behind 'N 
   let lines = [decision, review];
   show([], {
     "GET today/queue": () => lines,
-    "POST changesets/confirm": () => {
+    "POST changesets/dismiss": () => {
       // While the cursor is in the queue, the engine now has a line that wasn't there before, and the old one is done.
       lines = [decision, send];
       return { changesets: ["CS-1"], signals: ["SIG-1"] };
     },
   });
   await user.click(await screen.findByRole("button", { name: "Look over" }));
-  await user.click(await within(opened("review")).findByRole("button", { name: /^Keep (it|all \d+)$/ }));
+  await user.click(await within(opened("review")).findByRole("button", { name: "Dismiss" }));
   const pill = await screen.findByRole("button", { name: "Show 1 new item" });
   expect(document.querySelector('[data-queue-line="send"]')).toBeNull();
   // Nothing moved under the cursor; Show brings the new line in.
@@ -783,20 +805,56 @@ test("lines that arrive while the person is working in the queue wait behind 'N 
   expect(screen.queryByRole("button", { name: "Show 1 new item" })).toBeNull();
 });
 
-test("the queue's own starting cursor holds the list: a line that arrives after the first draw waits behind 'Show 1 new item', which says so", async () => {
+test("a Today nobody has touched shows a line that comes in at once, though the page put its cursor in the list (S-2520)", async () => {
   let lines = [decision];
   const { refresh } = show([], { "GET today/queue": () => lines });
   await screen.findByText("Matte or soft-touch?", { selector: "li *" });
+  await waitFor(() => expect(row("decision")).toHaveFocus());
+  lines = [review, decision];
+  await refresh();
+  expect(await screen.findByRole("button", { name: "Look over" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Show 1 new item" })).toBeNull();
+  expect(row("decision")).toHaveFocus(); // the cursor stays on its line
+  // A pointer that lies still where the page opened under it holds nothing either, and nor does a key held to leave the window.
+  fireEvent.mouseMove(row("decision"), { movementX: 0, movementY: 0 });
+  fireEvent.keyDown(row("decision"), { key: "Meta" });
+  // The line under a cursor nobody moved is settled elsewhere: it goes at once, and the cursor is on the next one.
+  lines = [review, send];
+  await refresh();
+  expect(await screen.findByText("Send 2 items to Robin Sample")).toBeInTheDocument();
+  expect(document.querySelector('[data-queue-line="decision"]')).toBeNull();
+  await waitFor(() => expect(document.activeElement?.closest("[data-row]")).not.toBeNull());
+  // That cursor is still one nobody moved.
+  lines = [review, send, decision];
+  await refresh();
+  await waitFor(() => expect(row("decision")).toBeInTheDocument());
+});
+
+test.each([
+  ["a key", () => fireEvent.keyDown(row("decision"), { key: "ArrowDown" })],
+  ["a press", () => fireEvent.pointerDown(row("decision"))],
+])("once the person has moved in the list with %s, a line that comes in waits behind 'Show 1 new item'", async (_what, move) => {
+  let lines = [decision];
+  const { refresh } = show([], { "GET today/queue": () => lines });
+  await screen.findByText("Matte or soft-touch?", { selector: "li *" });
+  await waitFor(() => expect(row("decision")).toHaveFocus());
+  move();
   lines = [decision, review];
   await refresh();
-  await waitFor(() => {
-    const drawn = document.querySelector('[data-queue-line="review"]') !== null;
-    const announced = screen.queryByRole("button", { name: "Show 1 new item" }) !== null;
-    expect(drawn || announced).toBe(true);
-  });
-  expect(document.querySelector('[data-queue-line="review"]') !== null).toBe(false);
-  await userEvent.setup().click(screen.getByRole("button", { name: "Show 1 new item" }));
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Show 1 new item" }));
   expect(await screen.findByRole("button", { name: "Look over" })).toBeInTheDocument();
+});
+
+test("a finger's press holds the list though it comes with no move and leaves the cursor elsewhere (S-2520)", async () => {
+  let lines = [decision];
+  const { refresh } = show([], { "GET today/queue": () => lines });
+  await screen.findByText("Matte or soft-touch?", { selector: "li *" });
+  await waitFor(() => expect(row("decision")).toHaveFocus());
+  act(() => row("decision").blur());
+  fireEvent.pointerDown(row("decision"), { pointerType: "touch" });
+  lines = [decision, review];
+  await refresh();
+  expect(await screen.findByRole("button", { name: "Show 1 new item" })).toBeInTheDocument();
 });
 
 test("a request to look at a changeset opens its line", async () => {
@@ -874,6 +932,18 @@ test("the pane shows the line that has the cursor, and showing a line marks noth
   expect(calls.filter((c) => c.route.startsWith("POST"))).toEqual([]);
 });
 
+test("an answer typed in the pane for one question is not carried to the next question", async () => {
+  const user = userEvent.setup();
+  const second: Line = line("decision", { key: "question:Q-3", text: "Cloth or paper cover?", question: "Q-3", project: "PRJ-1", project_name: "Spring book" });
+  show([decision, second], { "GET followups": () => [pm([decisionQuestion, { ...decisionQuestion, id: "Q-3", title: "Cloth or paper cover?" }]), robin] }, { wide: true });
+  const pane = await inspector();
+  const box = await within(pane).findByRole("textbox", { name: "Your answer" });
+  await user.type(box, "Matte, please");
+  await user.click(screen.getByText("Cloth or paper cover?", { selector: "li *" }));
+  expect(await within(pane).findByRole("heading", { name: "Cloth or paper cover?" })).toBeInTheDocument();
+  expect(await within(pane).findByRole("textbox", { name: "Your answer" })).toHaveValue("");
+});
+
 test("a click on a line shows it in the pane, and clicking it again keeps it there", async () => {
   const user = userEvent.setup();
   show([decision, review], {}, { wide: true });
@@ -890,7 +960,7 @@ test("after a line is settled the cursor and the pane move to the next line, not
   let lines = [decision, review, send];
   show([], {
     "GET today/queue": () => lines,
-    "POST changesets/confirm": () => {
+    "POST changesets/dismiss": () => {
       lines = [decision, send];
       return { changesets: ["CS-1"], signals: ["SIG-1"] };
     },
@@ -899,7 +969,7 @@ test("after a line is settled the cursor and the pane move to the next line, not
   await within(pane).findByRole("textbox", { name: "Your answer" });
   await waitFor(() => expect(row("decision")).toHaveFocus());
   await user.keyboard("j");
-  await user.click(await within(pane).findByRole("button", { name: /^Keep (it|all \d+)$/ }));
+  await user.click(await within(pane).findByRole("button", { name: "Dismiss" }));
   await waitFor(() => expect(row("send")).toHaveFocus());
   expect(await within(pane).findByRole("heading", { name: "Send 2 items to Robin Sample" })).toBeInTheDocument();
   expect(within(pane).getByText("2 of 2 · j / k")).toBeInTheDocument();
@@ -952,6 +1022,7 @@ test("the list holds still while the pointer is over it, and the new lines come 
   await screen.findByText(/Look over 3 to-dos/);
   (document.activeElement as HTMLElement | null)?.blur();
   await user.hover(row("review"));
+  fireEvent.mouseMove(row("review"), { movementX: 4 }); // a pointer that moves says how far
   lines = [decision, review, send];
   await refresh();
   expect(await screen.findByRole("button", { name: "Show 1 new item" })).toBeInTheDocument();
@@ -991,6 +1062,7 @@ test("a line settled elsewhere stays in place, struck through and muted, until t
   const { refresh } = show([], { "GET today/queue": () => lines });
   await screen.findByText(/Look over 3 to-dos/);
   await waitFor(() => expect(row("decision")).toHaveFocus());
+  fireEvent.keyDown(row("decision"), { key: "ArrowUp" }); // the person is at work in the list
   lines = [decision, send];
   await refresh();
   // The line is still there where it was, said to be settled, with no button to press by mistake.
@@ -1006,6 +1078,24 @@ test("a line settled elsewhere stays in place, struck through and muted, until t
   await user.keyboard("{Shift>}N{/Shift}");
   await waitFor(() => expect(document.querySelector('[data-queue-line="review"]')).toBeNull());
   expect(row("send")).toBeInTheDocument();
+});
+
+test("a side question the assistant's own reading answers is struck through as worked out by it, never as settled elsewhere (S-1258)", async () => {
+  const which: Line = line("unfiled", { key: "filing", state: "which_side", count: 4, assistant_settles: true });
+  let lines = [decision, which, send];
+  const { refresh } = show([], { "GET today/queue": () => lines });
+  await screen.findByText(/Matte or soft-touch/);
+  await waitFor(() => expect(row("decision")).toHaveFocus());
+  fireEvent.keyDown(row("decision"), { key: "ArrowUp" }); // the person is at work in the list
+  lines = [decision, send];
+  await refresh();
+  const ghost = await waitFor(() => {
+    const el = row("unfiled");
+    expect(el).toHaveAttribute("data-ghost");
+    return el;
+  });
+  expect(within(ghost).getByText(/worked this out/)).toBeInTheDocument();
+  expect(within(ghost).queryByText(/Settled elsewhere/)).toBeNull();
 });
 
 test("lines the person settled one after another here all leave at once, only one settled elsewhere is a ghost", async () => {
@@ -1066,6 +1156,7 @@ test("the sidebar's count follows the queue at once, whatever the list is holdin
   const { refresh } = show([], { "GET today/queue": () => lines });
   await screen.findByText(/Look over 3 to-dos/);
   await waitFor(() => expect(screen.getAllByText(/2 things need you/).length).toBeGreaterThan(0));
+  fireEvent.keyDown(row("decision"), { key: "ArrowUp" }); // the person is at work in the list
   lines = [decision, review, send];
   await refresh();
   await screen.findByRole("button", { name: "Show 1 new item" });
@@ -1260,25 +1351,34 @@ const briefing: S["BriefView"] = {
   sections: [{ key: "changed", more: 0, lines: [{ key: "since:1", kind: "moved", text: "Send the draft", change: "said", day: "2026-10-22", ready: false, you: false, on_today_line: false, statement: "confirmed" }] }],
 };
 const meeting = (): S["AgendaItemView"] => ({ snapshot: "EVT-1", source: "", title: "Print sync", start: todayIso(), all_day: true, cancelled: false, own: true, open_items: 0, days: [todayIso()] });
-const mail = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", received: new Date().toISOString(), unread: true, version: 1 }], left_out: 0, set_aside: 0 });
+const mail = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0 });
 
-test("the rail is at most three cards, Briefing first, then Schedule and Came in, and has no Top priorities or Your to-dos", async () => {
+test("the rail is at most three cards, Schedule and Came in first, then the Briefing, and has no Top priorities or Your to-dos", async () => {
   show([decision], { "GET brief": () => briefing, "GET today/agenda": () => [meeting()], "GET today/arrived": () => mail(), "GET today/week": () => busyWeek });
   const rail = await screen.findByRole("group", { name: RAIL });
   await within(rail).findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
   await within(rail).findByRole("region", { name: "Schedule" });
   await within(rail).findByRole("region", { name: "Came in" });
   expect(within(rail).getAllByRole("region")).toHaveLength(3);
-  expect(within(rail).getAllByRole("region").map((r) => r.parentElement?.getAttribute("data-col") ?? "briefing")).toEqual(["briefing", "schedule", "arrived"]);
+  expect(within(rail).getAllByRole("region").map((r) => r.parentElement?.getAttribute("data-col") ?? "briefing")).toEqual(["schedule", "arrived", "briefing"]);
   for (const gone of ["Top priorities", "Your to-dos", "This week", "Agenda"]) {
     expect(screen.queryByRole("heading", { name: gone })).toBeNull();
   }
   expect(screen.queryByText("Nothing else needs you today")).toBeNull();
 });
 
+test("a message in the rail from an address nobody known has shows the address beside the name", async () => {
+  const address = "robin.sample@example.net";
+  const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", sender_address: address, sender_known: false, received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0 });
+  show([decision], { "GET today/arrived": () => sent() });
+  const rail = await screen.findByRole("group", { name: RAIL });
+  const line = (await within(rail).findByText("Proof is ready")).closest("li")!;
+  expect(line).toHaveTextContent(`Robin Sample (${address})`);
+});
+
 test("a message in the rail shows the sender's name only, with the address in the tooltip, and a meeting's title has the row under its time", async () => {
   const address = "robin.sample@example.com";
-  const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", sender_address: address, received: new Date().toISOString(), unread: true, version: 1 }], left_out: 0, set_aside: 0 });
+  const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", sender_address: address, sender_known: true, received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0 });
   show([decision], { "GET today/arrived": () => sent(), "GET today/agenda": () => [meeting()], "GET today/week": () => busyWeek });
   const rail = await screen.findByRole("group", { name: RAIL });
   await within(rail).findByText("Proof is ready");
@@ -1409,7 +1509,7 @@ test("the Schedule card and Came in write a time on the person's own clock, not 
     const start = new Date(Date.now() + 2 * 3_600_000);
     const heard: S["AgendaItemView"] = { ...meeting(), snapshot: "EVT-9", title: "Venue walk", own: false, all_day: false, start: start.toISOString(), end: null, days: [todayOn(new Date())] };
     const arrived = new Date();
-    const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", received: arrived.toISOString(), unread: true, version: 1 }], left_out: 0, set_aside: 0 });
+    const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", received: arrived.toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0 });
     show([decision], { "GET today/agenda": () => [heard], "GET today/arrived": () => sent(), "GET today/week": () => busyWeek });
     const rail = await screen.findByRole("group", { name: RAIL });
     const schedule = await within(rail).findByRole("region", { name: "Schedule" });
@@ -1501,7 +1601,7 @@ test("at risk, only the most urgent line is tinted and edged and has the one fil
 
 test("a run of clashes that share meetings is one line that says how many meetings clash, never a line for each pair", async () => {
   show([{ ...clashLine, count: 4 }]);
-  expect(await screen.findByText("4 things overlap · Tue 2:30 PM")).toBeInTheDocument();
+  expect(await screen.findByText("Clash: 4 things overlap · Tue 2:30 PM")).toBeInTheDocument();
   expect(document.querySelectorAll('[data-queue-line="clash"]')).toHaveLength(1);
   expect(document.querySelector("[data-clashes-fold]")).toBeNull();
 });
@@ -1509,7 +1609,7 @@ test("a run of clashes that share meetings is one line that says how many meetin
 test("a side's briefing that names a clash by its own key opens the line for the run that holds it, and an unknown key opens nothing", async () => {
   const { reveal } = await import("../lib/reveal");
   show([decision, { ...clashLine, count: 3, holds: [clashLine.key, "clash:b:c:2026-10-27"] }]);
-  await screen.findByText("3 things overlap · Tue 2:30 PM");
+  await screen.findByText("Clash: 3 things overlap · Tue 2:30 PM");
   let held = false;
   let unknown = true;
   await act(async () => {
@@ -1524,7 +1624,7 @@ test("a line another part of the screen sends the person to takes the cursor whe
   const { reveal } = await import("../lib/reveal");
   const frames = vi.spyOn(window, "requestAnimationFrame");
   show([decision, { ...clashLine, count: 3, holds: [clashLine.key] }]);
-  await screen.findByText("3 things overlap · Tue 2:30 PM");
+  await screen.findByText("Clash: 3 things overlap · Tue 2:30 PM");
   const before = frames.mock.calls.length;
   await act(async () => {
     reveal("line", clashLine.key);
@@ -1539,7 +1639,7 @@ test("a line another part of the screen sends the person to takes the cursor whe
 test("a clash line says how many meetings overlap in its title and names both meetings and both calendars in its meta, each after a mark in its calendar's color, with Open for each", async () => {
   const user = userEvent.setup();
   show([clashLine], { "GET watch": () => [calendarSource("c1", "Studio calendar", "purple"), calendarSource("c2", "Clinic calendar", "teal")] });
-  expect(await screen.findByText("2 things overlap · Tue 2:30 PM")).toBeInTheDocument();
+  expect(await screen.findByText("Clash: 2 things overlap · Tue 2:30 PM")).toBeInTheDocument();
   const clash = row("clash");
   const marks = clash.querySelectorAll("[data-mark=calendar]");
   expect(Array.from(marks).map((m) => m.getAttribute("data-color"))).toEqual(["purple", "teal"]);
@@ -1558,7 +1658,7 @@ test("a clash line says how many meetings overlap in its title and names both me
 
 test("a clash between two meetings of one calendar names that calendar once", async () => {
   show([{ ...clashLine, source_name: "Studio calendar", other_source_name: "Studio calendar" }], { "GET watch": () => [calendarSource("c1", "Studio calendar", "purple")] });
-  await screen.findByText("2 things overlap · Tue 2:30 PM");
+  await screen.findByText("Clash: 2 things overlap · Tue 2:30 PM");
   const clash = row("clash");
   expect(clash.querySelectorAll("[data-mark=calendar]")).toHaveLength(1);
   expect(clash.textContent?.match(/Studio calendar/g)).toHaveLength(1);
@@ -1566,9 +1666,9 @@ test("a clash between two meetings of one calendar names that calendar once", as
 
 test("a line a person has no decision on carries the screen's one filled button when it is the first thing to act on", async () => {
   show([{ ...clashLine, group: "risk" }]);
-  await screen.findByText("2 things overlap · Tue 2:30 PM");
+  await screen.findByText("Clash: 2 things overlap · Tue 2:30 PM");
   expect(document.querySelectorAll('[data-weight="filled"]')).toHaveLength(1);
-  expect(within(row("clash")).getByRole("button", { name: /Open Venue walk-through/ })).toHaveAttribute("data-weight", "filled");
+  expect(within(row("clash")).getByRole("button", { name: "Draft a note that I'll be late" })).toHaveAttribute("data-weight", "filled");
 });
 
 test("a line's kind and state is a dot and a word at the start of its meta, never a chip after its title", async () => {
@@ -1598,6 +1698,18 @@ test("a line on one of the person's sides names it in its meta after a mark in t
   expect(row("decision")).toHaveTextContent("Lantern Row Studio");
 });
 
+test("a question asked once for two sides names both of them (S-2585)", async () => {
+  const sides = [
+    { project: "PRJ-1", kind: "business", name: "Northwind Clinic", removable: false, filed: 0 },
+    { project: "PRJ-2", kind: "job", name: "Lantern Row Studio", removable: false, filed: 0 },
+  ];
+  show([line("who_is", { text: "Wren Harrow", question: "Q-1", count: 2, side: null, side_name: null, sides: ["PRJ-1", "PRJ-2"] })], {
+    "GET setup/business": () => ({ business: true, name: "Northwind Clinic", personal: "PRJ-0", sides, chosen: null }),
+    "GET views": () => [],
+  });
+  await waitFor(() => expect(Array.from(row("who_is").querySelectorAll("[data-side-mark]")).map((m) => m.textContent)).toEqual(["Northwind Clinic", "Lantern Row Studio"]));
+});
+
 test("the overdue lines of two sides are told apart by the side drawn in each one's meta line", async () => {
   const sides = [
     { project: "PRJ-1", kind: "business", name: "Northwind Clinic", removable: false, filed: 0 },
@@ -1615,18 +1727,16 @@ test("the overdue lines of two sides are told apart by the side drawn in each on
   expect(screen.getAllByText("Lantern Row Studio").length).toBeGreaterThan(0);
 });
 
-test("while a review is open its Keep all is the one filled button, and the first decision keeps its tint but is drawn as the other lines are", async () => {
+test("an open review has nothing to approve, so no filled button is drawn in it or beside it", async () => {
   const user = userEvent.setup();
   show([decision, review]);
   await screen.findByText("Matte or soft-touch?");
   expect(within(row("decision")).getByRole("button", { name: "Answer" })).toHaveAttribute("data-weight", "filled");
   await user.click(await screen.findByRole("button", { name: "Look over" }));
   const open = opened("review");
-  const keep = await within(open).findByRole("button", { name: "Keep all 3" });
-  expect(keep).toHaveAttribute("data-weight", "filled");
-  expect(row("decision")).toHaveAttribute("data-state", "decide");
-  expect(within(row("decision")).getByRole("button", { name: "Answer" })).toHaveAttribute("data-weight", "outline");
-  expect(document.querySelectorAll('[data-weight="filled"]')).toHaveLength(1);
+  await within(open).findByRole("button", { name: "Dismiss" });
+  expect(within(open).queryByRole("button", { name: /Keep/ })).toBeNull();
+  expect(document.querySelectorAll('[data-weight="filled"]')).toHaveLength(0);
   // With no room beside the queue the review is a sheet over it.
   expect(open).toHaveAttribute("data-review-sheet");
 });
@@ -1639,7 +1749,7 @@ test("while the lines load five skeleton rows are drawn, as the loaded list will
 
 test("a clash's meta is two lines: the facts, then the calendars, each part whole so a wrap never strands a separator", async () => {
   show([{ ...clashLine, group: "risk" }], { "GET watch": () => [calendarSource("c1", "Studio calendar", "purple"), calendarSource("c2", "Clinic calendar", "teal")] });
-  await screen.findByText("2 things overlap · Tue 2:30 PM");
+  await screen.findByText("Clash: 2 things overlap · Tue 2:30 PM");
   const lines = row("clash").querySelectorAll("[data-row-title] ~ p > span");
   expect(lines).toHaveLength(2);
   expect(lines[0]).toHaveTextContent("They overlap by 30 minutes");
@@ -1652,7 +1762,7 @@ test("with three or more clashes at risk the first is a row and the rest fold un
   const user = userEvent.setup();
   const more = (n: number): Line => ({ ...clashLine, key: `clash:x:${n}`, group: "risk", text: `Meeting ${n}`, other: `Other ${n}`, entry: `EVT-a${n}`, other_entry: `EVT-b${n}` });
   show([{ ...clashLine, group: "risk" }, more(1), more(2)]);
-  await screen.findByText("2 things overlap · Tue 2:30 PM");
+  await screen.findByText("Clash: 2 things overlap · Tue 2:30 PM");
   expect(document.querySelectorAll('[data-queue-line="clash"]')).toHaveLength(1);
   await user.click(screen.getByRole("button", { name: "Show 2 more clashes" }));
   expect(document.querySelectorAll('[data-queue-line="clash"]')).toHaveLength(3);

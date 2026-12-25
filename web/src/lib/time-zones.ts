@@ -1,5 +1,6 @@
 // A time zone by its city, as a person says it: "New York (Eastern time)", never the id the settings hold
 // ("America/New_York"). The city is the last part of the id; the zone's general name is the browser's own.
+import cities from "./time-zone-cities.json";
 
 /** The city of a time zone id, with spaces for underscores. */
 export function zoneCity(id: string): string {
@@ -11,7 +12,8 @@ export function zoneCity(id: string): string {
 // what a screen with the list costs to draw), and the answer does not change.
 const names = new Map<string, string>();
 
-/** The zone's general name in English ("Eastern time"), or empty where the browser has none. */
+/** The zone's general name in English as it is now ("Eastern time"; a zone can have gone by another in the past), or empty
+ * where the browser has none. */
 function zoneName(id: string): string {
   const known = names.get(id);
   if (known !== undefined) return known;
@@ -22,7 +24,7 @@ function zoneName(id: string): string {
 
 function workOutName(id: string): string {
   try {
-    const parts = new Intl.DateTimeFormat("en-US", { timeZone: id, timeZoneName: "longGeneric" }).formatToParts(new Date(0));
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: id, timeZoneName: "longGeneric" }).formatToParts(new Date());
     return (parts.find((p) => p.type === "timeZoneName")?.value ?? "").replace(/ (Standard|Daylight|Summer) /, " ").replace(/ Time$/, " time");
   } catch {
     return "";
@@ -35,6 +37,12 @@ export function zoneLabel(id: string): string {
   const city = zoneCity(id);
   const name = zoneName(id);
   return name && name !== city && name !== id ? `${city} (${name})` : city;
+}
+
+/** Other names a zone is found by when typed (large cities the list has no zone for, and old names), as a `Select` option's
+ * `data-search` takes them; none for most zones. They are only searched, never shown. */
+export function zoneSearch(id: string): string | undefined {
+  return (cities as Record<string, string[] | undefined>)[id]?.join("|");
 }
 
 /** The zones with their labels, in the order a person looks them up: by label. */

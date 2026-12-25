@@ -39,6 +39,8 @@ export function stopWords(stop: Stop, t: Say): string {
     if (stop.about && stop.taken) return t("read.stopped.of", { taken: stop.taken, about: stop.about });
     return t(`read.stopped.${stop.stopped}`);
   }
+  // A page that couldn't be worked through here: nothing of the service's, and it is tried again by itself.
+  if (stop.stopped === "failed") return holdWords("retry", stop.continues_at, t);
   if (stop.continues_at && ["throttled", "outage", "offline"].includes(stop.stopped)) {
     // Nothing taken yet: the read starts then, rather than "the rest" continuing.
     const key = stop.taken === 0 ? `read.stopped.${stop.stopped}.start` : `read.stopped.${stop.stopped}`;

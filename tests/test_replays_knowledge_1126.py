@@ -1,7 +1,6 @@
-"""The November 26 knowledge examples, replayed (S-1013): an ordinary definition is not proposed to keep, a fact
-already held and restated in other words is not proposed again on the same side, and similar text on two sides stays
-two entries. Each test builds the example as the assistant would propose it from an input and reads what waits for
-the person's Keep."""
+"""The November 26 knowledge examples, replayed (S-1013): an ordinary definition is not learned, a fact already held
+and restated in other words is not learned again on the same side, and similar text on two sides stays two entries.
+Each test builds the example as the assistant would learn it from an input and reads what came into use."""
 
 # ruff: noqa: F811  (the fixtures are imported, then named as arguments)
 from __future__ import annotations
@@ -17,57 +16,61 @@ HELD = "Quotes are sent to the customer in the first week and kept on the projec
 PARAPHRASE = "The customer is sent a quote within the opening week, and the project page keeps it."
 
 
-def propose(store, cfg, op):
-    """The assistant proposes an op from an input; returns the changeset id and what became of the op."""
+def learn(store, cfg, op):
+    """The assistant learns something from an input; returns the changeset id and what became of the op."""
     cs_id, statuses = apply(store, cfg, [op], origin="input", trust="untrusted", source_id=source(store))
     return cs_id, statuses
 
 
-def waiting(store, kind):
-    return [r for r in store.read().list(kind) if r.data["status"] == "proposed"]
+def learned(store, kind):
+    """What came into use from an input, beside what the person said."""
+    return [r for r in store.read().list(kind) if r.data["status"] == "active" and not r.data.get("kept_by")]
 
 
 # ---- an ordinary definition ----------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("term", ["2026-11-03", "Re: Your order", "The date something is due", "INV-123456789"])
-def test_a_date_a_subject_line_a_sentence_and_an_order_number_are_no_term_to_keep(app, term):
+def test_a_date_a_subject_line_a_sentence_and_an_order_number_are_no_term_to_learn(app, term):
     _, store, cfg, _ = app
-    cs_id, statuses = propose(store, cfg, {"op": "glossary.add", "text": "T.", "term": term, "meaning": "M"})
-    assert statuses == ["refused"], "what is no word is refused before it reaches the person"
-    assert waiting(store, "glossary_entry") == []
+    cs_id, statuses = learn(store, cfg, {"op": "glossary.add", "text": "T.", "term": term, "meaning": "M"})
+    assert statuses == ["refused"], "what is no word is refused before it is learned"
+    assert learned(store, "glossary_entry") == []
 
 
 @pytest.mark.xfail(
     strict=True,
     reason="S-1020: single_value (engine/proposals.py) reads one run of letters and digits, so an invoice number cut "
-    "by dashes into short runs is proposed as a term",
+    "by dashes into short runs is learned as a term",
 )
-def test_an_invoice_number_cut_by_dashes_is_no_term_to_keep(app):
+def test_an_invoice_number_cut_by_dashes_is_no_term_to_learn(app):
     _, store, cfg, _ = app
-    propose(store, cfg, {"op": "glossary.add", "text": "T.", "term": "INV-20261103-00417", "meaning": "M"})
-    assert waiting(store, "glossary_entry") == []
+    _, statuses = learn(store, cfg, {"op": "glossary.add", "text": "T.", "term": "INV-20261103-00417", "meaning": "M"})
+    assert statuses == ["refused"] and learned(store, "glossary_entry") == []
 
 
 @pytest.mark.xfail(
     strict=True,
     reason="S-1019: junk_term (engine/proposals.py) refuses a date, number or sentence only; a single ordinary word "
-    "with its dictionary meaning passes and waits for the person's Keep",
+    "with its dictionary meaning passes and is learned",
 )
 @pytest.mark.parametrize(
     ("term", "meaning"),
     [("Deadline", "The date something is due"), ("Invoice", "A bill sent for work done"), ("Meeting", "A gathering")],
 )
-def test_an_ordinary_word_with_its_dictionary_meaning_is_not_proposed_to_keep(app, term, meaning):
+def test_an_ordinary_word_with_its_dictionary_meaning_is_not_learned(app, term, meaning):
     _, store, cfg, _ = app
-    propose(store, cfg, {"op": "glossary.add", "text": f"{term}: {meaning}", "term": term, "meaning": meaning})
-    assert waiting(store, "glossary_entry") == []
+    _, statuses = learn(
+        store, cfg, {"op": "glossary.add", "text": f"{term}: {meaning}", "term": term, "meaning": meaning}
+    )
+    assert learned(store, "glossary_entry") == []
+    assert statuses == ["refused"], "and nobody is asked about it either"
 
 
 # ---- a fact already held, restated ---------------------------------------------------------------------------------
 
 
-def test_the_same_term_restated_in_other_words_on_the_same_side_adds_no_second_entry(app):
+def test_the_same_term_with_another_meaning_from_an_input_is_a_question_and_the_persons_words_stay(app):
     _, store, cfg, _ = app
     first = {
         "op": "glossary.add",
@@ -83,31 +86,34 @@ def test_the_same_term_restated_in_other_words_on_the_same_side_adds_no_second_e
     }
     cs_id, _ = apply(store, cfg, [first], origin="pm")
     held_id = store.read().get("changeset", cs_id).data["ops"][0]["records"][0]["id"]
-    cs_id, statuses = propose(store, cfg, again)
-    assert statuses == ["applied"]
-    assert added(store, cs_id)["term"] == "RTM" and len(store.read().list("glossary_entry")) == 1
+    cs_id, statuses = learn(store, cfg, again)
+    assert statuses == ["held"], "it says something else than the person did, so they are asked"
+    assert len(store.read().list("glossary_entry")) == 1
+    kept = store.read().get("glossary_entry", held_id).data
+    assert (kept["text"], kept["meaning"]) == (first["text"], first["meaning"])
     assert store.read().get("glossary_entry", held_id).data["status"] == "active"
-    assert waiting(store, "glossary_entry") == []
+    assert learned(store, "glossary_entry") == []
 
 
 def test_a_lesson_restated_with_the_same_words_in_another_order_is_one_entry(app):
     _, store, cfg, _ = app
     apply(store, cfg, [{"op": "lesson.add", "text": HELD}], origin="pm")
     reordered = "Kept on the project's page, quotes are sent to the customer in the first week."
-    propose(store, cfg, {"op": "lesson.add", "text": reordered})
+    learn(store, cfg, {"op": "lesson.add", "text": reordered})
     assert len(store.read().list("lesson")) == 1
 
 
 @pytest.mark.xfail(
     strict=True,
     reason="S-1021: duplicate_of compares shared words only (alike 0.8, engine/proposals.py similarity); a restatement "
-    "in different words is proposed as a second lesson",
+    "in different words is learned as a second lesson",
 )
-def test_a_lesson_held_and_restated_in_other_words_on_the_same_side_is_not_proposed_again(app):
+def test_a_lesson_held_and_restated_in_other_words_on_the_same_side_is_not_learned_again(app):
     _, store, cfg, _ = app
     apply(store, cfg, [{"op": "lesson.add", "text": HELD}], origin="pm")
-    propose(store, cfg, {"op": "lesson.add", "text": PARAPHRASE})
-    assert waiting(store, "lesson") == []
+    _, statuses = learn(store, cfg, {"op": "lesson.add", "text": PARAPHRASE})
+    assert learned(store, "lesson") == []
+    assert statuses != ["held"], "and the person isn't asked about what is already held"
 
 
 # ---- similar text on two sides stays two entries (S-0903) ------------------------------------------------------------

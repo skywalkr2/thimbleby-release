@@ -17,7 +17,7 @@
 }
 .row:hover { background: var(--surface-hover); }
 /* The row the keyboard is on: a fill and a bar at its leading edge, so it is seen without the color. */
-.row:focus-visible { background: var(--surface-hover); box-shadow: inset 3px 0 0 var(--accent); outline: none; }
+.row:focus-visible { background: var(--surface-hover); box-shadow: inset 3px 0 0 var(--accent); outline: var(--focus-outline); outline-offset: -2px; }
 .lead { display: grid; place-items: center; color: var(--text-muted); }
 /* A long title keeps to two lines, so one result never makes its row several times the height of the others. */
 .main { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -30,3 +30,8 @@
 /* On a phone the page behind the panel is dimmed, so the panel is the one thing to read. */
 .scrim { display: none; }
 @media (max-width: 639.98px) { .scrim { display: block; position: fixed; inset: 0; z-index: 39; background: var(--overlay); } }
+/* "Show all n" ends a group that shows only some of its matches; "What's searched?" is a quiet link above the question to ask. */
+.more { display: block; width: 100%; min-height: var(--target-min, 2.75rem); padding: var(--space-2) var(--space-3); border: 0; background: transparent; color: var(--accent-text, var(--accent)); text-align: left; font: inherit; text-decoration: underline; cursor: pointer; }
+.more:focus-visible, .coversLink:focus-visible { box-shadow: inset 3px 0 0 var(--accent); outline: var(--focus-outline); outline-offset: -2px; }
+.covers { padding: var(--space-1) var(--space-3) 0; }
+.coversLink { min-height: var(--target-min, 2.75rem); padding: 0; border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--text-sm); text-decoration: underline; cursor: pointer; }

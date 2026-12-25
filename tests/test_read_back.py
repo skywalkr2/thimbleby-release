@@ -15,7 +15,6 @@ from engine import read_back as read_back_module
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.applier import Context, Inputs, apply_changeset, undo
-from engine.catch_up import move_held_rules
 from engine.dispatcher import process
 from engine.intake import hand_in
 from engine.names import People
@@ -176,29 +175,60 @@ def test_a_rule_stated_in_a_note_applies_at_once_with_its_read_back_and_undo(env
     assert store.read().get("rule", rule_id) is None or store.read().get("rule", rule_id).data["status"] != "active"
 
 
-def test_a_rule_that_contradicts_one_in_force_waits_even_though_the_person_typed_it(env):
-    ws, cfg, store, client = env
+NARROWER = {"records": ["action.project"]}
+
+
+def test_a_newer_rule_takes_the_place_of_the_one_it_contradicts_names_it_and_one_undo_takes_back_both(env):
+    _, cfg, store, client = env
     existing = active_rule(store, cfg, OLD)
     cs_id, outcome = say(env, rule("Actions needn't name a project.", contradicts=[existing]))
+    assert outcome["status"] == "applied"
+    assert statuses(store) == {OLD: "retired", "Actions needn't name a project.": "active"}
+    listed = next(c for c in client.get("/api/changes").json() if c["changeset"] and c["changeset"]["id"] == cs_id)
+    back = client.get(f"/api/changes/{listed['id']}").json()["changeset"]["ops"][0]["read_back"]
+    assert [(r["id"], r["text"]) for r in back["replaces"]] == [(existing, OLD)]
+    assert existing not in [o["id"] for o in back["overlaps"]]
+    undo(store, cs_id)
+    assert statuses(store).get(OLD) == "active"
+    assert "active" not in [v for t, v in statuses(store).items() if t != OLD]
+
+
+def test_a_rule_for_less_than_the_one_it_contradicts_covers_waits_even_though_the_person_typed_it(env):
+    ws, cfg, store, client = env
+    existing = active_rule(store, cfg, OLD)
+    cs_id, outcome = say(env, rule("Actions needn't name a project.", contradicts=[existing], applies_to=NARROWER))
     assert outcome["status"] == "held" and outcome["records"] == []
     assert [p["check"] for p in outcome["problems"]] == ["rule-contradiction"]
     assert "contradicts a rule you already have" in outcome["reason"]
     assert [r.id for r in store.read().list("rule") if r.data["status"] == "active"] == [existing]
     line = next(line for line in queue(ws, store, cfg, NOW) if line.kind == "held")
     assert line.held["ask"] == "contradiction" and line.held["against"] == [OLD] and line.held["record"] == existing
-    # The held rule is the person's own question: the catch-up never turns it into a proposal.
-    assert move_held_rules(store, cfg, NOW) == []
-    assert outcome["read_back"]["overlaps"] != [] or outcome["read_back"]["applies"]["everywhere"]
+    assert outcome["read_back"]["replaces"] == []
+
+
+def test_release_all_and_a_plain_yes_never_put_two_contradicting_rules_in_force(env):
+    from engine.answer_groups import release_all
+    from engine.applier import release
+    from engine.storage import StoreError
+
+    ws, cfg, store, _ = env
+    existing = active_rule(store, cfg, OLD)
+    cs_id, outcome = say(env, rule("Actions needn't name a project.", contradicts=[existing], applies_to=NARROWER))
+    assert outcome["status"] == "held"
+    with pytest.raises(StoreError, match="choose which one wins"):
+        release(store, cfg, cs_id, 0, ws=ws)
+    result = release_all(store, cfg, cs_id, ws=ws)
+    assert result.released == [] and "choose which one wins" in result.skipped[0]["reason"]
+    assert [r.id for r in store.read().list("rule") if r.data["status"] == "active"] == [existing]
 
 
 def test_a_contradiction_named_by_name_or_naming_nothing_active_is_handled(env):
     _, cfg, store, _ = env
     existing = active_rule(store, cfg, OLD, name="names-a-project")
     _, (by_name,) = state(store, cfg, [rule("Actions needn't name a project.", contradicts=["names-a-project"])])
-    assert by_name["status"] == "held"
+    assert by_name["status"] == "applied" and store.read().get("rule", existing).data["status"] == "retired"
     _, (unknown,) = state(store, cfg, [rule("Questions are short.", contradicts=["no-such-rule"])])
     assert unknown["status"] == "applied"  # nothing active is contradicted, so nothing waits
-    state(store, cfg, [{"op": "rule.retire", "id": existing}])
     _, (gone,) = state(store, cfg, [rule("Actions needn't name a project either.", contradicts=[existing])])
     assert gone["status"] == "applied"
 
@@ -206,7 +236,7 @@ def test_a_contradiction_named_by_name_or_naming_nothing_active_is_handled(env):
 def held_pair(env, text="Actions needn't name a project.", existing=None):
     _, cfg, store, _ = env
     existing = existing or active_rule(store, cfg, OLD)
-    cs_id, outcome = say(env, rule(text, contradicts=[existing]))
+    cs_id, outcome = say(env, rule(text, contradicts=[existing], applies_to=NARROWER))
     assert outcome["status"] == "held"
     return cs_id, existing
 
@@ -277,12 +307,12 @@ def test_an_answer_for_something_not_waiting_is_refused(env):
     assert refused.status_code == 409
 
 
-def test_the_golden_case_for_a_contradicting_rule_passes_and_fails_when_it_isnt_held(monkeypatch):
-    """The evaluation case holds the contradiction (the check is the assistant naming the rule, then the applier
-    holding it); an answer that leaves `contradicts` out applies the rule at once, which the case does not allow."""
+def test_the_golden_case_for_a_contradicting_rule_passes_and_fails_when_it_names_none(monkeypatch):
+    """The evaluation case is met by the assistant naming the older rule, whose place the new one then takes; an answer
+    that leaves `contradicts` out would leave both in force, which the case does not allow."""
     from tests.test_evaluate_harness import case_of, run_edited
 
-    case_id = "a-stated-rule-that-contradicts-a-rule-in-force-waits"
+    case_id = "a-stated-rule-takes-the-place-of-the-rule-it-contradicts"
     assert run_edited(monkeypatch, DEMO_B, case_id).passed
     case = case_of(DEMO_B, case_id)
     (rule_op,) = case["stub_answer"]["ops"]

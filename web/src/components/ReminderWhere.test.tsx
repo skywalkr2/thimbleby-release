@@ -2,9 +2,14 @@ import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
+import { useReminderWhere } from "../lib/reminder-where";
+import type { View } from "../lib/views";
 import { fakeApi, renderApp, snapshotOf } from "../test-utils";
 import { ReminderWhere } from "./ReminderWhere";
 import { ReminderWhereRow } from "./ReminderWhereRow";
+
+/** Today's line as Today draws it, for what the app says of the reminders. */
+const StaleRow = (props: { onView?: (view: View) => void }) => <ReminderWhereRow view={useReminderWhere().data} onView={props.onView} />;
 
 // Where reminders reach the person when the app isn't open (design 6.12): the choices, the accounts that can carry each,
 // the exact reminder shown before the yes, ending the yes with Undo, and Today's line when the yes has gone stale.
@@ -70,6 +75,48 @@ describe("where reminders reach you", () => {
     expect(within(reason).getByRole("link", { name: "Sign in" })).toHaveAttribute("href", expect.stringMatching(/#settings\/connections$/));
     expect(document.querySelector("[data-unavailable='mail']")).toBeNull();
     expect(screen.getByRole("radio", { name: /Nowhere/ })).toBeChecked();
+  });
+
+  test("a calendar signed in but not switched on to act has Switch on beside it that does it in place, with no link away (S-1343)", async () => {
+    const user = userEvent.setup();
+    const calls = fakeApi(
+      routes(view({ accounts: [], missing: { calendar: "acting_off", mail: "acting_off" }, switch_on: [{ id: "signin:me", label: "My sign-in", mail: true, calendar: true }, { id: "mailbox:work", label: "Work mail", mail: true, calendar: false }] }), {
+        "GET acts/accounts": () => ({
+          accounts: [
+            { id: "signin:me", label: "My sign-in", acting: false, sign_in: null, can_act: true },
+            { id: "mailbox:work", label: "Work mail", acting: false, sign_in: null, can_act: true },
+          ],
+        }),
+        "GET settings": () => ({ fingerprint: "fp-1", items: [{ key: "watch.acting", file: "watch", group: "watch", description: "", type: "list", options: [], value: [], default: [], source: "file", locked: false, basic: false, editable: true }] }),
+      }),
+    );
+    renderApp(<ReminderWhere />);
+    const reason = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-unavailable='calendar']");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(within(reason).queryByRole("link")).toBeNull();
+    // Only the account that can make a calendar entry is offered for the calendar; both are for the mail.
+    const mail = document.querySelector<HTMLElement>("[data-unavailable='mail']")!;
+    expect(await within(mail).findAllByRole("button")).toHaveLength(2);
+    expect(within(reason).getAllByRole("button")).toHaveLength(1);
+    await user.click(within(reason).getByRole("button", { name: "Switch on My sign-in" }));
+    await waitFor(() => expect(sent(calls, "POST settings")).toMatchObject({ changes: { "watch.acting": ["signin:me"] } }));
+  });
+
+  test("with a mailbox and no calendar signed in, the calendar says it needs one and offers the connection, never a switch for the mailbox", async () => {
+    fakeApi(
+      routes(view({ accounts: [], missing: { calendar: "no_account", mail: "acting_off" }, switch_on: [{ id: "mailbox:work", label: "Work mail", mail: true, calendar: false }] }), {
+        "GET acts/accounts": () => ({ accounts: [{ id: "mailbox:work", label: "Work mail", acting: false, sign_in: null, can_act: true }] }),
+      }),
+    );
+    renderApp(<ReminderWhere />);
+    expect(await screen.findByRole("button", { name: "Switch on Work mail" })).toBeInTheDocument();
+    const reason = document.querySelector<HTMLElement>("[data-unavailable='calendar']")!;
+    expect(reason).toHaveTextContent("Needs a signed-in calendar.");
+    expect(within(reason).queryByRole("button")).toBeNull();
+    expect(within(reason).getByRole("link", { name: "Sign in" })).toHaveAttribute("href", expect.stringMatching(/#settings\/connections$/));
   });
 
   test("a choice that needs an account says nothing is saved until one is picked", async () => {
@@ -182,7 +229,7 @@ describe("Today's line for a yes that has gone stale", () => {
     fakeApi(
       routes(view({ where: "mail", account: "mailbox:work", standing: standing({ stale: ["template", "address"] }), stale: ["template", "address"] })),
     );
-    renderApp(<ReminderWhereRow onView={(v) => opened.push(v)} />);
+    renderApp(<StaleRow onView={(v) => opened.push(v)} />);
     expect(await screen.findByText("Look again at reminders in your mail: the reminder's wording changed and your own address changed")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Look again" }));
     expect(opened).toEqual(["settings/today"]);
@@ -190,7 +237,7 @@ describe("Today's line for a yes that has gone stale", () => {
 
   test("is not there while nothing has changed", async () => {
     fakeApi(routes(view({ where: "mail", account: "mailbox:work", standing: standing() })));
-    renderApp(<ReminderWhereRow />);
+    renderApp(<StaleRow />);
     await waitFor(() => expect(screen.queryByText(/Look again/)).toBeNull());
   });
 });

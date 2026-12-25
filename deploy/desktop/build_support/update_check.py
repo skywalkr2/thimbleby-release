@@ -16,7 +16,17 @@ named: any other would be put back as a failed update.
      marker is still in the workspace, and a copy of the work was made first.
 Each step's time is printed, taken from the app's own log, so a slow disk shows where the time went.
 
-Usage: python update_check.py <setup .exe or disk image .dmg> <folder for the pictures> [port] [feed port]"""
+On a Mac the release lists both disk images, the other chip's first, as a release with an Intel and an Apple-chip
+build does; the app must download its own chip's and never the other (S-1542). On Windows the throwaway home has an
+account folder's awkward name (`fresh_install_check.WINDOWS_HOME`, S-1543).
+
+With `--rollback` it makes the update fail on purpose instead: the feed lists the same installer under a version it is
+not (`FEED_VERSION`), so its signed list and checksum pass, but the version that opens never says it is the one the
+update was for. The hand-over must put the old version back and write the failed result, the old version must be
+running again from the files it had, and the marker must still be in the workspace.
+
+Usage: python update_check.py [--rollback] <setup .exe or disk image .dmg> <folder for the pictures> [port]
+[feed port]"""
 
 from __future__ import annotations
 
@@ -26,7 +36,6 @@ import os
 import platform
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -37,8 +46,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import release_manifest
-from fresh_install_check import install_windows, keep_log, mount_mac, put_mac, start_app, wait_exit
-from session_check import capture, page_drawn, pause, running_pids, wait_drawn
+from fresh_install_check import install_windows, keep_log, mount_mac, put_mac, start_app, throwaway_home, wait_exit
+from session_check import capture, marker, page_drawn, pause, running_pids, stop_now, wait_drawn
 
 from engine.desktop import places
 from engine.launcher import InstanceLock, ask_state, ask_to_show, wait_ready
@@ -53,6 +62,13 @@ UPDATE_SECONDS = 900
 LOCAL = "http://127.0.0.1"
 # The hand-over script tries to remove the old copy for up to 60 seconds; the check waits a little longer than that.
 REMOVE_SECONDS = 75
+#: How long the old version has, once the hand-over put it back, to start, take in the failed result and put the copy of
+#: the work back.
+BACK_SECONDS = 180
+#: What the release serves as the other chip's disk image: listed and signed like the real one, and never to be fetched.
+OTHER_IMAGE = b"The other chip's disk image, listed so the app has to choose; it is never installed.\n"
+#: The failed results that mean the version that opened never said it was the one the update was for.
+NOT_ANSWERED = ("wrong_version", "no_answer")
 
 
 def working_copies(place: Path) -> list[Path]:
@@ -60,10 +76,10 @@ def working_copies(place: Path) -> list[Path]:
     return [p for p in place.iterdir() if re.search(r"\.old$|\.new$", p.name)]
 
 
-def make_older(app: Path) -> str:
-    """Write `EARLIER_VERSION` into the installed copy's package facts (the `METADATA` of its own distribution) and
-    return the version it had: the copy then is an older install, and the built installer a real newer version."""
-    found = ""
+def _own_facts(app: Path) -> list[tuple[Path, str, re.Match[str]]]:
+    """Each copy of the installed app's own package facts (the `METADATA` of its own distribution): the file, its text
+    and the match of its version line."""
+    found = []
     seen: set[Path] = set()
     for facts in app.rglob("*.dist-info/METADATA"):
         real = facts.resolve()
@@ -74,8 +90,16 @@ def make_older(app: Path) -> str:
         if not re.search(r"(?mi)^Name: thimbleby\s*$", text):
             continue
         version = re.search(r"(?m)^Version: (\S+)[ \t]*$", text)
-        if version is None:
-            continue
+        if version is not None:
+            found.append((real, text, version))
+    return found
+
+
+def make_older(app: Path) -> str:
+    """Write `EARLIER_VERSION` into the installed copy's package facts and return the version it had: the copy then is
+    an older install, and the built installer a real newer version."""
+    found = ""
+    for real, text, version in _own_facts(app):
         found = version.group(1)
         real.write_text(text.replace(version.group(0), f"Version: {EARLIER_VERSION}", 1), encoding="utf-8")
     if not found:
@@ -83,24 +107,70 @@ def make_older(app: Path) -> str:
     return found
 
 
+def installed_version(app: Path) -> str | None:
+    """The version the installed copy's package facts state now, or none when they can't be read."""
+    try:
+        versions = {version.group(1) for _, _, version in _own_facts(app)}
+    except OSError:
+        return None
+    return versions.pop() if len(versions) == 1 else None
+
+
+def mac_chip() -> str:
+    """This computer's chip as the disk images name it."""
+    return "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+
+
+def installer_names(system: str, version: str, chip: str) -> tuple[str, str | None]:
+    """The name the release gives this computer's installer, and on a Mac the other chip's disk image's."""
+    if system != "Darwin":
+        return f"Thimbleby-{version}-windows-x64-setup.exe", None
+    other = "x86_64" if chip == "arm64" else "arm64"
+    return f"Thimbleby-{version}-macos-{chip}.dmg", f"Thimbleby-{version}-macos-{other}.dmg"
+
+
+def chose_own_image(downloads: list[str], own: str, other: str | None) -> str | None:
+    """None when the app downloaded its own installer and never the other chip's; else what it did, in one line."""
+    if other is not None and other in downloads:
+        return f"The app downloaded the other chip's disk image {other} (downloads: {downloads}); it must take {own}."
+    if own not in downloads:
+        return f"The app never downloaded its own installer {own} (downloads: {downloads})."
+    return None
+
+
+class Feed(ThreadingHTTPServer):
+    """The release feed's server, with what it offers and what the app fetched from it."""
+
+    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler]) -> None:
+        super().__init__(address, handler)
+        self.downloads: list[str] = []
+        self.own = ""
+        self.other: str | None = None
+
+
 def serve_feed(
-    installer: Path, system: str, port: int, version: str = FEED_VERSION
-) -> tuple[ThreadingHTTPServer, str, str]:
+    installer: Path, system: str, port: int, version: str = FEED_VERSION, chip: str | None = None
+) -> tuple[Feed, str, str]:
     """A release feed, the installer's download and the release's signed list of files, on this computer only. The
     list is signed with a key made here for this one run and never kept; the app is told to trust its public half by
-    the setting `updates.trusted_keys`. Returns the server, the feed's address and that public key."""
+    the setting `updates.trusted_keys`. On a Mac (`chip`, this computer's by default) the release also lists the other
+    chip's disk image, first, as signed as the real one. Returns the server (which notes each download), the feed's
+    address and that public key."""
     import base64
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    suffix = ".dmg" if system == "Darwin" else ".exe"
-    name = f"Thimbleby-{version}-{'macos-arm64' if system == 'Darwin' else 'windows-x64-setup'}{suffix}"
+    name, other = installer_names(system, version, chip or mac_chip())
     with installer.open("rb") as payload:
         digest = hashlib.file_digest(payload, "sha256").hexdigest()
     size = installer.stat().st_size
+    other_digest = hashlib.sha256(OTHER_IMAGE).hexdigest()
     key = Ed25519PrivateKey.generate()
     listing = {"format": release_manifest.FORMAT, "version": version}
-    listing["files"] = [{"name": name, "size": size, "sha256": digest}]
+    listing["files"] = [
+        *([{"name": other, "size": len(OTHER_IMAGE), "sha256": other_digest}] if other else []),
+        {"name": name, "size": size, "sha256": digest},
+    ]
     manifest = (json.dumps(listing, indent=2) + "\n").encode("ascii")
     signed = {
         release_manifest.MANIFEST_NAME: manifest,
@@ -120,6 +190,18 @@ def serve_feed(
                             "html_url": f"https://releases.example.com/tag/v{version}",
                             "body": "- Installed by the release build's update check",
                             "assets": [
+                                *(
+                                    [
+                                        {
+                                            "name": other,
+                                            "browser_download_url": f"{LOCAL}:{self.server.server_address[1]}"
+                                            f"/download/{other}",
+                                            "digest": f"sha256:{other_digest}",
+                                        }
+                                    ]
+                                    if other
+                                    else []
+                                ),
                                 {
                                     "name": name,
                                     "browser_download_url": f"{LOCAL}:{self.server.server_address[1]}/download/{name}",
@@ -149,7 +231,15 @@ def serve_feed(
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            elif other and self.path == f"/download/{other}":
+                self.server.downloads.append(other)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(OTHER_IMAGE)))
+                self.end_headers()
+                self.wfile.write(OTHER_IMAGE)
             elif self.path == f"/download/{name}":
+                self.server.downloads.append(name)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(size))
@@ -164,7 +254,8 @@ def serve_feed(
         def log_message(self, *args: object) -> None:
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = Feed(("127.0.0.1", port), Handler)
+    server.own, server.other = name, other
     threading.Thread(target=server.serve_forever, name="release-feed", daemon=True).start()
     return server, f"{LOCAL}:{server.server_address[1]}/releases", release_manifest.public_text(key)
 
@@ -172,12 +263,15 @@ def serve_feed(
 _SESSIONS: dict[tuple[int, str], str] = {}
 
 
-def _send(method: str, url: str, bearer: str, port: int) -> object:
+def _send(method: str, url: str, bearer: str, port: int, body: object = None) -> object:
+    headers = {"Authorization": f"Bearer {bearer}", "Origin": f"{LOCAL}:{port}"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
     request = urllib.request.Request(
         url,
         method=method,
-        data=b"" if method == "POST" else None,
-        headers={"Authorization": f"Bearer {bearer}", "Origin": f"{LOCAL}:{port}"},
+        data=json.dumps(body).encode() if body is not None else b"" if method == "POST" else None,
+        headers=headers,
     )
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30) as answer:
         text = answer.read().decode()
@@ -196,10 +290,10 @@ def session(port: int, token: str) -> str:
     return _SESSIONS[key]
 
 
-def call(method: str, url: str, token: str, port: int) -> object:
-    """A request to the app as its own page makes it: the session its install token opens, and the page's own
-    origin."""
-    return _send(method, url, session(port, token), port)
+def call(method: str, url: str, token: str, port: int, body: object = None) -> object:
+    """A request to the app as its own page makes it: the session its install token opens, the page's own origin, and
+    `body`, when there is one, as JSON."""
+    return _send(method, url, session(port, token), port, body)
 
 
 def wait_for_offer(port: int, token: str) -> dict:
@@ -345,34 +439,69 @@ def wait_for_result(workspace: Path, logs: Path, started: float) -> dict:
     raise SystemExit(f"No result from the update within {UPDATE_SECONDS} seconds.")
 
 
-def marker(workspace: Path, write: bool = False) -> str | None:
-    """A row the check puts in the workspace's database, standing for the person's work; read it back after."""
-    from engine.legacy_names import db_file
+def rollback_verdict(
+    result: dict | None, running: bool, version_now: str | None, kept: str | None, taken_in: bool
+) -> str | None:
+    """None when an update whose new version never said it was the one expected was put back whole: the hand-over's
+    failed result for that reason, with the copy of the work to put back; the old version running again from its own
+    files and having taken the result in; the marker still in the workspace. Else the first thing wrong, in one line."""
+    if not result or result.get("status") != "failed":
+        return f"The hand-over wrote no failed result: {result}"
+    if result.get("reason") not in NOT_ANSWERED or result.get("restore") is not True:
+        return f"The update failed for another reason than the new version not answering: {result}"
+    if not running:
+        return "The hand-over put the old version back but it is not running."
+    if version_now != EARLIER_VERSION:
+        return f"The installed program is version {version_now}, not the old {EARLIER_VERSION} put back."
+    if not taken_in:
+        return "The old version did not take in the failed result and put the copy of the work back."
+    if kept != "kept":
+        return "The workspace lost its work when the update was put back."
+    return None
 
-    conn = sqlite3.connect(db_file(workspace), timeout=60)
-    try:
-        if write:
-            conn.execute("CREATE TABLE IF NOT EXISTS update_check_marker(v TEXT)")
-            conn.execute("INSERT INTO update_check_marker VALUES('kept')")
-            conn.commit()
-            return "kept"
-        row = conn.execute("SELECT v FROM update_check_marker").fetchone()
-        return row[0] if row else None
-    except sqlite3.Error:
-        return None
-    finally:
-        conn.close()
+
+def wait_for_failed(workspace: Path, logs: Path, started: float) -> dict:
+    """The failed result the hand-over writes, caught before the old version it starts again takes it in and clears
+    it; a result that says the update went through fails the check."""
+    path = private_dir(workspace) / "update-result.json"
+    deadline = time.monotonic() + UPDATE_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            result = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            result = None
+        if result and result.get("status") == "ok":
+            raise SystemExit(f"The update that was made to fail went through: {result}")
+        if result and result.get("status") == "failed":
+            print(f"the hand-over wrote {result}, {time.monotonic() - started:.0f} seconds after the click")
+            return result
+        pause(0.2)
+    print("\n".join(step_times(logs)))
+    print(hand_over_log(workspace))
+    raise SystemExit(f"No result from the update within {UPDATE_SECONDS} seconds.")
 
 
-def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int = 8795) -> None:
+def wait_old_back(workspace: Path, system: str) -> tuple[list[int], bool]:
+    """The old version's processes once it has taken in the failed result (only the app clears it) and put the copy of
+    the work back (its note is gone), and whether it got that far in time."""
+    private = private_dir(workspace)
+    deadline = time.monotonic() + BACK_SECONDS
+    while time.monotonic() < deadline:
+        pids = running_pids(system)
+        settled = not (private / "update-result.json").exists() and not (private / "update-restore.json").exists()
+        if pids and settled:
+            return pids, True
+        pause(1)
+    return running_pids(system), False
+
+
+def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int = 8795, rollback: bool = False) -> None:
     system = platform.system()
     pictures = Path(pictures_folder)
     pictures.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="thimbleby-update-")).resolve()
-    home = scratch / "home"
-    home.mkdir()
-    place = scratch / "installed"
-    place.mkdir()
+    home, place = throwaway_home(scratch, system)
+    print(f"the throwaway home is {home}")
     env = {
         "HOME": str(home),
         "USERPROFILE": str(home),
@@ -390,7 +519,8 @@ def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int 
             app = install_windows(Path(installer), place / "Thimbleby")
         built = make_older(Path(app) if Path(app).is_dir() else Path(app).parent)
         print(f"installed at {app}, as version {EARLIER_VERSION}; the installer is version {built}")
-        server, feed, trusted = serve_feed(Path(installer), system, feed_port, built)
+        # The update that is made to fail lists the installer under a version it is not.
+        server, feed, trusted = serve_feed(Path(installer), system, feed_port, FEED_VERSION if rollback else built)
         env["THIMBLEBY__UPDATES__FEED_ADDRESS"] = feed
         env["THIMBLEBY__UPDATES__TRUSTED_KEYS"] = json.dumps([trusted])
         start_app(system, app, env)
@@ -409,8 +539,31 @@ def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int 
         marker(workspace, write=True)
         started = time.monotonic()
         call("POST", f"{LOCAL}:{port}/api/update/{offered['subject']}/install", token, port)
+        if rollback:
+            result = wait_for_failed(workspace, logs, started)
+            pids, taken_in = wait_old_back(workspace, system)
+            capture(system, pictures / "after-rollback.png")
+            print("\n".join(step_times(logs)))
+            print(hand_over_log(workspace))
+            problem = rollback_verdict(
+                result,
+                bool(pids) and not set(pids) & set(old_pids),
+                installed_version(Path(app) if Path(app).is_dir() else Path(app).parent),
+                marker(workspace),
+                taken_in,
+            ) or chose_own_image(server.downloads, server.own, server.other)
+            # The old version waits on its failed-update screen for the person; the check ends it by its id.
+            for pid in pids:
+                stop_now(pid)
+            wait_exit(system, "it was stopped")
+            if problem:
+                raise SystemExit(problem)
+            print("rollback: the old version is back, the work is kept, and the result says the update failed")
+            return
         wait_for_result(workspace, logs, started)
         print("\n".join(step_times(logs)))
+        if problem := chose_own_image(server.downloads, server.own, server.other):
+            raise SystemExit(problem)
         # The new version answers, shows its page, and is a different process from the one that was updated.
         if not wait_ready(f"{LOCAL}:{port}/api/health", timeout=180, interval=0.5, request_timeout=2):
             raise SystemExit("The new version did not answer.")
@@ -458,6 +611,13 @@ def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5):
+    flags = [a for a in sys.argv[1:] if a.startswith("--")]
+    given = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if len(given) not in (2, 3, 4) or set(flags) - {"--rollback"}:
         raise SystemExit(__doc__)
-    main(sys.argv[1], sys.argv[2], *(int(a) for a in sys.argv[3:]))
+    if flags:
+        # Ports of its own, so nothing the first update left behind is in its way.
+        ports = [int(a) for a in given[2:]] + [8797, 8798][len(given) - 2 :]
+        main(given[0], given[1], ports[0], ports[1], rollback=True)
+    else:
+        main(given[0], given[1], *(int(a) for a in given[2:]))

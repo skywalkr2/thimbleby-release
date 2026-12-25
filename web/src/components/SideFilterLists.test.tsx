@@ -4,16 +4,18 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { person, project } from "../lib/records-fixtures";
 import { setSideChoice } from "../lib/sides";
-import { besidePane, fakeApi, renderApp, type Routes } from "../test-utils";
+import type { ReactNode } from "react";
+import { SideControl } from "../shell/SideControl";
+import { besidePane, fakeApi, findSideControl, pickSide, renderApp as renderScreen, type Routes } from "../test-utils";
 import { Files } from "./Files";
 import { Handled } from "./Handled";
 import { OpenItems } from "./OpenItems";
 import { People } from "./People";
 import { WhatChanged } from "./WhatChanged";
 
-// The same side filter, in the same place, on every list that can hold both sides (design 6.32, 7.8): To-dos, People, Files,
-// Handled for you and What changed. It is drawn only for a person with a side beside Personal, and what is on no side shows
-// under every choice.
+// The one side choice, the header's "Filter by side", narrows every list that can hold both sides (design 6.32, 7.8): To-dos,
+// People, Files, Handled for you and What changed, none of which draws a side control of its own. It is drawn only for a person
+// with a side beside Personal, and what is on no side shows under every choice.
 
 beforeEach(() => {
   besidePane();
@@ -32,8 +34,18 @@ const justMe: Routes = {
   "GET projects": () => [project(PERSONAL, "Personal"), project("PRJ-garden", "Garden", { parent: PERSONAL })],
 };
 
-const group = () => screen.queryByRole("radiogroup", { name: "Show" });
-const choose = async (name: string) => userEvent.setup().click(await screen.findByRole("radio", { name }));
+/** The screen as the app draws it, with "Filter by side" in the header above it. */
+const renderApp = (screenUi: ReactNode) =>
+  renderScreen(
+    <>
+      <SideControl />
+      {screenUi}
+    </>,
+  );
+const group = () => screen.queryByRole("button", { name: /^Filter by side/ });
+const choose = async (name: string) => pickSide(userEvent.setup(), name);
+/** No list draws a side control of its own beside its heading: the side is the header's, for every screen. */
+const noOwnControl = (heading: HTMLElement) => expect(within(heading.closest("[data-page-header]") as HTMLElement).queryByRole("button", { name: /side/i })).toBeNull();
 
 // ---- To-dos ------------------------------------------------------------------------------------------------------------
 
@@ -68,18 +80,16 @@ const todos: Routes = {
   "GET people": () => [person("P-1", "Quinn Sample")],
 };
 
-test("To-dos has the filter beside its heading, and a side shows its own to-dos and those on no side", async () => {
-  const user = userEvent.setup();
+test("To-dos follows Filter by side with no side control of its own, and a side shows its own to-dos and those on no side", async () => {
   fakeApi({ ...todos, ...withSide });
   renderApp(<OpenItems />);
   expect(await screen.findByText("Water the beans")).toBeInTheDocument();
-  const heading = screen.getByRole("heading", { name: "To-dos and questions" });
-  expect(heading.closest("[data-page-header]")).toContainElement(await screen.findByRole("radiogroup", { name: "Show" }));
-  await user.click(screen.getByRole("radio", { name: /^Personal(,|$)/ }));
+  noOwnControl(screen.getByRole("heading", { name: "To-dos and questions" }));
+  await choose("Personal");
   await waitFor(() => expect(screen.queryByText("Quote the sofa")).toBeNull());
   expect(screen.getByText("Water the beans")).toBeInTheDocument();
   expect(screen.getByText("Renew the licence")).toBeInTheDocument();
-  await user.click(screen.getByRole("radio", { name: new RegExp(`^${SHOP_NAME}(,|$)`) }));
+  await choose(SHOP_NAME);
   expect(await screen.findByText("Quote the sofa")).toBeInTheDocument();
   expect(screen.queryByText("Water the beans")).toBeNull();
 });
@@ -100,13 +110,12 @@ const folks = [
 ];
 const people: Routes = { "GET people": () => folks, "GET organizations": () => [] };
 
-test("People has the filter, and a side shows its people and those on no known side", async () => {
-  const user = userEvent.setup();
+test("People follows Filter by side, and a side shows its people and those on no known side", async () => {
   fakeApi({ ...people, ...withSide });
   renderApp(<People />);
   expect(await screen.findByRole("link", { name: "Ben Person" })).toBeInTheDocument();
-  expect(await screen.findByRole("radiogroup", { name: "Show" })).toBeInTheDocument();
-  await user.click(screen.getByRole("radio", { name: /^Personal(,|$)/ }));
+  await findSideControl();
+  await choose("Personal");
   await waitFor(() => expect(screen.queryByRole("link", { name: "Ben Person" })).toBeNull());
   expect(screen.getByRole("link", { name: "Ana Person" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Cy Person" })).toBeInTheDocument();
@@ -144,13 +153,11 @@ const files: Routes = {
   "GET plugin-actions?kind=file&id=FILE-3": () => [],
 };
 
-test("Files has the filter, and a side shows the files in its projects and those in none", async () => {
-  const user = userEvent.setup();
+test("Files follows Filter by side, and a side shows the files in its projects and those in none", async () => {
   fakeApi({ ...files, ...withSide });
   renderApp(<Files />);
   expect(await screen.findByRole("listitem", { name: "fabric.pdf" })).toBeInTheDocument();
-  expect(await screen.findByRole("radiogroup", { name: "Show" })).toBeInTheDocument();
-  await user.click(screen.getByRole("radio", { name: SHOP_NAME }));
+  await choose(SHOP_NAME);
   await waitFor(() => expect(screen.queryByRole("listitem", { name: "seeds.pdf" })).toBeNull());
   expect(screen.getByRole("listitem", { name: "fabric.pdf" })).toBeInTheDocument();
   expect(screen.getByRole("listitem", { name: "licence.pdf" })).toBeInTheDocument();
@@ -172,12 +179,13 @@ const handledView = (side: string | null): S["HandledView"] => ({
   item: null,
   kept_days: 30,
   page_rows: 25,
+  more_groups: 0,
   counts: { set_aside: side ? 0 : 1, read: 0, work: 0 },
   kinds: [],
   groups: [],
 });
 
-test("Handled for you has the filter, and a side is asked of the server so its counts follow", async () => {
+test("Handled for you follows Filter by side, and a side is asked of the server so its counts follow", async () => {
   const calls = fakeApi({
     "GET handled?tab=set_aside&q=": () => handledView(null),
     [`GET handled?tab=set_aside&q=&side=${SHOP}`]: () => handledView(SHOP),
@@ -191,6 +199,36 @@ test("Handled for you has the filter, and a side is asked of the server so its c
   expect(await screen.findByText(`Nothing handled on the ${SHOP_NAME} side.`)).toBeInTheDocument();
 });
 
+test("Closed without you seeing lists and counts only the side picked, and names the mail each close rests on", async () => {
+  const close = (ref: string, title: string, side: string): S["SilentCloseView"] => ({
+    ref, kind: "assistant", how: "dropped", title, when: "2026-10-11T09:30:00+00:00", why: "the order was refunded", item: "question",
+    source: `SRC-${ref}`, source_title: `Your refund for ${title}`, side,
+  });
+  fakeApi({
+    "GET handled?tab=read&q=": () => ({ ...handledView(null), tab: "read" }),
+    [`GET handled?tab=read&q=&side=${SHOP}`]: () => ({ ...handledView(SHOP), tab: "read" }),
+    "GET silent-closes": () => ({
+      count: 2,
+      closes: [close("a", "Pay the fabric order", SHOP), close("b", "Pick a paint colour", PERSONAL)],
+      measure: { days: 14, since: "", until: "", total: 9, silent: 5, by_person: 0, approved: 0, rate: null, kinds: [{ kind: "assistant", total: 4, silent: 2 }] },
+    }),
+    "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
+    ...withSide,
+  });
+  renderApp(<Handled start="read" />);
+  const heading = await screen.findByRole("heading", { name: "Closed without you seeing" });
+  const section = heading.closest("section") as HTMLElement;
+  expect(await within(section).findByText("2 of 4 closed without you seeing them")).toBeInTheDocument();
+  await choose(SHOP_NAME);
+  await waitFor(() => expect(within(section).getAllByRole("listitem")).toHaveLength(1));
+  expect(within(section).getByText(`1 on ${SHOP_NAME} closed without you seeing it`)).toBeInTheDocument();
+  const row = within(section).getByRole("listitem");
+  expect(row).toHaveTextContent("Pay the fabric order");
+  expect(row).toHaveTextContent("From: Your refund for Pay the fabric order.");
+  expect(within(row).getByRole("button", { name: "Open it" })).toBeInTheDocument();
+  expect(within(section).queryByText("Pick a paint colour")).toBeNull();
+});
+
 test("Handled for you with nothing beside Personal has no filter", async () => {
   fakeApi({
     "GET handled?tab=set_aside&q=": () => handledView(null),
@@ -199,7 +237,7 @@ test("Handled for you with nothing beside Personal has no filter", async () => {
     ...justMe,
   });
   renderApp(<Handled start="set_aside" />);
-  await screen.findByRole("heading", { name: "Handled for you" });
+  await screen.findByRole("heading", { name: "Taken care of" });
   await waitFor(() => expect(group()).toBeNull());
 });
 
@@ -215,11 +253,12 @@ const changesRoutes: Routes = {
   "GET status": () => ({}),
 };
 
-test("What changed has the control beside its heading for a person with a side, and none otherwise", async () => {
+test("What changed draws no side control of its own: the side is Filter by side's, drawn for a person with a side and not otherwise", async () => {
   fakeApi({ ...changesRoutes, ...withSide });
   const first = renderApp(<WhatChanged />);
   const heading = await screen.findByRole("heading", { name: "What changed" });
-  expect(await within(heading.closest("[data-page-header]") as HTMLElement).findByRole("radiogroup", { name: "Show" })).toBeInTheDocument();
+  await findSideControl();
+  noOwnControl(heading);
   first.unmount();
   fakeApi({ ...changesRoutes, ...justMe });
   renderApp(<WhatChanged />);
@@ -256,11 +295,11 @@ test("What changed shows a side's own changes and those on no side, and an empty
   renderApp(<WhatChanged />);
   await waitFor(() => expect(shown("Water the beans")).toBe(true));
   expect(shown("Quote the sofa")).toBe(true);
-  await user.click(screen.getByRole("radio", { name: /^Personal(,|$)/ }));
+  await pickSide(user, "Personal");
   await waitFor(() => expect(shown("Quote the sofa")).toBe(false));
   expect(shown("Water the beans")).toBe(true);
   expect(shown("Renew the licence")).toBe(true);
-  await user.click(screen.getByRole("radio", { name: SHOP_NAME }));
+  await pickSide(user, SHOP_NAME);
   await waitFor(() => expect(shown("Quote the sofa")).toBe(true));
   expect(shown("Water the beans")).toBe(false);
   expect(shown("Renew the licence")).toBe(true);

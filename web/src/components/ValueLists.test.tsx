@@ -70,7 +70,7 @@ test("nothing shows while the lists load or when there are none, and a failure s
   unmount();
   fakeApi({ "GET lists": () => new Refuse(500, "") });
   renderApp(<ValueLists />);
-  expect(await screen.findByText("The lists didn't load.")).toBeInTheDocument();
+  expect(await screen.findByText("The lists couldn't be loaded.")).toBeInTheDocument();
 });
 
 test("Rename edits the value in place, sends it, and offers Undo", async () => {
@@ -296,26 +296,21 @@ const WITH_SIDE = {
   "GET projects": () => [project("PRJ-1", "Personal"), { ...project("PRJ-2", "Orchard Press"), parent: null }],
 };
 
-test("with a side, the business place holds only the project lists and the Lists page leaves them out", async () => {
+test("with a side the Lists page holds every list, the project lists too, and the business place nothing (S-1345)", async () => {
   api(WITH_SIDE);
-  const { unmount } = renderApp(<ValueLists level={3} place="business" />);
-  expect(await screen.findByText("Project status")).toBeInTheDocument();
-  expect(screen.getByText("Project group")).toBeInTheDocument();
-  expect(screen.queryByText("Stages")).toBeNull();
-  expect(screen.queryByText("Loose list")).toBeNull();
-  unmount();
   renderApp(<ValueLists level={2} />);
   expect(await screen.findByText("Stages")).toBeInTheDocument();
   expect(screen.getByText("Loose list")).toBeInTheDocument();
-  expect(screen.queryByText("Project status")).toBeNull();
-  expect(screen.queryByText("Project group")).toBeNull();
+  expect(screen.getByText("Project status")).toBeInTheDocument();
+  expect(screen.getByText("Project group")).toBeInTheDocument();
 });
 
-test("the business place shows nothing, not even a heading, when no list is a project's", async () => {
-  fakeApi({ "GET lists": () => lists().filter((list) => !list.used_by.some((use) => use.startsWith("project."))), ...WITH_SIDE });
+test("the business place shows nothing, not even a heading", async () => {
+  api(WITH_SIDE);
   renderApp(<ValueLists level={3} place="business" />);
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(screen.queryByRole("heading", { name: "Lists" })).toBeNull();
+  expect(screen.queryByText("Project status")).toBeNull();
 });
 
 test("adding a value the list already offers says so, by its name, instead of doing nothing", async () => {
@@ -336,13 +331,6 @@ test("each folded list says how many choices it holds, so nothing has to be open
   expect((await screen.findByText("Project status")).closest("summary")).toHaveTextContent("2 choices");
   expect(screen.getByText("Project group").closest("summary")).toHaveTextContent("No choices yet");
   expect(screen.getByText("Stages").closest("summary")).toHaveTextContent("1 choice");
-});
-
-test("on the business page the lists have no second intro line", async () => {
-  api({ "GET setup/business": () => ({ business: true, name: "Shop", personal: "PRJ-1", sides: [{ project: "PRJ-2", kind: "business", name: "Shop", removable: false, filed: 0 }], chosen: null }) });
-  renderApp(<ValueLists place="business" level={3} />);
-  await screen.findByText("Project status");
-  expect(screen.queryByText(/Lists provide choices/)).toBeNull();
 });
 
 test("a value typed while the previous add is still answering stays in the box", async () => {

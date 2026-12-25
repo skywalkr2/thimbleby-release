@@ -30,17 +30,21 @@ export function authorshipCounts(spans: S["AuthorSpan"][]) {
   return counts;
 }
 
-/** `quiet` keeps a section nobody asked for off the page until it has text or a draft waiting for review. */
-export function TextSection(props: { kind: string; id: string; field: string; help?: string; quiet?: boolean; onReview: Review }) {
+/** `quiet` keeps a section nobody asked for off the page until it has text or a draft waiting for review. `occurrence` is the date of
+ * a repeating entry the page is on: the text is that date's, and what is written goes with it, whatever date the page is on by the time
+ * it is saved. */
+export function TextSection(props: { kind: string; id: string; field: string; help?: string; quiet?: boolean; occurrence?: string | null; onReview: Review }) {
   const { t, tn } = useWords();
   const labelOf = useFieldLabel();
   const act = useAct();
   const { kind, id, field } = props;
   const base = useId();
-  const text = useQuery({ queryKey: ["text", kind, id, field], queryFn: () => api.text(kind, id, field) });
-  const failure = useLoadFailure(text);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [writtenFor, setWrittenFor] = useState<string | null>(null);
+  const date = editing ? writtenFor : (props.occurrence ?? null);
+  const text = useQuery({ queryKey: ["text", kind, id, field, date], queryFn: () => api.text(kind, id, field, date) });
+  const failure = useLoadFailure(text);
   const [saving, setSaving] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -53,6 +57,7 @@ export function TextSection(props: { kind: string; id: string; field: string; he
 
   const startEdit = () => {
     setDraft(data?.text ?? "");
+    setWrittenFor(props.occurrence ?? null);
     setEditing(true);
   };
   const stopEdit = () => {
@@ -62,13 +67,10 @@ export function TextSection(props: { kind: string; id: string; field: string; he
   const save = async () => {
     setSaving(true);
     const result = await act(
-      () => api.editText({ kind, id, field, text: draft }),
+      () => api.editText({ kind, id, field, text: draft, ...(writtenFor ? { occurrence: writtenFor } : {}) }),
       (done) => ({
         message: t("text.saved"),
-        undo: async () => {
-          const report = await api.undo(done.changeset);
-          if (!report.restored.length) throw new Error("not undone");
-        },
+        undo: () => api.undo(done.changeset),
       }),
     );
     setSaving(false);
@@ -124,7 +126,7 @@ export function TextSection(props: { kind: string; id: string; field: string; he
           </FormField>
         ) : data.text.trim() ? (
           <div className="text-body">
-            <SafeText text={data.text} />
+            <SafeText asWritten text={data.text} />
           </div>
         ) : blank ? null : (
           <EmptyState text={t("text.empty")} />
@@ -169,6 +171,7 @@ function VersionRow(props: { version: S["TextVersionView"]; current: number | nu
     status,
     source,
     tn("text.words", version.words),
+    ...(version.day ? [t("text.for_day", { date: day(version.day) })] : []),
     ...(version.created_at ? [day(version.created_at)] : []),
     ...(version.number === props.current ? [t("text.shown_now")] : []),
   ];

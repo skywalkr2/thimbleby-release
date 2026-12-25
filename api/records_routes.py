@@ -4,6 +4,7 @@ and a fact that need more than a record's own fields."""
 from __future__ import annotations
 
 import os
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
@@ -13,7 +14,7 @@ from api.schemas import (
     AreaDismissed,
     AreaKeep,
     AreaKept,
-    AreaReadersIn,
+    AreaReaderIn,
     FilingItem,
     FilingKept,
     FilingMove,
@@ -21,20 +22,49 @@ from api.schemas import (
     FilingQuestion,
     FilingQuestions,
     FilingSide,
+    FilingWronged,
+    FilingWrongSide,
     ProjectKnowsView,
     ProjectReading,
+    SamePersonAnswer,
+    SamePersonAnswered,
+    SamePersonAsk,
+    SamePersonAsks,
+    SamePersonJoin,
+    SamePersonLost,
+    SamePersonMoves,
+    SamePersonPreview,
     SeriesPageView,
     UnfiledFile,
     UnfiledItem,
     UnfiledView,
+    WhoseAnswer,
+    WhoseAnswered,
+    WhoseCandidate,
+    WhoseItem,
+    WhoseQuestion,
+    WhoseQuestions,
+    WhoseWrong,
 )
 from api.scoped import read_scoped
-from engine import area_readers, areas, filing, project_knows, series_page
-from engine import settings as config_screens
+from engine import (
+    area_readers,
+    areas,
+    filing,
+    likely_same,
+    offer_mail,
+    person_same,
+    project_knows,
+    series_page,
+    shared_mailbox,
+    sides,
+    whose,
+)
 from engine import unfiled as unfiled_module
 from engine.applier import apply_as_person
 from engine.config import Config, ConfigError, load_config
-from engine.route_words import said
+from engine.names import People
+from engine.route_words import needs_headers, refusal_words, said
 from engine.storage import Store, StoreError
 from engine.today import zone
 from engine.worker import Events, Worker
@@ -81,8 +111,8 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
             ops = unfiled_module.file_ops(view, [(i.kind, i.id, i.read_version) for i in body.items], body.project)
             cs_id = apply_as_person(store, cfg, ops, "Filed under a project on screen")
         except (StoreError, ValueError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         return Applied(changeset=cs_id)
 
     @r.get("/filing/questions")
@@ -121,9 +151,30 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
                 [(i.kind, i.id, i.read_version) for i in body.keep],
             )
         except (StoreError, ValueError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         return FilingMoved(changeset=done.changeset, count=done.count, rule=done.rule, kept=done.kept)
+
+    @r.post("/filing/wrong-side")
+    def filing_wrong_side(body: FilingWrongSide) -> FilingWronged:
+        """Say an item the assistant filed by its own judgment is on the wrong side: it moves to the chosen side (with
+        the other items of its message or thread when asked) as the person's own change with Undo, and one describing
+        lesson is recorded and active at once."""
+        try:
+            done = filing.wrong_side(
+                store,
+                cfg,
+                body.side,
+                body.kind,
+                body.id,
+                body.read_version,
+                with_message=body.with_message,
+                now=worker.now(),
+            )
+        except (StoreError, ValueError) as err:
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
+        return FilingWronged(changeset=done.changeset, count=done.count, lesson=done.lesson)
 
     @r.post("/filing/keep")
     def filing_keep(body: FilingMove) -> FilingKept:
@@ -133,9 +184,168 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
                 store, cfg, body.side, [(i.kind, i.id, i.read_version) for i in body.items], worker.now()
             )
         except (StoreError, ValueError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         return FilingKept(signal=made)
+
+    @r.get("/whose")
+    def whose_questions() -> WhoseQuestions:
+        """Who something is from, and which side they are on: one question for each sender, for what was made with its
+        place left open (design 6.7)."""
+        view = store.read()
+        people = People(store, cfg)
+        names = sides.side_names(view, cfg)
+        return WhoseQuestions(
+            questions=[
+                WhoseQuestion(
+                    key=a.key,
+                    about=a.about,
+                    name=a.name,
+                    address=a.address,
+                    person=a.person,
+                    person_name=people.name(a.person) if a.person else None,
+                    forged=a.forged,
+                    items=[WhoseItem(kind=i.kind, id=i.id, text=i.text) for i in a.items],  # type: ignore[arg-type]
+                    candidates=[WhoseCandidate(person=c.person, name=c.name, why=c.why) for c in a.candidates],
+                )
+                for a in whose.asks(store, cfg, view)
+            ],
+            sides=[FilingSide(side=s, name=names[s]) for s in sides.side_ids(view, cfg) if s in names],
+        )
+
+    @r.post("/whose/answer")
+    def whose_answer(body: WhoseAnswer) -> WhoseAnswered:
+        """Answer one of those questions, as the person's own change with Undo: it is kept on the person's own record
+        (or as the rule for a sender that is no person), and what waited for it is filed in the same step."""
+        try:
+            done = shared_mailbox.answer(
+                store,
+                cfg,
+                body.key,
+                person=body.person,
+                name=body.name,
+                business=body.business,
+                on=body.sides,
+                distinct=bool(body.distinct),
+                ws=ws,
+                now=worker.now(),
+            )
+        except (StoreError, ValueError) as err:
+            raise HTTPException(status_code=409, detail=refusal_words(err), headers=needs_headers(err)) from None
+        events.wrote()
+        return WhoseAnswered(
+            changeset=done.changeset,
+            person_name=People(store, cfg).name(done.person) if done.person else None,
+            count=done.filed,
+            side=sides.side_names(store.read(), cfg).get(done.side) if done.side else None,
+        )
+
+    @r.post("/whose/wrong")
+    def whose_wrong(body: WhoseWrong) -> Applied:
+        """ "That's wrong" on an item filed from one of those answers: the answer is taken back, what it filed waits
+        again with its place open, and the question is asked again; the person's own change with Undo."""
+        try:
+            change = whose.ask_again(store, cfg, body.kind, body.id, now=worker.now())
+        except (StoreError, ValueError) as err:
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
+        return Applied(changeset=change)
+
+    @r.get("/same-person")
+    def same_person_asks() -> SamePersonAsks:
+        """The questions that wait about whether two entries, or a sender and an entry, are one person (design
+        6.11)."""
+        view, people = store.read(), People(store, cfg)
+        return SamePersonAsks(
+            questions=[
+                SamePersonAsk(
+                    key=a.key,
+                    person=a.person,
+                    person_name=people.name(a.person),
+                    other=a.other,
+                    name=people.name(a.other) if a.other else a.name,
+                    address=a.address,
+                    why=a.why,
+                    shared=a.shared,
+                )
+                for a in likely_same.asks(store, cfg, view)
+            ]
+        )
+
+    @r.post("/same-person/answer")
+    def same_person_answer(body: SamePersonAnswer) -> SamePersonAnswered:
+        """Answer one of those questions, as the person's own change with Undo. Yes makes one entry, or puts the
+        sender's address on the entry there is; no is kept, and that pair is never asked about again."""
+        try:
+            done = likely_same.answer(ws, store, cfg, body.key, body.same, keep=body.keep)
+        except (StoreError, ValueError) as err:
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
+        return SamePersonAnswered(
+            changeset=done.changeset, person=done.person, person_name=People(store, cfg).name(done.person)
+        )
+
+    @r.get("/same-person/preview")
+    def same_person_preview(person: str, other: str) -> SamePersonPreview:
+        """What making one entry of two would do: what moves to `person`, what it gets, what is lost because both have
+        it, and why it can't be done when it can't. Changes nothing."""
+        try:
+            found = person_same.preview(store, cfg, person, other)
+        except StoreError as err:
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        names = sides.side_names(store.read(), cfg)
+        return SamePersonPreview(
+            person=person,
+            person_name=found.kept.data["full_name"],
+            other=other,
+            other_name=found.other.data["full_name"],
+            read_version=found.kept.version,
+            other_read_version=found.other.version,
+            problem=found.problem,
+            moves=[SamePersonMoves(kind=k, count=n) for k, n in found.moves],
+            reach=found.reach,
+            names=found.names,
+            sides=[names.get(s, s) for s in found.sides],
+            lost=[_lost(x, names) for x in found.lost],
+            rules=found.rules,
+            approved=found.approved,
+            into_you=found.into_you,
+        )
+
+    def _lost(lost: person_same.Lost, names: dict[str, str]) -> SamePersonLost:
+        """A detail both entries have, with an organization, a team or a side by its name."""
+        view = store.read()
+
+        def shown(value: Any) -> str:
+            for kind in ("organization", "team", "project"):
+                found = view.get(kind, value) if isinstance(value, str) else None
+                if found is not None:
+                    return str(found.data["name"])
+            return str(value)
+
+        return SamePersonLost(
+            field=lost.field, side=names.get(lost.side or ""), kept=shown(lost.kept), lost=shown(lost.other)
+        )
+
+    @r.post("/same-person/join")
+    def same_person_join(body: SamePersonJoin) -> SamePersonAnswered:
+        """Make one entry of two, as the person's own change: everything that names `other` names `person`, and `other`
+        is removed. Undo puts both back. Refused when either changed since the preview."""
+        try:
+            change = person_same.join(
+                ws,
+                store,
+                cfg,
+                body.person,
+                body.other,
+                read_version=body.read_version,
+                other_read_version=body.other_read_version,
+            )
+        except (StoreError, ValueError) as err:
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
+        name = People(store, cfg).name(body.person)
+        return SamePersonAnswered(changeset=change, person=body.person, person_name=name)
 
     @r.post("/areas/keep")
     def keep_area(body: AreaKeep) -> AreaKept:
@@ -144,20 +354,23 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
         try:
             kept = areas.keep(store, cfg, body.offer, body.name)
         except (StoreError, ValueError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        offer_mail.settle(store, cfg, worker.now())  # the mail that waited with it is read, filed under the area
+        events.wrote()
+        worker.poke()
         return AreaKept(project=kept.project, filed=kept.filed, started=kept.started)
 
     @r.post("/areas/dismiss")
     def dismiss_area(body: AreaDismiss) -> AreaDismissed:
         """Turn an offered area down for good: the offer is marked dismissed as the person's own edit with Undo, and no
-        later reading offers the same items or the same name again."""
+        later reading offers the same items or the same name again. Its mail goes to the Set aside folder."""
         try:
             changeset = areas.dismiss(store, cfg, body.offer)
         except (StoreError, ValueError) as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
-        return AreaDismissed(changeset=changeset)
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        moved = offer_mail.turned_down(store, cfg, body.offer, worker.now())
+        events.wrote()
+        return AreaDismissed(changeset=changeset, mail=moved)
 
     @r.get("/series/{series_id}/page")
     def series(series_id: str) -> SeriesPageView:
@@ -188,49 +401,24 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
         return ProjectKnowsView(**found)
 
     @r.post("/projects/{project_id}/readers")
-    def set_area_readers(project_id: str, body: AreaReadersIn) -> ProjectReading:
-        """Say which AI accounts may read an area: the accounts ticked take the area's own level of content and the rest
-        don't (the area gets a level of its own the first time one is left out), the one way content levels already say
-        who reads what. The settings are saved as the person's own change and the area's levels are a recorded edit with
-        Undo; ticking the same accounts again puts it back. Refused for a project that isn't an area, an account that
+    def set_area_reader(project_id: str, body: AreaReaderIn) -> ProjectReading:
+        """Say whether one AI account may read an area: ticked, it takes the area's own level of content; unticked, it
+        doesn't (the area gets a level of its own the first time). Every other account stays as it is now, so two
+        presses or two open windows both hold. The settings and the change that records the choice are saved together,
+        and its Undo gives back only this account's reading. Refused for a project that isn't an area, an account that
         couldn't read one, and an account a level above the area keeps out."""
-        view = store.read()
-        project = view.get("project", project_id)
+        project = store.read().get("project", project_id)
         if project is None:
             raise HTTPException(status_code=404, detail=said("routes.there_is_no_project_project", project=project_id))
         if not project.data.get("area"):
             raise HTTPException(status_code=409, detail=said("routes.only_an_area_of_life_has_accounts"))
         try:
-            made = area_readers.plan(view, current(), project_id, body.accounts)
-        except ValueError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        if made.changes:
-            changes: dict[str, object] = {}
-            if made.new_level is not None:
-                changes["ai.content_levels"] = {**current().ai.content_levels, made.new_level[0]: made.new_level[1]}
-            for name, levels in made.provider_levels.items():
-                changes[f"ai.providers.{name}.content_levels"] = levels
-            try:
-                config_screens.save(
-                    ws,
-                    cfg,
-                    store,
-                    changes=changes,
-                    reset=[],
-                    read_fingerprint=config_screens.fingerprint(ws.config_dir),
-                    env=dict(os.environ),
-                    allow=("ai.providers.", "ai.content_levels"),
-                )
-                if made.project_levels is not None:
-                    op = {
-                        "op": "record.edit",
-                        "record": {"kind": "project", "id": project_id},
-                        "fields": {"content_levels": made.project_levels},
-                        "read_version": project.version,
-                    }
-                    apply_as_person(store, cfg, [op], "Chose who may read an area")
-            except (StoreError, config_screens.SettingsError) as err:
-                raise HTTPException(status_code=409, detail=str(err)) from None
+            made = area_readers.choose(
+                ws, store, current, project_id, body.account, body.may_read, env=dict(os.environ)
+            )
+        except (ValueError, StoreError) as err:
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        if made is not None:
             events.changed()
         return ProjectReading(**project_knows.reading_of(store.read(), current(), project_id))
 

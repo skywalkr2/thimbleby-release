@@ -1,8 +1,8 @@
 // Where a person was in What changed (design 7.3): the view they chose, kept for the browser tab's session so coming back from
 // another screen shows the same view. The chosen row is kept by `review-place`, under `CHANGES_ROW`.
-export type ChangesView = "all" | "decision" | "unchecked" | "checked";
+export type ChangesView = "all" | "decision" | "new";
 
-export const CHANGES_VIEWS: readonly ChangesView[] = ["all", "decision", "unchecked", "checked"];
+export const CHANGES_VIEWS: readonly ChangesView[] = ["all", "decision", "new"];
 
 /** The key `review-place` keeps What changed's chosen row under. */
 export const CHANGES_ROW = "changes#row";

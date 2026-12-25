@@ -191,7 +191,7 @@ test.describe("the briefing page", () => {
     await serve(page, { brief: brief({ quiet: false, coverage: never(), revision: "w1" }), asked: 0, queue: [] });
     await page.setViewportSize({ width: 1440, height: 900 });
     await openScreen(page, "today");
-    await expect(page.locator("[data-brief-sentence]")).toContainText("Limited coverage: still waiting on Studio calendar.");
+    await expect(page.locator("[data-brief-sentence]")).toContainText("Not up to date: Studio calendar.");
     await expect(page.locator("[data-brief-sentence]")).not.toContainText("No decisions need you");
     await page.locator("[data-brief]").getByRole("button", { name: "Read the briefing" }).click();
     await opened(page);
@@ -259,9 +259,9 @@ test.describe("the briefing page", () => {
       await opened(page);
       await page.locator('[data-part="coming"]').getByRole("button", { name: /Open preparation/ }).click();
       await expect(page.getByRole("region", { name: "Before the meeting" })).toBeVisible();
-      await page.getByRole("button", { name: "Back to briefing" }).click();
+      await page.getByRole("link", { name: "Back to Daily briefing" }).click();
       await opened(page);
-      await page.getByRole("button", { name: "Back to Today" }).click();
+      await page.getByRole("link", { name: "Back to Today" }).click();
       await expect(page.locator("[data-brief]")).toBeVisible();
     }
     // The only write is the mark that the morning brief was shown, made by the card on Today, once for the day; the page itself writes
@@ -293,7 +293,7 @@ test.describe("the briefing page", () => {
     else if (availability === "unknown") await expect(known).toContainText("Availability · someone hasn't answered");
     else await expect(known).not.toContainText("Availability");
     await shot(page, "meeting-prep-from-briefing-1440");
-    await page.getByRole("button", { name: "Back to briefing" }).click();
+    await page.getByRole("link", { name: "Back to Daily briefing" }).click();
     await opened(page);
   });
 
@@ -375,7 +375,7 @@ test.describe("the briefing page", () => {
     await read.click();
     await opened(page);
     await expect(heading(page)).toBeFocused();
-    await page.getByRole("button", { name: "Back to Today" }).click();
+    await page.getByRole("link", { name: "Back to Today" }).click();
     await expect(page.locator("[data-brief]")).toBeVisible();
     await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThan(place - 4);
     expect(await page.evaluate(() => Math.round(window.scrollY))).toBeLessThan(place + 4);
@@ -393,8 +393,8 @@ test.describe("the briefing page", () => {
       await openScreen(page, "briefing");
       await expect(page.locator("[data-briefing-state]")).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
-      // The side selector is in the header at every width.
-      await expect(page.locator("[data-page-header]").getByText("All", { exact: true }).first()).toBeVisible();
+      // The one control that chooses the side is on the page at every width: in the app's header, or the strip under it on a phone.
+      await expect(page.getByRole("button", { name: /^Filter by side: / })).toBeVisible();
       // A material gap is one summary near the top on a phone, and sits in the side panel alone beside the page.
       const summary = page.locator("[data-gap-summary]");
       if (size.columns === 1) {
@@ -441,11 +441,11 @@ test.describe("the briefing page", () => {
     await expect(page.locator("[data-briefing-quiet]")).toHaveAttribute("data-briefing-quiet", "quiet");
     await shot(page, "briefing-quiet-390");
 
-    // The header, selector included, is drawn while the brief is still being read.
+    // The title and the side's control are drawn while the brief is still being read.
     await page.route(/\/api\/brief(\?.*)?$/, () => undefined);
     await page.reload();
     await expect(heading(page)).toBeVisible();
-    await expect(page.locator("[data-page-header]").getByText("All").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Filter by side: / })).toBeVisible();
   });
 
   test("at 1024px the busy day shows the side panel headed Source coverage, with no Prepared at in it", async ({ page }) => {

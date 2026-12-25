@@ -44,3 +44,18 @@ export function FormField(
     </div>
   );
 }
+
+/** A group of controls under one label (a list of rows that is not one control): the label looks exactly like a field's, and
+ *  the group is named by it for screen readers. */
+export function FieldGroup(props: { label: ReactNode; children: ReactNode; className?: string } & Omit<HTMLAttributes<HTMLDivElement>, "children" | "className">) {
+  const { label, children, className, ...rest } = props;
+  const id = useId();
+  return (
+    <div {...rest} role="group" aria-labelledby={id} className={[styles.field, className ?? ""].filter(Boolean).join(" ")} data-field-group="">
+      <span id={id} className={styles.label}>
+        {label}
+      </span>
+      {children}
+    </div>
+  );
+}

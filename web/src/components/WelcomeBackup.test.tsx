@@ -220,9 +220,53 @@ test("a folder that did not check out is not where the list starts", async () =>
   await chooseFolder(user, "/nowhere");
   await screen.findByText(/That folder won't work/);
   await user.click(screen.getByRole("button", { name: "Choose a folder" }));
-  // A folder that isn't a good one is not where the list starts.
-  expect(await screen.findByText("Your home folder")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Go up one folder" })).toBeDisabled();
+  // A folder that isn't a good one is not where the list starts: it starts at home.
+  expect(await screen.findByText("Your home folder")).toHaveAttribute("aria-current", "location");
+});
+
+test("up from the home folder is This computer, which lists the other drives; one opens and a folder on it is used, and the same disk is said (S-1800)", async () => {
+  const user = userEvent.setup();
+  const USB = { name: "USB STICK", path: "/media/me/USB STICK", home: false };
+  const calls = api({
+    "GET setup/folders": () => ({ path: "/home/me", parent: null, folders: ["Documents"], home: true, trail: [ME] }),
+    "GET setup/folders?top=true": () => ({ path: "", parent: null, folders: [], top: true, places: [ME, USB], trail: [] }),
+    [`GET setup/folders?path=${enc(USB.path)}`]: () => ({ path: USB.path, parent: null, folders: ["Backups"], trail: [USB] }),
+    [`GET setup/folders?path=${enc(`${USB.path}/Backups`)}`]: () => ({ path: `${USB.path}/Backups`, parent: USB.path, folders: [], trail: [USB, { name: "Backups", path: `${USB.path}/Backups`, home: false }] }),
+    [`GET setup/folders?path=${enc("/home/me/Documents")}`]: () => ({ path: "/home/me/Documents", parent: "/home/me", folders: [], trail: [ME, { name: "Documents", path: "/home/me/Documents", home: false }] }),
+    [`GET setup/folder-check?path=${enc(`${USB.path}/Backups`)}`]: () => ({ path: `${USB.path}/Backups`, ok: true, problem: null, free_mb: 500, same_disk: false }),
+    [`GET setup/folder-check?path=${enc("/home/me/Documents")}`]: () => ({ path: "/home/me/Documents", ok: true, problem: null, free_mb: 500, same_disk: true }),
+  });
+  open();
+  await folderBox(user);
+  const choose = await screen.findByRole("button", { name: "Choose a folder" });
+  await user.click(choose);
+  let dialog = await screen.findByRole("dialog", { name: "Choose a folder" });
+  await within(dialog).findByText("Your home folder");
+  // Up from home is the computer's top level: the home folder and the drive plugged in. Nothing there is used as a folder.
+  await user.click(within(dialog).getByRole("button", { name: "Go up one folder" }));
+  const places = await within(dialog).findByRole("list", { name: "Your home folder and other drives" });
+  expect(within(places).getByRole("button", { name: "Your home folder" })).toBeInTheDocument();
+  expect(within(dialog).getByText("This computer")).toHaveAttribute("aria-current", "location");
+  expect(within(dialog).getByRole("button", { name: "Use this folder" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Go up one folder" })).toBeDisabled();
+  await user.click(within(places).getByRole("button", { name: "USB STICK" }));
+  await user.click(await within(dialog).findByRole("button", { name: "Backups" }));
+  await within(dialog).findByText("There are no folders here.");
+  await user.click(within(dialog).getByRole("button", { name: "Use this folder" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByLabelText("Folder")).toHaveValue(`${USB.path}/Backups`);
+  expect(await screen.findByText("That folder works. 500 MB free.")).toBeInTheDocument();
+  expect(screen.queryByText(/same disk/)).toBeNull();
+  // A folder on the same disk as the work is allowed, and said plainly.
+  await user.click(choose);
+  dialog = await screen.findByRole("dialog", { name: "Choose a folder" });
+  await user.click(await within(dialog).findByRole("button", { name: "This computer" }));
+  await user.click(await within(await within(dialog).findByRole("list", { name: "Your home folder and other drives" })).findByRole("button", { name: "Your home folder" }));
+  await user.click(await within(dialog).findByRole("button", { name: "Documents" }));
+  await within(dialog).findByText("There are no folders here.");
+  await user.click(within(dialog).getByRole("button", { name: "Use this folder" }));
+  expect(await screen.findByText(/That folder works\. 500 MB free\. It is on the same disk as your work/)).toBeInTheDocument();
+  expect(calls.some((c) => c.route === "GET setup/folders?top=true")).toBe(true);
 });
 
 test("when a folder can't be listed the reason shows, and Start from the beginning recovers", async () => {
@@ -444,7 +488,7 @@ describe("the cloud drives found on this computer", () => {
   test("with none found it says so and asks for a folder", async () => {
     api({ ...NONE, ...drives() });
     open();
-    expect(await screen.findByText(/No cloud drive folder was found on this computer/)).toBeInTheDocument();
+    expect(await screen.findByText(/No cloud drive found\? Use a USB drive, or skip for now/)).toBeInTheDocument();
     expect(screen.getByLabelText("Folder")).toBeInTheDocument();
     // It never says none was found and then tells the person to pick a folder in their cloud drive.
     expect(screen.queryByText(/Pick a folder in your cloud drive/)).toBeNull();
@@ -539,4 +583,45 @@ test("a save goes out with the settings as the server holds them now, not as thi
   expect(await screen.findByText("Backups will go to new.")).toBeInTheDocument();
   expect(screen.queryByText(/settings changed since/)).toBeNull();
   expect(calls.find((c) => c.route === "POST setup/backup-folder")!.body).toMatchObject({ fingerprint: "fp-3" });
+});
+
+test("in Settings one Choose a folder button picks the folder and keeps it, with no box to type a path in (S-1344)", async () => {
+  const user = userEvent.setup();
+  listing = "/mnt/usb";
+  const calls = api({
+    "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
+    "POST setup/backup-folder": () => ({ fingerprint: "fp-2", made: null }),
+  });
+  renderApp(<WelcomeBackup local settings saveLabel="Use this folder for backups" />);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByRole("radio", { name: /Choose another folder/ })).toBeNull();
+  await user.click(await screen.findByRole("button", { name: "Choose a folder" }));
+  const dialog = await screen.findByRole("dialog", { name: "Choose a folder" });
+  const use = await within(dialog).findByRole("button", { name: "Use this folder" });
+  await waitFor(() => expect(use).toBeEnabled());
+  await user.click(use);
+  await waitFor(() => expect(calls.find((c) => c.route === "POST setup/backup-folder")?.body).toMatchObject({ path: "/mnt/usb" }));
+});
+
+test("on first run, copies another workspace left in the folder just chosen are offered for restore, and none are offered in Settings' own chooser", async () => {
+  const user = userEvent.setup();
+  const other = { target: "Old drive", path: "/mnt/first/old-20261001-090000", name: "old-20261001-090000", made_at: "2026-10-01T09:00:00+00:00", encrypted: false, local: false, owner_unchecked: false };
+  const calls = api({
+    "GET backups": () => ({ other_copies: [other], copies: [], targets: [], state: {}, message: "", schedule: true, switch: true, pending: null, restore_blocked: null }),
+    "POST backups/restore": () => ({ pending: { made_at: other.made_at, kind: "backup", records: 3, note: "Sign-ins aren't kept in a backup, so enter them again after the restore." }, can_restart: true }),
+  });
+  open();
+  const heading = await screen.findByRole("heading", { name: "Copies made by another copy of the app" });
+  expect(heading.closest("[data-other-copies]")).toHaveTextContent("you enter them again afterwards");
+  await user.click(screen.getByRole("button", { name: /^Restore the copy from / }));
+  await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Restore this copy" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST backups/restore")?.body).toEqual({ path: other.path, key: null }));
+  expect(await screen.findByText(/Sign-ins aren't kept in a backup, so enter them again after the restore\./)).toBeInTheDocument();
+});
+
+test("a first run with no copy of another workspace in the folder offers no restore", async () => {
+  api({ "GET backups": () => ({ other_copies: [], copies: [], targets: [], state: {}, message: "", schedule: true, switch: true, pending: null, restore_blocked: null }) });
+  open();
+  await screen.findByRole("radio", { name: /Choose another folder/ });
+  expect(screen.queryByRole("heading", { name: "Copies made by another copy of the app" })).toBeNull();
 });

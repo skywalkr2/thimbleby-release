@@ -3,6 +3,7 @@
 // record it is. Finished work is credited to the one who did it, with who said it was done, so a nudge is never completion.
 import type { ReactNode } from "react";
 import { type S } from "../lib/api";
+import { listOf } from "../lib/briefing-words";
 import { day, monthDay } from "../lib/dates";
 import { forMeeting } from "../lib/meetings";
 import { useFieldLabel } from "../lib/records";
@@ -63,6 +64,8 @@ export function RecordActivity(props: {
   shown?: number;
   /** The section's own heading is kept for a screen reader only: a tab already names it. */
   quietHeading?: boolean;
+  /** Says "Nothing has happened here yet." when everything is empty, though the history itself is drawn elsewhere on the page. */
+  emptyNote?: boolean;
 }) {
   const { t, tn, has } = useWords();
   const factLine = useFactLine();
@@ -73,13 +76,14 @@ export function RecordActivity(props: {
   const labelOf = useFieldLabel();
   // What the change was, in a word, from the op that made it; one the sheet has no word for is just a change.
   const verb = (op: string) => (has(`record.op.${op.split("#")[0]}`) ? t(`record.op.${op.split("#")[0]}`) : t("record.op.other"));
-  // A change with a word of its own (added, closed, asked) says that word; any other says which field changed, by its label, in
-  // a sentence a label of any shape fits ("changed due date on", "changed why they matter on"). The making of a record is "added".
+  // A change with a word of its own (added, closed, asked) says that word; any other names every field it changed, by their
+  // labels, in a sentence a label of any shape fits ("changed owners and due date on"). The making of a record is "added".
   const did = (e: Page["activity"][number]) => {
     const own = e.op.split("#")[0];
     const plain = own !== "record.edit" && has(`record.op.${own}`);
     if (e.made) return plain ? verb(e.op) : t("record.op.added");
-    return !plain && e.field ? t("record.did_field", { field: labelOf(e.field).toLocaleLowerCase() }) : verb(e.op);
+    const fields = e.fields ?? [];
+    return !plain && fields.length > 0 ? t("record.did_field", { field: listOf(fields.map((f) => labelOf(f).toLocaleLowerCase())) }) : verb(e.op);
   };
   // A second or later move of the same date, in the person's own history: "moved again (second time since Oct 6)".
   const movedAgain = (e: Page["activity"][number]) => {
@@ -104,7 +108,6 @@ export function RecordActivity(props: {
                   key={a.id}
                   pill={mixed ? <Pill tone="neutral">{t("unfiled.kind.action")}</Pill> : undefined}
                   title={<a href={viewHref(recordView("action", a.id))}>{fullTitle(a.text, a.due)}</a>}
-                  clamp={fullTitle(a.text, a.due)}
                   meta={joined([
                     props.how?.get(a.id),
                     !props.how?.has(a.id) && (a.owners ?? []).join(", "),
@@ -183,7 +186,6 @@ export function RecordActivity(props: {
                 key={c.id}
                 pill={<Pill tone="ok">{t("record.done")}</Pill>}
                 title={<a href={viewHref(recordView("action", c.id))}>{fullTitle(c.text)}</a>}
-                clamp={fullTitle(c.text)}
                 meta={joined([
                   (c.done_by ?? []).length ? t("record.done_by", { names: (c.done_by ?? []).join(", ") }) : t("record.closed"),
                   c.reported_by && t("record.reported_by", { name: c.reported_by }),
@@ -201,7 +203,7 @@ export function RecordActivity(props: {
             {(page.facts ?? []).map((f) => (
               <Row
                 key={f.id}
-                title={<a href={viewHref(recordView("fact", f.id))}>{factLine(f.text, f.said_by)}</a>}
+                title={<a href={viewHref(recordView("fact", f.id))}>{factLine(f.text, f.said_by, f.by_you)}</a>}
                 meta={f.as_of ? t("record.facts_as_of", { date: day(f.as_of) }) : undefined}
               />
             ))}
@@ -235,7 +237,7 @@ export function RecordActivity(props: {
           />
         </Section>
       )}
-      {wants("activity") && wants("completed") && open === 0 && completed.length === 0 && !page.repeat && earlier.length === 0 && page.activity.length === 0 && <p className="hint">{t("record.nothing_yet")}</p>}
+      {(wants("activity") || props.emptyNote) && wants("completed") && open === 0 && completed.length === 0 && !page.repeat && earlier.length === 0 && page.activity.length === 0 && <p className="hint">{t("record.nothing_yet")}</p>}
       {/* A count is said only when there is something to count, and never for a to-do's own page, which holds the to-do and no items. */}
       {showOpen && open > 0 && !props.self && <span className="sr">{tn("record.items_count", open)}</span>}
     </div>

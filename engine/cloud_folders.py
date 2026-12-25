@@ -83,6 +83,16 @@ def found(drives: Iterable[CloudFolder], home: Path, system: str | None = None) 
     return out
 
 
+def holds(drives: Iterable[CloudFolder], home: Path, folder: Path) -> bool:
+    """Whether a folder is one of the drives found on this computer, or inside one: what is kept there is kept by the
+    drive's service too, not only on this computer's disk."""
+    try:
+        at = folder.resolve()
+        return any(at.is_relative_to(d.root.resolve()) for d in found(drives, home))
+    except (OSError, RuntimeError):
+        return False
+
+
 def recommended(drives: list[Found]) -> int | None:
     """The index of the drive the guide recommends: the first that is not a work account's, so a personal workspace is
     never one click from an employer's drive. None when every drive found is a work one."""

@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from engine import brief, day_capacity, day_clashes, suggestions, today_queue
-from engine.applier import Context, Inputs, apply_as_person, apply_changeset, decline_held, release
+from engine.applier import Context, Inputs, apply_as_person, apply_changeset, decline_held, release, undo
 from engine.dispatcher import undo_changeset
 from engine.names import People
 from engine.ops import CHANGESET
@@ -137,17 +137,17 @@ def _assistant_suggests(env, action, minutes, quote):
     return cs_id, store.read().get("changeset", cs_id).data["ops"][0]
 
 
-def test_the_assistants_effort_is_held_as_a_question_and_leaving_it_is_a_signal(env):
+def test_an_effort_the_words_dont_settle_is_a_question_and_leaving_it_is_a_signal(env):
     from engine import held_ask
 
     _, cfg, store = env
     action = todo(store, cfg, "Write the report")
-    cs_id, outcome = _assistant_suggests(env, action, 120, "about two hours of work")
+    cs_id, outcome = _assistant_suggests(env, action, 120, "maybe two hours of work")
     assert outcome["status"] == "held" and "only you can set effort_minutes" in outcome["reason"]
     assert store.read().get("action", action).data.get("effort_minutes") is None
     asked = held_ask.describe(store.read(), People(store, cfg), outcome["op"])
     assert asked["ask"] == "effort" and asked["value"] == "120" and asked["from_value"] is None
-    assert asked["item"] == "Write the report" and asked["quote"] == "about two hours of work"
+    assert asked["item"] == "Write the report" and asked["quote"] == "maybe two hours of work"
 
     # Leaving it as it was is a signal the assistant learns from, and changes nothing on the to-do.
     decline_held(store, cs_id, 0)
@@ -156,7 +156,7 @@ def test_the_assistants_effort_is_held_as_a_question_and_leaving_it_is_a_signal(
     assert signal.data["changeset"] == cs_id
 
     # Keeping a suggestion makes the effort the person's own.
-    cs_id, outcome = _assistant_suggests(env, action, 45, "a short job, about 45 minutes")
+    cs_id, outcome = _assistant_suggests(env, action, 45, "a short job, maybe 45 minutes")
     release(store, cfg, cs_id, 0)
     assert store.read().get("action", action).data["effort_minutes"] == 45
 
@@ -193,9 +193,21 @@ def _assistant_adds_and_suggests(env, quote, minutes=90):
     return cs_id, store.read().get("changeset", cs_id).data["ops"]
 
 
-def test_an_effort_suggested_for_a_to_do_added_in_the_same_answer_is_held_and_kept_with_the_new_to_do(env):
+def test_an_effort_the_words_say_is_set_with_undo_and_one_already_set_is_only_asked_about(env):
     _, cfg, store = env
-    quote = "Write the quarterly report, it is about a day and a half of work"
+    action = todo(store, cfg, "Write the report")
+    cs_id, outcome = _assistant_suggests(env, action, 120, "about two hours of work")
+    assert outcome["status"] == "applied"
+    assert store.read().get("action", action).data["effort_minutes"] == 120
+    _, again = _assistant_suggests(env, action, 45, "a short job, about 45 minutes")
+    assert again["status"] == "held" and store.read().get("action", action).data["effort_minutes"] == 120
+    undo(store, cs_id)
+    assert store.read().get("action", action).data.get("effort_minutes") is None
+
+
+def test_an_effort_suggested_for_a_to_do_added_in_the_same_answer_is_asked_and_kept_with_the_new_to_do(env):
+    _, cfg, store = env
+    quote = "Write the quarterly report, it is maybe a day and a half of work"
     cs_id, outcomes = _assistant_adds_and_suggests(env, quote, 90)
     assert [o["status"] for o in outcomes] == ["applied", "held"]
     (new,) = [a for a in store.read().list("action") if a.data["text"] == "Write the quarterly report"]
@@ -208,7 +220,7 @@ def test_the_held_effort_names_the_new_to_do_and_leaving_it_is_a_signal(env):
     from engine import held_ask
 
     _, cfg, store = env
-    cs_id, outcomes = _assistant_adds_and_suggests(env, "Write the quarterly report, about two hours of work", 120)
+    cs_id, outcomes = _assistant_adds_and_suggests(env, "Write the quarterly report, maybe two hours of work", 120)
     asked = held_ask.describe(store.read(), People(store, cfg), outcomes[1]["op"])
     assert asked["ask"] == "effort" and asked["value"] == "120" and asked["item"] == "Write the quarterly report"
     decline_held(store, cs_id, 1)
@@ -364,6 +376,15 @@ def test_a_clash_line_names_both_calendars_and_times_and_its_fine_mark_hides_onl
     assert [x.text for x in clashes()] == ["Sync"]
     assert suggestions.take_back(store, made)
     assert [x.text for x in clashes()] == ["Standup", "Sync"]
+
+
+def test_a_clash_with_one_date_of_a_repeating_entry_names_that_date(env):
+    ws, cfg, store = env
+    meeting(store, "Stand-up", f"{day(-3)}T10:00:00+00:00", f"{day(-3)}T10:30:00+00:00", repeat={"every": "day"})
+    connected(store, "a", "Review", f"{day(2)}T10:15:00+00:00", f"{day(2)}T11:00:00+00:00")
+    (line,) = [x for x in today_queue.queue(ws, store, cfg, NOW) if x.kind == "clash"]
+    assert (line.text, line.other) == ("Stand-up", "Review")
+    assert (line.occurrence or "")[:10] == day(2) and line.other_occurrence is None
 
 
 def test_a_clash_that_has_already_ended_today_is_left_out(env):

@@ -1,11 +1,12 @@
-// Report a problem: the person writes what happened, sees exactly what will be sent (their words, their reply address, the
-// app's version and system, and the recent problems the app kept, already masked by the server), and presses Send. Nothing
-// leaves before that. The app's own server sends it to the makers' web form; a failure says why in words and offers Try
-// again and Copy the report, which puts the same text on the clipboard so the person can mail it themselves.
+// The one form that sends something to the makers: a problem report, an idea or a comment, or the alpha's numbers. The person
+// writes it, sees exactly what will be sent (their words, their reply address, the app's version and system, and, for a problem
+// only, the recent problems and log lines the app kept, already masked by the server), and presses Send. For the other kinds
+// none of those lines are asked for. Nothing leaves before Send. The app's own server sends it to the makers' web form; a failure says why in words and offers Try
+// again and a copy, which puts the same text on the clipboard so the person can mail it themselves.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { Heading } from "react-aria-components";
-import { api } from "../lib/api";
+import { api, ApiError, type S } from "../lib/api";
 import { copyMessage } from "../lib/copy";
 import { problemLines } from "../lib/problem-lines";
 import { useToasts } from "../lib/toasts";
@@ -17,6 +18,38 @@ import { DialogFooter, ModalPanel } from "./ModalPanel";
 
 /** The most characters of the problem lines the form takes. */
 const PROBLEMS_MAX = 20000;
+export type ToMakers = S["ReportSend"]["kind"];
+
+/** What each kind is called on the form. */
+const WORDS: Record<ToMakers, { title: string; words: string; subject: string; what: string; copy: string; sent: string; factsFailed: string }> = {
+  problem: {
+    title: "report.title",
+    words: "report.words",
+    subject: "report.subject",
+    what: "report.what",
+    copy: "report.copy",
+    sent: "report.sent",
+    factsFailed: "report.facts_failed",
+  },
+  comment: {
+    title: "feedback.title",
+    words: "feedback.message",
+    subject: "report.comment.subject",
+    what: "report.comment.what",
+    copy: "report.comment.copy",
+    sent: "report.comment.sent",
+    factsFailed: "report.facts_failed_later",
+  },
+  numbers: {
+    title: "report.numbers.title",
+    words: "report.numbers.words",
+    subject: "report.numbers.subject",
+    what: "report.numbers.what",
+    copy: "report.numbers.copy",
+    sent: "report.numbers.sent",
+    factsFailed: "report.facts_failed_later",
+  },
+};
 const ADDRESS = /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/;
 
 /** The lines cut at a whole line when they are longer than the form takes, so the preview and the send are the same text. */
@@ -26,10 +59,19 @@ function fit(lines: string): string {
   return cut.slice(0, Math.max(0, cut.lastIndexOf("\n")));
 }
 
-export function ReportProblem(props: { onClose: () => void; /** Words to start the report with, which the person may change; they are shown in what will be sent. */ initialWords?: string }) {
+export function ReportProblem(props: {
+  onClose: () => void;
+  /** What is being sent; a problem report unless said. */
+  kind?: ToMakers;
+  /** Words to start with, which the person may change; they are shown in what will be sent. */
+  initialWords?: string;
+}) {
   const { t, tn } = useWords();
   const { push } = useToasts();
   const base = useId();
+  const kind = props.kind ?? "problem";
+  const isProblem = kind === "problem";
+  const said = WORDS[kind];
   const [words, setWords] = useState(props.initialWords ?? "");
   const [reply, setReply] = useState("");
   const [replyTouched, setReplyTouched] = useState(false);
@@ -43,9 +85,13 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
   const [failed, setFailed] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
 
-  const facts = useQuery({ queryKey: ["report-facts"], queryFn: () => api.reportFacts(), gcTime: 0 });
-  const recent = useQuery({ queryKey: ["feedback-problems"], queryFn: () => api.feedbackProblems(), gcTime: 0 });
-  const found = recent.data?.problems ?? [];
+  const facts = useQuery({ queryKey: ["report-facts", kind], queryFn: () => api.reportFacts(kind), gcTime: 0 });
+  const recent = useQuery({ queryKey: ["feedback-problems"], queryFn: () => api.feedbackProblems(), gcTime: 0, enabled: isProblem });
+  // What only a problem report carries: for the other kinds there is none of it, whatever the app holds.
+  const found = isProblem ? (recent.data?.problems ?? []) : [];
+  const logLines = isProblem ? (facts.data?.details ?? "") : "";
+  const offeredAnswer = isProblem ? (facts.data?.answer ?? "") : "";
+  const slowOffered = isProblem ? (facts.data?.slow_screens ?? []) : [];
 
   // The person's own address is offered once it is known, unless they have already typed in the field.
   const offered = facts.data?.reply_to ?? "";
@@ -54,19 +100,23 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
   }, [offered, replyTouched]);
 
   const addProblems = withProblems && found.length > 0;
-  const details = withDetails ? (facts.data?.details ?? "") : "";
-  const offeredAnswer = facts.data?.answer ?? "";
+  const details = withDetails ? logLines : "";
   const answer = withAnswer ? offeredAnswer : "";
-  const slow = [...new Map((facts.data?.slow_screens ?? []).map((x) => [x.fingerprint, x])).values()];
+  const slow = [...new Map(slowOffered.map((x) => [x.fingerprint, x])).values()];
   const slowIn = slow.filter((x) => !leftOut.includes(x.fingerprint));
   const problems = addProblems ? fit(problemLines(found, t).join("\n")) : "";
   const replyTrimmed = reply.trim();
   const replyBad = replyTrimmed !== "" && !ADDRESS.test(replyTrimmed);
   // The form never waits for the facts: the app adds its own version and system when it sends.
-  const ready = words.trim() !== "" && !replyBad;
+  // The form takes at most this many characters of words (as the browser counts them, the same as the form); near it, a
+  // counter says how many are left.
+  const wordsMax = facts.data?.words_max;
+  const wordsLeft = wordsMax != null ? wordsMax - words.length : null;
+  const nearMax = wordsMax != null && wordsLeft != null && wordsLeft <= Math.max(1, Math.floor(wordsMax / 10));
+  const ready = words.trim() !== "" && !replyBad && (wordsLeft == null || wordsLeft >= 0);
   const missing = words.trim() === "" ? t("report.required") : replyBad ? t("report.reply_bad") : undefined;
 
-  const subject = t("report.subject", { app: t("app.name"), version: facts.data?.version ?? "" }).trim();
+  const subject = t(said.subject, { app: t("app.name"), version: facts.data?.version ?? "" }).trim();
   const lines = [
     words.trim(),
     "",
@@ -87,21 +137,25 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
     push({ message: t("report.copied") });
   };
 
+  const what = t(said.what);
   const send = async () => {
     if (!ready || sending) return;
     setSending(true);
     setFailed(null);
     try {
-      const done = await api.sendReport({ words: words.trim(), reply_to: replyTrimmed, problems, details, include_details: withDetails, answer_block: answer, include_answer: answer !== "", slow: slowIn.map((x) => x.fingerprint) });
+      const done = await api.sendReport({ kind, words: words.trim(), reply_to: replyTrimmed, problems, details, include_details: isProblem && withDetails, answer_block: answer, include_answer: answer !== "", slow: slowIn.map((x) => x.fingerprint) });
       if (done.ok) {
         // A line that may hold the person's material went as removed; the rest was sent, and the toast says so.
-        push({ message: done.removed_lines ? tn("report.sent_removed", done.removed_lines) : t("report.sent") });
+        push({ message: done.removed_lines ? tn("report.sent_removed", done.removed_lines) : t(said.sent) });
         props.onClose();
         return;
       }
-      fail(t(`report.failed.${done.why ?? "unavailable"}`));
-    } catch {
-      fail(t("report.failed.unavailable"));
+      fail(t(`report.failed.${done.why ?? "unavailable"}`, { what }));
+    } catch (err) {
+      // The app's own refusal (too long, or an answer that is no longer the newest) says why in its own words; only a
+      // form that can't be reached is "not answering".
+      const reason = err instanceof ApiError && (err.status === 422 || err.status === 409) ? err.detail.trim() : "";
+      fail(reason ? t("report.failed.said", { what, reason }) : t("report.failed.unavailable", { what }));
     } finally {
       setSending(false);
     }
@@ -116,33 +170,35 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
       tone: "warn",
       key: "report-failed",
       action: { label: t("report.retry"), run: () => again.current() },
-      more: [{ label: t("report.copy"), run: () => void copy() }],
+      more: [{ label: t(said.copy), run: () => void copy() }],
     });
   };
 
   const titleId = `${base}-title`;
   const wordsId = `${base}-words`;
   const hintId = `${base}-hint`;
+  const leftId = `${base}-left`;
   const replyId = `${base}-reply`;
   const replyNoteId = `${base}-reply-note`;
   const problemsId = `${base}-problems`;
   const detailsId = `${base}-details`;
   const answerId = `${base}-answer`;
-  const hasDetails = (facts.data?.details ?? "") !== "";
+  const hasDetails = logLines !== "";
   return (
     <ModalPanel titleId={titleId} onClose={props.onClose}>
       <Heading slot="title" id={titleId}>
-        {t("report.title")}
+        {t(said.title)}
       </Heading>
       <form onSubmit={(e) => e.preventDefault()}>
-        <FormField id={wordsId} label={t("report.words")}>
+        <FormField id={wordsId} label={t(said.words)}>
           <textarea
             id={wordsId}
             className="short"
             autoFocus
             required
             value={words}
-            aria-describedby={hintId}
+            maxLength={wordsMax}
+            aria-describedby={nearMax ? `${hintId} ${leftId}` : hintId}
             onChange={(e) => {
               setWords(e.target.value);
               setBlocked(false);
@@ -151,6 +207,11 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
           <span id={hintId} className="hint">
             {t("report.words_hint")}
           </span>
+          {nearMax && wordsLeft != null && (
+            <span id={leftId} className="hint" role="status">
+              {tn("report.words_left", Math.max(0, wordsLeft))}
+            </span>
+          )}
         </FormField>
         <FormField id={replyId} label={t("report.reply")}>
           <input
@@ -236,7 +297,7 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
         </CheckboxGroup>
         {facts.isError && (
           <p className="problem-note" role="status">
-            {t("report.facts_failed")}
+            {t(said.factsFailed)}
           </p>
         )}
         {failed && (
@@ -254,7 +315,7 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
             {t("action.close")}
           </Button>
           <Button variant="secondary" disabled={!ready} onClick={() => void copy()}>
-            {t("report.copy")}
+            {t(said.copy)}
           </Button>
           <Button variant="primary" disabled={!ready || sending} reason={missing} onClick={() => void send()}>
             {sending ? t("report.sending") : failed ? t("report.retry") : t("report.send")}

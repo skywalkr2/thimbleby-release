@@ -137,7 +137,9 @@ def apply(env, ops, *, trust="trusted", pm=False):
 def module(store):
     import sys
 
-    return next(m for name, m in sys.modules.items() if name.endswith(".fixture") and hasattr(m, "SEEN"))
+    # Another test file's plugin may be loaded in this process too: this one's is known by its record.
+    found = (m for name, m in list(sys.modules.items()) if name.endswith(".fixture") and hasattr(m, "SEEN"))
+    return next(m for m in found if getattr(getattr(m, "Entry", None), "record_kind", "") == "p02/entry")
 
 
 def project_id():

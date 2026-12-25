@@ -6,7 +6,7 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openScreen, screenReady } from "./open-screen";
-import { checkAccessibility, collectProblems } from "./journey-helpers";
+import { checkAccessibility, collectProblems, widerThanWindow } from "./journey-helpers";
 
 interface Handed {
   kind: string;
@@ -27,6 +27,9 @@ interface Acts {
   reply: { id: string; title: string; sender: string };
   owed: { subject: string; ask: string; url: string };
   tidy: { id: string; title: string };
+  /** Two messages in the mailbox that marks no archive folder, and which messages each of its folders holds. */
+  unmarked: { id: string; title: string; key: string }[];
+  unmarked_folders: Record<string, string[]>;
   invitation: { id: string; title: string; organizer: string };
   delivered: Handed[];
   undone: Handed[];
@@ -286,6 +289,49 @@ test.describe("mail and calendar acts", () => {
     await page.getByRole("menuitem", { name: "Take it back" }).click();
     await expect(waiting(page).filter({ hasText: title })).toHaveCount(0);
     expect((await seeded(page)).delivered).toHaveLength(before);
+    expect(problems).toEqual([]);
+  });
+
+  test("an Archive in a mailbox that marks no archive folder offers its folders there; the pick files the message and is kept for the next one (S-1780)", async ({ page }) => {
+    const problems: string[] = [];
+    collectProblems(page, problems);
+    const { unmarked, unmarked_folders: at } = await seeded(page);
+    const [first, second] = unmarked;
+    expect(at.INBOX).toEqual([first.key, second.key]);
+    const pane = page.getByRole("complementary", { name: "Archive 1 message" });
+    const archive = async (message: { id: string; title: string }) => {
+      await openRecord(page, "source", message.id, message.title);
+      await page.locator("[data-page-header]").getByRole("button", { name: /More actions for/ }).click();
+      await page.getByRole("menuitem", { name: "Archive" }).click();
+      await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
+      await pane.getByRole("button", { name: "Approve the mail change" }).click();
+      await page.getByRole("dialog", { name: /Archive 1 message/ }).getByRole("button", { name: "Change my mail" }).click();
+    };
+
+    await signIn(page);
+    await archive(first);
+    // Nothing has moved, the line says what to do, and the mailbox's folders are offered there, in their own spelling.
+    await expect(pane).toContainText("Choose where archived mail goes in this mailbox. Nothing has been moved.");
+    expect((await seeded(page)).unmarked_folders.INBOX).toEqual([first.key, second.key]);
+    const go = pane.getByRole("button", { name: "Archive there" });
+    await expect(go).toBeDisabled();
+    await expect(pane.getByRole("button", { name: "Approve the mail change" })).toHaveCount(0);
+    await checkAccessibility(page);
+    expect(await widerThanWindow(page, "the folder to archive to")).toEqual([]);
+    await pane.getByRole("combobox", { name: "Archive to" }).click();
+    await expect(page.getByRole("option", { name: "INBOX" })).toHaveCount(0);
+    await page.getByRole("option", { name: "Archivé" }).click();
+    expect((await seeded(page)).unmarked_folders.INBOX).toEqual([first.key, second.key]);
+    await go.click();
+    await expect(page.getByText("Archived to Archivé. The next one goes there too.")).toBeVisible();
+    const after = (await seeded(page)).unmarked_folders;
+    expect(after.INBOX).toEqual([second.key]);
+    expect(after["Archiv&AOk-"]).toEqual([first.key]);
+
+    // The next Archive in that mailbox goes to the same folder, with nothing more to pick.
+    await archive(second);
+    await expect(page.getByText("Sent the change to your mail.")).toBeVisible();
+    expect((await seeded(page)).unmarked_folders["Archiv&AOk-"]).toEqual([first.key, second.key]);
     expect(problems).toEqual([]);
   });
 });

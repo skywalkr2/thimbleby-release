@@ -14,17 +14,25 @@ import { Row } from "../ui/Row";
 import { Pill } from "../ui/Pill";
 import { LoadFailed } from "../ui/LoadFailed";
 import { useLoadFailure } from "../lib/load-failure";
+import { useSideFilter } from "../lib/sides";
+import { OriginLink } from "./Origin";
 type SilentClose = S["SilentCloseView"];
 
 export function AssistantCloses() {
   const { t, tn } = useWords();
   const found = useQuery({ queryKey: ["silent-closes"], queryFn: api.silentCloses });
   const failure = useLoadFailure(found);
-  const mine = found.data?.closes.filter((c) => c.kind === "assistant") ?? [];
+  const side = useSideFilter();
+  const mine = found.data?.closes.filter((c) => c.kind === "assistant" && side.shows(c.side)) ?? [];
+  // The count is of the assistant's own closes, the ones listed here: a rule's closes and set-aside mail are on the other
+  // tabs. Under a side, only that side's are counted, so the line always agrees with the rows below it.
+  const own = found.data?.measure.kinds.find((k) => k.kind === "assistant");
+  const allSides = side.choice === "all";
+  const total = own?.total ?? 0;
   // With nothing of the assistant's own to list there is no section: the tab's own empty state is the one that says so, and a
   // heading that tells the person to choose something that is not on the screen would only contradict it.
   // The one thing worth saying then is that everything that was closed was seen.
-  if (found.isSuccess && mine.length === 0 && !(found.data.measure.total > 0 && found.data.measure.silent === 0)) return null;
+  if (found.isSuccess && mine.length === 0 && !(allSides && total > 0)) return null;
   return (
     <section className="panel-section" aria-labelledby="silent-closes-title">
       <div className="heading">
@@ -37,14 +45,13 @@ export function AssistantCloses() {
         <Skeleton />
       ) : (
         <>
-          {found.data.measure.total > 0 ? (
+          {mine.length > 0 || (allSides && total > 0) ? (
             <p className="hint" data-testid="silent-measure">
-              {found.data.measure.silent === 0
+              {mine.length === 0
                 ? t("sources.silent.measure_none", { days: found.data.measure.days })
-                : tn("sources.silent.measure", found.data.measure.silent, {
-                    silent: found.data.measure.silent,
-                    total: found.data.measure.total,
-                  })}
+                : allSides
+                  ? tn("sources.silent.measure", mine.length, { silent: mine.length, total: Math.max(total, mine.length) })
+                  : tn("sources.silent.measure_side", mine.length, { silent: mine.length, side: side.named })}
             </p>
           ) : null}
           <RowList>
@@ -72,6 +79,20 @@ function AssistantCloseRow(props: { item: SilentClose }) {
     );
     setBusy(false);
   };
+  // "That's wrong": the close is undone as the person's correction, so the item is open again and it is learned from.
+  const wrong = async () => {
+    const [changeset, op] = item.ref.split(":").slice(1);
+    setBusy(true);
+    await act(
+      async () => {
+        const report = await api.undo(changeset, [Number(op)]);
+        if (!report.restored.length) throw new Error("not undone");
+        return report;
+      },
+      () => ({ message: t("sources.silent.reopened", { title: item.title }) }),
+    );
+    setBusy(false);
+  };
   const facts = [t("sources.silent.by_assistant"), when(item.when)].filter(Boolean);
   return (
     <Row
@@ -79,7 +100,16 @@ function AssistantCloseRow(props: { item: SilentClose }) {
       pill={<Pill>{t(`handled.item.${item.item}`)}</Pill>}
       title={item.title}
       titleId={titleId}
-      metaLines={[[t(`sources.silent.how.${item.how}`), ...facts].join(" · "), item.why ? t("sources.silent.why", { reason: item.why }) : null]}
+      metaLines={[
+        [t(`sources.silent.how.${item.how}`), ...facts].join(" · "),
+        item.why ? t("sources.silent.why", { reason: item.why }) : null,
+        item.source ? (
+          <span key="from">
+            {t("sources.silent.from", { title: item.source_title || t("sources.silent.from_untitled") })}{" "}
+            <OriginLink inline origin={{ kind: "source", source: item.source }} label={t("sources.silent.open_from")} />
+          </span>
+        ) : null,
+      ]}
       primary={
         <Button
           variant="primary"
@@ -89,6 +119,11 @@ function AssistantCloseRow(props: { item: SilentClose }) {
           onClick={() => void seen()}
         >
           {t("sources.silent.seen")}
+        </Button>
+      }
+      actions={
+        <Button disabled={busy} aria-label={t("knowledge.wrong_named", { text: item.title })} onClick={() => void wrong()}>
+          {t("knowledge.wrong")}
         </Button>
       }
     />

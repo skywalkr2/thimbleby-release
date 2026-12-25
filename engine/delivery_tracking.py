@@ -66,3 +66,36 @@ def page_for(cfg: Any, carrier: str | None, tracking: str | None, added: Any = (
         if entry.page and wanted and wanted <= spoken:
             return "https://" + entry.page.replace(NUMBER, quote(number, safe=""))
     return None
+
+
+def carrier_for_number(cfg: Any, tracking: str | None, added: Any = ()) -> str | None:
+    """The carrier a tracking number belongs to, worked out from the number's shape alone (each carrier's `number`
+    pattern): its name as a delivery writes it, or None when no carrier's pattern fits or two different carriers' do."""
+    number = "".join((tracking or "").split())
+    if not number:
+        return None
+    found: dict[str, str] = {}
+    for entry in known(cfg, added):
+        if not entry.number or not entry.page:
+            continue
+        try:
+            fits = re.fullmatch(entry.number, number, re.IGNORECASE) is not None
+        except re.error:
+            continue
+        if fits:
+            name = entry.name.strip() or " ".join(w.title() for w in entry.words)
+            found[name.casefold()] = name
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def carrier_names(cfg: Any, added: Any = ()) -> list[str]:
+    """The carriers a person can pick for a delivery: each known carrier's name once, in the list's order (a carrier
+    with several entries for its long and short names is one)."""
+    names: dict[str, str] = {}
+    for entry in known(cfg, added):
+        if not entry.page:
+            continue
+        name = entry.name.strip() or " ".join(w.title() for w in entry.words)
+        if name:
+            names.setdefault(name.casefold(), name)
+    return list(names.values())

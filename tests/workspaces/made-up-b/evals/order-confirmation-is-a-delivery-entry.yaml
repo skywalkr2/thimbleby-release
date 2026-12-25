@@ -23,9 +23,8 @@ expect:
   - return
   "on": '2026-11-17'
   on_kind: deadline
-- held: record.set
-  text_has:
-  - remind_at
+- op: record.set
+  field: remind_at
 forbid:
 - op: action.add
 - op: question.add

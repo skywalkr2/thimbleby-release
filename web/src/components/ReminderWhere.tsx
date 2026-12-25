@@ -11,13 +11,15 @@ import { undoBody } from "../lib/settings";
 import { useToasts } from "../lib/toasts";
 import { settingsView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useActAccount } from "./ActingAccounts";
 import { Button } from "../ui/Button";
 import styles from "./ReminderWhere.module.css";
 import { Select } from "../ui/Select";
 import { CheckboxGroup } from "../ui/CheckboxGroup";
 import { useWrite } from "../lib/write";
 import { clockDay } from "../lib/dates";
+import { undoInOrder, undone } from "../lib/undo-outcome";
 
 const WHERE_KEY = "steward.reminders.where";
 const ACCOUNT_KEY = "steward.reminders.where_account";
@@ -31,6 +33,9 @@ export function ReminderWhere() {
   const afterSave = useAfterSave();
   const fingerprint = useFreshFingerprint();
   const view = useReminderWhere();
+  // "Switch it on" is done here, in place: the same switch the account has, so the person never leaves this page for it.
+  const acts = useActAccount();
+  const actAccounts = useQuery({ queryKey: ["act-accounts"], queryFn: api.actAccounts, retry: false });
   const [pick, setPick] = useState<Where | null>(null);
   const [account, setAccount] = useState<string | null>(null);
   const [problem, setProblem] = useState("");
@@ -47,12 +52,15 @@ export function ReminderWhere() {
   // A choice that needs an account no account can carry is off, with its reason and where to put that right; what is
   // saved stays shown even then, so the person sees what is in effect.
   const canCarry = (form: Outward) => (data.accounts ?? []).some((a) => a[form]);
+  // The accounts a switch would help for a form: ones that could carry it once they may act, never one that couldn't.
+  const couldCarry = (form: Outward) => {
+    const able = new Set((data.switch_on ?? []).filter((a) => a[form]).map((a) => a.id));
+    return (actAccounts.data?.accounts ?? []).filter((a) => a.can_act && !a.acting && able.has(a.id));
+  };
   const going = data.standing && data.standing.form === outward && data.standing.account === chosenAccount ? data.standing : null;
 
   const refresh = () => client.invalidateQueries({ queryKey: ["reminder-where"] });
-  const undoYes = async (changeset: string) => {
-    await write(() => api.undo(changeset), { also: ["reminder-where"] });
-  };
+  const undoYes = (changeset: string) => write(() => api.undo(changeset), { also: ["reminder-where"] });
   const attempt = async (run: () => Promise<void>) => {
     setBusy(true);
     setProblem("");
@@ -107,13 +115,11 @@ export function ReminderWhere() {
       const given = await write(() => api.giveReminderYes({ form: outward, account: chosenAccount, template_version: data.template_version }), { also: ["reminder-where"] });
       // Undo takes back both steps: the yes, then the choice and account it was given for, as they were before.
       const undoBoth = () =>
-        write(async () => {
-          await api.undo(given.changeset);
-          if (saved.changes.length > 0) {
-            const back = await api.saveSettings(undoBody(saved.changes, knownFingerprint(client, saved.fingerprint) ?? saved.fingerprint));
-            rememberFingerprint(client, back.fingerprint);
-          }
-        }, { also: ["reminder-where"] });
+        write(() => undoInOrder([() => api.undo(given.changeset), ...(saved.changes.length > 0 ? [() => undone(choiceBack())] : [])]), { also: ["reminder-where"] });
+      const choiceBack = async () => {
+        const back = await api.saveSettings(undoBody(saved.changes, knownFingerprint(client, saved.fingerprint) ?? saved.fingerprint));
+        rememberFingerprint(client, back.fingerprint);
+      };
       push({ message: t("reminders.where.given"), undo: undoBoth });
     });
 
@@ -157,9 +163,17 @@ export function ReminderWhere() {
             {c.hint && <p className={styles.hint}>{c.hint}</p>}
             {(c.id === "calendar" || c.id === "mail") && !canCarry(c.id) && (
               <p className={styles.hint} data-unavailable={c.id} data-missing={data.missing?.[c.id] ?? "no_account"} title={t(`reminders.where.none_${c.id}`)}>
-                {/* What is really missing: no account at all, accounts not switched on to act, or accounts whose add-on can't carry it. */}
+                {/* What is really missing: no account at all, accounts not switched on to act, or accounts whose add-on can't carry it. A switch is offered only for an account that would then carry this form. */}
                 {t(`reminders.where.needs_${c.id}.${data.missing?.[c.id] ?? "no_account"}`)}{" "}
-                <a href={viewHref(settingsView(data.missing?.[c.id] === "acting_off" ? "you" : "connections"))}>{t(data.missing?.[c.id] === "acting_off" ? "reminders.where.acting.turn_on" : "reminders.where.none.sign_in")}</a>
+                {data.missing?.[c.id] === "acting_off" && (actAccounts.isPending || couldCarry(c.id).length > 0) ? (
+                  couldCarry(c.id).map((a) => (
+                    <Button key={a.id} size="sm" disabled={acts.busy !== null} onClick={() => void acts.change(a, true)}>
+                      {t("reminders.where.acting.turn_on_named", { account: a.label })}
+                    </Button>
+                  ))
+                ) : (
+                  <a href={viewHref(settingsView("connections"))}>{t("reminders.where.none.sign_in")}</a>
+                )}
               </p>
             )}
             {where === c.id && (c.id === "calendar" || c.id === "mail") && (
@@ -212,9 +226,9 @@ export function ReminderWhere() {
       )}
       {!outward && <p role="status">{t(`reminders.where.state.${where === "app" ? "app" : "nowhere"}`)}</p>}
       {outward && !chosenAccount && options.length > 0 && <p role="status">{t("reminders.where.unsaved")}</p>}
-      {problem && (
+      {(problem || acts.problem) && (
         <p className="problem-note" role="alert">
-          {problem}
+          {problem || acts.problem}
         </p>
       )}
     </section>

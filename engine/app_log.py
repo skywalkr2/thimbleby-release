@@ -16,6 +16,7 @@ import logging
 import logging.handlers
 import os
 import re
+import sys
 import time
 import traceback
 from collections.abc import Callable
@@ -41,6 +42,10 @@ MAX_DEPTH = 8
 SILENT = ("uvicorn.access",)
 
 _MARKERS = ("/site-packages/", "/engine/", "/api/", "/plugins/")
+#: Where an error's frames are the app's own code or an add-on's: the frames a place names.
+OWN_CODE = ("engine/", "api/", "plugins/")
+#: The log record's field that holds where an error happened, written as it is: it is code, never text from outside.
+PLACE = "error_place"
 
 
 def log_path(ws: Any) -> Path:
@@ -52,13 +57,78 @@ def content_path(ws: Any) -> Path:
 
 
 def short_path(path: str) -> str:
-    """A code file's place without the folders of this computer: from its package on, else only its name."""
+    """A code file's place without the folders of this computer: from its package on, else only its name. The installed
+    app's code names its files from their package on already ("engine/extract/pdf.py"), with no folder before it: such
+    a name is kept whole when what it starts with is a package the app has loaded."""
     clean = path.replace("\\", "/")
+    first, slash, rest = clean.partition("/")
+    packaged = slash and ":" not in first and ".." not in rest.split("/")
+    if packaged and (f"{first}/" in OWN_CODE or first in sys.modules):
+        return clean
     for marker in _MARKERS:
         at = clean.rfind(marker)
         if at >= 0:
             return clean[at + (len(marker) if marker == "/site-packages/" else 1) :]
     return clean.rsplit("/", 1)[-1]
+
+
+def error_type(error: object) -> str:
+    """An error's type as a traceback names it: its module, unless built in, then its name ("sqlite3.OperationalError",
+    "KeyError")."""
+    kind = type(error)
+    module = getattr(kind, "__module__", "")
+    return kind.__qualname__ if module in ("builtins", "__main__", "", None) else f"{module}.{kind.__qualname__}"
+
+
+def _stack(error: object) -> traceback.StackSummary:
+    """The frames an error went through, outermost first; none for a value that isn't an error, so a caller's mistake
+    never raises where a failure is being written down."""
+    return traceback.extract_tb(error.__traceback__ if isinstance(error, BaseException) else None)
+
+
+def own_frames(error: object, own: tuple[str, ...] = OWN_CODE) -> list[str]:
+    """Each frame of an error inside `own` (the app's packages, an add-on's), outermost first, as `file:line in
+    function`: never a variable's value and never the code's text."""
+    out = []
+    for frame in _stack(error):
+        place = short_path(frame.filename)
+        if place.startswith(own):
+            out.append(f"{place}:{frame.lineno} in {frame.name}")
+    return out
+
+
+def error_place(error: object, own: tuple[str, ...] = OWN_CODE) -> str:
+    """Where an error happened, as code alone: its type, each frame in the app's own code or an add-on's, and the
+    innermost frame wherever it is (a library's). Never the error's message, which can quote what was read."""
+    frames = own_frames(error, own)
+    stack = _stack(error)
+    if stack:
+        inner = stack[-1]
+        last = f"{short_path(inner.filename)}:{inner.lineno} in {inner.name}"
+        if not frames or frames[-1] != last:
+            frames.append(last)
+    return f"{error_type(error)} at " + (" < ".join(reversed(frames)) if frames else "an unknown place")
+
+
+def raised_in_own_code(error: object, own: tuple[str, ...] = OWN_CODE) -> bool:
+    """Whether the innermost frame of an error is the app's own code (a fault of the app), not a library's."""
+    stack = _stack(error)
+    return bool(stack) and short_path(stack[-1].filename).startswith(own)
+
+
+def log_place(
+    logger: logging.Logger,
+    what: str,
+    error: object = None,
+    *,
+    place: str | None = None,
+    level: int = logging.WARNING,
+    own: tuple[str, ...] = OWN_CODE,
+) -> None:
+    """Write that something failed and where: `what` is fixed words, and the place (`error_place`, or one found in
+    another process) goes as a field of its own that the masker never touches. Never the error's message."""
+    found = place if place is not None else error_place(error, own) if error is not None else ""
+    logger.log(level, what, extra={PLACE: found})
 
 
 class MaskedFormatter(logging.Formatter):
@@ -73,39 +143,78 @@ class MaskedFormatter(logging.Formatter):
         return text if len(text) <= self.limit else text[: self.limit - 1] + "…"
 
     def format(self, record: logging.LogRecord) -> str:
-        message = self._cut(self.hide(record.getMessage()))
+        message = self._cut(self.hide(problems.cut_first(self._said(record), self.limit)))
+        place = getattr(record, PLACE, None)
+        if place:
+            message += f": {place}"  # code only, so written as it is
         line = f"{self.formatTime(record)} {record.levelname} {record.name}: {message}"
         if record.exc_info and record.exc_info[1] is not None:
             line += "\n" + self.formatException(record.exc_info)
         return line
 
+    def _said(self, record: logging.LogRecord) -> str:
+        """The line's own words. An error among its values is written as its masked message, with what it quotes hidden
+        as in a traceback: only here is it still known to be an error."""
+
+        def said(value: Any) -> Any:
+            if not isinstance(value, BaseException):
+                return value
+            text = problems.cut_first(str(value), self.limit)
+            return problems.hide_message(error_type(value), text, self.hide, problems.code_words(value))
+
+        if isinstance(record.args, tuple) and any(isinstance(value, BaseException) for value in record.args):
+            return str(record.msg) % tuple(said(value) for value in record.args)
+        return record.getMessage()
+
     def formatException(self, ei: Any) -> str:  # noqa: N802 - the logging module's own name
         out: list[str] = []
-        self._render(traceback.TracebackException(*ei), out, 0)
+        self._render(traceback.TracebackException(*ei), out, 0, problems.code_words(ei[1], MAX_DEPTH))
         return "\n".join(out)
 
-    def _render(self, found: traceback.TracebackException, out: list[str], depth: int) -> None:
-        """One error and what led to it: each frame by place and code, and the message masked. The frames are read from
-        the error's own record, never from text, so a message can't pass for code."""
+    def _render(self, found: traceback.TracebackException, out: list[str], depth: int, known: frozenset[str]) -> None:
+        """One error and what led to it: each frame by place and code, and the message masked, with what it quotes
+        kept only when it is a word of the code (`known`). The frames are read from the error's own record, never from
+        text, so a message can't pass for code. A message of any length is cut before it is masked."""
         pad = "  " * depth
         if depth < MAX_DEPTH:
             if found.__cause__ is not None:
-                self._render(found.__cause__, out, depth)
+                self._render(found.__cause__, out, depth, known)
                 out.append(f"{pad}The above exception was the direct cause of the following exception:")
             elif found.__context__ is not None and not found.__suppress_context__:
-                self._render(found.__context__, out, depth)
+                self._render(found.__context__, out, depth, known)
                 out.append(f"{pad}During handling of the above exception, another exception occurred:")
         out.append(f"{pad}Traceback (most recent call last):")
         for frame in found.stack:
             out.append(f'{pad}  File "{short_path(frame.filename)}", line {frame.lineno}, in {frame.name}')
             if frame.line:
                 out.append(f"{pad}    {frame.line}")
-        for text in found.format_exception_only():
-            for line in text.rstrip("\n").splitlines():
-                out.append(pad + self._cut(self.hide(line)))
+        kind = _type_name(found)
+        text = problems.cut_first("".join(found.format_exception_only()), self.limit)
+        text = text.rstrip("\n")
+        # The error's type is code, written as it is; only the message after it is masked. A fault in the text of code
+        # has its place before the type.
+        at = 0 if text.startswith(kind) else text.find("\n" + kind) + 1
+        before, message = text[:at], text[at + len(kind) :]
+        lines = [problems.hide_message(kind, line, self.hide, known) for line in before.splitlines()]
+        lines += (kind + problems.hide_message(kind, message, self.hide, known)).split("\n")
+        out += [pad + self._cut(line) for line in lines]
         for sub in found.exceptions or ():
             if depth < MAX_DEPTH:
-                self._render(sub, out, depth + 1)
+                self._render(sub, out, depth + 1, known)
+
+
+def _type_name(found: traceback.TracebackException) -> str:
+    """An error's type as a traceback names it ("sqlite3.OperationalError", "KeyError"): its module, unless built in,
+    then its qualified name."""
+    named = getattr(found, "exc_type_str", None)
+    if isinstance(named, str):
+        return named
+    kind = getattr(found, "exc_type", None)
+    if kind is None:
+        return ""
+    module = getattr(kind, "__module__", "")
+    name = getattr(kind, "__qualname__", getattr(kind, "__name__", ""))
+    return name if module in ("builtins", "__main__", "", None) else f"{module}.{name}"
 
 
 class _Private(logging.handlers.RotatingFileHandler):
@@ -135,10 +244,9 @@ class _Names:
 
     def __call__(self, text: str | None) -> str:
         if time.monotonic() - self.at >= NAMES_FOR:
-            try:
+            # A read that fails never stops a line from being written: the masker found last time stays in use.
+            with contextlib.suppress(Exception):
                 self.masker = problems.masker_for(*self.args)
-            except Exception:  # never stops a line from being written; the shape-based masking still applies
-                self.masker = problems.Masker()
             self.at = time.monotonic()
         return self.masker(text)
 

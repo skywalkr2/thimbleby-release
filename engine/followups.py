@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, tzinfo
 from typing import Any
 
 from engine import (
@@ -20,24 +20,26 @@ from engine import (
     answer_pointed,
     audience,
     days_off,
-    deferral,
+    ended_questions,
     greetings,
     learn,
     outward,
     person_facts,
     promises,
+    secrets_kept,
     sent_version,
     sides,
 )
-from engine.blocked import ViewNames, blocker_of, blocker_problem, holds_up
+from engine.blocked import ViewNames, blocker_of, blocker_problem
 from engine.cleaning import normalize
 from engine.config import Config
 from engine.contacts import all_values
 from engine.dispatcher import signal
+from engine.entry_state import stands
 from engine.firm_due import firm_due
 from engine.local_day import day_text
 from engine.names import People
-from engine.promises import Late
+from engine.owed import PAUSED, PUT_OFF, Owed, Owing
 from engine.scope import stance_of
 from engine.storage import Store, WriteContext
 from engine.today import local_day, zone
@@ -46,40 +48,12 @@ from engine.written_dates import day_words, plain_dates
 
 _PM = WriteContext(actor="pm", trust="trusted", op="followup")
 
-#: The fields of an action whose change, after a person was told, means they need telling again, and the field that
-#: records who was told.
-TOLD_FIELDS = ("text", "due", "told")
-
 #: Questions that hold an item until the PM says who: answered on the item itself.
 ROUTING = ("held-op", "owner")
 
 #: Questions the app asks about its own connections (a source that can't be read): a decision about the app, never a
 #: follow-up, so Follow-ups leaves them out. Today shows them as the line for the stopped source.
 ABOUT_THE_APP = ("watch",)
-
-
-def follow_up_due(
-    cfg: Config,
-    today: date,
-    *,
-    waiting_days: int | None,
-    action: bool = False,
-    due: date | None = None,
-    on_hold: bool = False,
-) -> bool:
-    """Whether something sent to a person is due a follow-up. This is the one rule Today's lines and the Follow-ups
-    screen both use. `waiting_days` is the days since it went out with no word back (none when it hasn't gone out).
-    A question is chased after `question_after_days`. An action is never chased while it is on hold; one with a due
-    date is chased only when that date is within `action_due_within_days` or past, and after it has waited as long as a
-    question; one with no due date is chased after `undated_after_days`."""
-    if waiting_days is None or on_hold:
-        return False
-    rule = cfg.ui.followups
-    if not action:
-        return waiting_days >= rule.question_after_days
-    if due is None:
-        return waiting_days >= rule.undated_after_days
-    return (due - today).days <= rule.action_due_within_days and waiting_days >= rule.question_after_days
 
 
 @dataclass
@@ -104,6 +78,8 @@ class Nudge:
     question_ids: list[str]
     action_ids: list[str]
     left_out: list[LeftOut] = field(default_factory=list)
+    #: Whether a password, a code or an account number in what it lists was left out of the message.
+    secret_left_out: bool = False
 
 
 #: Stances (design 6.34) whose people are never told their actions in a drafted message.
@@ -133,6 +109,8 @@ class Section:
     #: each `kind`, `id`, `text` and `limited_to` (the names it is limited to). The person sees it; the message doesn't.
     limited: list[dict[str, Any]] = field(default_factory=list)
     message: str = ""
+    #: The same for the message (`Nudge.secret_left_out`).
+    secret_left_out: bool = False
     to_send: int = 0
     #: The day the oldest of what is to send became ready to send, where the workspace is; none when nothing is.
     ready_since: str | None = None
@@ -155,120 +133,76 @@ class Section:
     nudge_sides_problem: str | None = None
 
 
-def actions_to_send(store: Store, cfg: Config) -> set[str]:
-    """The ids of the open actions that are "to send" (design 6.10): an owner other than the person was never told about
-    it, or was told something since changed, and is not someone the person only watches or reports to. The same
-    reading as the Follow-ups groups make, for a row to carry as a marker."""
+def actions_to_send(store: Store, cfg: Config, today: date | None = None) -> set[str]:
+    """The ids of the open actions that are "to send" (design 6.10) as of `today` (the person's own day by default):
+    `engine.owed` says so for an owner who is not the person and not someone they only watch or report to. The same
+    state the Follow-ups groups show, for a row to carry as a marker."""
     view = store.read()
     people = People(store, cfg)
-    open_actions = action_reads.open_only(view)
-    history = view.field_changes("action", TOLD_FIELDS) if any(a.data.get("told") for a in open_actions) else {}
+    here = zone(cfg)
+    today = today or local_day(datetime.now(UTC), here)
+    # An ending waits only on what is out with someone, so what is to send never reads the changes.
+    owing = Owing(view, cfg, people.pm, today, people=people, here=here, pending=set())
     found = set()
-    for a in open_actions:
+    for a in action_reads.open_only(view):
         d = a.data
         for owner in d.get("owners", []):
             who = owner["person"]
             if who == people.pm or stance_of(view, cfg.steward, who, person_facts.side_of(view, d)) in UNTOLD_STANCES:
                 continue
-            if promises.is_promise(d):
-                continue  # a promise they made themselves is known to them: never to send, only waited on (design 6.33)
             limit = audience.limit_of_record(view, d)
             if limit is not None and not audience.within(limit, people, who, ""):
                 continue  # no message to them carries it, so it isn't to send
-            told = d.get("told", {}).get(who)
-            if told and changed_since_told(history.get(a.id, []), who, d):
-                told = None
-            if not told:
+            if owing.action(a, who).to_send:
                 found.add(a.id)
     return found
 
 
-def next_chase_day(cfg: Config, *, action: bool, last_word: date, due: date | None = None) -> date:
-    """The first day `follow_up_due` says yes for something that went out (a question: or an action) on `last_word`,
-    from the same settings: a question after `question_after_days`; an action with no date after `undated_after_days`;
-    an action with a date once that date is within `action_due_within_days` and it has waited as long as a question."""
-    rule = cfg.ui.followups
-    if not action:
-        return last_word + timedelta(days=rule.question_after_days)
-    if due is None:
-        return last_word + timedelta(days=rule.undated_after_days)
-    return max(due - timedelta(days=rule.action_due_within_days), last_word + timedelta(days=rule.question_after_days))
-
-
 def next_step(
-    cfg: Config,
-    today: date,
-    *,
-    action: bool,
-    unsent: bool,
-    last_word: date | None,
-    due: date | None,
-    chase_due: bool,
-    held_for: str | None = None,
-    back_on: date | None = None,
-    back_open: bool = False,
-    comes_back: date | None = None,
-    put_off_until: date | None = None,
+    cfg: Config, owed: Owed, *, waits_for: str | None = None, back_on: date | None = None, back_open: bool = False
 ) -> str:
-    """What the person does next about one row, in words from the wording sheet, from the same dates and settings as
-    `chase_due` and `follow_up_due`, never a judgment of its own: send it (not yet sent); wait for what it is on hold
-    for; wait until the person is back; follow up now; or follow up on the first day the follow-up rule says yes."""
+    """What the person does next about one row, in words from the wording sheet, from its one state (`engine.owed`) and
+    never a judgment of its own: send it; wait for what it is on hold for (`waits_for`); wait until the person is back
+    (`back_on`, or `back_open` with no day given); answer the ending that waits; follow up now; or follow up on the
+    first day the rule says yes."""
     shown = lambda day: day_words(day, cfg.language.messages.date_format)  # noqa: E731
-    if put_off_until is not None:
-        return sides.word(cfg, "followups.next.deferred").format(date=shown(put_off_until))
-    if comes_back is not None:
-        return sides.word(cfg, "followups.next.later").format(date=shown(comes_back))
-    if unsent:
-        return sides.word(cfg, "followups.next.send")
-    if held_for:
-        return sides.word(cfg, "followups.next.hold").format(what=held_for)
+    word = lambda key: sides.word(cfg, f"followups.next.{key}")  # noqa: E731
+    if owed.state == PUT_OFF and owed.day is not None:
+        return word("deferred" if owed.out else "later").format(date=shown(owed.day))
+    if owed.to_send:
+        return word("send")
+    if owed.state == PAUSED:
+        return word("hold").format(what=waits_for or "")
+    if owed.why == "ending":
+        return word("ending")
     if back_open:
-        return sides.word(cfg, "followups.next.back_open")
+        return word("back_open")
     if back_on is not None:
-        return sides.word(cfg, "followups.next.back").format(date=shown(back_on))
-    if chase_due:
-        return sides.word(cfg, "followups.next.chase_now")
-    if last_word is None:
-        return sides.word(cfg, "followups.next.wait")
-    when = next_chase_day(cfg, action=action, last_word=last_word, due=due)
-    if when <= today:
-        return sides.word(cfg, "followups.next.chase_now")
-    return sides.word(cfg, "followups.next.chase_on").format(date=shown(when))
+        return word("back").format(date=shown(back_on))
+    if owed.chase_due:
+        return word("chase_now")
+    return word("chase_on").format(date=shown(owed.next)) if owed.next is not None else word("wait")
 
 
-def next_touch(
-    cfg: Config,
-    today: date,
-    *,
-    action: bool,
-    last_word: date | None,
-    due: date | None,
-    chase_due: bool,
-    late: bool = False,
-) -> tuple[str | None, str | None]:
-    """The next time to follow up on something already sent, and what that rests on, from the same dates and settings as
-    `follow_up_due` and `promises.late`; nothing is decided here that those rules did not decide. The day (an ISO date)
-    is the first day the rule says yes, or today when it already does. The evidence is a sentence from the wording sheet
-    naming the dates and days the rule used. None for both when nothing was sent."""
-    if last_word is None:
+def next_touch(cfg: Config, today: date, owed: Owed, due: date | None = None) -> tuple[str | None, str | None]:
+    """The next time to follow up on something already sent, and what that rests on, from its one state
+    (`engine.owed`); nothing is decided here that it did not decide. The day (an ISO date) is the first day the rule
+    says yes, or today when it already does. The evidence is a sentence from the wording sheet naming the dates and days
+    the rule used, and "no word since" is always the latest word either way. None for both when nothing was sent or
+    heard, or nothing dates it."""
+    if owed.last_word is None or owed.next is None or owed.state in (PAUSED, PUT_OFF) or owed.why == "away":
         return None, None
     rule = cfg.ui.followups
     shown = lambda day: day_words(day, cfg.language.messages.date_format)  # noqa: E731
-    when = next_chase_day(cfg, action=action, last_word=last_word, due=due)
-    if late and chase_due and when > today:
-        return today.isoformat(), sides.word(cfg, "followups.why.late").format(since=shown(last_word))
-    if not action:
-        why = sides.word(cfg, "followups.why.question").format(since=shown(last_word), days=rule.question_after_days)
-    elif due is None:
-        why = sides.word(cfg, "followups.why.undated").format(since=shown(last_word), days=rule.undated_after_days)
-    else:
-        why = sides.word(cfg, "followups.why.dated").format(
-            since=shown(last_word),
-            due=shown(due),
-            window=rule.action_due_within_days,
-            days=rule.question_after_days,
-        )
-    return max(when, today).isoformat() if chase_due else when.isoformat(), why
+    day = today if owed.chase_due else owed.next
+    values = {"since": shown(owed.last_word), "next": shown(day), "count": owed.replies}
+    if owed.why == "question":
+        values["days"] = rule.question_after_days
+    elif owed.why == "undated":
+        values["days"] = rule.undated_after_days
+    elif owed.why == "dated" and due is not None:
+        values |= {"due": shown(due), "window": rule.action_due_within_days, "days": rule.question_after_days}
+    return day.isoformat(), sides.word(cfg, f"followups.why.{owed.why}").format(**values)
 
 
 def _said_day(view: Any, data: dict[str, Any], here: tzinfo) -> str | None:
@@ -282,63 +216,33 @@ def _said_day(view: Any, data: dict[str, Any], here: tzinfo) -> str | None:
     return _day(str(stamp), here) if stamp else None
 
 
-def _pulled(view: Any, cfg: Config, today: date, held_up: dict[str, list[str]], pm: str | None) -> dict[str, int]:
-    """The blockers whose follow-up comes due because of what they hold up, each with how many of those actions are
-    overdue. A blocked action is never chased itself; its chase clock goes to the question or action that holds it up,
-    which comes due as the blocked action's would have: one the person owes, once its date is within the follow-up
-    window or past; one someone else owes, by the follow-up rule on how long they have been told."""
-    rule = cfg.ui.followups
-    found: dict[str, int] = {}
-    for blocker, held in held_up.items():
-        for action_id in held:
-            data = view.get("action", action_id).data
-            due = firm_due(data)
-            would = False
-            for owner in data.get("owners") or []:
-                who = owner["person"]
-                told = (data.get("told") or {}).get(who)
-                if who == pm:
-                    would = would or (due is not None and (due - today).days <= rule.action_due_within_days)
-                elif told:
-                    would = would or follow_up_due(
-                        cfg,
-                        today,
-                        waiting_days=max(0, (today - date.fromisoformat(str(told))).days),
-                        action=True,
-                        due=due,
-                    )
-            if would:
-                found[blocker] = found.get(blocker, 0) + int(due is not None and due < today)
-    return found
-
-
-def sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None = None) -> list[Section]:
+def sections(store: Store, cfg: Config, today: date) -> list[Section]:
     """Each person's questions and actions with what is due a follow-up, across sides (`_sections`)."""
-    return _sections(store, cfg, today, waiting, split=False)
+    return _sections(store, cfg, today, split=False)
 
 
-def sections_by_side(store: Store, cfg: Config, today: date, waiting: list[Late] | None = None) -> list[Section]:
+def sections_by_side(store: Store, cfg: Config, today: date) -> list[Section]:
     """The same, one section per person per side (design 7.5): a person who has something on two sides has two
     sections, each with its own message, follow-up, counts and ages made from that side's rows only, so a message never
     joins what belongs to two sides. A row on no side sits in the person's section for no side. The person's own
     section stays one."""
-    return _sections(store, cfg, today, waiting, split=True)
+    return _sections(store, cfg, today, split=True)
 
 
-def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None, *, split: bool) -> list[Section]:
-    """Each person's questions and actions with what is due a follow-up. An action someone else owes is also due one
-    when the promise rule says it is late with nothing heard (design 6.33), so Today's one follow-up line per person and
-    the message it opens cover the same things. `waiting`: that rule's list, when the caller already has it. Each row
-    carries its `side`, from its project."""
+def _sections(store: Store, cfg: Config, today: date, *, split: bool) -> list[Section]:
+    """Each person's questions and actions, each with its one state (`engine.owed`): what is to send, what is due a
+    follow-up, and what is paused, put off or answered. Today's lines, the message and the promise rule read the same
+    state, so they cover the same things. Each row carries its `side`, from its project."""
     people = People(store, cfg)
     reader = store.read()
-    chase_for = {
-        x.action: x.owner
-        for x in (promises.waiting_on(store, cfg, today) if waiting is None else waiting)
-        if promises.is_follow_up(x)
-    }
     here = zone(cfg)
-    put_off = deferral.put_off(reader, today)
+    made_actions = reader.creators("action")
+
+    def made_on(action_id: str) -> date | None:
+        return date.fromisoformat(_day(made_actions[action_id][1], here)) if action_id in made_actions else None
+
+    owing = Owing(reader, cfg, people.pm, today, people=people, here=here, made=made_on)
+    put_off, held_up, back_on = owing.put_off, owing.held_up, owing.back_on
     read_once: dict[str, Any] = {}
 
     def replies() -> dict[str, dict[str, Any]]:
@@ -347,13 +251,18 @@ def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None
             read_once["replies"] = _replies_to_questions(reader, here)
         return read_once["replies"]
 
-    held_up = holds_up(store.read(), people)
-    pulled = _pulled(store.read(), cfg, today, held_up, people.pm)
     projects = sides.project_names(reader, cfg)
     project_links = {p.id: p.data.get("links", []) for p in store.read().list("project")}
     project_parents = {p.id: projects.get(p.data.get("parent") or "") for p in store.read().list("project")}
     by_person: dict[tuple[str, str | None], Section] = {}
     made = reader.creators("question")
+    outward = secrets_kept.door(store, cfg)
+
+    def typed_words(question: str) -> tuple[str, ...]:
+        """Which of a question's words the person wrote last themselves: those go to its reader as they stand."""
+        if "written" not in read_once:
+            read_once["written"] = reader.last_writers("question", ("title", "text"))
+        return tuple(f for f in ("title", "text") if read_once["written"].get((question, f)) == "pm")
 
     # The sent message each item's latest copy was matched to, for the row's link to it.
     def sent_link(item: str) -> str | None:
@@ -370,14 +279,6 @@ def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None
                         links[found] = copy.data["sent_source"]
             read_once["links"] = links
         return read_once["links"].get(item)
-
-    back: dict[str, date | None] = {}
-
-    def back_on(pid: str) -> date | None:
-        """The day a person who is off today (away, or on a holiday) is next at work; none when they work today."""
-        if pid not in back:
-            back[pid] = days_off.back_on(reader, cfg, pid, today)
-        return back[pid]
 
     def open_absence(pid: str) -> bool:
         """Whether a person who is off today is away with no return date: no day to say they are back."""
@@ -443,23 +344,19 @@ def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None
         chased = sorted(str(day) for day in d.get("followed_up") or [])
         # The wait counts from the last word to the person: the message, or the latest chase after it.
         last_word = date.fromisoformat(chased[-1]) if chased else sent
+        reply = replies().get(q.id) if d["status"] == "sent" else None
         waiting = max(0, (today - last_word).days) if last_word else None
         held_until, held_name = held_until_day(store.read(), d.get("held_for"), today, here)
-        unsent_later = d["status"] == "open" and held_until is not None and held_until > today
-        deferred = put_off.get(q.id) if d["status"] == "sent" else None
-        later = unsent_later or deferred is not None
+        owed = owing.question(q, held_until=held_until, heard=date.fromisoformat(reply["on"]) if reply else None)
+        later = owed.state == PUT_OFF
+        deferred = put_off.get(q.id) if later and owed.out else None
         if deferred is not None:
             held_until, held_name = deferred[0], None
-        q_chase_due = (
-            d["status"] == "sent"
-            and deferred is None
-            and back_on(d["to"]) is None
-            and (follow_up_due(cfg, today, waiting_days=waiting) or q.id in pulled)
-        )
         # An open question is ready to send from the day it was made, or from the day its hold ended if that is later.
         ready = _day(made[q.id][1], here) if q.id in made else None
         if ready and held_until is not None and held_until.isoformat() > ready:
             ready = held_until.isoformat()
+        touch = next_touch(cfg, today, owed) if owed.out else (None, None)
         (section(d["to"], row_side).later if later else section(d["to"], row_side).questions).append(
             {
                 "held_until": held_until.isoformat() if later and held_until else None,
@@ -471,6 +368,8 @@ def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None
                 "views": row_views,
                 "title": d["title"],
                 "text": d.get("text", ""),
+                "typed": typed_words(q.id),
+                "secret_left_out": bool(d.get("secret_left_out")),
                 "links": d.get("links", []),
                 "kind": d["kind"],
                 "status": d["status"],
@@ -489,43 +388,20 @@ def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None
                 "last_contact_days": waiting,
                 "next_step": next_step(
                     cfg,
-                    today,
-                    action=False,
-                    unsent=d["status"] == "open" and not later,
-                    last_word=last_word,
-                    due=None,
-                    chase_due=q_chase_due,
-                    back_on=back_on(d["to"]) if d["status"] == "sent" else None,
-                    back_open=d["status"] == "sent" and open_absence(d["to"]),
-                    comes_back=held_until if unsent_later else None,
-                    put_off_until=deferred[0] if deferred else None,
+                    owed,
+                    back_on=back_on(d["to"]) if owed.out else None,
+                    back_open=owed.out and open_absence(d["to"]),
                 ),
-                **dict(
-                    zip(
-                        ("next_touch", "next_touch_why"),
-                        next_touch(
-                            cfg,
-                            today,
-                            action=False,
-                            last_word=last_word,
-                            due=None,
-                            chase_due=q_chase_due,
-                        )
-                        if d["status"] == "sent" and not later and back_on(d["to"]) is None
-                        else (None, None),
-                        strict=True,
-                    )
-                ),
+                "next_touch": touch[0],
+                "next_touch_why": touch[1],
                 "deferral_signal": deferred[1] if deferred else None,
-                "still_waiting": _still_waiting_question(replies().get(q.id), last_word)
-                if d["status"] == "sent"
-                else None,
-                "chase_due": q_chase_due,
+                "still_waiting": _still_waiting_question(reply, last_word),
+                "chase_due": owed.chase_due,
                 "holds_up": len(held_up.get(q.id, [])),
                 "holds_up_ids": list(held_up.get(q.id, [])),
                 "pointed": pointed.get(q.id),
                 "sent_source": sent_link(q.id),
-                "holds_overdue": pulled.get(q.id, 0),
+                "holds_overdue": owing.pulled.get(q.id, 0),
                 "options": d.get("options", []),
                 "resolves": d.get("resolves"),
                 "uses_sides": _missing_sides(reader, cfg, d),
@@ -533,9 +409,8 @@ def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None
             }
         )
     open_actions = action_reads.open_only(store.read())
-    history = store.read().field_changes("action", TOLD_FIELDS) if any(a.data.get("told") for a in open_actions) else {}
     view = store.read()
-    made_actions = view.creators("action")
+    history = owing.history
     soon_days = cfg.ui.followups.soon_days
     owner_changes = view.field_changes("action", ("owners",))
     for a in open_actions:
@@ -551,66 +426,35 @@ def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None
                 continue  # nothing is drafted to someone the person only watches or reports to (design 6.34)
             if out_of_reach("action", a.id, d["text"], d, owner["person"], row_side):
                 continue
-            told = d.get("told", {}).get(owner["person"])
-            reset = bool(told) and changed_since_told(history.get(a.id, []), owner["person"], d)
-            if reset:
-                told = None  # what they were told is out of date, so they need telling again
+            owed = owing.action(a, owner["person"])
+            told_on = owing.told(a, owner["person"])  # none when what they were told is out of date
+            told = told_on.isoformat() if told_on else None
             chases = (d.get("followed_up") or {}).get(owner["person"]) or []
             last_chase = str(max(chases)) if chases else None
-            told_days = max(0, (today - date.fromisoformat(told)).days) if told else None
-            hold = d.get("on_hold")
-            blocker = blocker_of(view, hold, people, here)
-            if blocker is not None and blocker.resolved:
-                hold = None  # what it waited on is over, so it is chased by its own dates again
+            told_days = max(0, (today - told_on).days) if told_on else None
+            hold = owing.hold(d)
+            blocker = blocker_of(view, d.get("on_hold"), people, here)
+            if hold is None and blocker is not None and not blocker.resolved:
+                blocker = None  # the hold is over, whatever it waited on: it is due by its own dates again
             first_told = _first_told(history.get(a.id, []), owner["person"], told)
-            to_send = told is None and not (owner["person"] != people.pm and promises.is_promise(d))
-            # A put-off holds anything already out with them (told, or a promise they owe): the one rule Today and the
-            # people views read too. Something still to send is never put off.
-            put = put_off.get(a.id) if not to_send else None
-            a_chase_due = (
-                put is None
-                and back_on(owner["person"]) is None
-                and (
-                    (chase_for.get(a.id) == owner["person"] and not hold)
-                    or follow_up_due(
-                        cfg,
-                        today,
-                        waiting_days=told_days,
-                        action=True,
-                        due=firm_due(d),
-                        on_hold=bool(hold),
-                    )
-                    or (a.id in pulled and told_days is not None and owner["person"] != people.pm and not hold)
-                )
-            )
+            put = put_off[a.id] if owed.state == PUT_OFF else None
             contact = max([told, *(str(c) for c in chases)]) if told else None
-            touch = (
-                next_touch(
-                    cfg,
-                    today,
-                    action=True,
-                    last_word=date.fromisoformat(contact) if contact else None,
-                    due=firm_due(d),
-                    chase_due=a_chase_due,
-                    late=chase_for.get(a.id) == owner["person"],
-                )
-                if not to_send and put is None and not hold and back_on(owner["person"]) is None
-                else (None, None)
-            )
+            touch = next_touch(cfg, today, owed, firm_due(d)) if owed.out else (None, None)
             target = section(owner["person"], row_side)
-            (target.later_actions if put is not None and not to_send else target.actions).append(
+            (target.later_actions if put is not None else target.actions).append(
                 {
-                    "held_until": put[0].isoformat() if put is not None and not to_send else None,
-                    "deferral_signal": put[1] if put is not None and not to_send else None,
+                    "held_until": put[0].isoformat() if put is not None else None,
+                    "deferral_signal": put[1] if put is not None else None,
                     "next_touch": touch[0],
                     "next_touch_why": touch[1],
-                    "still_waiting": _still_waiting_action(d, contact) if not to_send else None,
+                    "still_waiting": _still_waiting_action(d, contact) if owed.out else None,
                     "id": a.id,
                     "version": a.version,
                     "owners": [{"person": o["person"], "team": o.get("team")} for o in d.get("owners") or []],
                     "side": row_side,
                     "views": row_views,
                     "text": d["text"],
+                    "secret_left_out": bool(d.get("secret_left_out")),
                     "due": d.get("due"),
                     "due_check": bool(d.get("due") and d.get("due_check")),
                     "project": d.get("project"),
@@ -620,16 +464,17 @@ def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None
                     "notes": d.get("notes") or None,
                     "links": project_links.get(d.get("project"), []),
                     "told": told,
-                    # Never told, and not a promise the owner made themselves (they know it): the one state "to send".
-                    "to_send": to_send,
+                    # Never told, not a promise the owner made themselves (they know it) and not paused.
+                    "to_send": owed.to_send,
+                    "out": owed.out,
                     "ready_since": None
-                    if told
+                    if not owed.to_send
                     else _ready_day(
                         history.get(a.id, []),
                         owner_changes.get(a.id, []),
                         made_actions.get(a.id),
                         owner["person"],
-                        reset,
+                        owed.why == "changed",
                         here,
                     ),
                     "first_told": first_told,
@@ -640,16 +485,10 @@ def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None
                     "said_on": _said_day(view, d, here) if promises.is_promise(d) else None,
                     "next_step": next_step(
                         cfg,
-                        today,
-                        action=True,
-                        unsent=to_send,
-                        last_word=date.fromisoformat(told) if told else None,
-                        due=firm_due(d),
-                        chase_due=a_chase_due,
-                        held_for=hold["waiting_for"] if hold else None,
-                        back_on=back_on(owner["person"]) if told else None,
-                        back_open=bool(told) and open_absence(owner["person"]),
-                        put_off_until=put[0] if put is not None and not to_send else None,
+                        owed,
+                        waits_for=hold["waiting_for"] if hold else None,
+                        back_on=back_on(owner["person"]) if owed.out else None,
+                        back_open=owed.out and open_absence(owner["person"]),
                     ),
                     "holds_up_ids": list(held_up.get(a.id, [])),
                     "sent_source": sent_link(a.id),
@@ -658,13 +497,13 @@ def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None
                     "chases": len(chases),
                     "on_hold": hold["waiting_for"] if hold else None,
                     "blocker": asdict(blocker) if blocker is not None else None,
-                    "chase_due": a_chase_due,
+                    "chase_due": owed.chase_due,
                     "due_soon": soon_days > 0
                     and not hold
                     and (deadline := firm_due(d)) is not None
                     and (deadline - today).days <= soon_days,
                     "holds_up": len(held_up.get(a.id, [])),
-                    "holds_overdue": pulled.get(a.id, 0),
+                    "holds_overdue": owing.pulled.get(a.id, 0),
                 }
             )
     for s in by_person.values():
@@ -680,8 +519,8 @@ def _sections(store: Store, cfg: Config, today: date, waiting: list[Late] | None
                 a["ready_since"] for a in s.actions if a["to_send"]
             ]
             s.ready_since = min((x for x in days if x), default=None)
-            s.message = compose(s, cfg, people)
-            s.nudge = compose_nudge(s, cfg, people, today)
+            s.message = compose(s, cfg, people, outward)
+            s.nudge = compose_nudge(s, cfg, people, today, outward)
             _note_sides(reader, cfg, s)
     settled: list[dict[str, str]] | None = None
     for s in by_person.values():
@@ -809,7 +648,7 @@ def waiting_on(store: Store, cfg: Config, today: date) -> dict[str, tuple[int, i
         if s.is_pm:
             continue
         waits = [q["waiting_days"] for q in s.questions if q["status"] == "sent"]
-        waits += [a["told_days"] for a in s.actions if not a["to_send"]]
+        waits += [a["told_days"] for a in s.actions if a["out"]]
         if waits:
             known = [w for w in waits if w is not None]
             found[s.person] = (len(waits), max(known) if known else None)
@@ -919,54 +758,61 @@ def _left_out(s: Section, settled: list[dict[str, str]]) -> list[LeftOut]:
     return sorted(found, key=lambda x: (x.on, x.id))
 
 
-def changed_since_told(history: list[dict[str, Any]], person: str, current: dict[str, Any]) -> bool:
-    """Whether an action's text or due date differs from what it was when `person` was last told. `history` is the
-    ledger's changes to the action's text, due date and told days, oldest first. An action with no record of when the
-    person was told, or of an earlier value, counts as unchanged."""
-
-    def day(value: Any) -> str | None:
-        return None if value is None else str(value)
-
-    told_at = None
-    for row in history:
-        if row["field"] == "told" and day((row["after"] or {}).get(person)) != day((row["before"] or {}).get(person)):
-            told_at = row["version"] if (row["after"] or {}).get(person) else None
-    if told_at is None:
-        return False
-    for name in ("text", "due"):
-        then = [row for row in history if row["field"] == name and row["version"] <= told_at]
-        if then and day(then[-1]["after"]) != day(current.get(name)):
-            return True
-    return False
+def _left_out_before(item: dict[str, Any], *words: str) -> bool:
+    """Whether the assistant's words for this item lost a value when they were kept, and still have the gap."""
+    return bool(item.get("secret_left_out")) and any(secrets_kept.GAP in w for w in words)
 
 
-def compose(s: Section, cfg: Config, people: People) -> str:
+def _outgoing(item: dict[str, Any], text: str, outward: secrets_kept.Door) -> dict[str, Any]:
+    """The words of an item as they go to its person, for the table that is copied in place of the message."""
+    return {
+        "text": text,
+        "project_name": outward(item.get("project_name") or ""),
+        "links": [{**link, "label": outward(link["label"]), "url": outward(link["url"])} for link in item["links"]],
+    }
+
+
+def compose(s: Section, cfg: Config, people: People, outward: secrets_kept.Door) -> str:
+    """The first message to one person: their questions, as they were checked when each was asked, and the to-dos that
+    are theirs, with no password or code in any of it but what the person wrote in a question themselves
+    (`secret_left_out` says when one was left out)."""
     words = cfg.language.messages
+    s.secret_left_out = False
     questions = [q for q in s.questions if q["status"] == "open"]
     actions = [a for a in s.actions if a["to_send"]]
     if not questions and not actions:
         return ""
+    outward.looked()
+    gap = False
     lines = [greetings.opening(cfg, people, s.person), ""]
     for n, q in enumerate(questions, 1):
         prefix = f"{n}. " if len(questions) > 1 else ""
-        lines.append(prefix + plain_dates(q["title"], words.date_format))
-        if q["text"]:
-            lines.append(plain_dates(q["text"], words.date_format))
-        lines += [f"{link['label']}: {link['url']}" for link in q["links"]]
+        mine = q.get("typed") or ()
+        title, text = (q[f] if f in mine else outward(q[f]) for f in ("title", "text"))
+        gap = gap or _left_out_before(q, title, text)
+        q["outgoing"] = _outgoing(q, title, outward)
+        lines.append(prefix + plain_dates(title, words.date_format))
+        if text:
+            lines.append(plain_dates(text, words.date_format))
+        lines += [f"{outward(link['label'])}: {outward(link['url'])}" for link in q["links"]]
         lines.append("")
     if actions:
         lines.append(words.actions_heading)
         for a in actions:
-            bits = [a["project_name"]] if a["project_name"] else []
+            bits = [outward(a["project_name"])] if a["project_name"] else []
             if a["due"] and not a.get("due_check"):
                 bits.append("due " + day_words(date.fromisoformat(a["due"]), words.date_format))
-            lines.append(f"- {plain_dates(a['text'], words.date_format)}" + (f" ({', '.join(bits)})" if bits else ""))
+            a["outgoing"] = _outgoing(a, outward(a["text"]), outward)
+            text = plain_dates(a["outgoing"]["text"], words.date_format)
+            gap = gap or _left_out_before(a, text)
+            lines.append(f"- {text}" + (f" ({', '.join(bits)})" if bits else ""))
         lines.append("")
     lines.append(words.closing)
+    s.secret_left_out = outward.looked() or gap
     return "\n".join(lines)
 
 
-def compose_nudge(s: Section, cfg: Config, people: People, today: date) -> Nudge | None:
+def compose_nudge(s: Section, cfg: Config, people: People, today: date, outward: secrets_kept.Door) -> Nudge | None:
     """The follow-up message for one person, built from the settings' wording with no AI run: only what is still
     waiting and due a follow-up, numbered, with when it was first asked and an overdue due date said as a fact. A second
     or later follow-up lists only the longest-waiting few and asks who else to ask, or for a date. None when nothing is
@@ -975,7 +821,8 @@ def compose_nudge(s: Section, cfg: Config, people: People, today: date) -> Nudge
     It says "my note on {date}" only for what the record shows the person sent: a question marked sent, or a to-do
     marked told, on the day it first went out. A promise made to the person that the person never wrote about is
     followed up in words that fit it (what they said), with the day it was said or received when the record has one;
-    with no such day, or when the list mixes the two, no day is said at all."""
+    with no such day, when the list mixes the two, or when what it lists went out on different days, no day is said at
+    all."""
     words = cfg.language.messages
     shown = lambda day: day_words(date.fromisoformat(str(day)), words.date_format)  # noqa: E731
     due = [
@@ -1002,10 +849,11 @@ def compose_nudge(s: Section, cfg: Config, people: People, today: date) -> Nudge
             : cfg.ui.followups.second_nudge_items
         ]
     # The day the person first sent a note about each, when the record shows they did; and the day a promise was said.
+    # A day is named only when it is true of everything listed.
     noted = [item[4] for item in due]
     said = [item[6] for item in due]
-    first = min((x for x in noted if x), default=None) if all(noted) else None
-    promised = min((x for x in said if x), default=None) if all(said) else None
+    first = noted[0] if len(set(noted)) == 1 else None
+    promised = said[0] if len(set(said)) == 1 else None
     lines = [greetings.opening(cfg, people, s.person), ""]
     if round_ > 1:
         lines.append(words.nudge_second_intro.format(date=shown(first)) if first else words.nudge_second_intro_undated)
@@ -1024,8 +872,13 @@ def compose_nudge(s: Section, cfg: Config, people: People, today: date) -> Nudge
     else:
         lines.append(words.nudge_promise_intro_undated.format(count=len(due)))
     lines.append("")
-    for n, (kind, _id, text, _chases, _asked, due_on, _said) in enumerate(due, 1):
-        text = plain_dates(text, words.date_format)
+    outward.looked()
+    gap = False
+    typed = {q["id"] for q in s.questions if "title" in (q.get("typed") or ())}
+    items = {("question", q["id"]): q for q in s.questions} | {("action", a["id"]): a for a in s.actions}
+    for n, (kind, item, text, _chases, _asked, due_on, _said) in enumerate(due, 1):
+        text = plain_dates(text if kind == "question" and item in typed else outward(text), words.date_format)
+        gap = gap or _left_out_before(items[kind, item], text)
         line = f"{n}. {text}" if len(due) > 1 else text
         if kind == "action" and due_on and date.fromisoformat(str(due_on)) < today:
             line += " " + words.nudge_overdue.format(date=shown(due_on))
@@ -1045,6 +898,7 @@ def compose_nudge(s: Section, cfg: Config, people: People, today: date) -> Nudge
         round_,
         [item[1] for item in due if item[0] == "question"],
         [item[1] for item in due if item[0] == "action"],
+        secret_left_out=outward.looked() or gap,
     )
 
 
@@ -1212,6 +1066,10 @@ def mark_sent(
             return False
         return True
 
+    def went_before_its_pause(row: dict[str, Any]) -> bool:
+        """Whether a to-do that isn't to send now, being paused, was in the message when the person copied it."""
+        return held is not None and row["id"] in held.actions and row["on_hold"] is not None and not row["out"]
+
     with store.transaction() as tx:
         for q in current.questions:
             if q["status"] == "open":
@@ -1224,7 +1082,7 @@ def mark_sent(
                 counts["questions"] += 1
                 counts["question_ids"].append(q["id"])
         for a in current.actions:
-            if a["to_send"]:
+            if a["to_send"] or went_before_its_pause(a):
                 rec = tx.get("action", a["id"])
                 if not covered("action", a, rec.version, a["text"]):
                     continue
@@ -1490,17 +1348,20 @@ def undo_follow_up(store: Store, action_id: str, person: str, on: str, previous_
         tx.update("action", action_id, {"followed_up": chases, "told": told}, _PM, read_version=rec.version)
 
 
-def they_finished(store: Store, cfg: Config, action_id: str, person: str) -> None:
+def they_finished(store: Store, cfg: Config, action_id: str, person: str) -> int:
     """Close an open action because the PM was told `person` finished it: the work is credited to that person, and the
-    PM is recorded as the one who reported it."""
+    PM is recorded as the one who reported it. Returns how many questions about it closed with it."""
     with store.transaction() as tx:
         rec = _owned_open_action(tx, action_id, person)
         credit = {"status": "done", "done_by": [person], "reported_by": People(store, cfg).pm}
         tx.update("action", action_id, credit, _PM, read_version=rec.version)
+        next_one = None
         if rec.data.get("repeat"):
             from engine import repeats
 
-            repeats.make_next(tx, rec, _PM, repeats.local_today(store, cfg))
+            next_one = repeats.make_next(tx, rec, _PM, repeats.local_today(store, cfg), zone(cfg))
+        asked = ended_questions.end(tx, action_id, _PM, done=True, next_one=next_one)
+        return ended_questions.closed_count(tx, asked)
 
 
 def _open_action(tx: Any, action_id: str) -> Any:
@@ -1515,8 +1376,9 @@ def held_until_day(
 ) -> tuple[date | None, str | None]:
     """The day a held question comes back to To send, and the name of the meeting it waits for (None for a day).
     A calendar entry is read where it is now, so a moved meeting moves the day; a series is its first instance on or
-    after the day the question was held. None when it names nothing that can be dated, which leaves the question
-    where it is, in To send."""
+    after the day the question was held. A meeting that no longer takes place, or that the person declined, passes the
+    wait to the next one of its series. None when it names nothing that can be dated, or no meeting is left to wait
+    for, which leaves the question where it is, in To send."""
     from engine.series import next_instance, span
 
     if not held_for:
@@ -1526,6 +1388,10 @@ def held_until_day(
     entry = None
     if held_for.get("event"):
         entry = view.get("event", held_for["event"])
+        if entry is not None and not stands(entry.data):
+            was = span(entry.data, here)
+            series = entry.data.get("series")
+            entry = next_instance(view, series, was[0], here) if series and was else None
         name = entry.data["title"] if entry is not None else None
     elif held_for.get("series"):
         since = date.fromisoformat(str(held_for["since"])) if held_for.get("since") else today
@@ -1567,14 +1433,22 @@ def hold_question(
 
 
 def hold_message(
-    store: Store, person: str, held_for: dict[str, Any], *, today: date | None = None, here: tzinfo = UTC
+    store: Store,
+    person: str,
+    held_for: dict[str, Any],
+    *,
+    today: date | None = None,
+    here: tzinfo = UTC,
+    by_side: bool = False,
+    side: str | None = None,
 ) -> dict[str, dict[str, Any] | None]:
-    """Hold a person's whole message for a meeting or a day: every question in it that is ready to send, each by its own
-    `held_for`, in one changeset. It leaves today's batch and comes back, numbered as before, on that day or the day of
-    that meeting. An action has no hold of this kind and stays in what is left to send. Returns what each question was
-    held for before (or None), keyed by id, which `restore_holds` takes."""
+    """Hold a person's whole message (with `by_side`, the one for `side` alone) for a meeting or a day: every
+    question in it that is ready to send, each by its own `held_for`, in one changeset. It leaves today's batch and
+    comes back, numbered as before, on that day or the day of that meeting. An action has no hold of this kind and
+    stays in what is left to send. Returns what each question was held for before (or None), keyed by id, which
+    `restore_holds` takes."""
     today = today or local_day(datetime.now(UTC), here)
-    mine = next((s for s in sections(store, store.plugins.cfg, today) if s.person == person), None)
+    mine = section_of(store, store.plugins.cfg, today, person, by_side=by_side, side=side)
     ids = [q["id"] for q in mine.questions if q["status"] == "open"] if mine is not None else []
     if not ids:
         raise FollowUpError("there is no question in that message to hold")

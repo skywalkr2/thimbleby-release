@@ -29,8 +29,8 @@ function summary(extra: { adds?: Partial<Summary["adds"]>; reaches?: Partial<Sum
 /** Install is asked for twice: the row's button opens what the add-on will ask for, and the sheet's Install goes on. */
 async function install(user: ReturnType<typeof userEvent.setup>, scope: HTMLElement, name: string) {
   await user.click(within(scope).getByRole("button", { name }));
-  const sheet = await screen.findByRole("dialog", { name: /^Before you install/ });
-  await user.click(within(sheet).getByRole("button", { name: "Install" }));
+  const sheet = await screen.findByRole("dialog", { name: /^Before you add/ });
+  await user.click(within(sheet).getByRole("button", { name: "Add" }));
 }
 
 const HOST = "packs.example.com";
@@ -78,18 +78,36 @@ function open(data: Packs, more: Record<string, (body: unknown) => unknown> = {}
 
 const row = async (name: string) => (await screen.findByRole("listitem", { name })).closest("li")!;
 
-test("the screen has Available and Installed tabs, Available first, and the arrow keys move between them", async () => {
-  const { user } = open(view({ available: [pack("a")] }));
-  const tabs = screen.getAllByRole("tab");
-  expect(tabs.map((t) => t.textContent)).toEqual(["Available", "Installed"]);
-  expect(screen.getByRole("tablist", { name: "Add-ons" })).toBeInTheDocument();
-  expect(tabs[0]).toHaveAttribute("aria-selected", "true");
-  expect(await screen.findByText("Name of a")).toBeInTheDocument();
-  tabs[0].focus();
-  await user.keyboard("{ArrowRight}");
-  expect(tabs[1]).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByRole("tabpanel")).toBeInTheDocument();
-  expect(screen.queryByText("Name of a")).toBeNull();
+test("every add-on is in one list, with no tabs: an installed one says Installed and offers Open, one to get offers Add (S-1349)", async () => {
+  open(
+    view({
+      available: [pack("fresh", { installable: true })],
+      installed: [{ ...installedRows(true)[0], name: "mine", state: "enabled" }],
+    }),
+  );
+  expect(await screen.findByText("Name of fresh")).toBeInTheDocument();
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(screen.queryByRole("tablist")).toBeNull();
+  const mine = await row("Mine");
+  expect(within(mine).getByText("Installed · On")).toBeInTheDocument();
+  expect(within(mine).getByRole("button", { name: "Open Mine" })).toBeInTheDocument();
+  expect(within(mine).queryByRole("button", { name: /^Add / })).toBeNull();
+  const fresh = await row("Name of fresh");
+  expect(within(fresh).getByRole("button", { name: "Add Name of fresh" })).toBeInTheDocument();
+  expect(within(fresh).queryByRole("button", { name: /^Open / })).toBeNull();
+  // Installed ones come first.
+  const names = screen.getAllByRole("listitem", { name: /^(Mine|Name of fresh)$/ }).map((li) => li.textContent ?? "");
+  expect(names[0]).toMatch(/Mine/);
+});
+
+test("Open on an installed add-on with no page of its own opens its details in the row (S-1349)", async () => {
+  const user = userEvent.setup();
+  open(view({ installed: [{ ...installedRows(true)[0], name: "mine", state: "enabled" }] }));
+  const mine = await row("Mine");
+  const details = mine.querySelector("details[data-pack-details]") as HTMLDetailsElement;
+  expect(details.open).toBe(false);
+  await user.click(within(mine).getByRole("button", { name: "Open Mine" }));
+  expect(details.open).toBe(true);
 });
 
 test("Back to Settings goes back", async () => {
@@ -309,20 +327,20 @@ test("an installed pack that is off says how to turn it on, and a newer version 
   expect(current).toHaveTextContent("Installed (version 1.0.0) and on");
   expect(current).not.toHaveTextContent("Update available");
   expect(within(current).queryByRole("button", { name: /^Turn / })).toBeNull();
-  expect(within(current).queryByRole("button")).toBeNull();
+  expect(within(current).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Open Name of current"]);
 });
 
 test("when the catalog is off, nothing is listed and the reason is given", async () => {
   open(view({ enabled: false, feeds: [] }));
-  expect(await screen.findByText("The add-on catalog is turned off in Settings.")).toBeInTheDocument();
+  expect(await screen.findByText("The list of add-ons is turned off in Settings.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
 });
 
-test("with no catalog it says so and points to Installed", async () => {
+test("with no list of add-ons it says there are none to install yet, in plain words, beside the form that adds a list (S-1684)", async () => {
   open(view({ feeds: [] }));
-  expect(
-    await screen.findByText("No add-ons are listed because no catalog is set for this copy of the app. Add one with its web address (ask the add-on's publisher for it). Installed add-ons still appear under Installed."),
-  ).toBeInTheDocument();
+  const note = await screen.findByText("There are no add-ons to install yet. If you were given the address of a list of add-ons, you can add that list.");
+  expect(note).not.toHaveTextContent(/catalog|this copy of the app/);
+  expect(screen.getByRole("heading", { name: "Add a list of add-ons" })).toBeInTheDocument();
 });
 
 test("a catalog with no packs says none are listed yet", async () => {
@@ -338,7 +356,7 @@ test("the app's own catalog is shown as its add-on list with when it was read, n
   expect(document.body.textContent ?? "").not.toContain("shipped.example.net");
   expect(screen.queryByRole("button", { name: /shipped\.example\.net/ })).toBeNull();
   expect(screen.getByText(/^more\.example\.com · read /)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Remove the catalog more.example.com" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Remove the list at more.example.com" })).toBeInTheDocument();
 });
 
 test("the app's own catalog that was never read says so by its name, and a wording sheet entry can name the app another way", async () => {
@@ -368,7 +386,7 @@ test("'Signs in to' names each sign-in by the label its add-on gives it, never a
 test("a catalog that couldn't be read is not described as having no packs, and says why", async () => {
   open(view({ feeds: [feed({ error: "Offline: there is no internet connection", read_at: null })] }));
   // One failed card with its one Try again, and the reason said once, in the Catalog.
-  expect(await screen.findByText("No add-ons are listed: the catalog couldn't be reached. The reason is under Catalog.")).toBeInTheDocument();
+  expect(await screen.findByText("No add-ons are listed: the list of add-ons couldn't be reached. Offline: there is no internet connection")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   expect(screen.queryByText("No add-ons are listed yet.")).toBeNull();
   expect(screen.getAllByText(/Offline: there is no internet connection/)).toHaveLength(1);
@@ -377,7 +395,7 @@ test("a catalog that couldn't be read is not described as having no packs, and s
 
 test("a catalog served from this computer is named for that, never by its number", async () => {
   open(view({ feeds: [feed({ domain: "127.0.0.1", address: "http://127.0.0.1:8000/packs.yaml", removable: true })] }));
-  expect(await screen.findByText(/^A catalog on this computer · read /)).toBeInTheDocument();
+  expect(await screen.findByText(/^A list on this computer · read /)).toBeInTheDocument();
   expect(document.body.textContent ?? "").not.toMatch(/127\.0\.0\.1|\.yaml/);
 });
 
@@ -399,6 +417,8 @@ test("each catalog shows its domain and when it was read, an error in words, and
   expect(await screen.findByText(`${HOST} · not read yet`)).toBeInTheDocument();
   expect(screen.getByText("It could not be reached")).toBeInTheDocument();
   expect(screen.getByText(/^more\.example\.com · read /)).toBeInTheDocument();
+  // The catalogs are folded, under a name of their own.
+  await user.click(screen.getByText("Where these add-ons are listed"));
   const summary = screen.getByText("2 notes");
   const details = summary.closest("details")!;
   expect(details).not.toHaveAttribute("open");
@@ -426,7 +446,7 @@ test("a refresh that fails says so", async () => {
 });
 
 test("Installed lists one row per pack with its version, description, status and what it adds, reaches and keeps", async () => {
-  const { user } = open(
+  open(
     view({
       installed: [
         {
@@ -453,7 +473,6 @@ test("Installed lists one row per pack with its version, description, status and
       ],
     }),
   );
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   const alpha = await row("Alpha");
   expect(alpha).toHaveTextContent("Version 0.2.0");
   expect(alpha).toHaveTextContent("Does alpha things");
@@ -466,10 +485,9 @@ test("Installed lists one row per pack with its version, description, status and
   expect(screen.getAllByRole("listitem", { name: /^(Alpha|Beta|Gamma)$/ })).toHaveLength(3);
 });
 
-test("Installed with nothing installed says so", async () => {
-  const { user } = open(view());
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
-  expect(await screen.findByText("No add-ons are installed.")).toBeInTheDocument();
+test("with nothing installed and nothing listed, the list says so", async () => {
+  open(view());
+  expect(await screen.findByText("No add-ons are listed yet.")).toBeInTheDocument();
 });
 
 test("text from a catalog is shown as text: markup stays literal and nothing in it becomes a link", async () => {
@@ -520,9 +538,8 @@ test("an installed add-on that is off has Turn on as its one action: it acts at 
     "POST packs/beta/on": () => SAVED(true),
     "POST settings": () => ({ changes: [], fingerprint: "fp-3", needs_restart: false }),
   });
-  await calls.user.click(await screen.findByRole("tab", { name: "Installed" }));
   const beta = await row("Beta");
-  expect(within(beta).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Turn on Beta"]);
+  expect(within(beta).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Open Beta", "Turn on Beta"]);
   await calls.user.click(within(beta).getByRole("button", { name: "Turn on Beta" }));
   await waitFor(() => expect(calls.calls.find((c) => c.route === "POST packs/beta/on")?.body).toEqual({ fingerprint: "fp-1" }));
   expect(await screen.findByText("Turned on Beta.")).toBeInTheDocument();
@@ -544,7 +561,6 @@ test("a turned-on add-on offers Turn off, and a catalog row that is installed bu
   const off = await row("Name of off");
   await calls.user.click(within(off).getByRole("button", { name: "Turn on Name of off" }));
   await waitFor(() => expect(calls.calls.some((c) => c.route === "POST packs/off/on")).toBe(true));
-  await calls.user.click(await screen.findByRole("tab", { name: "Installed" }));
   await calls.user.click(within(await row("Beta")).getByRole("button", { name: "Turn off Beta" }));
   await waitFor(() => expect(calls.calls.find((c) => c.route === "POST packs/beta/off")?.body).toEqual({ fingerprint: "fp-1" }));
   expect(await screen.findByText("Turned off Beta.")).toBeInTheDocument();
@@ -555,7 +571,6 @@ test("a refusal shows the server's words on the row", async () => {
     "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
     "POST packs/beta/on": () => new Refuse(409, "The settings changed. Try again."),
   });
-  await calls.user.click(await screen.findByRole("tab", { name: "Installed" }));
   const beta = await row("Beta");
   await calls.user.click(within(beta).getByRole("button", { name: "Turn on Beta" }));
   expect(await within(beta).findByRole("alert")).toHaveTextContent("The settings changed. Try again.");
@@ -576,7 +591,6 @@ test("turning an add-on on that needs a restart asks first, and never restarts b
       <Addons onBack={() => undefined} />
     </RestartProvider>,
   );
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   await user.click(within(await row("Beta")).getByRole("button", { name: "Turn on Beta" }));
   await waitFor(() => expect(document.querySelector(".restart-slot")).toHaveTextContent("Restart to finish this change?"));
   expect(screen.getByRole("button", { name: "Restart now" })).toBeInTheDocument();
@@ -602,7 +616,6 @@ test("after Turn on the row says the add-on is on, and 'On after a restart' whil
       <Addons onBack={() => undefined} />
     </RestartProvider>,
   );
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   const beta = await row("Beta");
   expect(beta).toHaveTextContent("Off");
   await user.click(within(beta).getByRole("button", { name: "Turn on Beta" }));
@@ -615,7 +628,6 @@ test("after Turn on the row says the add-on is on, and 'On after a restart' whil
 });
 
 test("an add-on that is on and running says so, and one that is on but refused keeps its reason", async () => {
-  const user = userEvent.setup();
   open(
     view({
       installed: [
@@ -624,20 +636,19 @@ test("an add-on that is on and running says so, and one that is on but refused k
       ],
     }),
   );
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   expect(await row("Running")).toHaveTextContent("On and running");
   expect(await row("Refused")).toHaveTextContent("Turned off because: it needs a newer version of the app");
   expect(await row("Refused")).not.toHaveTextContent("On after a restart");
 });
 
-test("a catalog row for an add-on that is on but not running yet says it is on after a restart", async () => {
+test("an installed add-on that is on but not running yet says it is on after a restart", async () => {
   open(
     view({
       installed: [{ ...installedRows(true)[0], state: "off" }],
       available: [pack("beta", { installed_version: "1.0.0", enabled: true })],
     }),
   );
-  expect(await row("Name of beta")).toHaveTextContent("Installed (version 1.0.0) and on after a restart");
+  expect(await row("Name of beta")).toHaveTextContent("On after a restart");
 });
 
 test("turning on refetches the add-ons list so the row reads what was saved", async () => {
@@ -646,7 +657,6 @@ test("turning on refetches the add-ons list so the row reads what was saved", as
     "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
     "POST packs/beta/on": () => SAVED(false),
   });
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   const before = calls.calls.filter((c) => c.route === "GET packs").length;
   await user.click(within(await row("Beta")).getByRole("button", { name: "Turn on Beta" }));
   await waitFor(() => expect(calls.calls.filter((c) => c.route === "GET packs").length).toBeGreaterThan(before));
@@ -672,7 +682,7 @@ test("an install the app takes in by itself asks for no restart: the row says no
     </RestartProvider>,
   );
   const tool = await row("Name of tool");
-  await install(user, tool, "Install Name of tool");
+  await install(user, tool, "Add Name of tool");
   await waitFor(() => expect(document.body).toHaveTextContent("Adding Name of tool…"));
   expect(within(tool).queryByText(/Restart, then turn it on/)).toBeNull();
   expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
@@ -703,8 +713,8 @@ test("Install first shows what the add-on will ask for, each group once, and ins
   });
   renderApp(<Addons onBack={() => undefined} />);
   const tool = await row("Name of tool");
-  await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
-  const sheet = await screen.findByRole("dialog", { name: "Before you install Name of tool" });
+  await user.click(within(tool).getByRole("button", { name: "Add Name of tool" }));
+  const sheet = await screen.findByRole("dialog", { name: "Before you add Name of tool" });
   expect(calls.some((c) => c.route === "POST packs/tool/install")).toBe(false);
   const group = (key: string) => sheet.querySelector(`[data-permission-group=${key}]`) as HTMLElement;
   expect(within(group("stores")).getAllByRole("listitem").map((l) => l.textContent)).toEqual([
@@ -725,7 +735,7 @@ test("Install first shows what the add-on will ask for, each group once, and ins
     "To carry out 1 kind of act for you (send, change or write) once you turn acting on, and only after your yes on each act.",
   ]);
   expect(sheet.querySelectorAll("[data-permission-group]")).toHaveLength(3);
-  await user.click(within(sheet).getByRole("button", { name: "Install" }));
+  await user.click(within(sheet).getByRole("button", { name: "Add" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST packs/tool/install")).toHaveLength(1));
 });
 
@@ -737,9 +747,9 @@ test("the cursor starts on the sheet's heading and Cancel installs nothing", asy
   });
   renderApp(<Addons onBack={() => undefined} />);
   const tool = await row("Name of tool");
-  await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
-  const sheet = await screen.findByRole("dialog", { name: "Before you install Name of tool" });
-  await waitFor(() => expect(within(sheet).getByRole("heading", { name: "Before you install Name of tool" })).toHaveFocus());
+  await user.click(within(tool).getByRole("button", { name: "Add Name of tool" }));
+  const sheet = await screen.findByRole("dialog", { name: "Before you add Name of tool" });
+  await waitFor(() => expect(within(sheet).getByRole("heading", { name: "Before you add Name of tool" })).toHaveFocus());
   await user.click(within(sheet).getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(calls.some((c) => c.route === "POST packs/tool/install")).toBe(false);
@@ -749,9 +759,9 @@ test("an add-on that reaches and asks for nothing says so in one line and lists 
   const user = userEvent.setup();
   fakeApi({ "GET packs": () => view({ available: [pack("tool", { installable: true })] }) });
   renderApp(<Addons onBack={() => undefined} />);
-  await user.click(within(await row("Name of tool")).getByRole("button", { name: "Install Name of tool" }));
-  const sheet = await screen.findByRole("dialog", { name: "Before you install Name of tool" });
-  expect(sheet).toHaveTextContent("It reaches no website or program, and asks for no sign-in, key or act.");
+  await user.click(within(await row("Name of tool")).getByRole("button", { name: "Add Name of tool" }));
+  const sheet = await screen.findByRole("dialog", { name: "Before you add Name of tool" });
+  expect(sheet).toHaveTextContent("It uses no website or program, and asks for no sign-in, key or act.");
   expect(sheet.querySelector("[data-permission-group=reaches]")).toBeNull();
   expect(sheet.querySelector("[data-permission-group=later]")).toBeNull();
   expect(sheet.querySelectorAll("li")).toHaveLength(1); // only what it keeps
@@ -775,13 +785,13 @@ test("an add-on with a release has Install as its one action: it installs, then 
     </RestartProvider>,
   );
   const tool = await row("Name of tool");
-  expect(within(tool).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Install Name of tool"]);
+  expect(within(tool).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Add Name of tool"]);
   expect(within(tool).queryByRole("button", { name: /How to get/ })).toBeNull();
-  await install(user, tool, "Install Name of tool");
+  await install(user, tool, "Add Name of tool");
   await waitFor(() => expect(calls.some((c) => c.route === "POST packs/tool/install")).toBe(true));
   const note = await within(tool).findByText(/Name of tool is installed\. Restart, then turn it on\./);
   expect(note).toBeInTheDocument();
-  expect(within(tool).queryByRole("button", { name: "Install Name of tool" })).toBeNull();
+  expect(within(tool).queryByRole("button", { name: "Add Name of tool" })).toBeNull();
   // The restart is the person's choice: nothing restarted by itself.
   expect(calls.some((c) => c.route === "POST restart")).toBe(false);
   await user.click(await within(tool).findByRole("button", { name: "Restart now" }));
@@ -810,7 +820,7 @@ test("an add-on that is installed (and off) stays in Available with its note and
     </RestartProvider>,
   );
   const tool = await row("Name of tool");
-  await install(user, tool, "Install Name of tool");
+  await install(user, tool, "Add Name of tool");
   await waitFor(() => expect(calls.filter((c) => c.route === "GET packs").length).toBeGreaterThan(1));
   const stays = await row("Name of tool");
   expect(await within(stays).findByText(/Name of tool is installed\. Restart, then turn it on\./)).toBeInTheDocument();
@@ -837,7 +847,7 @@ test("the install note and its Restart now go once the app has restarted, and st
     </RestartProvider>,
   );
   const tool = await row("Name of tool");
-  await install(user, tool, "Install Name of tool");
+  await install(user, tool, "Add Name of tool");
   await within(tool).findByText(/Name of tool is installed\./);
   // Asking for the restart is not the restart: the note stays while the app is still on the same start.
   await user.click(await within(tool).findByRole("button", { name: "Restart now" }));
@@ -878,7 +888,6 @@ test("after an install and its restart, Turn on on the same row says a restart i
   );
   // An add-on installed in an earlier start is listed under Installed, not again under Available.
   expect(screen.queryByRole("listitem", { name: "Name of tool" })).toBeNull();
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   const tool = await row("Name of tool");
   // Nothing waits for a restart yet.
   expect(within(tool).queryByRole("button", { name: "Restart now" })).toBeNull();
@@ -900,9 +909,9 @@ test("a refusal to install is the server's own words, with Install still there t
   });
   renderApp(<Addons onBack={() => undefined} />);
   const tool = await row("Name of tool");
-  await install(user, tool, "Install Name of tool");
+  await install(user, tool, "Add Name of tool");
   expect(await within(tool).findByRole("alert")).toHaveTextContent("The file doesn't match the checksum, so it wasn't installed.");
-  expect(within(tool).getByRole("button", { name: "Install Name of tool" })).toBeEnabled();
+  expect(within(tool).getByRole("button", { name: "Add Name of tool" })).toBeEnabled();
   expect(calls.filter((c) => c.route === "POST packs/tool/install")).toHaveLength(1);
 });
 
@@ -918,15 +927,16 @@ test("while an install runs the button says so and can't be pressed again", asyn
         await hold;
         return new Response(JSON.stringify(INSTALLED("tool")), { status: 200, headers: { "content-type": "application/json" } });
       }
+      if (route !== "GET packs" && String(input).includes("api/") && (init?.method ?? "GET") === "GET") return new Response(JSON.stringify({ detail: "not found" }), { status: 404 });
       const body = route === "GET packs" ? view({ available: [pack("tool", { installable: true })] }) : {};
       return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
     }),
   );
   renderApp(<Addons onBack={() => undefined} />);
   const tool = await row("Name of tool");
-  await install(user, tool, "Install Name of tool");
-  const busy = await within(tool).findByRole("button", { name: "Install Name of tool" });
-  expect(busy).toHaveTextContent("Installing…");
+  await install(user, tool, "Add Name of tool");
+  const busy = await within(tool).findByRole("button", { name: "Add Name of tool" });
+  expect(busy).toHaveTextContent("Adding…");
   expect(busy).toBeDisabled();
   finish();
   expect(await within(tool).findByText(/is installed\./)).toBeInTheDocument();
@@ -937,7 +947,7 @@ test("an add-on with no release keeps the install text to copy, and has no Insta
   for (const name of ["Name of bare", "Name of unsaid"]) {
     const bare = await row(name);
     expect(within(bare).getByRole("button", { name: `How to get ${name}` })).toBeInTheDocument();
-    expect(within(bare).queryByRole("button", { name: /^Install/ })).toBeNull();
+    expect(within(bare).queryByRole("button", { name: /^Add/ })).toBeNull();
   }
 });
 
@@ -992,7 +1002,6 @@ test("on Installed, Remove is offered for an add-on the app installed, whether i
       },
     },
   );
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   expect(within(await row("Other")).queryByRole("button", { name: /More actions/ })).toBeNull();
   expect(within(await row("On")).getByRole("button", { name: "More actions for On" })).toBeInTheDocument();
   const before = calls.calls.filter((call) => call.route === "GET packs").length;
@@ -1021,10 +1030,10 @@ describe("adding a catalog from the screen", () => {
 
   test("with no catalog listed the screen offers an address field, and the cursor stays on the heading", async () => {
     open(view({ feeds: [] }));
-    expect(await screen.findByText(/no catalog is set for this copy of the app/)).toBeInTheDocument();
-    const field = await screen.findByLabelText("Catalog address");
+    expect(await screen.findByText(/There are no add-ons to install yet\./)).toBeInTheDocument();
+    const field = await screen.findByLabelText("Address of the list");
     expect(field).not.toHaveFocus();
-    expect(screen.getByRole("button", { name: "Add catalog" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add the list" })).toBeDisabled();
   });
 
   test("Add catalog saves the address, reads the catalog at once and lists its packs", async () => {
@@ -1038,13 +1047,13 @@ describe("adding a catalog from the screen", () => {
       "POST packs/refresh": () => view({ feeds: [feed({ address: ADDRESS, removable: true, domain: "catalog.example.com" })], available: [pack("tool", { installable: true })] }),
       "GET packs": () => (listed ? view({ feeds: [feed({ address: ADDRESS, removable: true })], available: [pack("tool", { installable: true })] }) : view({ feeds: [] })),
     });
-    await user.type(await screen.findByLabelText("Catalog address"), ` ${ADDRESS}`);
-    await user.click(screen.getByRole("button", { name: "Add catalog" }));
+    await user.type(await screen.findByLabelText("Address of the list"), ` ${ADDRESS}`);
+    await user.click(screen.getByRole("button", { name: "Add the list" }));
     await waitFor(() => expect(calls.some((c) => c.route === "POST packs/refresh")).toBe(true));
     expect(calls.find((c) => c.route === "POST packs/catalogs")?.body).toEqual({ address: ADDRESS, fingerprint: "fp-1" });
     expect(await screen.findByText("Name of tool")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Catalog address")).toBeNull();
-    expect(await screen.findByText("Added the catalog at catalog.example.com. Its add-ons are listed.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Address of the list")).toBeNull();
+    expect(await screen.findByText("Added the list at catalog.example.com. Its add-ons are listed.")).toBeInTheDocument();
   });
 
   test("a catalog marked as the person's own is added with that mark, and its add-ons say they are not signed", async () => {
@@ -1058,11 +1067,11 @@ describe("adding a catalog from the screen", () => {
       "POST packs/refresh": () => view({ feeds: [feed({ address: ADDRESS, removable: true, signed: false, unsigned: true })], available: [pack("tool", { unsigned: true })] }),
       "GET packs": () => (listed ? view({ feeds: [feed({ address: ADDRESS, removable: true, signed: false, unsigned: true })], available: [pack("tool", { unsigned: true })] }) : view({ feeds: [] })),
     });
-    await user.type(await screen.findByLabelText("Catalog address"), ADDRESS);
-    await user.click(screen.getByRole("checkbox", { name: "This catalog is my own and isn't signed" }));
-    await user.click(screen.getByRole("button", { name: "Add catalog" }));
+    await user.type(await screen.findByLabelText("Address of the list"), ADDRESS);
+    await user.click(screen.getByRole("checkbox", { name: "This list is my own and isn't signed" }));
+    await user.click(screen.getByRole("button", { name: "Add the list" }));
     await waitFor(() => expect(calls.find((c) => c.route === "POST packs/catalogs")?.body).toEqual({ address: ADDRESS, fingerprint: "fp-1", own: true }));
-    expect(await screen.findByText("Not signed: anyone who can change this catalog can change what installs.")).toBeInTheDocument();
+    expect(await screen.findByText("Not signed: anyone who can change this list can change what installs.")).toBeInTheDocument();
   });
 
   test("a signed catalog's add-ons show no warning", async () => {
@@ -1076,10 +1085,10 @@ describe("adding a catalog from the screen", () => {
       "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
       "POST packs/catalogs": () => new Refuse(400, "Give the catalog's address, starting with https:// and no spaces."),
     });
-    await user.type(await screen.findByLabelText("Catalog address"), "catalog.example.com");
-    await user.click(screen.getByRole("button", { name: "Add catalog" }));
+    await user.type(await screen.findByLabelText("Address of the list"), "catalog.example.com");
+    await user.click(screen.getByRole("button", { name: "Add the list" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("starting with https://");
-    expect(screen.getByLabelText("Catalog address")).toHaveValue("catalog.example.com");
+    expect(screen.getByLabelText("Address of the list")).toHaveValue("catalog.example.com");
   });
 
   test("where catalogs are listed, another can be added, and one the person added can be taken off", async () => {
@@ -1091,14 +1100,14 @@ describe("adding a catalog from the screen", () => {
       "POST packs/refresh": () => view({ feeds: [shipped] }),
     });
     await screen.findByText("built-in.example.com · read", { exact: false });
-    expect(screen.queryByRole("button", { name: "Remove the catalog built-in.example.com" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Add another catalog" }));
-    expect(await screen.findByLabelText("Catalog address")).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Remove the list at built-in.example.com" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Add another list of add-ons" }));
+    expect(await screen.findByLabelText("Address of the list")).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByLabelText("Catalog address")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Remove the catalog catalog.example.com" }));
+    expect(screen.queryByLabelText("Address of the list")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Remove the list at catalog.example.com" }));
     await waitFor(() => expect(calls.find((c) => c.route === "POST packs/catalogs/remove")?.body).toEqual({ address: ADDRESS, fingerprint: "fp-1" }));
-    expect(await screen.findByText("Took the catalog at catalog.example.com off the list.")).toBeInTheDocument();
+    expect(await screen.findByText("Took the list at catalog.example.com off.")).toBeInTheDocument();
   });
 });
 
@@ -1122,10 +1131,10 @@ describe("a read token for a private release", () => {
     renderApp(<Addons onBack={() => undefined} />);
     const tool = await row("Name of tool");
     expect(within(tool).queryByRole("button", { name: /Add a read token/ })).toBeNull();
-    await install(user, tool, "Install Name of tool");
+    await install(user, tool, "Add Name of tool");
     expect(await within(tool).findByRole("button", { name: "Add a download access key for Name of tool" })).toBeInTheDocument();
     answer = new Refuse(409, "The file doesn't match the checksum, so it wasn't installed.");
-    await install(user, tool, "Install Name of tool");
+    await install(user, tool, "Add Name of tool");
     expect(await within(tool).findByText(/doesn't match the checksum/)).toBeInTheDocument();
     expect(within(tool).queryByRole("button", { name: /Add a read token/ })).toBeNull();
   });
@@ -1145,7 +1154,7 @@ describe("a read token for a private release", () => {
     });
     renderApp(<Addons onBack={() => undefined} />);
     const tool = await row("Name of tool");
-    await install(user, tool, "Install Name of tool");
+    await install(user, tool, "Add Name of tool");
     await user.click(await within(tool).findByRole("button", { name: "Add a download access key for Name of tool" }));
     expect(within(tool).getByText(/private files at files\.example\.com/)).toHaveTextContent("Enter a read-only access key for the add-on's private files at files.example.com (some sites call it a token). It is sent only to files.example.com.");
     const box = within(tool).getByLabelText("Download access key");
@@ -1156,7 +1165,7 @@ describe("a read token for a private release", () => {
     await waitFor(() => expect(calls.find((c) => c.route === "POST packs/tool/token")?.body).toEqual({ token: "typed-token", fingerprint: "fp-1" }));
     expect(await within(tool).findByText("Access key saved. Choose Install to retry.")).toBeInTheDocument();
     expect(within(tool).queryByRole("alert")).toBeNull();
-    await install(user, tool, "Install Name of tool");
+    await install(user, tool, "Add Name of tool");
     await waitFor(() => expect(calls.filter((c) => c.route === "POST packs/tool/install")).toHaveLength(2));
     expect(JSON.stringify(calls.map((c) => c.body))).not.toContain("file:/kept");
   });
@@ -1171,7 +1180,7 @@ describe("a read token for a private release", () => {
     });
     renderApp(<Addons onBack={() => undefined} />);
     const tool = await row("Name of tool");
-    await install(user, tool, "Install Name of tool");
+    await install(user, tool, "Add Name of tool");
     await user.click(await within(tool).findByRole("button", { name: "Add a download access key for Name of tool" }));
     const box = within(tool).getByLabelText("Download access key");
     await waitFor(() => expect(box).toHaveAttribute("type", "text"));
@@ -1186,7 +1195,7 @@ describe("a read token for a private release", () => {
     fakeApi({ ...TOKEN_ROUTES(), "GET packs": () => view({ available: [pack("bare", { installable: false, release_host: null })] }) });
     renderApp(<Addons onBack={() => undefined} />);
     const bare = await row("Name of bare");
-    expect(within(bare).queryByRole("button", { name: /Install|read token/ })).toBeNull();
+    expect(within(bare).queryByRole("button", { name: /Add|read token/ })).toBeNull();
     await user.click(within(bare).getByRole("button", { name: "How to get Name of bare" }));
     expect(await screen.findByText("install bare")).toBeInTheDocument();
   });
@@ -1239,8 +1248,8 @@ test("the file has one Install button for both entries, and installing it calls 
   const calls = open(view({ available: duo() }), { "POST packs/a/install": () => INSTALLED("pack-duo") });
   const group = await row("Name of a and Name of b");
   const buttons = within(group).getAllByRole("button").map((b) => b.getAttribute("aria-label"));
-  expect(buttons.filter((label) => label?.startsWith("Install"))).toEqual(["Install Name of a, Name of b"]);
-  await install(user, group, "Install Name of a, Name of b");
+  expect(buttons.filter((label) => label?.startsWith("Add"))).toEqual(["Add Name of a, Name of b"]);
+  await install(user, group, "Add Name of a, Name of b");
   await waitFor(() => expect(calls.calls.filter((c) => c.route.startsWith("POST packs/")).map((c) => c.route)).toEqual(["POST packs/a/install"]));
 });
 
@@ -1283,7 +1292,6 @@ test("on Installed, entries of one file are one row too, each with its own switc
     }),
     { "POST packs/b/uninstall": () => ({ name: "pack-duo", version: "1.0.0", needs_restart: false, file_kept: true, still_used_by: ["a"] }) },
   );
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   const group = await row("A and B");
   expect(within(group).getByText("Includes A, B")).toBeInTheDocument();
   expect(within(await row("A")).getByText("Not signed in yet")).toBeInTheDocument();
@@ -1313,17 +1321,16 @@ test("what an install adds besides the add-on is listed before it is installed, 
   const stuck = await row("Name of stuck");
   expect(within(stuck).getByText(/no build for this computer/)).toBeInTheDocument();
   expect(within(stuck).queryByRole("list", { name: "Also adds" })).toBeNull();
-  expect(within(stuck).queryByRole("button", { name: /Install/ })).toBeNull();
+  expect(within(stuck).queryByRole("button", { name: /Add/ })).toBeNull();
 });
 
 test("an installed add-on carries the name its catalog gives it, so one add-on has one name across the lists", async () => {
-  const { user } = open(
+  open(
     view({
       available: [pack("journey-mail", { name: "Example mail" })],
       installed: [{ name: "journey-mail", version: "1.0.0", description: "Reads mail", enabled: false, state: "off", reason: null, removable: false, what: summary() }],
     }),
   );
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   const installed = await row("Example mail");
   expect(within(installed).getByRole("button", { name: "Turn on Example mail" })).toBeInTheDocument();
   expect(screen.queryByText("journey-mail")).toBeNull();
@@ -1333,8 +1340,7 @@ test("an installed add-on carries the name its catalog gives it, so one add-on h
 test("an add-on that is signed in is not asked for its keys", async () => {
   const keys = [{ plugin: "alpha", secrets: [{ secret: "client-id", where: "none" as const, name: null }] }];
   const on = (signed_in: boolean | null): S["InstalledPackView"] => ({ name: "alpha", version: "1.0.0", description: "", enabled: true, state: "enabled", reason: null, removable: false, what: summary(), signed_in });
-  const first = open(view({ installed: [on(true)] }), { "GET addon-secrets": () => keys, "GET setup": () => ({ local: true }) });
-  await first.user.click(await screen.findByRole("tab", { name: "Installed" }));
+  open(view({ installed: [on(true)] }), { "GET addon-secrets": () => keys, "GET setup": () => ({ local: true }) });
   await row("Alpha");
   expect(document.querySelector(".kept-secrets")).toBeNull();
 });
@@ -1342,14 +1348,12 @@ test("an add-on that is signed in is not asked for its keys", async () => {
 test("an add-on that is on but not signed in is asked for its keys", async () => {
   const keys = [{ plugin: "alpha", secrets: [{ secret: "client-id", where: "none" as const, name: null }] }];
   const off: S["InstalledPackView"] = { name: "alpha", version: "1.0.0", description: "", enabled: true, state: "enabled", reason: null, removable: false, what: summary(), signed_in: false };
-  const { user } = open(view({ installed: [off] }), { "GET addon-secrets": () => keys, "GET setup": () => ({ local: true }) });
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
+  open(view({ installed: [off] }), { "GET addon-secrets": () => keys, "GET setup": () => ({ local: true }) });
   await row("Alpha");
   await waitFor(() => expect(document.querySelector(".kept-secrets")).not.toBeNull());
 });
 
 test("each card is a name, one line, a status pill and one action, with the rest folded under Details; Available leaves out an add-on that is installed", async () => {
-  const user = userEvent.setup();
   open(
     view({
       available: [pack("fresh", { summary: "Reads your calendar." }), pack("mine", { installed_version: "1.0.0", enabled: true })],
@@ -1364,11 +1368,10 @@ test("each card is a name, one line, a status pill and one action, with the rest
   expect(details).not.toBeNull();
   expect(details.open).toBe(false);
   expect(within(details).getByText("Details")).toBeInTheDocument();
-  // The installed add-on is not listed again under Available.
-  expect(screen.queryByRole("listitem", { name: "Name of mine" })).toBeNull();
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
+  // The installed add-on is listed once.
+  expect(screen.getAllByRole("listitem", { name: "Name of mine" })).toHaveLength(1);
   const mine = await row("Name of mine");
-  expect(within(mine).getByText("On")).toBeInTheDocument();
+  expect(within(mine).getByText("Installed · On")).toBeInTheDocument();
 });
 
 test("Remove asks first, says what stays, and only removes when the person goes on", async () => {
@@ -1380,7 +1383,6 @@ test("Remove asks first, says what stays, and only removes when the person goes 
     }),
     { "POST packs/mine/uninstall": () => ({ file_kept: false, still_used_by: [] }) },
   );
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   const mine = await row("Name of mine");
   await user.click(within(mine).getByRole("button", { name: "More actions for Name of mine" }));
   await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
@@ -1411,7 +1413,6 @@ test("Remove on an add-on that is on asks first, says it turns it off and can't 
       },
     },
   );
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   await user.click(within(await row("Mine")).getByRole("button", { name: "More actions for Mine" }));
   await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
   const dialog = await screen.findByRole("dialog", { name: "Remove Mine?" });
@@ -1439,7 +1440,6 @@ test("Remove on an add-on that is on stops at the turn off when that is refused,
       "POST packs/mine/uninstall": () => INSTALLED("mine"),
     },
   );
-  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   await user.click(within(await row("Mine")).getByRole("button", { name: "More actions for Mine" }));
   await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
   await user.click(await screen.findByRole("button", { name: "Remove it" }));
@@ -1448,7 +1448,7 @@ test("Remove on an add-on that is on stops at the turn off when that is refused,
 });
 
 test("an add-on to get says before Install that installing needs a restart, and an installed one shows its version", async () => {
-  const { user } = open(
+  open(
     view({
       available: [pack("fresh", { installable: true })],
       installed: [{ name: "kept", description: "What kept does", enabled: true, state: "enabled", reason: null, version: "2.3.1", removable: false, what: summary() }],
@@ -1456,8 +1456,7 @@ test("an add-on to get says before Install that installing needs a restart, and 
   );
   const fresh = await row("Name of fresh");
   expect(fresh).toHaveTextContent("Ready a moment after it's installed");
-  expect(within(fresh).getByRole("button", { name: "Install Name of fresh" })).toBeInTheDocument();
-  await user.click(screen.getByRole("tab", { name: "Installed" }));
+  expect(within(fresh).getByRole("button", { name: "Add Name of fresh" })).toBeInTheDocument();
   expect((await screen.findAllByText(/Version 2\.3\.1/)).length).toBeGreaterThan(0);
 });
 
@@ -1465,8 +1464,43 @@ test("when no catalog could be read the page shows one failed card with Try agai
   const { calls, user } = open(view({ feeds: [feed({ error: "Offline: there is no internet connection", read_at: null })] }), {
     "POST packs/refresh": () => view({ available: [pack("back")] }),
   });
-  await screen.findByText("No add-ons are listed: the catalog couldn't be reached. The reason is under Catalog.");
+  await screen.findByText("No add-ons are listed: the list of add-ons couldn't be reached. Offline: there is no internet connection");
   await user.click(screen.getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST packs/refresh")).toBe(true));
   expect(await screen.findByText("Name of back")).toBeInTheDocument();
+});
+
+test("the catalogs are folded under a name of their own, and a catalog that couldn't be read says why in the warning itself (S-1349)", async () => {
+  open(view({ feeds: [feed({ error: "Offline: there is no internet connection", read_at: null })] }));
+  const warning = await screen.findByText("No add-ons are listed: the list of add-ons couldn't be reached. Offline: there is no internet connection");
+  expect(warning.closest("[data-pack-catalog]")).toBeNull();
+  const fold = document.querySelector("[data-pack-catalog]")!;
+  expect(fold.querySelector("summary")).toHaveTextContent("Where these add-ons are listed");
+  // Never the name of the fold for developers under it.
+  expect(screen.queryAllByText("More settings").length).toBeLessThanOrEqual(1);
+  expect(fold).not.toHaveAttribute("open");
+});
+
+test("an add-on that is on but that the app stopped says Stopped with why, offers Start again, and never a Turn off beside an Off mark", async () => {
+  const stoppedRow = { ...installedRows(true)[0], state: "disabled", reason: "it kept failing" };
+  const listed = { name: "listed", version: "1.0.0", description: "", enabled: true, state: "disabled", reason: "its stages can't be used here", removable: false, what: summary() };
+  const calls = open(view({ installed: [stoppedRow, listed], available: [pack("listed", { installed_version: "1.0.0", enabled: true })] }), {
+    "POST packs/beta/start-again": () => ({ name: "beta", running: true, needs_restart: false, applying: false, reason: null }),
+    "POST packs/listed/start-again": () => ({ name: "listed", running: false, needs_restart: true, applying: false, reason: null }),
+  });
+  for (const [name, why] of [["Beta", "it kept failing"], ["Name of listed", "its stages can't be used here"]]) {
+    const item = await row(name);
+    expect(item).toHaveTextContent("Installed · Stopped");
+    expect(item).not.toHaveTextContent("Installed · Off");
+    expect(item).not.toHaveTextContent("Installed · On");
+    expect(item).toHaveTextContent(`Turned off because: ${why}`);
+    expect(within(item).queryByRole("button", { name: `Turn off ${name}` })).toBeNull();
+    expect(within(item).queryByRole("button", { name: `Turn on ${name}` })).toBeNull();
+    expect(within(item).getByRole("button", { name: `Start ${name} again` })).toBeInTheDocument();
+  }
+  await calls.user.click(within(await row("Beta")).getByRole("button", { name: "Start Beta again" }));
+  await waitFor(() => expect(calls.calls.filter((c) => c.route === "POST packs/beta/start-again")).toHaveLength(1));
+  expect(await screen.findByText("Beta is running again.")).toBeInTheDocument();
+  await calls.user.click(within(await row("Name of listed")).getByRole("button", { name: "Start Name of listed again" }));
+  expect(await screen.findByText("Name of listed starts again after a restart.")).toBeInTheDocument();
 });

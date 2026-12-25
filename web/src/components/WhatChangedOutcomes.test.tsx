@@ -38,8 +38,8 @@ function change(id: string, title: string, ops: Op[] = [op()], extra: Partial<S[
     first_go: false,
     refused: false,
     state: "done",
-    views: ["unchecked"],
-    review: "unchecked",
+    views: ["new"],
+    review: "new",
     waiting: null,
     created_at: "2026-10-09T14:00:00Z",
     note: null,
@@ -76,17 +76,17 @@ describe("beside the list", () => {
     const user = userEvent.setup();
     fakeApi({
       ...ROUTES,
-      "GET changes": () => [change("REQ-3", "Third"), change("REQ-2", "Second"), change("REQ-1", "First", [op()], { views: ["checked"], review: "checked" })],
+      "GET changes": () => [change("REQ-3", "Third"), change("REQ-2", "Second"), change("REQ-1", "First", [op()], { views: [], review: "seen" })],
     });
     const first = renderApp(<WhatChanged />);
     await screen.findByRole("listitem", { name: "Third" });
-    await user.click(screen.getByRole("button", { name: "Unchecked" }));
+    await user.click(screen.getByRole("button", { name: "New" }));
     await user.click(screen.getByRole("listitem", { name: "Second" }));
     await waitFor(() => expect(document.querySelector("[aria-current]")?.getAttribute("data-choice")).toBe("REQ-2"));
     first.unmount();
     renderApp(<WhatChanged />);
     await screen.findByRole("listitem", { name: "Second" });
-    expect(screen.getByRole("button", { name: "Unchecked" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "New" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByRole("listitem", { name: "First" })).toBeNull();
     await waitFor(() => expect(document.querySelector("[aria-current]")?.getAttribute("data-choice")).toBe("REQ-2"));
   });
@@ -219,4 +219,56 @@ describe("beside the list", () => {
     renderApp(<WhatChanged />);
     expect(await screen.findByRole("textbox", { name: /What should/ })).toHaveValue("Make it Monday");
   });
+});
+
+// S-1974: a question an earlier version closed unanswered stays in the change it came from, says so, and can be asked again.
+test("a question nobody answered reads Not answered with what was left as it was, and Ask again puts it back", async () => {
+  besidePane({ room: true });
+  const user = userEvent.setup();
+  const lapsed = op({ index: 0, op: "action.close", status: "undone", lapsed: "no_answer", title: "Book the hall", reason: "No answer, so I left it as it was", meta: { owners: [] } });
+  const calls = fakeApi({ ...ROUTES, "GET changes": () => [change("REQ-1", "Hall notes", [lapsed, op({ index: 1 })])], "GET changes/REQ-1": () => change("REQ-1", "Hall notes", [lapsed, op({ index: 1 })]), "POST changesets/CS-REQ-1/ops/0/undecline": () => ({ ok: "CS-REQ-1" }) });
+  renderApp(<WhatChanged />);
+  const pill = (await screen.findAllByText("Not answered"))[0]!;
+  const row = pill.closest("li")!;
+  expect(row).toHaveTextContent("No answer, so I left it as it was");
+  expect(within(row).queryByText("Undone")).toBeNull();
+  await user.click(within(row).getByRole("button", { name: /More actions for/ }));
+  await user.click(await screen.findByRole("menuitem", { name: "Ask again" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-REQ-1/ops/0/undecline")).toBe(true));
+});
+
+test("a step the person already said no to in the same words reads You said no, and Ask again is in its menu", async () => {
+  besidePane({ room: true });
+  const user = userEvent.setup();
+  const closed = op({ index: 0, op: "action.close", status: "undone", lapsed: "said_no", title: "Book the hall", reason: "You said no to this before, so I left it as it was", meta: { owners: [] } });
+  fakeApi({ ...ROUTES, "GET changes": () => [change("REQ-1", "Hall notes", [closed, op({ index: 1 })])], "GET changes/REQ-1": () => change("REQ-1", "Hall notes", [closed, op({ index: 1 })]) });
+  renderApp(<WhatChanged />);
+  const row = (await screen.findAllByText("You said no"))[0]!.closest("li")!;
+  expect(row).toHaveTextContent("You said no to this before, so I left it as it was");
+  await user.click(within(row).getByRole("button", { name: /More actions for/ }));
+  expect(await screen.findByRole("menuitem", { name: "Ask again" })).toBeInTheDocument();
+});
+
+test.each([
+  ["asked", "Already asked", "I already ask you this from another message"],
+  ["settled", "Settled since", "This was settled since, so I stopped asking"],
+] as const)("a question that is over because it was %s says so with why", async (lapsed, pill, reason) => {
+  besidePane({ room: true });
+  const closed = op({ index: 0, op: "action.close", status: "undone", lapsed, title: "Book the hall", reason, meta: { owners: [] } });
+  fakeApi({ ...ROUTES, "GET changes": () => [change("REQ-1", "Hall notes", [closed, op({ index: 1 })])], "GET changes/REQ-1": () => change("REQ-1", "Hall notes", [closed, op({ index: 1 })]) });
+  renderApp(<WhatChanged />);
+  const row = (await screen.findAllByText(pill))[0]!.closest("li")!;
+  expect(row).toHaveTextContent(reason);
+  expect(screen.queryByText("Not answered")).toBeNull();
+});
+
+test("someone the person never wrote to reads Not added, with why, and nothing asks about them", async () => {
+  besidePane({ room: true });
+  const reason = "You haven't written to them, so I didn't add them to People";
+  const person = op({ index: 0, op: "person.add", status: "undone", lapsed: "not_added", title: "Wren Harrow", reason, meta: { owners: [] } });
+  fakeApi({ ...ROUTES, "GET changes": () => [change("REQ-1", "Hall notes", [person, op({ index: 1 })])], "GET changes/REQ-1": () => change("REQ-1", "Hall notes", [person, op({ index: 1 })]) });
+  renderApp(<WhatChanged />);
+  const row = (await screen.findAllByText("Not added"))[0]!.closest("li")!;
+  expect(row).toHaveTextContent(reason);
+  expect(screen.queryByText("Not answered")).toBeNull();
 });

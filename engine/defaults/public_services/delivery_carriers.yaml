@@ -7,36 +7,55 @@
 #   page:   the carrier's public tracking page for one parcel, as a web address without its https:// start (the app adds it
 #           and shows the page with its real domain), with {number} where the tracking number goes. Its host is the only
 #           place the arrival-day lookup reaches for that carrier.
+#   name:   how the carrier is written on a delivery when the app works it out from a tracking number (optional).
+#   number: a pattern (whole number, capitals ignored) that only this carrier's tracking numbers fit (optional). A number
+#           that fits no pattern, or the patterns of two carriers, leaves the carrier to be picked.
 # The core's code and wording never name a carrier: they read this file, and a workspace adds entries of its own. A
 # parcel whose carrier is in no entry shows the carrier's name and no link; the tracking number itself is never shown.
 carriers:
   - id: ups
     words: [ups]
     page: www.ups.com/track?tracknum={number}
+    name: UPS
+    number: '1Z[0-9A-Z]{16}'
   - id: ups-long
     words: [united, parcel, service]
     page: www.ups.com/track?tracknum={number}
+    name: UPS
   - id: fedex
     words: [fedex]
     page: www.fedex.com/fedextrack/?trknbr={number}
+    name: FedEx
+    number: '\d{12}|\d{15}'
   - id: fedex-long
     words: [federal, express]
     page: www.fedex.com/fedextrack/?trknbr={number}
+    name: FedEx
   - id: usps
     words: [usps]
     page: tools.usps.com/go/TrackConfirmAction?tLabels={number}
+    name: USPS
+    number: '9[2-5]\d{18,20}'
   - id: usps-long
     words: [united, states, postal]
     page: tools.usps.com/go/TrackConfirmAction?tLabels={number}
+    name: USPS
   - id: dhl
     words: [dhl]
     page: www.dhl.com/global-en/home/tracking/tracking-express.html?submit=1&tracking-id={number}
+    name: DHL
+    number: '\d{10}'
   - id: royal-mail
     words: [royal, mail]
     page: www.royalmail.com/track-your-item#/tracking-results/{number}
+    name: Royal Mail
+    number: '[A-Z]{2}\d{9}GB'
   - id: canada-post
     words: [canada, post]
     page: www.canadapost-postescanada.ca/track-reperage/en#/search?searchFor={number}
+    name: Canada Post
+    number: '\d{16}'
   - id: australia-post
     words: [australia, post]
     page: auspost.com.au/mypost/track/#/details/{number}
+    name: Australia Post

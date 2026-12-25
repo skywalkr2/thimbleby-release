@@ -1,6 +1,6 @@
 // Today's rail and a line's items (design 7.7, 7.13; the UI/UX review of build 62, M1 and S2, S10): the rail sits beside the queue
 // and stays in view while the page scrolls, as long as all of it fits; from 1280px a line the person opens shows in the rail's
-// column, the queue holds still, one filled button is in view and Esc closes it; under 1280px the line opens under itself and Esc
+// column, the queue holds still, no button is filled (nothing in it waits for an approval) and Esc closes it; under 1280px the line opens under itself and Esc
 // closes it there too; no width scrolls sideways. The queue is served by the test, so the checks are of the screen and not of the
 // demo's data; it shares the server of Today's capacity, which no other scenario has added lines to.
 import AxeBuilder from "@axe-core/playwright";
@@ -51,7 +51,7 @@ test.describe("Today's rail", () => {
       const rail = railOf(page);
       await expect(rail.getByRole("region", { name: "Schedule" })).toBeVisible();
       // The schedule with nothing today or tomorrow is one line, not a panel.
-      await expect(rail.getByText("No meetings today or tomorrow")).toBeVisible();
+      await expect(rail.getByText("No entries today or tomorrow")).toBeVisible();
       const first = (await rail.boundingBox())!;
       const queue = (await page.locator("[data-queue-line]").first().boundingBox())!;
       expect(first.x).toBeGreaterThan(queue.x + queue.width);
@@ -77,26 +77,31 @@ test.describe("Today's rail", () => {
     expect(await rail.evaluate((el) => getComputedStyle(el).overflowY)).not.toMatch(/auto|scroll/);
   });
 
-  test("from 1280px a line opens in the rail's column: the queue holds still, one button is filled, and Esc closes it", async ({ page }) => {
+  test("from 1280px a line opens in the rail's column: the queue holds still, no button is filled while nothing waits for an approval, and Esc closes it", async ({ page }) => {
     await serve(page);
     await page.setViewportSize({ width: 1280, height: 900 });
     await openScreen(page, "today");
     const row = page.locator('[data-queue-line="review"]');
     await expect(row).toBeVisible();
     const before = await tops(page);
+    // With nothing open the first decision holds the one filled button.
+    expect(await filled(page)).toBe(1);
     await row.getByRole("button", { name: "Look over", exact: true }).click();
     const pane = railOf(page).locator("[data-queue-inspector]");
     await expect(pane.getByText("Send two spine options")).toBeVisible();
     await expect(row.getByText("Send two spine options")).toHaveCount(0);
     // The queue keeps its place (the panel is wider than the rail was, so a row may wrap and the ones below it move).
     expect((await tops(page))[0]).toBe(before[0]);
-    expect(await filled(page)).toBe(1);
+    // What the assistant did is done and has its Undo, so the open line offers corrections and no approval: nothing is filled in it or beside it.
+    await expect(pane.getByRole("button", { name: /^Dismiss/ })).toBeVisible();
+    expect(await filled(page)).toBe(0);
     // The rail says what is out of sight while the line is open, and says no more once it is closed.
     await expect(railOf(page).locator("[data-rail-returns]")).toHaveText("This week, your schedule and setup come back when you close this.");
     await page.keyboard.press("Escape");
     await expect(pane).toHaveCount(0);
     await expect(railOf(page).locator("[data-rail-returns]")).toHaveCount(0);
     expect((await tops(page))[0]).toBe(before[0]);
+    expect(await filled(page)).toBe(1);
     // The cursor is back on the line, so the keyboard carries on from there.
     await expect(row).toContainText("Look over");
     expect(await row.evaluate((el) => el.contains(document.activeElement))).toBe(true);

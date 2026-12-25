@@ -55,7 +55,7 @@ def reason_of(error: Mapping[str, Any]) -> str:
             return "This needs a value."
         case "extra_forbidden":
             return "That isn't a setting."
-        case "value_error" | "assertion_error":
+        case "value_error" | "assertion_error" | "cannot_use":
             text = str(error.get("msg", "")).removeprefix("Value error, ").removeprefix("Assertion failed, ").strip()
             # A sentence of its own: it starts with a capital and ends with a full stop, never a lower-case fragment.
             if not text:

@@ -1,8 +1,11 @@
-// A group card on the time grid (design 7.7): the meetings that clash, or overlap in a column too narrow to stand side by side, as one
-// card from their first start to their last end. Each member is a row of its own (its start, then its title, which wraps rather than
-// being cut). A card keeps to its box: the grid gives a clash card the free room below it when its rows need more than its span (and
-// never room another entry has), and the rows that still do not fit are not drawn at all, never half, and are counted in a "+N more"
-// button inside the card that opens the clash in the side pane, listing every meeting; no row is ever partly out of its box.
+// A group card on the time grid (design 7.7): the entries that clash, or overlap in a column too narrow to stand side by side, as one
+// card at their first start. Each member is a row of its own (its start, then its title, which wraps rather than being cut). The card is
+// as tall as its rows, never taller: where its entries go on longer, a thin edge under it runs on to their last end. A card keeps to the
+// room its entries take: the grid gives it the free room below it when its rows need more (and never room another entry has), and the
+// rows that still do not fit are not drawn at all, never half, and are counted in a "+N more" button inside the card that opens them in
+// the side pane, listing every entry; no row is ever partly out of its box. The first entry's title always shows: with no room for a row
+// under the heading, the card gives the heading's place to it (the heading is in the card's name and on hover); with no room for even that, the title and "+N more" share one line, the title ending
+// in an ellipsis there and whole in its hover text.
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useWords } from "../lib/wording";
 import { EntryButton, entryKey, type Calendars, type Entry } from "./ScheduleEntry";
@@ -20,6 +23,8 @@ export interface GroupRef {
   keys: string[];
   /** The group is a day's all-day entries (the band's "+N more"), not meetings at a time. */
   allDay?: boolean;
+  /** The group is a clash: the pane shows the clash panel (both entries, the fix) rather than the list of meetings. */
+  clash?: boolean;
 }
 
 /** The key that ties a group's "+N more" button to the pane it opens (the pane points back to it, and focus returns to it). */
@@ -53,7 +58,7 @@ export function GroupCard(props: {
 }) {
   const { t, tn } = useWords();
   const card = useRef<HTMLDivElement>(null);
-  const head = useRef<HTMLParagraphElement>(null);
+  const head = useRef<HTMLElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const [more, setMore] = useState(0);
   const [tick, setTick] = useState(0);
@@ -85,6 +90,7 @@ export function GroupCard(props: {
     // Draw everything, measure, then leave out what does not fit whole.
     for (const row of rows) row.hidden = false;
     box.removeAttribute("data-compact");
+    box.removeAttribute("data-tight");
     showHeading(false);
     const style = getComputedStyle(box);
     const limit = () => box.getBoundingClientRect().bottom - parseFloat(style.paddingBottom || "0") - parseFloat(style.borderBottomWidth || "0") + 0.5;
@@ -96,36 +102,67 @@ export function GroupCard(props: {
       box.dataset.need = String(needed());
       return void setMore(0);
     }
-    // A clash card shows every meeting before it shows its long heading: each meeting on one line (its title; the time and place are in
-    // the row's hover text, its name and the pane) under the short heading. The height this takes is what the grid may give the card from
-    // the free room below it.
-    if (props.tone === "clash") {
-      box.setAttribute("data-compact", "");
-      showHeading(true);
-      box.dataset.need = String(needed());
-      if (rows.every((row) => fits(row, limit()))) return void setMore(0);
-    } else {
-      box.dataset.need = String(needed());
+    // A card shows every entry before it shows its long heading: each entry on one line (its title; the time and place are in the row's
+    // hover text, its name and the pane) under the short heading. The height this takes is what the grid may give the card from the free
+    // room below it.
+    box.setAttribute("data-compact", "");
+    showHeading(true);
+    box.dataset.need = String(needed());
+    if (rows.every((row) => fits(row, limit()))) {
+      return void setMore(0);
     }
-    // Still not whole where the card may not grow: the meetings that fit stay, and the rest are counted in "+N more".
-    let shown = 0;
-    while (shown < rows.length && fits(rows[shown], limit() - MORE_H)) shown += 1;
+    // Still not whole where the card may not grow: the entries that fit stay, and the rest are counted in "+N more".
+    const count = () => {
+      let n = 0;
+      while (n < rows.length && fits(rows[n], limit() - MORE_H)) n += 1;
+      return n;
+    };
+    let shown = count();
+    // With no room for even one row under the heading, the first entry's title takes the heading's place: a card never shows a count of
+    // entries and none of them.
+    if (shown === 0) {
+      heading.hidden = true;
+      shown = count();
+      if (shown === 0) {
+        box.setAttribute("data-tight", "");
+        shown = 1;
+      }
+    }
     rows.forEach((row, n) => (row.hidden = n >= shown));
-    // With no room for even one row the button stands in the heading's place (a clash card keeps its heading: the reason is what it is for).
-    heading.hidden = shown === 0 && props.tone === "overlap";
     if (button) button.hidden = false;
     setMore(rows.length - shown);
   }, [names, tick, props.tone, props.headTitle]);
   return (
     <div ref={card} className={`${styles.clash} ${props.tone === "overlap" ? styles.overlapCard : ""}`} role="group" aria-label={props.label} data-group-card="" data-tone={props.tone}>
-      <p ref={head} className={styles.clashHead} title={props.headTitle}>
-        <span className={styles.clashHeadPart}>{props.head}</span>
-        {props.brief && (
-          <span className={styles.clashHeadPart} data-head-brief="" hidden>
-            {props.brief}
-          </span>
-        )}
-      </p>
+      {(() => {
+        const parts = (
+          <>
+            <span className={styles.clashHeadPart}>{props.head}</span>
+            {props.brief && (
+              <span className={styles.clashHeadPart} data-head-brief="" hidden>
+                {props.brief}
+              </span>
+            )}
+          </>
+        );
+        // A clash's heading is the way into the clash panel; an overlap that is no clash has nothing to open.
+        return props.tone === "clash" ? (
+          <button
+            type="button"
+            ref={head as React.RefObject<HTMLButtonElement>}
+            className={`${styles.clashHead} ${styles.clashHeadButton}`}
+            title={props.headTitle}
+            data-clash-open={groupKey(props.date, props.startKey)}
+            onClick={() => props.onMore({ date: props.date, time: props.time, start: props.startKey, keys: props.items.map((e) => entryKey(e, props.date)), clash: true })}
+          >
+            {parts}
+          </button>
+        ) : (
+          <p ref={head as React.RefObject<HTMLParagraphElement>} className={styles.clashHead} title={props.headTitle}>
+            {parts}
+          </p>
+        );
+      })()}
       <ul ref={list} className={styles.clashRows}>
         {props.items.map((e, k) => (
           <li key={`${entryKey(e, props.date)}:${k}`}>

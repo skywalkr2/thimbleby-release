@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from engine.ai import adapters
-from engine.ai.router import Router
+from engine.ai.router import AccountPaused, Router
 from engine.ai.task import AiError, AiResult
 from tests.conftest import connection_answer
 from tests.test_first_run_ai import HOSTED, check_body
@@ -394,9 +394,14 @@ def test_p128_an_account_that_failed_and_then_succeeded_has_no_open_problem(env)
         factory = adapters_by_account(cfg, {account: provider})
         return Router(cfg, store, env={}, now=clock, adapter_factory=factory).call(TASK, request_id=request_id)
 
-    with pytest.raises(AiError):
+    with pytest.raises(AccountPaused):  # the refused key holds the account
         call_with(Scripted(AiError("auth", "HTTP 401")), "REQ-1")
     assert ai_state(ws, cfg, store)[0] == "failing"
+    # The refused key holds the account until it is given again or checked; then the next good run clears it.
+    from engine.ai.pauses import release_refused
+    from engine.legacy_names import private_dir
+
+    assert release_refused(private_dir(store.path.parent), account)
     call_with(Scripted(ANSWER), "REQ-2")
     assert ai_state(ws, cfg, store)[0] != "failing", "the account's next good run clears its problem"
 
@@ -418,7 +423,7 @@ def test_p128_an_item_that_failed_for_an_odd_reason_and_then_succeeded_leaves_no
 # ---- P129: nothing that is fixing itself shows as failed ----------
 
 
-@pytest.mark.parametrize("kind", ["provider_down", "timeout"])
+@pytest.mark.parametrize("kind", ["provider_down", "other"])
 def test_p129_a_fix_round_that_ends_in_a_retry_queued_for_later_shows_no_failed_state_or_line(env, kind):
     from tests.test_silent_stops import ANSWER, BAD, NOTE, Scripted, data, hand, set_responder, worker_of
 

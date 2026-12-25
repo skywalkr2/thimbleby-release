@@ -15,7 +15,7 @@ function api(extra = {}) {
   });
 }
 
-const row = (onDetails: (words: string, when?: string) => void = () => undefined) => renderApp(<ul><InlineAddTodo onDetails={onDetails} /></ul>);
+const row = () => renderApp(<ul><InlineAddTodo /></ul>);
 
 test("typing a title and pressing Enter adds the to-do as the person's own, with Undo, and the cursor stays in the row for the next one", async () => {
   const user = userEvent.setup();
@@ -62,56 +62,150 @@ test("nothing is added for an empty title or for words past the limit, which are
   expect(calls.some((c) => c.route === "POST todos")).toBe(false);
 });
 
-test("with several sides and none picked the form opens with the words typed, since it asks where the to-do belongs", async () => {
+test("with several sides and none picked Enter files it on no side (Not sure), and no form opens", async () => {
   const user = userEvent.setup();
-  let words = "";
   const calls = api({
     "GET setup/business": () => ({ business: true, personal: "PRJ-0", sides: [{ project: "PRJ-1", name: "Harbor" }] }),
   });
-  row((w: string) => {
-    words = w;
-  });
+  row();
   const field = await screen.findByRole("textbox", { name: "Add a to-do" });
   await waitFor(() => expect(calls.some((c) => c.route === "GET setup/business")).toBe(true));
+  await user.type(field, "Call the printer{Enter}");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Call the printer", owners: ["P-1"] }));
+  expect(screen.queryByRole("textbox", { name: "What to do" })).toBeNull();
+});
+
+test("More options opens under the box with one date box, and the day typed there is the day saved", async () => {
+  const user = userEvent.setup();
+  const calls = api({
+    "POST todos/day": (body: unknown) => ((body as { words: string }).words === "Friday" ? { status: "ok", day: "2026-11-06" } : { status: "unclear", day: null }),
+  });
+  row();
+  const field = await screen.findByRole("textbox", { name: "Add a to-do" });
+  await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
   await user.type(field, "Call the printer");
-  await waitFor(() => expect(calls.filter((c) => c.route === "GET setup/business").length).toBeGreaterThan(0));
+  await user.click(screen.getByRole("button", { name: "More options" }));
+  await user.type(await screen.findByRole("textbox", { name: "Due (optional)" }), "2026-11-06");
+  await user.tab();
+  await user.click(field);
   await user.keyboard("{Enter}");
-  await waitFor(() => expect(words).toBe("Call the printer"));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Call the printer", owners: ["P-1"], when: "2026-11-06" }));
+});
+
+test("with More options open there is an Add button, and pressing it saves the to-do with its day, never needing Enter (S-1682)", async () => {
+  const user = userEvent.setup();
+  const calls = api({ "POST todos/day": () => ({ status: "ok", day: "2026-11-06" }) });
+  row();
+  const field = await screen.findByRole("textbox", { name: "Add a to-do" });
+  await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
+  // Closed, the row is the box alone: Enter adds.
+  expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
+  await user.type(field, "Call the printer");
+  await user.click(screen.getByRole("button", { name: "More options" }));
+  await user.type(await screen.findByRole("textbox", { name: "Due (optional)" }), "2026-11-06");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Call the printer", owners: ["P-1"], when: "2026-11-06" }));
+  expect(calls.filter((c) => c.route === "POST todos")).toHaveLength(1);
+});
+
+test("the Add button under More options adds nothing for an empty title (S-1682)", async () => {
+  const user = userEvent.setup();
+  const calls = api();
+  row();
+  const field = await screen.findByRole("textbox", { name: "Add a to-do" });
+  await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
+  await user.type(field, "Call");
+  await user.click(screen.getByRole("button", { name: "More options" }));
+  await user.clear(field);
+  const add = screen.queryByRole("button", { name: "Add" });
+  if (add) await user.click(add);
   expect(calls.some((c) => c.route === "POST todos")).toBe(false);
-  expect(field).toHaveValue("");
 });
 
 // ---- a date said at the end of the title ------------------------------------------------------------------------------
 
-/** The day the server reads each phrase as, on a fixed Monday (2026-11-02): the add row asks it and shows the answer. */
-const DAYS: Record<string, string> = { "by Friday": "2026-11-06", tomorrow: "2026-11-03", "on the 12th": "2026-11-12", "next week": "2026-11-13" };
+type Read = Record<string, unknown>;
+/** What the server reads each title as, on a fixed Monday (2026-11-02): the add row asks it and shows the answer (the table of what
+ * it reads is `tests/test_todo_title.py`). */
+const reads = (title: string, phrase: string, day: string, more: Read = {}): Read => ({ status: "ok", title, phrase, day, time: null, repeat: "", shape: null, ...more });
+const WEEKLY = { repeat: "every Friday", shape: { kind: "weekly", interval: 1, weekday: "friday" } };
+const TITLES: Record<string, Read> = {
+  "Send the headcount by Friday": reads("Send the headcount", "by Friday", "2026-11-06"),
+  "Call the printer tomorrow": reads("Call the printer", "tomorrow", "2026-11-03"),
+  "Call the plumber tomorrow": reads("Call the plumber", "tomorrow", "2026-11-03"),
+  "Pay the deposit on the 12th": reads("Pay the deposit", "on the 12th", "2026-11-12"),
+  "Buy a present for Friday": reads("Buy a present for Friday", "Friday", "2026-11-06"),
+  "Clean the house every Friday": reads("Clean the house", "every Friday", "2026-11-06", WEEKLY),
+  "Finish the report by Friday at 3": reads("Finish the report by Friday at 3", "by Friday at 3", "2026-11-06", { time: "15:00" }),
+  "Send the papers Jan 5": reads("Send the papers", "Jan 5", "2027-01-05"),
+};
 
 function withDays(extra = {}) {
   return api({
-    "POST todos/day": (body: unknown) => {
-      const words = (body as { words: string }).words;
-      return DAYS[words] ? { status: "ok", day: DAYS[words] } : { status: "unclear", day: null };
+    "POST todos/title": (body: unknown) => {
+      const text = (body as { text: string }).text;
+      return TITLES[text] ?? { status: "none", title: text, phrase: "", day: null, time: null, repeat: "", shape: null };
     },
     ...extra,
   });
 }
 
 test.each([
-  ["Send the headcount by Friday", "Send the headcount", "by Friday", "Fri, Nov 6"],
-  ["Call the printer tomorrow", "Call the printer", "tomorrow", "Tue, Nov 3"],
-  ["Pay the deposit on the 12th", "Pay the deposit", "on the 12th", "Thu, Nov 12"],
-  ["Book the room next week", "Book the room", "next week", "Fri, Nov 13"],
-])("%s: the date found is shown before Enter, and the to-do is added with that day and the title without it", async (typed, title, phrase, shown) => {
+  ["Send the headcount by Friday", "Due Fri, Nov 6. The title will be “Send the headcount”.", { text: "Send the headcount", when: "2026-11-06" }, "Added: Send the headcount, due Fri, Nov 6"],
+  ["Pay the deposit on the 12th", "Due Thu, Nov 12. The title will be “Pay the deposit”.", { text: "Pay the deposit", when: "2026-11-12" }, "Added: Pay the deposit, due Thu, Nov 12"],
+  ["Buy a present for Friday", "Due Fri, Nov 6", { text: "Buy a present for Friday", when: "2026-11-06" }, "Added: Buy a present for Friday, due Fri, Nov 6"],
+  ["Send the papers Jan 5", "Due Tue, Jan 5, 2027. The title will be “Send the papers”.", { text: "Send the papers", when: "2027-01-05" }, "Added: Send the papers, due Tue, Jan 5, 2027"],
+  ["Clean the house every Friday", "Every Friday, starting November 6. The title will be “Clean the house”.", { text: "Clean the house", repeat: "every Friday" }, "Added: Clean the house. Every Friday, starting November 6."],
+  ["Finish the report by Friday at 3", "Due Fri, Nov 6. The time, 3:00 PM, stays in the title.", { text: "Finish the report by Friday at 3", when: "2026-11-06" }, "Added: Finish the report by Friday at 3, due Fri, Nov 6"],
+])("%s: what is read is shown before Enter, is what is saved, and the toast says it", async (typed, shown, body, toast) => {
   const user = userEvent.setup();
   const calls = withDays();
   row();
   const field = await screen.findByRole("textbox", { name: "Add a to-do" });
   await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
   await user.type(field, typed);
-  const found = await screen.findByText(`Due ${shown}`);
+  const found = await screen.findByText(shown);
   expect(found.closest("[data-date-found]")).not.toBeNull();
   await user.keyboard("{Enter}");
-  await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: title, when: phrase, owners: ["P-1"] }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ ...body, owners: ["P-1"] }));
+  await waitFor(() => expect(field).toHaveValue(""));
+  expect(await screen.findByText(toast)).toBeVisible();
+});
+
+test("a repeat found can be dropped before Enter: the whole words are added once", async () => {
+  const user = userEvent.setup();
+  const calls = withDays();
+  row();
+  const field = await screen.findByRole("textbox", { name: "Add a to-do" });
+  await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
+  await user.type(field, "Clean the house every Friday");
+  await user.click(await screen.findByRole("button", { name: "Don't repeat it from “every Friday”" }));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Clean the house every Friday", owners: ["P-1"] }));
+});
+
+test("Enter right after the last letter still saves the day, and says it", async () => {
+  const user = userEvent.setup();
+  const calls = withDays();
+  row();
+  const field = await screen.findByRole("textbox", { name: "Add a to-do" });
+  await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
+  await user.type(field, "Call the printer tomorrow{Enter}");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Call the printer", when: "2026-11-03", owners: ["P-1"] }));
+  expect(await screen.findByText("Added: Call the printer, due Tue, Nov 3")).toBeVisible();
+});
+
+test.each([
+  ["never comes", () => new Promise(() => undefined)],
+  ["fails", () => new Refuse(500, "no")],
+])("a reading that %s saves the words as typed, with nothing taken out", async (_, answer) => {
+  const user = userEvent.setup();
+  const calls = withDays({ "POST todos/title": answer });
+  row();
+  const field = await screen.findByRole("textbox", { name: "Add a to-do" });
+  await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
+  await user.type(field, "Send the headcount by Friday{Enter}");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Send the headcount by Friday", owners: ["P-1"] }));
   await waitFor(() => expect(field).toHaveValue(""));
 });
 
@@ -122,9 +216,9 @@ test("the date found can be dropped before Enter: the whole words are added with
   const field = await screen.findByRole("textbox", { name: "Add a to-do" });
   await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
   await user.type(field, "Send the headcount by Friday");
-  await screen.findByText("Due Fri, Nov 6");
+  await screen.findByText(/^Due Fri, Nov 6\./);
   await user.click(screen.getByRole("button", { name: "Don't set a date from “by Friday”" }));
-  expect(screen.queryByText("Due Fri, Nov 6")).toBeNull();
+  expect(screen.queryByText(/Due Fri, Nov 6/)).toBeNull();
   await user.keyboard("{Enter}");
   await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Send the headcount by Friday", owners: ["P-1"] }));
 });
@@ -137,7 +231,6 @@ test("a title with no date goes in as it is, to Needs a date, and shows no date"
   await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
   await user.type(field, "Call the printer{Enter}");
   await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Call the printer", owners: ["P-1"] }));
-  expect(calls.some((c) => c.route === "POST todos/day")).toBe(false);
   expect(document.querySelector("[data-date-found]")).toBeNull();
 });
 
@@ -149,6 +242,41 @@ test("a phrase the server can't read is not taken out of the title", async () =>
   await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
   await user.type(field, "Visit Sam on Friday{Enter}");
   await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Visit Sam on Friday", owners: ["P-1"] }));
+});
+
+test("words that clearly mean a day nobody can read are named before Enter, and go when the person gives the day (S-2553)", async () => {
+  const user = userEvent.setup();
+  const calls = withDays({
+    "POST todos/title": (body: unknown) => ({ status: "unread", title: (body as { text: string }).text, phrase: "by mid-June", day: null, time: null, repeat: "", shape: null }),
+    "POST todos/day": () => ({ status: "ok", day: "2026-11-06" }),
+  });
+  row();
+  const field = await screen.findByRole("textbox", { name: "Add a to-do" });
+  await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
+  await user.type(field, "Send the papers by mid-June");
+  const said = "No day was read from “by mid-June”. You can set one under More options.";
+  expect(await screen.findByText(said)).toBeVisible();
+  expect(document.querySelector("[data-date-found]")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "More options" }));
+  await user.type(await screen.findByRole("textbox", { name: "Due (optional)" }), "2026-11-06");
+  await user.tab();
+  await waitFor(() => expect(screen.queryByText(said)).toBeNull());
+  await user.click(field);
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Send the papers by mid-June", owners: ["P-1"], when: "2026-11-06" }));
+});
+
+test("entered before its reading was shown, a title whose day can't be read says so in the toast (S-2575)", async () => {
+  const user = userEvent.setup();
+  const calls = withDays({
+    "POST todos/title": (body: unknown) => ({ status: "unread", title: (body as { text: string }).text, phrase: "by mid-June", day: null, time: null, repeat: "", shape: null }),
+  });
+  row();
+  const field = await screen.findByRole("textbox", { name: "Add a to-do" });
+  await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
+  await user.type(field, "Send the papers by mid-June{Enter}");
+  expect(await screen.findByText("Added: Send the papers by mid-June. No day was read from “by mid-June”.")).toBeInTheDocument();
+  expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Send the papers by mid-June", owners: ["P-1"] });
 });
 
 // ---- a save that fails ------------------------------------------------------------------------------------------------
@@ -191,23 +319,16 @@ test("text typed while the add is still answering stays in the row for the next 
   expect(field).toHaveValue("Call the printerSend the proof");
 });
 
-test("with several sides, Enter carries the day read and the title without it into the form; dropping the date carries none", async () => {
+test("with several sides and none picked, a day said in the title is filed with the title without it", async () => {
   const user = userEvent.setup();
-  const sent: Array<[string, string | undefined]> = [];
   const calls = withDays({
     "GET setup/business": () => ({ business: true, personal: "PRJ-0", sides: [{ project: "PRJ-1", name: "Harbor" }] }),
   });
-  row((w, d) => sent.push([w, d]));
+  row();
   const field = await screen.findByRole("textbox", { name: "Add a to-do" });
   await waitFor(() => expect(calls.some((c) => c.route === "GET setup/business")).toBe(true));
   await user.type(field, "Call the plumber tomorrow ");
-  await screen.findByText("Due Tue, Nov 3");
+  await screen.findByText("Due Tue, Nov 3. The title will be “Call the plumber”.");
   await user.keyboard("{Enter}");
-  await waitFor(() => expect(sent).toEqual([["Call the plumber", "tomorrow"]]));
-  expect(calls.some((c) => c.route === "POST todos")).toBe(false);
-  await user.type(field, "Call the plumber tomorrow");
-  await screen.findByText("Due Tue, Nov 3");
-  await user.click(screen.getByRole("button", { name: "Don't set a date from “tomorrow”" }));
-  await user.keyboard("{Enter}");
-  await waitFor(() => expect(sent[1]).toEqual(["Call the plumber tomorrow", undefined]));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Call the plumber", owners: ["P-1"], when: "2026-11-03" }));
 });

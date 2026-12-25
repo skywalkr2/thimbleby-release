@@ -68,7 +68,7 @@ async function dropFromRow(page: Page, text: string): Promise<void> {
 async function expectNoNote(page: Page, guest: string): Promise<void> {
   await expect.poll(async () => (await waiting(page)).length, LOADED).toBe(0);
   await openScreen(page, "work/followups");
-  await page.getByRole("button", { name: "To send", exact: true }).click();
+  await page.getByRole("button", { name: /^To send/ }).click();
   await expect(page.getByRole("list", { name: "Waiting to go out" }).getByRole("listitem")).toHaveCount(0);
   await openScreen(page, "today");
   await expect(page.getByText(`Message to ${guest}`)).toHaveCount(0);

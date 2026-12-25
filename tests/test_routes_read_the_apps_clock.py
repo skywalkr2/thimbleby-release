@@ -38,7 +38,8 @@ def test_the_agenda_lists_the_events_of_the_apps_day(tmp_path):
         assert [a["title"] for a in client.get("/api/today/agenda").json()] == ["Event soon"]
 
 
-def test_the_ai_accounts_warn_of_a_key_ending_by_the_apps_day(tmp_path):
+def test_the_ai_accounts_warn_of_a_key_ending_by_the_apps_day(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHARED_KEY", "a-made-up-key")
     soon = (LATER.date() + timedelta(days=1)).isoformat()
     app, client = app_at(tmp_path, LATER)
     with client:

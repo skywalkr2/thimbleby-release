@@ -468,3 +468,55 @@ def test_a_draft_to_a_colleague_with_the_assistants_name_can_be_approved_and_sho
         tx.update("action", rec.id, {"text": f"Ask the team (per {name})"}, _TEST, read_version=rec.version)
     held = {s["person"]: s for s in client.get(f"{base}/followups").json()}[owner]
     assert held["message"] == "" and name in held["withheld"] and held.get("mention") is None
+
+
+PERSONS_ASSISTANT = (
+    "My assistant said she would call you",
+    "As assistant manager, I can approve this.",
+    "The dental assistant confirmed the appointment.",
+    "Per Assistant Dean Lopez, the deadline moved.",
+    "Prepared by assistant manager Lee",
+    "My assistant drafted this for you",
+    "Your assistant confirmed Tuesday",
+    "The assistant said the doctor is away until Monday",
+    "Sam's assistant, 10/6",
+    "I heard that her assistant's notes are ready",
+)
+THE_APP = (
+    "Drafted by Assistant",
+    "Assistant drafted this note",
+    "Source: assistant, 10/6",
+    "The assistant recommends the later date",
+    "According to Assistant, the date moved",
+    "The assistant's analysis is below",
+    "The date moved. Assistant has confirmed it",
+    "As assistant noted, the date moved",
+    "Kept as is (Assistant PM judgment, 10/6)",
+)
+
+
+def test_a_sentence_about_somebodys_own_assistant_goes_out_and_one_that_credits_the_app_waits(env):
+    """S-1463: "assistant" is also a job. Whose it is, or the rest of a title, says it is a person."""
+    _, cfg, store = env
+    view = store.read()
+    for sentence in PERSONS_ASSISTANT:
+        outward.check_outgoing(view, cfg, {"the message to Ana": sentence})
+    for credited in THE_APP:
+        assert outward.outgoing_problem(view, cfg, {"the message to Ana": credited}) is not None, credited
+
+
+def test_a_record_others_read_may_say_what_a_persons_assistant_did(env):
+    _, cfg, store = env
+    for text, result in (("The dental assistant confirmed the appointment", "applied"),) + (
+        ("Reported by Assistant, Oct 20", "refused"),
+        ("The assistant said the date moved", "refused"),
+    ):
+        said = apply(store, cfg, [log_op(text)], origin="input", trust="untrusted", source_id=source(store))[1]
+        assert said == [result], text
+
+
+def test_the_sweep_leaves_a_persons_assistant_in_an_old_history_line():
+    from engine.outward import GENERIC_DEFAULT, _resourced
+
+    line = "The dental assistant confirmed the appointment"
+    assert _resourced(line, [GENERIC_DEFAULT], "the Oct 6 notes") == line

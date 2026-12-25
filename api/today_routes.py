@@ -24,6 +24,7 @@ from api.schemas import (
     ScheduleClashView,
     ScheduleDayView,
     ScheduleEntryView,
+    ScheduleLeftOutView,
     ScheduleTargetView,
     ScheduleView,
     ThisWeekView,
@@ -69,6 +70,19 @@ def _clash_view(c: Any, group: str) -> ScheduleClashView:
         minutes=c.minutes,
         travel_minutes=c.travel,
     )
+
+
+def _left_out_views(left: list[Any]) -> list[ScheduleLeftOutView]:
+    """The pairs on at the same time that make no clash, each with why (`engine.day_clashes.LeftOut`)."""
+    return [
+        ScheduleLeftOutView(
+            day=p.day,
+            first=ScheduleClashEntryView(snapshot=p.first.item.snapshot, start=p.first.item.start),
+            second=ScheduleClashEntryView(snapshot=p.second.item.snapshot, start=p.second.item.start),
+            reason=p.reason,
+        )
+        for p in left
+    ]
 
 
 def _entry_view(entry: schedule_module.Entry) -> ScheduleEntryView:
@@ -238,6 +252,7 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             found = schedule_module.schedule(store, cfg, now, start, days)
         except (OverflowError, ValueError):
             raise HTTPException(status_code=422, detail=said("routes.that_day_is_out_of_range")) from None
+        clashing, left_out = schedule_module.clashes_and_left_out(store, cfg, now, start, days)
         return ScheduleView(
             today=now.astimezone(zone(cfg)).date(),
             first=found[0].date,
@@ -250,7 +265,8 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 for d in found
             ],
             on_its_way=[_entry_view(e) for e in schedule_module.on_its_way(store, cfg, now)],
-            clashes=_clash_views(schedule_module.clashes(store, cfg, now, start, days)),
+            clashes=_clash_views(clashing),
+            left_out=_left_out_views(left_out),
             work_days=schedule_module.work_days(cfg),
             week_starts_on=WEEKDAYS.index(cfg.ui.schedule.week_starts_on),
             grid_starts=cfg.ui.schedule.day_starts,

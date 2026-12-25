@@ -142,3 +142,68 @@ def test_a_few_records_by_id_do_not_read_the_whole_kind_unless_the_scope_already
         assert {*ids} <= {a.id for a in whole}
         again = view.shared_among("action", [ids[5], ids[2]])
         assert [a.id for a in again] == [ids[2], ids[5]]
+
+
+# ---- who added a calendar entry -----------------------------------------------------------------------------------
+
+
+def _calendar(store: Store, count: int) -> tuple[list[str], list[str]]:
+    """`count` entries, every other one added by an AI run's change: all of them, and the assistant's."""
+    ids, by_run = [], []
+    with store.transaction() as tx:
+        request = tx.create("request", {"task": "extract", "origin": "input", "state": "done", "created_at": NOW}, _PM)
+        change = {"request": request.id, "created_at": NOW, "trust": "untrusted", "status": "applied", "ops": []}
+        run = tx.create("changeset", {**change, "run": "RUN-1"}, _PM)
+        for n in range(count):
+            made_by = WriteContext(actor="assistant", trust="untrusted", op="test", changeset=run.id) if n % 2 else _PM
+            ids.append(tx.create("event", {"title": f"Entry {n}", "start": NOW}, made_by).id)
+            if n % 2:
+                by_run.append(ids[-1])
+    return ids, by_run
+
+
+def _changed(store: Store, ids: list[str], times: int) -> None:
+    with store.transaction() as tx:
+        for record_id in ids:
+            for n in range(times):
+                current = tx.get("event", record_id)
+                tx.update("event", record_id, {"where": f"Room {n}"}, _PM, read_version=current.version)
+
+
+def _work(store: Store, call) -> int:
+    """How much the database did for a call, in steps of its own machine: it grows with the rows it goes over."""
+    steps = 0
+
+    def tick() -> int:
+        nonlocal steps
+        steps += 1
+        return 0
+
+    store._conn.set_progress_handler(tick, 1)
+    try:
+        call()
+    finally:
+        store._conn.set_progress_handler(None, 0)
+    return steps
+
+
+def test_who_added_each_calendar_entry_is_known_without_reading_what_was_written_to_it_since(store):
+    """S-2177: every look at the day asked it, and went over the calendar's whole history each time."""
+    from engine.today import _made_by_assistant
+
+    before = _made_by_assistant(store.read())
+    ids, by_run = _calendar(store, 20)
+    assert _made_by_assistant(store.read()) - before == set(by_run)
+    short = _work(store, lambda: _made_by_assistant(store.read()))
+    _changed(store, ids, 30)
+    assert _made_by_assistant(store.read()) - before == set(by_run), "a later change is not who added it"
+    assert _work(store, lambda: _made_by_assistant(store.read())) == short, "the history of an entry is not gone over"
+
+
+def test_the_readers_of_one_today_ask_once_who_added_the_entries(store):
+    from engine.today import _made_by_assistant
+
+    _calendar(store, 4)
+    with store.read_scope():
+        first = _made_by_assistant(store.read())
+        assert _statements(store, lambda: _made_by_assistant(store.read())) == [] and first

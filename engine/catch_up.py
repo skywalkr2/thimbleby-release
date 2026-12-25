@@ -3,12 +3,11 @@ once, into one list kept short enough for one sitting.
 
 The selection and ranking are plain functions over the signals. The app runs `start` once at startup: it fixes the
 moment the list was made, picks at most `knowledge.catch_up_max` kinds of correction that no entry was learned from,
-the most repeated first, counts the rest as left out, and moves the rule decisions that were held for the person
-into proposals. Running it again changes nothing.
+the most repeated first, and counts the rest as left out. Running it again changes nothing.
 
 `queue_learning` then queues the learning runs for the chosen kinds: one request for each kind still waiting, about its
 newest correction that can be learned from. They are held together for the person's go, with one total estimate, and
-`grant_go` starts them all. Their proposals are in the list as they come in.
+`grant_go` starts them all. What they learn is in use at once, like anything else learned.
 """
 
 from __future__ import annotations
@@ -19,11 +18,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from engine import knowledge, learn, rule_contradiction
+from engine import knowledge, learn
 from engine.legacy_names import private_dir
 from engine.records import REGISTRY
 from engine.state_file import changing, write_whole
-from engine.storage import StoreError, WriteContext
+from engine.storage import WriteContext
 
 #: The corrections a lesson can be learned from: the kinds learning reads (`learn.TEACHES`), so the list and the runs
 #: never disagree. Set aside mail, putting an action on or off hold, and what the person does to what was learned (keep,
@@ -169,30 +168,11 @@ def waiting(view: Any, state: CatchUp | None) -> list[Group]:
     return [g for g in state.groups if not learned & set(g.signals)]
 
 
-def proposal_ids(view: Any, state: CatchUp | None) -> set[str]:
-    """The proposals that belong to the catch-up list: those learned from a chosen correction, and the rules moved
-    from the held decisions."""
-    if state is None:
-        return set()
-    chosen = {s for g in state.groups for s in g.signals}
-    found = set(state.rules)
-    if not chosen:
-        return found  # nothing was chosen, so no record cites a chosen correction
-    for kind in (*knowledge.KINDS, "rule"):
-        for stored in view.list(kind):
-            data = stored.data
-            cited = {e.get("signal") for e in (data.get("evidence"), *(data.get("more_evidence") or [])) if e}
-            if chosen & (cited | {data.get("signal")}):
-                found.add(stored.id)
-    return found
-
-
 # ---- making the list, once -------------------------------------------------------------------------------------------
 
 
 def start(store: Any, cfg: Any, now: datetime | None = None) -> CatchUp:
-    """Make the catch-up list if it has not been made, and move the held rule decisions into proposals. Safe to run at
-    every startup: the list is made once, and a decision already moved is no longer held."""
+    """Make the catch-up list if it has not been made. Safe to run at every startup: the list is made once."""
     now = now or datetime.now(UTC)
     path = state_path(store)
     with changing(path):
@@ -200,90 +180,8 @@ def start(store: Any, cfg: Any, now: datetime | None = None) -> CatchUp:
         if state is None:
             chosen, left_out = select(groups_of(store.read(), before=now), cfg.dispatch.knowledge.catch_up_max)
             state = CatchUp(now.isoformat(), chosen, left_out)
-        moved = move_held_rules(store, cfg, now)
-        state.rules = [*state.rules, *[r for r in moved if r not in state.rules]]
         _write(path, state)
         return state
-
-
-def move_held_rules(store: Any, cfg: Any, now: datetime) -> list[str]:
-    """Turn each rule decision held for the person into a proposal, as if the rule had been added now by what it
-    came from, and mark the held item as done. Returns the ids of the proposals made, one for each decision moved
-    (a decision that merged into a rule already there makes none)."""
-    from engine.ops import CHANGESET
-    from engine.rules import add_rule
-
-    view = store.read()
-    pm = _pm(store, cfg)
-    settings = cfg.dispatch.knowledge
-    made: list[str] = []
-    for changeset in view.list("changeset"):
-        request = view.get("request", changeset.data["request"])
-        if request is None or request.data.get("dismissed"):
-            continue
-        for outcome in changeset.data.get("ops", []):
-            if outcome.get("status") != "held" or (outcome.get("op") or {}).get("op") != "rule.add":
-                continue
-            if outcome.get("question") or rule_contradiction.is_held_for(outcome):
-                continue  # a question for the person to answer, or a rule that waits on which one wins
-            try:
-                op = CHANGESET.validate_python({"ops": [outcome["op"]]}, context={"op_models": store.plugins.ops}).ops[
-                    0
-                ]
-            except Exception:
-                continue
-            source = request.data.get("source")
-            untrusted = changeset.data.get("trust") == "untrusted"
-            standing = knowledge.Standing(
-                person=False,
-                pm=pm,
-                origin="input" if untrusted or source else "assistant",
-                trust=changeset.data.get("trust", "trusted"),
-                source=source,
-                request=request.id,
-                now=now.isoformat(),
-                hold_days=settings.discards_hold_days,
-                alike=settings.discard_similarity,
-                cfg=cfg,
-            )
-            quote = ((outcome["op"].get("evidence") or {}).get("quote")) or None
-            evidence = {"source": source or "note", "quote": quote} if quote else None
-            w = WriteContext(
-                actor="assistant",
-                trust=standing.trust,
-                op=f"rule.add#{outcome['index']}",
-                changeset=changeset.id,
-                request=request.id,
-                evidence=evidence,
-            )
-            try:
-                with store.transaction() as tx:
-                    records = add_rule(tx, store, op, w, standing, evidence=evidence)
-                    current = tx.get("changeset", changeset.id)
-                    ops = current.data["ops"]
-                    done = next(o for o in ops if o["index"] == outcome["index"])
-                    done.update(status="applied", records=records, reason=None)
-                    status = "held" if any(o["status"] == "held" for o in ops) else "applied"
-                    tx.update(
-                        "changeset",
-                        changeset.id,
-                        {"ops": ops, "status": status},
-                        WriteContext(actor="engine", trust="trusted", op="rules.move"),
-                        read_version=current.version,
-                    )
-                    for record in records:
-                        stored = tx.get(record["kind"], record["id"])
-                        if stored is not None and stored.data.get("status") == "proposed":
-                            made.append(stored.id)
-            except StoreError:
-                continue  # it could not be added as it stands, so it stays for the person
-    return made
-
-
-def _pm(store: Any, cfg: Any) -> str | None:
-    from engine.names import People
-
-    return People(store, cfg).pm
 
 
 # ---- the learning runs, held for one go ------------------------------------------------------------------------------

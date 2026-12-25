@@ -3,9 +3,10 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { actFixture } from "../lib/acts-fixtures";
-import { day } from "../lib/dates";
+import { day, dayAndTime } from "../lib/dates";
+import { takeFilters } from "../lib/open-items";
 import { setSideChoice } from "../lib/sides";
-import { fakeApi, rcFixture, Refuse, renderApp as render, type Routes, snapshotOf } from "../test-utils";
+import { fakeApi, rcFixture, Refuse, renderApp as render, type Routes, snapshotOf, statusFixture } from "../test-utils";
 
 /** The card with room for every line, unless a test says how many rows the card holds (`ui.today.rail_rows`). */
 function renderApp(ui: Parameters<typeof render>[0], overrides: Parameters<typeof render>[1] = {}, options: Parameters<typeof render>[2] = {}, rows = 50) {
@@ -316,7 +317,7 @@ test("nothing shows before the brief is due, or when it can't be read", async ()
 test("the evening wrap-up credits the work to whoever did it, and its quiet day is its own line", async () => {
   await show(EVENING);
   expect(await screen.findByRole("heading", { level: 2, name: "Evening wrap-up" })).toBeInTheDocument();
-  expect(headings()).toEqual(["Done today", "Moved to a later day", "Still open from today", "Still waiting on others"]);
+  expect(headings()).toEqual(["Done today", "Moved to a later day", "Still open", "Still waiting on others"]);
   expect(screen.getByText("You finished the proposal")).toBeInTheDocument();
   expect(screen.getByText("Dev Example finished two illustrations")).toBeInTheDocument();
   expect(screen.getByText("Edit the website, now due Wed, Oct 21")).toBeInTheDocument();
@@ -325,6 +326,17 @@ test("the evening wrap-up credits the work to whoever did it, and its quiet day 
   cleanup();
   await show({ ...EVENING, quiet: true, sections: [] });
   expect(await screen.findByText("Nothing carries over to tomorrow.")).toBeInTheDocument();
+});
+
+test("the wrap-up's count of the person's overdue to-dos opens the to-dos list on theirs that are overdue", async () => {
+  const user = userEvent.setup();
+  fakeApi({ "GET brief": () => ({ ...EVENING, sections: [{ key: "carried", more: 0, lines: [line({ key: "carried_late", kind: "carried_late", person: "P-1", you: true, count: 2 })] }] }), "GET today/queue": () => [] });
+  const onOpenView = vi.fn();
+  renderApp(<BriefCard workspace="ws" onOpenRecord={vi.fn()} onOpenView={onOpenView} />);
+  await user.click(await screen.findByRole("button", { name: "Show: 2 of your to-dos are overdue" }));
+  expect(screen.queryByText("Nothing carries over to tomorrow.")).toBeNull();
+  expect(onOpenView).toHaveBeenCalledWith("work/open");
+  expect(takeFilters()).toEqual({ project: "", person: "P-1", state: "overdue" });
 });
 
 test("closing the card for the day hides it, is remembered for that day only, and records nothing", async () => {
@@ -431,20 +443,20 @@ test("under a side's filter the proposed goals are only that side's and those on
 
 test("the proposed goals are confirmed as they are in one press, and Undo sends back what they replaced", async () => {
   const user = userEvent.setup();
-  const calls = (await show(MONDAY, { "PUT brief/goals": () => ({ previous: [] }) })).calls;
+  const calls = (await show(MONDAY, { "PUT brief/goals": (body: unknown) => ({ previous: [], goals: (body as { goals: string[] }).goals }) })).calls;
   const block = (await screen.findByRole("heading", { name: "Goals for the week" })).closest("[data-block]") as HTMLElement;
   expect(within(block).getAllByRole("listitem").map((x) => x.textContent)).toEqual(GOALS_PROPOSED.proposed);
   await user.click(within(block).getByRole("button", { name: "Confirm these goals" }));
-  await waitFor(() => expect(calls.find((c) => c.route === "PUT brief/goals")?.body).toEqual({ goals: GOALS_PROPOSED.proposed }));
+  await waitFor(() => expect(calls.find((c) => c.route === "PUT brief/goals")?.body).toEqual({ goals: GOALS_PROPOSED.proposed, seen: [], week: GOALS_PROPOSED.first }));
   expect(await screen.findByText("The goals for the week are kept.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "PUT brief/goals")).toHaveLength(2));
-  expect(calls.filter((c) => c.route === "PUT brief/goals")[1].body).toEqual({ goals: [] });
+  expect(calls.filter((c) => c.route === "PUT brief/goals")[1].body).toEqual({ goals: [], seen: GOALS_PROPOSED.proposed, week: GOALS_PROPOSED.first });
 });
 
 test("changing the goals puts the cursor in the first field, drops and adds rows within the most, and keeps what was typed", async () => {
   const user = userEvent.setup();
-  const calls = (await show(MONDAY, { "PUT brief/goals": () => ({ previous: [] }) })).calls;
+  const calls = (await show(MONDAY, { "PUT brief/goals": (body: unknown) => ({ previous: [], goals: (body as { goals: string[] }).goals }) })).calls;
   await user.click(await screen.findByRole("button", { name: "Change goals" }));
   const first = screen.getByRole("textbox", { name: "Goal 1" });
   await waitFor(() => expect(first).toHaveFocus());
@@ -454,7 +466,65 @@ test("changing the goals puts the cursor in the first field, drops and adds rows
   await user.click(screen.getByRole("button", { name: "Add a goal" }));
   await user.type(screen.getByRole("textbox", { name: "Goal 3" }), "Call the printer");
   await user.click(screen.getByRole("button", { name: "Confirm goals" }));
-  await waitFor(() => expect(calls.find((c) => c.route === "PUT brief/goals")?.body).toEqual({ goals: ["Ship the proofs", "Close the print order", "Call the printer"] }));
+  await waitFor(() => expect(calls.find((c) => c.route === "PUT brief/goals")?.body).toEqual({ goals: ["Ship the proofs", "Close the print order", "Call the printer"], seen: [], week: GOALS_PROPOSED.first }));
+});
+
+test("one goal is enough: the card's words fit one, and it is confirmed in one press", async () => {
+  const user = userEvent.setup();
+  const one = { ...GOALS_PROPOSED, proposed: ["Ship the proof"], fewest: 1 };
+  const calls = (await show({ ...MONDAY, goals: one }, { "PUT brief/goals": (body: unknown) => ({ previous: [], goals: (body as { goals: string[] }).goals }) })).calls;
+  expect(await screen.findByText("Offered for the week from what is due, promised and on your calendar. Confirm it, change it or drop it.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Change goals" }));
+  expect(screen.getByText("One goal is enough. You can keep up to 5.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Drop goal 1" }));
+  await user.click(screen.getByRole("button", { name: "Confirm goals" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Give at least one goal, or cancel.");
+  expect(calls.some((c) => c.route === "PUT brief/goals")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Confirm this goal" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "PUT brief/goals")?.body).toEqual({ goals: ["Ship the proof"], seen: [], week: GOALS_PROPOSED.first }));
+  expect(await screen.findByText("The goal for the week is kept.")).toBeInTheDocument();
+});
+
+test("the Monday card is drawn for a side with no goals, shows the week ahead and never says nothing is due", async () => {
+  await show({ ...MONDAY, quiet: true, on_today: 0, goals: null, message: null, sections: [] }, { "GET week-ahead": () => WEEK });
+  expect(document.querySelector('[data-brief="monday"]')).not.toBeNull();
+  expect(await screen.findByText("A parcel of ink arrives")).toBeInTheDocument();
+  expect(screen.queryByText(/Nothing is due/)).toBeNull();
+});
+
+test("a meeting that repeats is one line: new with its first date, moved with its later dates, and called off with how many", async () => {
+  const repeats = (change: string, over: Partial<ReturnType<typeof line>> = {}) => line({ key: `invitation:EVT-1:${change}`, kind: "invitation", change, state: "series", text: "Harbor review", day: "2026-10-26", link: { kind: "event", id: "EVT-1" }, ...over });
+  const lines = [
+    repeats("moved", { at: "14:00", from_day: "2026-10-26", from_at: "09:00", count: 9 }),
+    repeats("cancelled", { at: "09:00", count: 9 }),
+    repeats("restored", { at: "09:00", count: 2 }),
+    repeats("location_changed", { detail: "Room 2", count: 9 }),
+    repeats("new", { at: "09:00", person_name: SENDER }),
+  ];
+  await show({ ...QUIET, quiet: false, coverage: READY, sections: [{ key: "changed", more: 0, lines }] });
+  const said = () => document.querySelector("[data-brief]")?.textContent ?? "";
+  await waitFor(() => expect(said()).toContain(`${SENDER} invited you to Harbor review, which repeats, starting Mon, Oct 26 at 9:00 AM`));
+  expect(said()).toContain("Harbor review moved from 9:00 AM to 2:00 PM, and later dates too");
+  expect(said()).toContain("9 dates of Harbor review were cancelled, the first on Mon, Oct 26");
+  expect(said()).toContain("2 dates of Harbor review are back on, the first on Mon, Oct 26");
+  expect(said()).toContain("Harbor review on Mon, Oct 26 is now at Room 2, and later dates too");
+});
+
+test("a date added to a meeting, one that starts repeating and a move to two days of the week say so", async () => {
+  const of = (change: string, over: Partial<ReturnType<typeof line>> = {}) => line({ key: `invitation:EVT-1:${change}`, kind: "invitation", change, state: "series", text: "Harbor review", day: "2026-10-28", at: "09:00", link: { kind: "event", id: "EVT-1" }, ...over });
+  const lines = [
+    of("moved", { day: "2026-10-27", from_day: "2026-10-26", from_at: "09:00", count: 9, also: [{ day: "2026-10-29", at: "09:00" }] }),
+    of("added"),
+    of("added", { key: "one", state: null, at: null, text: "Dock walk" }),
+    of("repeats", { text: "Supplier call", also: [{ day: "2026-10-30", at: "14:00" }] }),
+  ];
+  await show({ ...QUIET, quiet: false, coverage: READY, sections: [{ key: "changed", more: 0, lines }] });
+  const said = () => document.querySelector("[data-brief]")?.textContent ?? "";
+  await waitFor(() => expect(said()).toContain("also on Thu, Oct 29, and later dates too"));
+  expect(said()).toContain("Harbor review has another date: Wed, Oct 28 at 9:00 AM, and later dates too");
+  expect(said()).toContain("Dock walk has another date: Wed, Oct 28");
+  expect(said()).toContain("Supplier call now repeats: next on Wed, Oct 28 at 9:00 AM, also on Fri, Oct 30 at 2:00 PM, and later dates too");
 });
 
 test("fewer goals than the fewest are not sent, and the reason is said", async () => {
@@ -623,29 +693,106 @@ test("a message already copied can be copied again without approving anything", 
   expect(calls.some((c) => c.route === "POST brief/message/copied")).toBe(false);
 });
 
+test("while a source is behind, one line beside the Monday message says which and since when, and is in neither the message nor what Copy takes", async () => {
+  const user = userEvent.setup();
+  const text = "Hello,\n\nThe proof shipped.\n";
+  const last = "2026-10-18T20:10:00Z";
+  const mail = { source: "mail", label: "Home mail", status: "stale" as const, last_checked_at: last, unprocessed: 0, tied_older: 0 };
+  const behind: Brief["coverage"] = { state: "preparing", sources: [mail], gaps: ["mail"], unprocessed: 0, new_unprocessed: 0, checked_by: last };
+  const message: Brief["message"] = { state: "draft", to: [{ person: "PER-9", name: "Lena Example" }], text };
+  await show({ ...MONDAY, coverage: behind, message }, { "POST brief/message/copied": () => ({ ok: "copied" }) });
+  await screen.findByText("Draft, not yet reviewed");
+  const beside = document.querySelector("[data-source-behind]");
+  expect(beside?.textContent).toMatch(/^Home mail hasn't been read since .+\. This may leave something out\.$/);
+  expect(document.querySelector("[data-message='draft']")?.textContent).toBe(text);
+  await user.click(screen.getByRole("button", { name: "Copy message" }));
+  await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(text));
+  cleanup();
+  // Read again: the line is gone.
+  await show({ ...MONDAY, coverage: { ...behind, state: "ready", sources: [{ ...mail, status: "current" }], gaps: [] }, message });
+  await screen.findByText("Draft, not yet reviewed");
+  expect(document.querySelector("[data-source-behind]")).toBeNull();
+});
+
+test("a draft a code was left out of says so beside it, never in it", async () => {
+  await show({ ...MONDAY, message: { state: "draft", to: [{ person: "PER-9", name: "Lena Example" }], text: "The studio is open.", secret_left_out: true } });
+  expect(await screen.findByText(/was left out of this draft/)).toBeInTheDocument();
+  expect(document.querySelector("[data-message='draft']")?.textContent).toBe("The studio is open.");
+});
+
 const SEND_OPTIONS = { can_act: true, account: "mailbox:work", account_label: "Work mail" };
 
 test("where an account can act, Send sits beside Copy, drafts the message as an act to the person and opens it for the yes", async () => {
   const user = userEvent.setup();
   const text = "Hello,\n\nThe proof shipped.\n";
   const calls = (await show(
-    { ...MONDAY, message: { state: "draft", to: [{ person: "PER-9", name: "Lena Example" }], text } },
+    { ...MONDAY, message: { state: "draft", week: "WEEK-1", to: [{ person: "PER-9", name: "Lena Example" }], text } },
     { "GET acts/send-options": () => SEND_OPTIONS, "POST acts": () => actFixture({ id: "XACT-7" }) },
   )).calls;
   const send = await screen.findByRole("button", { name: "Review before sending" });
   expect(send).toHaveAttribute("data-variant", "tonal");
   expect(screen.getByRole("button", { name: "Copy message" })).not.toHaveAttribute("data-variant", "tonal");
-  await user.click(send);
+  await user.dblClick(send); // a double press makes one
   await waitFor(() => expect(calls.filter((c) => c.route === "POST acts")).toHaveLength(1));
   expect(calls.find((c) => c.route === "POST acts")?.body).toEqual({
     kind: "message",
     action: "send",
     account: "mailbox:work",
+    week: "WEEK-1",
     recipients: [{ person: "PER-9", kind: "email", role: "to", called_out: false, from_text: false }],
     parts: { subject: "My week", body: text },
   });
   await waitFor(() => expect(window.location.hash).toBe("#work/followups"));
   expect(calls.some((c) => c.route === "POST brief/message/copied")).toBe(false); // nothing was copied or approved here
+});
+
+test("a message waiting to go out says so and opens the one that waits, and one that went says when, with nothing to send again", async () => {
+  const user = userEvent.setup();
+  const to = [{ person: "PER-9", name: "Lena Example" }];
+  const options = { "GET acts/send-options": () => SEND_OPTIONS };
+  const calls = (await show({ ...MONDAY, message: { state: "waiting", week: "WEEK-1", act: "XACT-7", to, text: "Hello." } }, options)).calls;
+  expect(await screen.findByText("Waiting to go out. Nothing is sent until you say yes to it.")).toBeInTheDocument();
+  expect(screen.getByText("Hello.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+  window.location.hash = "";
+  await user.click(screen.getByRole("button", { name: "Review before sending" }));
+  await waitFor(() => expect(window.location.hash).toBe("#work/followups"));
+  expect(calls.some((c) => c.route === "POST acts")).toBe(false);
+  cleanup();
+  const sent_at = "2026-10-19T14:05:00Z";
+  await show({ ...MONDAY, message: { state: "sent", week: "WEEK-1", act: "XACT-7", sent_at, to, text: "Hello." } }, options);
+  expect(await screen.findByText(`Sent ${dayAndTime(sent_at)}.`)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Review before sending" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+  expect(screen.queryByText(/A draft for you to read/)).toBeNull();
+});
+
+test("the week's message says where it stands on its way out, and only one still waiting for the yes says nothing is sent until then (S-2559)", async () => {
+  const to = [{ person: "PER-9", name: "Lena Example" }];
+  for (const [act_status, why, words, button] of [
+    ["draft", null, "Waiting to go out. Nothing is sent until you say yes to it.", "Review before sending"],
+    ["approved", null, "You said yes to it. It hasn't gone yet.", "Open the message"],
+    ["sending", null, "It is going out now. This will say what happened.", "Open the message"],
+    ["uncertain", "The answer was lost.", "It may have gone out: the app couldn't confirm it. Look in your sent mail before you send anything, then tell the app what you found.", "Open the message"],
+    ["failed", "The address was refused.", "It didn't go out: The address was refused.", "Open the message"],
+    ["stale", null, "It changed after you said yes, so it hasn't gone. Look at it again, then say yes to it.", "Review before sending"],
+  ] as const) {
+    await show({ ...MONDAY, message: { state: "waiting", act_status, why, week: "WEEK-1", act: "XACT-7", to, text: "Hello." } });
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(screen.queryAllByText(/until you say yes/)).toHaveLength(act_status === "draft" ? 1 : 0);
+    expect(screen.getByRole("button", { name: button })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    cleanup();
+  }
+});
+
+test("a draft that stopped says why, and the person can ask again (S-2559)", async () => {
+  const user = userEvent.setup();
+  const to = [{ person: "PER-9", name: "Lena Example" }];
+  const calls = (await show({ ...MONDAY, message: { state: "stopped", why: "Tried 3 times without a usable answer.", to } }, { "POST brief/message": () => ({ request: "REQ-2" }) })).calls;
+  expect(await screen.findByText("The draft you asked for didn't come: Tried 3 times without a usable answer.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Draft the message" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST brief/message")).toHaveLength(1));
 });
 
 test("where no account can act, Copy stays the one button and there is no Send", async () => {
@@ -925,7 +1072,7 @@ test("the card says the day in one sentence: the first changed line with the con
     return found;
   });
   expect(sentence).toHaveTextContent(/Possible consequence: Proof review now overlaps Dentist at/);
-  expect(sentence).not.toHaveTextContent("Limited coverage");
+  expect(sentence).not.toHaveTextContent("Not up to date");
 });
 
 test("a day with nothing changed names the next meeting to prepare for", async () => {
@@ -937,9 +1084,50 @@ test("a day with nothing changed names the next meeting to prepare for", async (
 
 test("while a source is behind the card is drawn, says the gap and is never quiet, with no lines of its own to show", async () => {
   await show({ ...QUIET, quiet: false, coverage: BEHIND });
-  expect(await screen.findByText("Limited coverage: still waiting on Studio calendar.")).toBeInTheDocument();
+  // In few words, naming the account (S-1653): never "Limited coverage".
+  expect(await screen.findByText("Not up to date: Studio calendar.")).toBeInTheDocument();
   expect(screen.queryByText(/Nothing needs you/)).toBeNull();
   expect(screen.queryByText(/No decisions need you/)).toBeNull();
+});
+
+test("with no AI account, mail and calendars read in but not yet read through give the one reason with its button, never a list of sources (S-1681)", async () => {
+  const user = userEvent.setup();
+  const waits: S["BriefCoverageView"] = {
+    ...BEHIND,
+    sources: [
+      { source: "SRC-2", label: "Your inbox, avery.lane@example.com", status: "processing", last_checked_at: "2026-10-20T08:40:00-04:00", why: null, unprocessed: 4, tied_older: 0 },
+      { source: "SRC-3", label: "Your calendar, avery.lane@example.com", status: "waiting", last_checked_at: "2026-10-20T08:40:00-04:00", why: "no_account", unprocessed: 2, tied_older: 0 },
+    ],
+    gaps: ["SRC-2", "SRC-3"],
+  };
+  const noAccount = { "GET status": () => statusFixture({}, { ai: { state: "not_set_up", detail: null } }) };
+  await show({ ...QUIET, quiet: false, coverage: waits }, noAccount);
+  expect(await screen.findByText("Not read yet: there is no AI account.")).toBeInTheDocument();
+  expect(screen.queryByText(/Not up to date/)).toBeNull();
+  expect(screen.queryByText(/avery\.lane/)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Add one" }));
+  expect(window.location.hash).toBe("#settings/ai");
+  cleanup();
+  // A source behind for a cause of its own (the computer offline) is still named, account or none.
+  await show({ ...QUIET, quiet: false, coverage: BEHIND }, noAccount);
+  expect(await screen.findByText("Not up to date: Studio calendar.")).toBeInTheDocument();
+  expect(screen.queryByText("Not read yet: there is no AI account.")).toBeNull();
+});
+
+test("several sources behind are one line each under one sentence, never one run-on sentence (S-1368)", async () => {
+  const more: S["BriefCoverageView"] = {
+    ...BEHIND,
+    sources: [
+      READY.sources![0],
+      { source: "SRC-2", label: "Your inbox, avery.lane@example.com", status: "waiting", last_checked_at: null, why: null, unprocessed: 0, tied_older: 0 },
+      { source: "SRC-3", label: "Your calendar, avery.lane@example.com", status: "waiting", last_checked_at: null, why: null, unprocessed: 0, tied_older: 0 },
+    ],
+    gaps: ["SRC-2", "SRC-3"],
+  };
+  await show({ ...QUIET, quiet: false, coverage: more });
+  const gap = await screen.findByText("Not up to date:");
+  const items = Array.from(gap.closest("[data-brief-gap]")!.querySelectorAll("li")).map((li) => li.textContent);
+  expect(items).toEqual(["Your inbox, avery.lane@example.com", "Your calendar, avery.lane@example.com"]);
 });
 
 test("a verified quiet morning says so on what it rests on, and is drawn; a day with nothing relevant and nothing to say is not", async () => {
@@ -952,7 +1140,17 @@ test("a verified quiet morning says so on what it rests on, and is drawn; a day 
   expect(hasBrief(QUIET, "ws")).toBe(false);
 });
 
-test("Read the briefing opens the briefing page", async () => {
+test("with Read the briefing on the card, the other forms are in its menu and the card has one button (S-1398)", async () => {
+  const user = userEvent.setup();
+  fakeApi({ "GET brief": () => ({ ...MORNING, forms: ["morning", "monday"] }), "GET today/queue": () => [NUDGE] });
+  renderApp(<BriefCard workspace="ws" onOpenRecord={vi.fn()} onOpenView={vi.fn()} />);
+  await screen.findByRole("heading", { level: 2, name: "Morning brief" });
+  expect(screen.queryByRole("button", { name: "Show this week's briefing" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /^More actions for / }));
+  expect(screen.getByRole("menuitem", { name: "Show this week's briefing" })).toBeInTheDocument();
+});
+
+test("Read the briefing opens the briefing page on the form the card shows", async () => {
   const user = userEvent.setup();
   const onOpenView = vi.fn();
   fakeApi({ "GET brief": () => ({ ...QUIET, quiet: false, coverage: BEHIND }), "GET today/queue": () => [] });
@@ -965,5 +1163,5 @@ test("Read the briefing opens the briefing page", async () => {
   const toggle = card.querySelector<HTMLButtonElement>("h2 button[aria-controls]");
   if (toggle?.getAttribute("aria-expanded") === "false") await user.click(toggle);
   await user.click(await screen.findByRole("button", { name: "Read the briefing" }));
-  expect(onOpenView).toHaveBeenCalledWith("briefing");
+  expect(onOpenView).toHaveBeenCalledWith("briefing/morning");
 });

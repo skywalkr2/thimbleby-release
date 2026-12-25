@@ -15,6 +15,7 @@ from engine.language_words import shipped
 from engine.names import Resolved
 from engine.titles import first_line, title_for
 from engine.workspace import init_workspace
+from tests.batch_lines import listed
 from tests.conftest import DEMO_B, fixture_records
 
 TOKEN = "test-token-value"
@@ -49,11 +50,13 @@ def hand_in(client, base, worker, case_id: str, *, topic: str | None = None) -> 
 
 
 class _People:
+    """Knows people by name, each saved with no address."""
+
     def __init__(self, known: dict[str, str]):
         self.known = known
 
     def resolve(self, name: str) -> Resolved:
-        pid = self.known.get(name)
+        pid = self.known.get(name.split(" <")[0])
         return Resolved("ok", pid) if pid else Resolved("unknown")
 
 
@@ -155,9 +158,9 @@ def test_the_queue_ranks_decisions_first_then_reviews(api):
     assert groups == sorted(groups, key=["decide", "risk", "review", "send", "setup"].index)
     decision = next(line for line in lines if line["kind"] == "decision")
     assert decision["group"] == "decide" and decision["question"] and decision["text"]
-    # A batch that needs no decision is a routine acknowledgement: Handled lists it, Today does not.
+    # A batch that only did things is in what the assistant did, not a line of Today.
     assert not [x for x in lines if x["key"] == f"review:{review}"]
-    line = next(x for x in client.get(f"{base}/handled/batches").json() if x["key"] == f"review:{review}")
+    line = next(x for x in listed(client, base) if x["key"] == f"review:{review}")
     assert line["outcome"]["actions_added"] == 3 and line["count"] == 3
     assert line["title"]["kind"] == "pasted" and line["title"]["topic"] == "production check-in notes"
     assert line["untrusted"] is True
@@ -176,28 +179,35 @@ def test_a_name_the_assistant_couldnt_place_is_its_own_top_level_line(api):
     assert lines.index(who[0]) < next(i for i, line in enumerate(lines) if line["group"] == "review")
 
 
-def test_the_same_name_in_two_inputs_is_asked_once_and_the_answer_covers_both(api):
+def test_a_first_name_in_two_inputs_is_asked_for_each_and_an_answer_settles_only_its_own(api):
+    """A first name that fits several people says nothing about another message (S-2270); what does make two questions
+    one is in `tests/test_name_asks.py`."""
     client, base, worker = api
+    store = client.app_store
     hand_in(client, base, worker, "shared-first-name")
     hand_in(client, base, worker, "shared-first-name")
+
+    def asking() -> list[dict]:
+        return [
+            o
+            for item in client.get(f"{base}/changes").json()
+            for o in (item.get("changeset") or {}).get("ops", [])
+            if o.get("ask") and o["ask"]["status"] == "open"
+        ]
+
     who = [line for line in client.get(f"{base}/today/queue").json() if line["kind"] == "who_is"]
-    assert len(who) == 1, "one line for the name, not one for each input"
-    held = [
-        o
-        for item in client.get(f"{base}/changes").json()
-        for o in (item.get("changeset") or {}).get("ops", [])
-        if o["status"] == "held" and o.get("ask")
-    ]
-    assert len(held) == 2
-    choice = held[0]["ask"]["options"][0]["id"]
-    assert client.post(f"{base}/questions/{who[0]['question']}/answer", json={"person": choice}).status_code == 200
-    after = [
-        o
-        for item in client.get(f"{base}/changes").json()
-        for o in (item.get("changeset") or {}).get("ops", [])
-        if o["status"] == "held" and o.get("ask")
-    ]
-    assert after == []
+    assert len(who) == len(asking()) == 2, "each message is asked about"
+    before = asking()
+    first = next(o for o in before if o["ask"]["id"] == who[0]["question"])
+    other = next(o for o in before if o["ask"]["id"] == who[1]["question"])
+    choice = first["ask"]["options"][0]["id"]
+    assert client.post(f"{base}/questions/{first['ask']['id']}/answer", json={"person": choice}).status_code == 200
+    assert [o["ask"]["id"] for o in asking()] == [other["ask"]["id"]]
+    owners = [[w["person"] for w in store.read().get("action", o["record"]["id"]).data["owners"]] for o in before]
+    assert owners == [[choice] if o is first else [] for o in before]
+    # The one Undo of the answer asks again.
+    assert client.post(f"{base}/questions/{first['ask']['id']}/answer/undo").status_code == 200
+    assert {o["ask"]["id"] for o in asking()} == {first["ask"]["id"], other["ask"]["id"]}
 
 
 def test_an_action_without_an_owner_asks_for_one_on_its_own_line(api):
@@ -240,7 +250,7 @@ def test_work_whose_every_change_was_refused_keeps_a_line_that_counts_the_refuse
     client, base, worker = api
     store = client.app_store
     request = hand_in(client, base, worker, "production-checkin", topic="production check-in notes")
-    before = [line for line in client.get(f"{base}/handled/batches").json() if line["kind"] == "review"]
+    before = [line for line in listed(client, base) if line["kind"] == "review"]
     assert [line["request"] for line in before] == [request] and before[0]["count"] > 0
     assert not [line for line in client.get(f"{base}/today/queue").json() if line["kind"] == "review"]
 
@@ -283,7 +293,7 @@ def test_a_line_that_holds_one_thing_carries_that_things_own_words_as_its_subjec
     client, base, worker = api
     store = client.app_store
     request = hand_in(client, base, worker, "production-checkin", topic="production check-in notes")
-    (review,) = [line for line in client.get(f"{base}/handled/batches").json() if line["key"] == f"review:{request}"]
+    (review,) = [line for line in listed(client, base) if line["key"] == f"review:{request}"]
     assert review["count"] > 1 and review["subject"] is None
 
     changeset = review["changeset"]
@@ -297,7 +307,7 @@ def test_a_line_that_holds_one_thing_carries_that_things_own_words_as_its_subjec
             WriteContext(actor="engine", trust="trusted", op="test.queue"),
             read_version=found.version,
         )
-    (one,) = [line for line in client.get(f"{base}/handled/batches").json() if line["key"] == f"review:{request}"]
+    (one,) = [line for line in listed(client, base) if line["key"] == f"review:{request}"]
     assert one["count"] == 1 and one["subject"]
     assert one["subject"] == (first.get("label") or first["op"].get("text") or first["op"].get("title"))
 
@@ -463,7 +473,10 @@ def test_every_held_op_has_a_line_on_today_whatever_holds_it(api):
     hand_in(client, base, worker, "no-owner")
     hand_in(client, base, worker, "shared-first-name")
     person = fixture_records(DEMO_B, "person")[2]
-    raw = "The Harvest " + "Fair needs a plan. Call me on 555 0100."
+    other = fixture_records(DEMO_B, "person")[3]
+    action = next(a for a in fixture_records(DEMO_B, "action") if a.get("status", "open") == "open")
+    owes = f"{other['full_name']} will do it now."
+    raw = f"The Harvest Fair needs a plan. Call me on 555 0100. {owes}"
     ops = [
         {"op": "project.add", "name": "Harvest " + "Fair"},
         {
@@ -473,6 +486,12 @@ def test_every_held_op_has_a_line_on_today_whatever_holds_it(api):
             "value": "555 0100",
             "evidence": {"quote": "Call me on 555 0100"},
         },
+        {
+            "op": "action.owners",
+            "id": action["id"],
+            "owners": [other["id"]],
+            "evidence": {"quote": owes},
+        },
     ]
     set_responder(lambda task: json.dumps({"summary": "Done.", "ops": ops}))
     client.post(f"{base}/handin", json={"note": "", "pasted": raw})
@@ -480,7 +499,7 @@ def test_every_held_op_has_a_line_on_today_whatever_holds_it(api):
 
     held = _held_ops(store)
     kinds = {o["op"]["op"] for cs in store.read().list("changeset") for o in cs.data["ops"] if o["status"] == "held"}
-    assert {"project.add", "person.contact"} <= kinds and len(held) >= 3
+    assert {"project.add", "person.contact", "action.owners"} <= kinds and len(held) >= 3
     lines = client.get(f"{base}/today/queue").json()
     assert [h for h in held if not _has_a_line(lines, *h)] == []
 

@@ -129,7 +129,7 @@ def test_a_quote_is_compared_ignoring_case_punctuation_and_the_kind_of_quotation
     assert unverified_quotes('"It\'s final ... ship it Tuesday"', sources, 2) == ["It's final ... ship it Tuesday"]
 
 
-def test_an_unverified_quote_holds_a_question_to_someone_else_and_only_records_one_to_the_person(env):
+def test_an_unverified_quote_is_shown_on_a_question_to_someone_else_or_to_the_person_and_holds_neither(env):
     _, cfg, store = env
     raw = SAID
     quote = '"the proof arrives on Friday morning"'
@@ -142,9 +142,10 @@ def test_an_unverified_quote_holds_a_question_to_someone_else_and_only_records_o
         source_id=source(store),
         raw=raw,
     )
-    assert statuses == ["held"]
-    held = store.read().get("changeset", cs_id).data["ops"][0]
-    assert any(p["check"] == "unverified-quote" for p in held["problems"])
+    # Nothing of it goes out until the person sends it, and the warning is beside its words.
+    assert statuses == ["applied"]
+    made = store.read().get("changeset", cs_id).data["ops"][0]
+    assert any(p["check"] == "unverified-quote" for p in made["problems"])
     _, own = apply(
         store,
         cfg,
@@ -380,6 +381,7 @@ def test_made_by_lists_the_drafts_and_files_of_applied_ops_that_still_exist():
     ]
 
 
+@pytest.mark.usefixtures("in_november")
 def test_the_change_view_gives_what_the_change_made(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     cfg = ws.config(env={}, flags={"storage.backups.automatic": False})

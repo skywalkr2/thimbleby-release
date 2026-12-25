@@ -5,6 +5,7 @@ import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useWords } from "../lib/wording";
 import type { MenuAction } from "./RowMenu";
+import { undone } from "../lib/undo-outcome";
 
 type Line = S["QueueLineView"];
 type T = (key: string, vars?: Record<string, string | number>) => string;
@@ -29,7 +30,7 @@ export function useSentCheckChoices(line: Line): SentCheckChoices {
   const answer = (how: S["CopyAnswer"]["how"], toast: string) =>
     void act(
       () => api.settleCopy(copy, how),
-      (undo) => ({ message: t(toast), undo: () => api.unsettleCopy(copy, undo) }),
+      (undo) => ({ message: t(toast), undo: () => undone(api.unsettleCopy(copy, undo)) }),
     );
   return {
     primary: { label: t("queue.sent_check.another_way"), run: () => answer("sent_another_way", "queue.sent_check.settled_toast") },

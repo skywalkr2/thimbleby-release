@@ -3,6 +3,7 @@
 // account serves, as the calendar's banner and the header's chip name it; the address is on Connections only.
 import { RowType } from "./RowType";
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { api } from "../lib/api";
 import { sidesOfAccount, unreadParts, useAccountHealth } from "../lib/account-today";
 import { accountStates, type AccountSource, type AccountState } from "../lib/connections";
@@ -16,21 +17,22 @@ import { accountName, coreServiceWord, serviceKey } from "../lib/account-name";
 import { useSignInAgain } from "./AccountRow";
 import { addonOfConnector } from "./MissingAddon";
 import { addonOfSignIn } from "./SignIns";
+import { SignInWaiting } from "./SignInWaiting";
 import styles from "./Today.module.css";
 
-function AccountTodayRow(props: { account: AccountState<AccountSource>; first: boolean; filled: boolean; everySide: boolean; onOpenConnections: () => void }) {
+const NONE: AccountState<AccountSource>[] = [];
+
+function AccountTodayRow(props: { account: AccountState<AccountSource>; /** Every account of the same service, itself among them: two of one service are numbered. */ same: AccountState<AccountSource>[]; first: boolean; filled: boolean; everySide: boolean; onOpenConnections: () => void }) {
   const { t, has } = useWords();
-  const { account } = props;
+  const { account, same } = props;
   const again = useSignInAgain(account);
   const sides = sidesOfAccount(account);
-  const health = useAccountHealth();
   const signIns = useQuery({ queryKey: ["sign-ins"], queryFn: api.signIns });
   const addon = addonOfConnector(account.connector);
   // An add-on's service is named as its sign-in is; one the app itself provides, by the wording sheet's word for it, never the picker's label.
   const service = addon
     ? ((signIns.data ?? []).find((s) => addonOfSignIn(s.name) === addon)?.label ?? account.sources[0]?.connector_label ?? "")
     : coreServiceWord(account.connector, { has, t });
-  const same = accountStates(health.data ?? []).filter((a) => serviceKey(a.connector) === serviceKey(account.connector));
   const name = accountName(account, service, same, {
     single: (svc) => t("account_today.service", { service: svc }),
     numbered: (svc, n) => t("account_today.numbered", { service: svc, n }),
@@ -72,16 +74,30 @@ function AccountTodayRow(props: { account: AccountState<AccountSource>; first: b
           </Button>
         )
       }
-    />
+    >
+      {again.phase !== "idle" && again.phase !== "done" && <SignInWaiting flow={again} label={name} problem />}
+    </Row>
     </FilledPrimary.Provider>
   );
 }
 
 export function AccountTodayRows(props: { accounts: AccountState<AccountSource>[]; /** The first account carries the screen's one filled button. */ filled?: boolean; everySide: boolean; onOpenConnections: () => void }) {
+  const health = useAccountHealth();
+  // Worked out once for all the lines, not once for each: with many connections not being read the page would stand still.
+  const byService = useMemo(() => {
+    const found = new Map<string, AccountState<AccountSource>[]>();
+    for (const a of accountStates(health.data ?? [])) {
+      const key = serviceKey(a.connector);
+      const mine = found.get(key);
+      if (mine) mine.push(a);
+      else found.set(key, [a]);
+    }
+    return found;
+  }, [health.data]);
   return (
     <>
       {props.accounts.map((account, i) => (
-        <AccountTodayRow key={account.key} account={account} first={i === 0} filled={!!props.filled && i === 0} everySide={props.everySide} onOpenConnections={props.onOpenConnections} />
+        <AccountTodayRow key={account.key} account={account} same={byService.get(serviceKey(account.connector)) ?? NONE} first={i === 0} filled={!!props.filled && i === 0} everySide={props.everySide} onOpenConnections={props.onOpenConnections} />
       ))}
     </>
   );

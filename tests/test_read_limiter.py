@@ -161,13 +161,17 @@ def test_a_read_that_fails_frees_the_slot():
     _run(go())
 
 
-def _get_paths(routes):
+def _get_routes(routes):
     for route in routes:
         if isinstance(route, APIRoute):
             if "GET" in route.methods:
-                yield route.path_format
+                yield route
         elif isinstance(route, _IncludedRouter):
-            yield from _get_paths(route.original_router.routes)
+            yield from _get_routes(route.original_router.routes)
+
+
+def _get_paths(routes):
+    return (route.path_format for route in _get_routes(routes))
 
 
 def test_every_first_screen_path_is_a_get_route_of_the_app(tmp_path):
@@ -248,5 +252,76 @@ def test_the_routes_use_it_and_heavy_reads_never_overlap_first_screen_reads_incl
 
             assert together("/api/projects") == 1
             assert together("/api/status") == 1  # a heavy first-screen read takes the slot too: they never crowd
+    finally:
+        app.state.store.close()
+
+
+def test_a_read_that_waits_on_a_service_outside_never_delays_a_screens_read(tmp_path, monkeypatch):
+    """A mailbox's folders, which a slow mail server takes its time to list, take no turn and hold no worker step."""
+    import threading
+
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    import api.scoped as scoped
+    from engine import screen_priority
+    from engine.storage import Store
+
+    limits = ReadLimiter()
+    monkeypatch.setattr(scoped, "limiter", limits)
+    store = Store(tmp_path / "t.db")
+    router = APIRouter(route_class=scoped.read_scoped(store))
+    asked, answer = threading.Event(), threading.Event()
+    held = []
+
+    @router.get("/folders")
+    @scoped.waits_outside
+    def folders() -> list[str]:
+        asked.set()
+        assert answer.wait(20)
+        return ["Archive"]
+
+    @router.get("/records")
+    def records() -> list[str]:
+        held.append(answer.is_set())
+        return []
+
+    app = FastAPI()
+    app.include_router(router)
+    try:
+        with TestClient(app) as client:
+            got: list[int] = []
+            slow = threading.Thread(target=lambda: got.append(client.get("/folders").status_code))
+            slow.start()
+            assert asked.wait(20)
+            assert screen_priority.in_flight() == 0, "the worker's steps go on while the service is waited for"
+            assert client.get("/records").status_code == 200
+            answer.set()
+            slow.join(20)
+        assert held == [False] and got == [200], "the records were read while the folder list was still out"
+    finally:
+        answer.set()
+        store.close()
+
+
+def test_every_read_that_asks_a_service_outside_is_marked(tmp_path):
+    from api.app import create_app
+    from engine.workspace import Workspace, init_workspace
+
+    root = tmp_path / "ws"
+    init_workspace(root)
+    ws = Workspace(root)
+    app = create_app(ws, ws.config(env={}, flags={"server.base_path": "/"}), "t", ui_dist=root / "no-ui")
+    try:
+        held = {r.path_format: getattr(r, "pauses_collector", False) for r in _get_routes(app.routes)}
+        for path in (
+            "/api/watch/{source_id}/folders",
+            "/api/watch/{source_id}/look-back",
+            "/api/watch/{source_id}/full-read",
+            "/api/acts/accounts/{account}/folders",
+            "/api/ai/local",
+        ):
+            assert held[path] is False, f"{path} waits on a service outside and must take no read turn"
+        assert held["/api/projects"] is True
     finally:
         app.state.store.close()

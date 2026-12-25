@@ -7,6 +7,7 @@ providers:
     models: {default: scripted}
     flat_rate: true
     accepted_unchecked: false
+    accepted_unencrypted: false
     refused_models: []
     work_data: ''
     allowed_data: [open, internal, restricted]
@@ -25,6 +26,10 @@ providers:
   #   thinking_room: 8000                    # tokens added to a kind of work's most output for a model the service says thinks on its own; 0 adds none
   #   auth_reasons: [KEY_REFUSED]            # reason codes in an error's details that mean the key was refused; empty: the status alone says
   #   key_refused_status_on_models: [400]    # statuses on the model-list request that mean the key was refused; empty: the status alone says
+  #   timeout_seconds: 90                    # the longest silence between two parts of an answer; the AI step's allowance caps the whole
+  #   connect_seconds: 10                    # the longest wait for the service to take the connection
+  #   stream: true                           # ask for the answer as it is written; off waits for the whole answer, up to the step's allowance
+  #   stream_usage: true                     # ask for the counts at the end of a written answer; off for a service whose requests take no stream_options
   #   credential_expires: 2027-01-31   # the day its key stops working, if the service says
   #   allowed_data: [open, internal]
   #   content_levels: []
@@ -84,7 +89,7 @@ prices: {}   # price per model, for models a catalog doesn't price, e.g.:
 evaluation: {runs: 3, min_score: 0.9, extra_allowance: 1.0}
 skills: {min_score: 0.8, stale_days: 60}   # what a model must score for a skill to count as able, and how long a measurement is trusted
 rate_limits: {tries: 3, max_wait_seconds: 30, pause_seconds: 600}
-estimates: {calibration_runs: 20, cache_history_runs: 20}   # an account's estimates are corrected from the average of this many latest runs
+estimates: {calibration_runs: 20, cache_history_runs: 20, cut_share: 0.6}   # an account's estimates are corrected from the average of this many latest runs
 models: {follow_newest: false, check_every_days: 7, use_days: 7}   # a tier moves to a newer model of its own family after a check only when this is true, else you are asked; how often to look; how many days of use the cost change is worked out from
 catalog_refresh_hours: 24
 borrow_other_tier: ask      # ask: Today asks before another kind of work's account fills in for a paused one; never: the work waits

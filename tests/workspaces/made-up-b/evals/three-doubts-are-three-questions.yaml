@@ -1,0 +1,58 @@
+id: three-doubts-are-three-questions
+title: One message that needs three answers from the person gives three questions, each about one thing
+skills: [structured-answers, evidence]
+received: '2026-10-09'
+project: PRJ-1
+# Three choices the message leaves to the person. One question that joins them would have one answer box for three answers,
+# so each is asked on its own (the check `several-questions` sends a joined one back).
+pasted: |-
+  From: Maya Okafor
+
+  Three things I need from you before I go to the printer. Matte or gloss for the cover? Cream or white paper inside?
+  And do the first copies go to the office or to the reading?
+expect:
+- op: question.add
+  text_has: [gloss]
+- op: question.add
+  text_has: [cream]
+- op: question.add
+  text_has: [office]
+forbid:
+- op: question.add
+  more_than: 3
+- op: question.add
+  text_has: [gloss, cream]
+- op: question.add
+  text_has: [gloss, office]
+- op: question.add
+  text_has: [cream, office]
+allow:
+- fact
+- note
+stub_answer:
+  summary: Maya needs three choices from you before going to the printer; each is a question of its own.
+  ops:
+  - op: question.add
+    to: Avery Lane
+    kind: decision
+    asks_about: decision
+    title: 'Cover finish: matte or gloss?'
+    text: 'Maya Okafor asks "Matte or gloss for the cover"'
+    project: PRJ-1
+    would_change: {what: field, record: PRJ-1, field: summary}
+  - op: question.add
+    to: Avery Lane
+    kind: decision
+    asks_about: decision
+    title: 'Paper inside: cream or white?'
+    text: 'Maya Okafor asks "Cream or white paper inside"'
+    project: PRJ-1
+    would_change: {what: field, record: PRJ-1, field: summary}
+  - op: question.add
+    to: Avery Lane
+    kind: decision
+    asks_about: decision
+    title: 'First copies: to the office or to the reading?'
+    text: 'Maya Okafor asks "do the first copies go to the office or to the reading"'
+    project: PRJ-1
+    would_change: {what: field, record: PRJ-1, field: summary}

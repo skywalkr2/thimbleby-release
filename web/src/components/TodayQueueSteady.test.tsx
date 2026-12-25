@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
-import { screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { project } from "../lib/records-fixtures";
@@ -87,4 +88,45 @@ test("a result that arrives in the background does not move the row the person i
   expect(screen.queryByText("Arrived while you were here?")).toBeNull();
   expect(document.activeElement).toBe(button);
   expect(screen.getByText(first.text as string)).toBeInTheDocument();
+});
+
+const drawn = () => Array.from(document.querySelectorAll<HTMLElement>("[data-queue-list=needs] [data-line-key]")).map((el) => el.dataset.lineKey);
+const openLine = async (of: Line) => {
+  await userEvent.click(within((await screen.findByText(of.text as string)).closest("[data-queue-line]") as HTMLElement).getByRole("button", { name: "Answer" }));
+  await screen.findByRole("button", { name: "Close" });
+};
+
+test("choosing an area with a line open shows that area's lines, and calls none of the others settled or new", async () => {
+  const health = { ...decision(1), area: "PRJ-10", area_name: "Health" };
+  const garden = { ...decision(2), area: "PRJ-11", area_name: "Garden" };
+  const loose = decision(3);
+  show([health, garden, loose], { "GET followups": () => [] });
+  await openLine(health);
+  await userEvent.click(screen.getByRole("radio", { name: "Health" }));
+  await waitFor(() => expect(drawn()).toEqual([health.key]));
+  expect(screen.queryByText(/settled elsewhere/i)).toBeNull();
+  expect(document.querySelector("[data-new-lines]")).toBeNull();
+  // And back to all of them, with the line still open.
+  await userEvent.click(screen.getByRole("radio", { name: "All areas" }));
+  await waitFor(() => expect(drawn()).toEqual([health.key, garden.key, loose.key]));
+  expect(screen.queryByText(/settled elsewhere/i)).toBeNull();
+  expect(document.querySelector("[data-new-lines]")).toBeNull();
+});
+
+test("going from one side back to every side shows every line, though the list was held under the side with a line open", async () => {
+  const mine = [decision(1), decision(2)].map((l) => ({ ...l, side: SIDE.project }));
+  const theirs = [decision(3), decision(4)].map((l) => ({ ...l, side: OTHER.project }));
+  let arrived: Line[] = [];
+  setSideChoice(SIDE.project);
+  const { client } = show([], { "GET today/queue": ((_body: unknown, query: URLSearchParams) => (query.get("side") ? [...arrived, ...mine] : [...theirs, ...arrived, ...mine])) as Routes[string] });
+  await openLine(mine[0]);
+  // Something arrives meanwhile: it waits, and the list is held as it was.
+  arrived = [{ ...decision(9), side: SIDE.project }];
+  await client.invalidateQueries({ queryKey: ["today", "queue"] });
+  await waitFor(() => expect(document.querySelector("[data-new-lines]")).not.toBeNull());
+  expect(drawn()).toEqual(mine.map((l) => l.key));
+  await act(async () => setSideChoice("all"));
+  await waitFor(() => expect(drawn()).toEqual([...theirs, ...arrived, ...mine].map((l) => l.key)));
+  expect(document.querySelector("[data-new-lines]")).toBeNull();
+  expect(screen.queryByText(/settled elsewhere/i)).toBeNull();
 });

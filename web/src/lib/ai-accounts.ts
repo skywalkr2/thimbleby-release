@@ -224,3 +224,10 @@ export function accountPriceWords(price: S["AiAccountView"]["price"], t: (key: s
   if (price.varies || !only) return t("ai_price.varies");
   return t("ai_price.priced", { read: money(only.input_per_million), write: money(only.output_per_million) });
 }
+
+/** Why an account is held when it isn't a usage limit (a refused key, a sign-in that ended, a key not found, a program
+ * the service no longer lets run), in words: what happened and what to do. Every screen that shows the hold reads it
+ * here, so the status line, Today and the account's row say the same. */
+export function accountHeldWords(t: T, held: string, account: string): { held: string; todo: string } {
+  return { held: t(`held.${held}`, { account }), todo: t(`held.${held}.todo`) };
+}

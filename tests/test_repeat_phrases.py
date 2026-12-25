@@ -84,6 +84,8 @@ def describe_rule(rule, start):
         ("every weekday except Tuesday and Thursday", date(2027, 1, 4), "FREQ=WEEKLY;BYDAY=MO,WE,FR"),
         ("the 1st and 15th", date(2027, 1, 1), "FREQ=MONTHLY;BYMONTHDAY=1,15"),
         ("on the 1st", date(2027, 1, 1), "FREQ=MONTHLY;BYMONTHDAY=1"),
+        ("every 1st", date(2027, 1, 1), "FREQ=MONTHLY;BYMONTHDAY=1"),
+        ("each 1st", date(2027, 1, 1), "FREQ=MONTHLY;BYMONTHDAY=1"),
         ("every other month on the 10th", date(2027, 1, 10), "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=10"),
         ("on the last day of each month", date(2027, 1, 31), "FREQ=MONTHLY;BYMONTHDAY=-1"),
         ("the second and fourth Tuesday", date(2027, 1, 12), "FREQ=MONTHLY;BYDAY=2TU,4TU"),

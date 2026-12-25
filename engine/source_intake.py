@@ -58,10 +58,16 @@ _GO = WriteContext(actor="pm", trust="trusted", op="intake.go")
 _SEEN = WriteContext(actor="pm", trust="trusted", op="intake.seen")
 _MOVED = WriteContext(actor="engine", trust="trusted", op="intake.look_back")
 _WITHDRAW = WriteContext(actor="pm", trust="trusted", op="intake.from_now")
+_STOP_OLDER = WriteContext(actor="pm", trust="trusted", op="intake.stop_older")
 
 #: The kinds of stop a read of older mail carries on from by itself; any other kind (a sign-in the service withdrew,
 #: access refused, a message too large) is the person's to act on, and the account's own state says so.
-CONTINUES = ("throttled", "outage", "offline")
+CONTINUES = ("throttled", "outage", "offline", "certificate")
+#: The kinds of stop said at once when nothing was read yet: all but a service that is slow, down or out of reach. A
+#: certificate this computer doesn't trust is said too, with what to do; one that comes up later is waited out.
+_WAITED_OUT = tuple(k for k in CONTINUES if k != "certificate")
+#: The kind of a slice of older mail that failed here, not at the service: it is tried again later too.
+SLICE_FAILED = "failed"
 
 #: How far past now a message's time may be and still count as received.
 _SKEW = timedelta(minutes=5)
@@ -153,6 +159,26 @@ def looked_back_to(source: Any, items: list[Any], now: datetime, capped: bool = 
     return max(window, min(days)) if days else window
 
 
+def partial_day(source: Any, items: list[Any], now: datetime, capped: bool) -> date | None:
+    """The day a first read that stopped at its cap reached only part of: the day `looked_back_to` gives, when it is the
+    oldest day of the mail the read returned, since the mail of that day before the oldest message was never asked for.
+    None when the read was not capped, or its mail reached further back than the window (the window's first day was
+    then read whole)."""
+    if not capped:
+        return None
+    back = looked_back_to(source, items, now, capped=True)
+    days = [at.astimezone(UTC).date() for item in items if (at := _item_when(item)) is not None]
+    return back if back is not None and days and back == min(days) else None
+
+
+def boundary_open(run: Any | None) -> bool:
+    """Whether the day a source's first read reached only part of is still to be read whole: the read noted such a day
+    and no read of older mail has moved `looked_back_to` past it."""
+    if run is None or not run.data.get("partial_day"):
+        return False
+    return str(run.data["partial_day"]) == str(run.data.get("looked_back_to"))
+
+
 def _item_when(item: Any) -> datetime | None:
     """When a mail item was received (else when it changed), as a moment with a zone; None when it says neither."""
     return _when({"message": {"received": getattr(item.message, "received", None)}, "changed_at": item.changed_at})
@@ -186,11 +212,7 @@ def _import_mail_keys(store: Any, source: Any, start: date, now: datetime, until
     view = store.read()
     snaps = [snap.data for snap in view.find("snapshot", {"source": source.id})]
     mail = {data["key"]: data for data in snaps if data.get("message") and data.get("key")}
-    handed = {
-        (record.data.get("watched") or {}).get("key")
-        for record in view.list("source")
-        if (record.data.get("watched") or {}).get("source") == source.id
-    }
+    handed = view.watched_keys(source.id)
     ends = now + _SKEW if until is None else until
 
     def in_window(data: dict[str, Any]) -> bool:
@@ -464,26 +486,23 @@ def _release(store: Any, source_id: str, now: datetime) -> int:
     are queued like any other work (the first-go and per-run checks still apply when each is processed)."""
     started = 0
     with store.transaction() as tx:
-        for req in tx.list("request"):
-            if waits_on_go(req.data) and req.data.get("intake") == source_id:
-                tx.update(
-                    "request",
-                    req.id,
-                    {"state": "queued", "approval": None, "waiting": watch.STARTING},
-                    _ENGINE,
-                    read_version=req.version,
-                )
-                started += 1
+        for req in waiting(tx, source_id):
+            tx.update(
+                "request",
+                req.id,
+                {"state": "queued", "approval": None, "waiting": watch.STARTING},
+                _ENGINE,
+                read_version=req.version,
+            )
+            started += 1
     return started
 
 
 def waiting(view: Any, source_id: str | None = None) -> list[Any]:
-    """The requests held for an intake's go, oldest first; of one source, or of every source."""
-    held = [
-        r
-        for r in view.list("request")
-        if waits_on_go(r.data) and (source_id is None or r.data.get("intake") == source_id)
-    ]
+    """The requests held for an intake's go, oldest first; of one source, or of every source. Found through the indexes
+    on a request's intake and state, so the queue and the finished requests are never read."""
+    of = {} if source_id is None else {"intake": source_id}
+    held = [r for r in view.find("request", {**of, "state": "needs_you"}) if waits_on_go(r.data)]
     return sorted(held, key=lambda r: str(r.data.get("created_at")))
 
 
@@ -507,7 +526,10 @@ def waiting_cost(ws: Any, store: Any, cfg: Any, source_id: str, router: Any = No
     if not held:
         return WaitingCost(0, None, None, 0)
     priced = [r.data["estimate_usd"] for r in held if r.data.get("estimate_usd") is not None]
-    _runs, sort_likely, sort_most, sort_unpriced = watch.first_go_sorting_range(ws, store, cfg, router, only=source_id)
+    unsorted = watch._awaiting_sorting(ws, store, cfg, source_id)
+    _runs, sort_likely, sort_most, sort_unpriced = watch.first_go_sorting_range(
+        ws, store, cfg, router, only=source_id, found=unsorted
+    )
     read_most = sum(priced)
     read_likely = read_most
     if priced:
@@ -515,12 +537,7 @@ def waiting_cost(ws: Any, store: Any, cfg: Any, source_id: str, router: Any = No
 
         router = read_estimate.router_for(cfg, store, router)
         ids = {r.id for r in held}
-        through = sum(
-            1
-            for items in watch._awaiting_sorting(ws, store, cfg, source_id).values()
-            for it in items
-            if it[0].id in ids
-        )
+        through = sum(1 for items in unsorted.values() for it in items if it[0].id in ids)
         kept = min(len(held), through * read_estimate.kept_share(store, cfg, source_id) + len(held) - through)
         range_ = read_estimate.read_range(ws, store, cfg, router, source_id, kept, len(held), datetime.now(UTC))
         if range_ is not None and range_[1] > 0:
@@ -574,12 +591,14 @@ def grant_go(
     from engine.storage import ConflictError
 
     for attempt in range(GO_TRIES):
-        unsorted = watch.awaiting_sorting_ids(ws, store, cfg, source_id)
+        # Only what this go can approve is looked at: the queue behind it, however long, is never read.
+        held = {r.id for r in waiting(store.read(), source_id)}
+        unsorted = watch.awaiting_sorting_ids(ws, store, cfg, source_id, held) if held else set()
         started = 0
         try:
             with store.transaction() as tx:
-                for req in tx.list("request"):
-                    if waits_on_go(req.data) and req.data.get("intake") == source_id and _covers(scope, req.data):
+                for req in waiting(tx, source_id):
+                    if _covers(scope, req.data):
                         changes: dict[str, Any] = {
                             "approval": "granted",
                             "state": "queued",
@@ -647,9 +666,9 @@ def mark_seen(store: Any, source_id: str) -> list[str]:
     need a look. Returns the requests marked, for Undo."""
     marked: list[str] = []
     with store.transaction() as tx:
-        for req in tx.list("request"):
+        for req in tx.requests_of_intakes([source_id]):
             d = req.data
-            if d.get("intake") == source_id and not d.get("intake_seen") and not d.get("dismissed"):
+            if not d.get("intake_seen") and not d.get("dismissed"):
                 tx.update("request", req.id, {"intake_seen": True}, _SEEN, read_version=req.version)
                 marked.append(req.id)
     return marked
@@ -747,16 +766,11 @@ def _candidates(ws: Any, store: Any, cfg: Any, source: Any, accept: Callable[[di
     from engine.triage import classify
 
     view = store.read()
-    handed = {
-        (s.data.get("watched") or {}).get("key")
-        for s in view.list("source")
-        if (s.data.get("watched") or {}).get("source") == source.id
-    }
     found = []
     messages = watch.MessageIndex(view)
-    for snap in view.find("snapshot", {"source": source.id}):
+    for snap in view.snapshots_not_handed_in(source.id):
         data = snap.data
-        if data.get("gone") or data.get("deleted") or data.get("set_aside") or data["key"] in handed:
+        if data.get("gone") or data.get("deleted") or data.get("set_aside"):
             continue
         if not accept(data) or messages.taken_elsewhere(snap):
             continue
@@ -796,7 +810,7 @@ def can_look_back(source: Any, store: Any = None) -> bool:
     return store is not None and _asker(store, source) is not None
 
 
-def _older_context(ws: Any, cfg: Any, now: datetime) -> Any:
+def _older_context(ws: Any, cfg: Any, now: datetime, resume: dict[str, Any] | None = None) -> Any:
     from engine.connectors import ConnectorContext
 
     return ConnectorContext(
@@ -805,12 +819,19 @@ def _older_context(ws: Any, cfg: Any, now: datetime) -> Any:
         timezone=cfg.workspace.user.timezone,
         hosted=cfg.server.mode == "hosted",
         fetch_deadline_seconds=cfg.steward.fetch_deadline_minutes * 60.0,
+        resume=resume,
     )
 
 
 def _remote_range(store: Any, source_id: str, asked: date, old: date, available: date | None) -> tuple[date, date]:
-    """The days the source itself is asked about: from the day asked up to the oldest day the app already holds."""
-    return asked, min(old, available) if available is not None else old
+    """The days the source itself is asked about: from the day asked up to the oldest day the app already holds. When
+    the first read stopped at its cap part-way through the day it was looked back to, that day is asked about too, so
+    its mail before the first read's oldest message is read; what the first read took is already held and is not
+    handed in again."""
+    before = min(old, available) if available is not None else old
+    if before == old and boundary_open(intake_run(store.read(), source_id)):
+        before = old + timedelta(days=1)
+    return asked, before
 
 
 def _remote_count(
@@ -855,6 +876,7 @@ class Fetched:
     stop: Any = None
     end: date | None = None
     more: bool = False  # the slice ended after its pages with more of the range still to read, from `end` on
+    resume: dict[str, Any] | None = None  # where a slice whose own time ran out got to, in the connector's own terms
 
 
 def _fetch_older(
@@ -869,14 +891,17 @@ def _fetch_older(
     carrying_on: bool = False,
     page: int | None = None,
     pages: int | None = None,
+    resume: dict[str, Any] | None = None,
 ) -> Fetched:
     """Ask the source for its older mail of these days, within the setting's limit, and note it the way a first read
     notes what it doesn't hand in. `page` is the size of a page (the look further back's setting by default); `pages`
     ends a slice after that many pages that moved on, with `more` set when the range is not finished. A message the
     source couldn't read never stops the rest. When the service slows the read down or fails after some pages, what
     was read stays and the answer says where it stopped (`stop`, `end`); a
-    failure before any page was read raises, unless the read is carrying on from an earlier stop."""
-    from engine.connectors import ConnectorError, Poll, skipped_counts
+    failure before any page was read raises, unless the read is carrying on from an earlier stop. A slice that ran out
+    of its own time (`ReadTimeUp`) stopped at nothing: it is a slice with more to read, and `resume` is where the next
+    one begins, so a day that holds more than one slice's time is still read to its end."""
+    from engine.connectors import ConnectorError, Poll, ReadTimeUp, skipped_counts
 
     asker = _asker(store, source)
     if asker is None or since >= before:
@@ -892,16 +917,16 @@ def _fetch_older(
     moved = 0
     while True:
         try:
-            answer = asking.read(settings, since, end, size, _older_context(ws, cfg, now))
+            answer = asking.read(settings, since, end, size, _older_context(ws, cfg, now, resume))
         except ConnectorError as err:
             # Before anything was read, a stop the person must deal with (a sign-in, a missing folder) is said at once;
             # a service that asked to wait, was down or couldn't be reached keeps the choice and carries on later.
-            if not seen and not carrying_on and err.kind not in CONTINUES:
+            if not seen and not carrying_on and err.kind not in _WAITED_OUT:
                 raise StoreError(older_failure(err)) from None
             return Fetched(len(seen), skipped, err, end)
         items, unreadable = (answer.items, answer.unreadable) if isinstance(answer, Poll) else (answer, [])
         stopped = answer.stopped if isinstance(answer, Poll) else None
-        if stopped is not None and not (seen or items or unreadable or carrying_on) and stopped.kind not in CONTINUES:
+        if stopped is not None and not (seen or items or unreadable or carrying_on) and stopped.kind not in _WAITED_OUT:
             raise StoreError(older_failure(stopped))
         new_items = [i for i in items if i.key not in seen]
         new_unreadable = [u for u in unreadable if u.key not in seen]
@@ -916,7 +941,10 @@ def _fetch_older(
             # oldest item's day on were not read whole, so the next try starts on that day again.
             days = [d for d in map(_item_day, items) if d is not None]
             following = min(days) + timedelta(days=1) if days else end
-            return Fetched(len(seen), skipped, stopped, following if new_items and following < end else end)
+            reached = following if new_items and following < end else end
+            if isinstance(stopped, ReadTimeUp):
+                return Fetched(len(seen), skipped, None, reached, more=True, resume=stopped.resume)
+            return Fetched(len(seen), skipped, stopped, reached)
         # A page that came back full may have more behind it. The next page ends on the day after its oldest message
         # (that day again, since a page can stop part way through it). When that day is no earlier than this page's
         # end, one day holds more than a page, so the same range is asked again for more, up to the ceiling; a short
@@ -1010,9 +1038,10 @@ def look_back_preview(
     now = now or datetime.now(UTC)
     if not can_look_back(source, store):
         raise StoreError("this source can't be asked for older mail")
-    found = _candidates(ws, store, cfg, source, _in_window(asked, old, now))
     limit = cfg.watch.full_read_max_items if exact else cfg.watch.look_back_max_items
-    counted = _remote_count(ws, store, cfg, source, *_remote_range(store, source_id, asked, old, available), now, limit)
+    reach = _remote_range(store, source_id, asked, old, available)
+    found = _candidates(ws, store, cfg, source, _in_window(asked, max(old, reach[1]), now))
+    counted = _remote_count(ws, store, cfg, source, *reach, now, limit)
     remote = counted.count if counted is not None else 0
     count = len(found) + remote
     result = LookBack(days, asked, count, available_from=available if available and available > asked else None)
@@ -1126,7 +1155,17 @@ def _read_older(
     forget_full_read_counts(ws, source_id)
     page = cfg.watch.full_read_page_items if reach_days is not None else None
     fetched = _fetch_older(
-        ws, store, cfg, source, *reach, now, limit, carrying_on=carried is not None, page=page, pages=pages
+        ws,
+        store,
+        cfg,
+        source,
+        *reach,
+        now,
+        limit,
+        carrying_on=carried is not None,
+        page=page,
+        pages=pages,
+        resume=(carried or {}).get("resume"),
     )
     add_older_skipped(store, source_id, fetched.skipped)
     asked, old, new, available = _plan_from(store, source_id, asked)
@@ -1139,7 +1178,8 @@ def _read_older(
     elif fetched.end is not None:
         new = min(old, max(asked, fetched.end))  # only the days read whole are looked at
         available = None
-    found = _candidates(ws, store, cfg, source, _in_window(asked, old, now))
+    # The candidates reach as far as the read did: the day a capped first read reached part of is among them.
+    found = _candidates(ws, store, cfg, source, _in_window(asked, max(old, reach[1]), now))
     result = LookBack(days=days, from_date=asked, count=len(found))
     result.available_from = available if available and available > asked else None
     result.reaches = result.available_from is None
@@ -1154,8 +1194,10 @@ def _read_older(
     )
     keys = {snap.data["key"] for snap in found}
     # The person's pick is the go: a slice of the reach they chose never waits to be started, unless it would go past
-    # what they agreed to (days or messages), which is held as a new choice with its own cost.
-    go = bool(carried and carried.get("go")) and _within_reach(store, source_id, carried, asked, len(keys))
+    # what they agreed to (days, messages or cost), which is held as a new choice with its own cost.
+    go = bool(carried and carried.get("go")) and _within_reach(
+        ws, store, cfg, source_id, carried, asked, len(keys), now, router
+    )
     made = _take(
         ws,
         store,
@@ -1179,6 +1221,12 @@ def _read_older(
     if carry is not None and carried and carried.get("go") and not go:
         carry.pop("go", None)  # the choice it went past is the person's to make again
     run = intake_run(view, source_id)
+    # The person stopped the read while this slice was in hand: their stop stands, and what the slice made waits for
+    # nothing (what it read stays, as the stop keeps what was taken).
+    stopped_meanwhile = carried is not None and run is not None and not run.data.get("older_read")
+    if stopped_meanwhile and run.data.get("older_stopped"):
+        carry = None
+        _withdraw_older(store, source_id, now)
     if run is not None and (new < old or carry != (run.data.get("older_read") or None)):
         with store.transaction() as tx:
             current = tx.get("watch_run", run.id)
@@ -1199,18 +1247,44 @@ def _read_older(
     return result
 
 
-def _within_reach(store: Any, source_id: str, carried: dict[str, Any], since: date, adding: int) -> bool:
+#: Two costs closer than this are the same to a person.
+_CENT = 0.01
+
+
+def _within_reach(
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    source_id: str,
+    carried: dict[str, Any],
+    since: date,
+    adding: int,
+    now: datetime,
+    router: Any = None,
+) -> bool:
     """Whether a slice of a reach the person chose stays inside what they agreed to: no further back than the days
-    recorded in the source's `reach` authorization, counted from the day it was given, and no more messages than it
-    allows, with the slice's own. A read with no authorization recorded (made before it was kept) carries its go as it
-    always did."""
-    entry = authorization_of(store.read(), source_id, REACH)
+    recorded in the source's `reach` authorization, counted from the day it was given, no more messages than it
+    allows, with the slice's own, and, when no count was shown, no more than the most it was said to cost. A read
+    with no authorization recorded (made before it was kept) carries its go as it always did."""
+    view = store.read()
+    entry = authorization_of(view, source_id, REACH)
     if entry is None:
         return True
     earliest = datetime.fromisoformat(str(entry["granted_at"])).astimezone(UTC).date() - timedelta(
         days=int(entry["days"])
     )
-    return since >= earliest and int(carried.get("taken") or 0) + adding <= int(entry["max_items"])
+    items = int(carried.get("taken") or 0) + adding
+    if since < earliest or items > int(entry["max_items"]):
+        return False
+    agreed = entry.get("estimate_max_usd")
+    if agreed is None or entry.get("count") is not None:
+        return True
+    # No count was shown, so what was agreed to is the most it could cost, the first window's work included.
+    from engine import read_estimate
+
+    cost = read_estimate.cost_of_reading(ws, store, cfg, _source(cfg, source_id), items, now, router)
+    window = authorization_of(view, source_id, FIRST_WINDOW) or {}
+    return (cost.at_most or 0.0) + (window.get("estimate_usd") or 0.0) <= float(agreed) + _CENT
 
 
 def _carry(
@@ -1266,6 +1340,7 @@ def _carry(
         "taken": int(before.get("taken", 0)) + taken,
         "reach": reach_days if reach_days is not None else before.get("reach"),
         **({"about": before["about"]} if before.get("about") else {}),
+        **({"resume": resume} if (resume := fetched.resume or before.get("resume")) else {}),
         **({"go": True} if before.get("go") else {}),
     }
     if stop is None:
@@ -1277,6 +1352,31 @@ def _carry(
     else:
         wait = cfg.watch.older_read_retry_minutes * 60
     return {**base, "at": (now + timedelta(seconds=wait)).isoformat(), "gave_up": False}
+
+
+def older_slice_failed(store: Any, cfg: Any, source_id: str, now: datetime) -> None:
+    """A slice of older mail failed in a way nothing expected (its connector, or the record it writes): it counts as a
+    try and waits longer after each, and after the last (`watch.older_read_tries`) the read waits for the person, whom
+    Today offers the rest. The place it had got to stays."""
+    run = intake_run(store.read(), source_id)
+    if run is None:
+        return
+    with store.transaction() as tx:
+        current = tx.get("watch_run", run.id)
+        kept = dict(current.data.get("older_read") or {})
+        if not kept:
+            return
+        tries = int(kept.get("tries", 0)) + 1
+        gave_up = tries > cfg.watch.older_read_tries
+        at = now + timedelta(minutes=cfg.watch.older_read_retry_minutes * tries)
+        kept.update(
+            kind=SLICE_FAILED,
+            tries=tries,
+            gave_up=gave_up,
+            at=None if gave_up else at.isoformat(),
+            stopped_at=now.isoformat(),
+        )
+        tx.update("watch_run", run.id, {"older_read": kept}, _MOVED, read_version=current.version)
 
 
 def older_read_waiting(view: Any, source_id: str) -> dict[str, Any] | None:
@@ -1293,6 +1393,8 @@ def older_read_due(view: Any, cfg: Any, now: datetime) -> list[str]:
     """The sources whose read of older mail stopped and whose time to carry on has come."""
     due = []
     for source in cfg.watch.sources:
+        if not source.enabled:
+            continue  # turned off: its read waits where it is until the source is turned back on
         waiting_read = older_read_waiting(view, source.id)
         if waiting_read and waiting_read.get("at") and now >= datetime.fromisoformat(str(waiting_read["at"])):
             due.append(source.id)
@@ -1320,8 +1422,8 @@ def continue_older_read(
         return None
     try:
         waiting_read = older_read_waiting(store.read(), source_id)
-        if waiting_read is None or not can_look_back(source, store):
-            return None
+        if waiting_read is None or not source.enabled or not can_look_back(source, store):
+            return None  # a turned-off source keeps its place and is read again once it is turned back on
         due = waiting_read.get("at")
         if not force and not (due and now >= datetime.fromisoformat(str(due))):
             return None
@@ -1363,7 +1465,9 @@ class FullReadOption:
     reaches: bool = True
     capped: bool = False
     estimate: bool = False
-    unknown: bool = False  # the service could not say how many there are: no number, and the read goes on all the same
+    unknown: bool = False  # how many there are isn't known, so the two below are what the choice agrees to
+    most_items: int = 0  # the most messages it can take in, what the first window holds included
+    most_usd: float | None = None  # and the most they could cost; None when no price is known
 
 
 def full_read_pending(store: Any, cfg: Any, source: Any) -> bool:
@@ -1400,8 +1504,8 @@ COVERED = "full-read-covered.json"
 
 
 def covered_ahead(ws: Any) -> dict[str, dict[str, Any]]:
-    """For each answer kept ahead of a first read: `by` (who gave it) and `covered` (the sources the choice was shown
-    for when it was given)."""
+    """For each answer kept ahead of a first read: `by` (who gave it), `covered` (the sources the choice was shown for
+    when it was given) and `most_usd` (the most the choice was said to cost, when a price was known)."""
     try:
         kept = json.loads((ws.private_dir / COVERED).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1416,9 +1520,11 @@ def _keep_ahead(
     by: str | None = None,
     covered: list[str] | None = None,
     from_now: bool = False,
+    most_usd: float | None = None,
 ) -> None:
-    """Keep a source's answer until its first read (`reach` None drops it), with who gave it and the sources the choice
-    was shown for. The file is read again under its lock, so answers given at the same moment each stay."""
+    """Keep a source's answer until its first read (`reach` None drops it), with who gave it, the sources the choice
+    was shown for and the most it was said to cost. The file is read again under its lock, so answers given at the
+    same moment each stay."""
     from engine.state_file import changing, write_whole
 
     path = ws.private_dir / AHEAD
@@ -1431,7 +1537,12 @@ def _keep_ahead(
         else:
             kept[source_id] = reach
             if covered is not None:
-                whose[source_id] = {"by": by, "covered": sorted(covered), **({"from_now": True} if from_now else {})}
+                whose[source_id] = {
+                    "by": by,
+                    "covered": sorted(covered),
+                    **({"from_now": True} if from_now else {}),
+                    **({"most_usd": most_usd} if most_usd is not None else {}),
+                }
         write_whole(path, json.dumps(kept, sort_keys=True))
         write_whole(ws.private_dir / COVERED, json.dumps(whose, sort_keys=True))
 
@@ -1564,6 +1675,92 @@ def _withdraw_first_window(store: Any, source_id: str) -> bool:
     return all(after.get("request", i).data.get("dismissed") for i in ids if after.get("request", i) is not None)
 
 
+def _older_unstarted(view: Any, source_id: str) -> list[Any]:
+    """The requests of a source's older mail (a reach or a look further back) that have not started."""
+    return [
+        r
+        for r in view.requests_of_intakes([source_id])
+        if r.data.get("scope") in (REACH, LOOK_BACK) and not r.data.get("dismissed") and _unstarted(r.data)
+    ]
+
+
+def _withdraw_older(store: Any, source_id: str, now: datetime) -> list[dict[str, Any]]:
+    """Withdraw the older mail's requests that have not started, as From now on withdraws the first window's, adding
+    them to the source's stop so Undo puts them back. Returns them as they were."""
+    run = intake_run(store.read(), source_id)
+    ids = [r.id for r in _older_unstarted(store.read(), source_id)]
+    withdrawn: list[dict[str, Any]] = []
+    with store.transaction() as tx:
+        for request_id in ids:
+            current = tx.get("request", request_id)
+            if current is None or current.data.get("dismissed") or not _unstarted(current.data):
+                continue
+            tx.update(
+                "request",
+                request_id,
+                {"state": "done", "dismissed": True, "dismissed_from": current.data["state"], "waiting": None},
+                _STOP_OLDER,
+                read_version=current.version,
+            )
+            withdrawn.append({"id": request_id, "state": current.data["state"], "waiting": current.data.get("waiting")})
+        if run is not None:
+            kept = tx.get("watch_run", run.id)
+            stop = dict(kept.data.get("older_stopped") or {"older_read": None, "requests": [], "at": now.isoformat()})
+            stop["requests"] = [*stop.get("requests", []), *withdrawn]
+            tx.update("watch_run", run.id, {"older_stopped": stop}, _STOP_OLDER, read_version=kept.version)
+    return withdrawn
+
+
+def stop_older_read(store: Any, source_id: str, now: datetime | None = None) -> int | None:
+    """The person's "Stop reading older mail" for a source: what was taken in stays, the read waiting to carry on is
+    cleared (`older_read`) and the older mail's requests that have not started are withdrawn, so they never run. A
+    request the assistant has started is its own work and is left as it is; the first window's mail is left too. The
+    stop is kept (`older_stopped`) so `undo_stop_older_read` puts it back. Returns how many requests were withdrawn,
+    or None when nothing of older mail was being read or waiting."""
+    now = now or datetime.now(UTC)
+    view = store.read()
+    run = intake_run(view, source_id)
+    if run is None or (not run.data.get("older_read") and not _older_unstarted(view, source_id)):
+        return None
+    with store.transaction() as tx:
+        current = tx.get("watch_run", run.id)
+        stop = {"older_read": current.data.get("older_read"), "requests": [], "at": now.isoformat()}
+        tx.update(
+            "watch_run", run.id, {"older_read": None, "older_stopped": stop}, _STOP_OLDER, read_version=current.version
+        )
+    return len(_withdraw_older(store, source_id, now))
+
+
+def undo_stop_older_read(store: Any, source_id: str) -> int | None:
+    """Undo the person's stop of a source's read of older mail: the read waits to carry on again where it was, and the
+    requests it withdrew that are still withdrawn are back as they were. Returns how many requests came back, or None
+    when there is no stop to undo."""
+    run = intake_run(store.read(), source_id)
+    stop = run.data.get("older_stopped") if run is not None else None
+    if not stop:
+        return None
+    back = 0
+    with store.transaction() as tx:
+        for kept in stop.get("requests") or []:
+            current = tx.get("request", kept["id"])
+            if current is None or not current.data.get("dismissed") or current.data.get("state") != "done":
+                continue
+            tx.update(
+                "request",
+                kept["id"],
+                {"state": kept["state"], "dismissed": False, "dismissed_from": None, "waiting": kept.get("waiting")},
+                _STOP_OLDER,
+                read_version=current.version,
+            )
+            back += 1
+        current = tx.get("watch_run", run.id)
+        changes: dict[str, Any] = {"older_stopped": None}
+        if stop.get("older_read") and not current.data.get("older_read"):
+            changes["older_read"] = stop["older_read"]
+        tx.update("watch_run", run.id, changes, _STOP_OLDER, read_version=current.version)
+    return back
+
+
 def _apply_from_now(store: Any, cfg: Any, source_ids: Iterable[str], covers: list[str], now: datetime) -> None:
     """Hold the person's From now on for mail sources whose first read came before the choice: what of their first
     window has not started is withdrawn, and a source that had nothing started says so on its first read. What the
@@ -1637,7 +1834,16 @@ def _follow_own_answer(
         if full_read_pending(store, cfg, source) and (kept == 0 or kept in cfg.watch.full_read_choices):
             whose = covered_ahead(ws).get(source.id) or {}
             found = answer_full_read(
-                ws, store, cfg, source.id, kept, now, router, by=whose.get("by"), covered=whose.get("covered")
+                ws,
+                store,
+                cfg,
+                source.id,
+                kept,
+                now,
+                router,
+                by=whose.get("by"),
+                covered=whose.get("covered"),
+                agreed_usd=whose.get("most_usd"),
             )
             if whose.get("from_now"):
                 # The first read landed before the choice reached it: its unstarted first window is left out.
@@ -1733,8 +1939,11 @@ def full_read_options(
     source = _source(cfg, source_id)
     if intake_run(store.read(), source_id) is None and first_read_to_come(store, source):
         # Ahead of the first read nothing says where older mail begins, so the service is not asked: every reach is
-        # offered with no number, and the counts come once the read has landed.
-        return [FullReadOption(reach, unknown=True) for reach in cfg.watch.full_read_choices]
+        # offered with the most it can take in and cost, and the counts come once the read has landed.
+        items, usd = _ceiling(ws, store, cfg, source, now, router)
+        return [
+            FullReadOption(reach, unknown=True, most_items=items, most_usd=usd) for reach in cfg.watch.full_read_choices
+        ]
     settings = repr(source.settings)
     found = []
     blind = False
@@ -1771,7 +1980,27 @@ def full_read_options(
             with _KEPT_LOCK:
                 _KEPT_COUNTS[key] = (now, option)
         found.append(option)
+    if blind:
+        items, usd = _ceiling(ws, store, cfg, source, now, router)
+        found = [replace(o, most_items=items, most_usd=usd) if o.unknown else o for o in found]
     return _with_first_window(ws, store, cfg, source_id, found, router)
+
+
+def _ceiling(ws: Any, store: Any, cfg: Any, source: Any, now: datetime, router: Any = None) -> tuple[int, float | None]:
+    """The most messages a reach can take in and the most they can cost, for a choice made with no count: as many
+    older messages as one full read takes (`watch.full_read_max_items`), and what the first window holds for the go
+    (before the first read, as many as it may hand in). No cost when any part has no known price."""
+    from engine import read_estimate
+
+    older = cfg.watch.full_read_max_items
+    if intake_run(store.read(), source.id) is None:
+        both = older + MAIL_IMPORT_MAX_ITEMS
+        return both, read_estimate.most_of_reading(ws, store, cfg, source, both, now, router)
+    held = waiting_cost(ws, store, cfg, source.id, router)
+    most = read_estimate.most_of_reading(ws, store, cfg, source, older, now, router)
+    if held.count and (held.at_most is None or held.unpriced):
+        most = None
+    return older + held.count, None if most is None else round(most + (held.at_most or 0.0), 4)
 
 
 def _with_first_window(
@@ -1779,7 +2008,7 @@ def _with_first_window(
 ) -> list[FullReadOption]:
     """The choices with what the source's first window still holds for the go added to each reach's cost: choosing a
     reach is also the go for that window, so the one figure shown is both amounts together. A reach with no number
-    (nothing more to read, or the service couldn't say) shows no cost and is left as it is."""
+    (nothing more to read, or no count, whose ceiling holds the window already) is left as it is."""
     held = waiting_cost(ws, store, cfg, source_id, router)
     if not held.count:
         return options
@@ -1836,15 +2065,17 @@ def answer_full_read(
     by: str | None = None,
     covered: list[str] | None = None,
     from_now: bool = False,
+    agreed_usd: float | None = None,
 ) -> LookBack | None:
     """The person's answer to the full-read question: 0 is "not now" (nothing is read, it isn't asked again for this
-    sign-in, and no go is given: what the first window holds keeps its own ask); a reach is recorded and queued for the
-    worker's lane, which reads it in the background in slices, so the answer returns at once and never waits for the
-    service (no count is asked, no page read). A reach is the one ask for the source's reading, so it is also the go
-    (`go`; False keeps the work held, as a look further back does): what the first window holds is queued now, and
-    what the read of older mail takes in is queued as it comes, with no second ask. The budgets and each run's own
-    limits still hold when the worker runs them. Returns the queued read (`stopped` is "queued"), or None for "not
-    now" or a reach the first read already covers."""
+    sign-in, and no go is given: what the first window holds keeps its own ask); a reach is recorded and queued for
+    the worker's lane, which reads it in the background in slices, so the answer returns at once and never waits for
+    the service (no count is asked, no page read). A reach is the one ask for the source's reading, so it is also
+    the go (`go`; False keeps the work held, as a look further back does): what the first window holds is queued
+    now, and what the read of older mail takes in is queued as it comes, with no second ask. A choice made with no
+    count agrees to the most it was said to cost (`agreed_usd` when that was before the first read): work past it is
+    held for a new go. The budgets and each run's own limits still hold when the worker runs them. Returns the
+    queued read (`stopped` is "queued"), or None for "not now" or a reach the first read already covers."""
     now = now or datetime.now(UTC)
     source = _source(cfg, source_id)
     who = by or _person_id(store, cfg)
@@ -1867,6 +2098,12 @@ def answer_full_read(
         raise StoreError(f"{reach} days is not one of the choices")
     beyond = _days_beyond_first_read(store, source_id, reach, now)
     shown = _kept_option(ws, cfg, source_id, beyond) if beyond >= 1 else None
+    if shown is None:
+        most = agreed_usd if agreed_usd is not None else _ceiling(ws, store, cfg, source, now, router)[1]
+        shown = FullReadOption(reach, unknown=True, estimate_max_usd=most)
+        window = waiting_cost(ws, store, cfg, source_id, router) if agreed_usd is not None else None
+        if window is not None and (window.at_most or 0.0) > agreed_usd + _CENT:
+            go = False  # what the first read found already costs more than was agreed to: the person is asked again
     if beyond < 1:
         _record_full_read(store, source_id, reach)
         if go:
@@ -1982,7 +2219,8 @@ def _answer_ahead(
     if not can_look_back(source, store):
         raise StoreError("this source can't be asked for older mail")
     shown = _shown_to(cfg, source)
-    _keep_ahead(ws, source.id, reach, by, shown, from_now)
+    most = _ceiling(ws, store, cfg, source, now, router)[1] if reach else None
+    _keep_ahead(ws, source.id, reach, by, shown, from_now, most)
     if from_now:
         # The choice is the account's: a source of it that was read before now has what is not started withdrawn.
         _apply_from_now(store, cfg, [o for o in shown if o != source.id], shown, now)

@@ -1,7 +1,7 @@
-# The effort names the to-do made by the first op as "$new:0"; from an input it waits for the person's yes, so it is held
-# while the to-do itself is kept.
+# The effort names the to-do made by the first op as "$new:0"; the input states it, so it is set
+# at once, and Undo takes it off.
 id: effort-stated-for-a-new-todo
-title: A to-do the person is asked to do, with its length stated, gets the effort proposed for that new to-do and waiting
+title: A to-do the person is asked to do, with its length stated, gets that length on the new to-do at once
   for the yes
 skills:
 - evidence
@@ -16,10 +16,9 @@ expect:
   - PER-1
   text_has:
   - cut-over status numbers
-- held: record.set
-  text_has:
-  - effort_minutes
-  - '120'
+- op: record.set
+  field: effort_minutes
+  value: 120
 stub_answer:
   summary: Odile asks for the cut-over status numbers by Friday; the effort waits for a yes.
   ops:

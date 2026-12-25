@@ -6,8 +6,10 @@ import { useState } from "react";
 import { api, type S } from "./api";
 import { useAct } from "./act";
 import { endingWho, heldAnswers, heldOrganizationAnswers, heldTitle } from "./queue-words";
+import type { Said } from "./own-words";
 import { useWords } from "./wording";
 import { useNoted } from "../components/NoteBox";
+import { undoInOrder, undone } from "./undo-outcome";
 
 export interface HeldAnswers {
   title: string;
@@ -18,13 +20,19 @@ export interface HeldAnswers {
   menu: Array<{ id: string; label: string; run: () => void }>;
   noting: boolean;
   closeNote: () => void;
-  declineWithNote: (note: string) => Promise<S["Noted"] | undefined>;
+  declineWithNote: (note: Said) => Promise<S["Noted"] | undefined>;
   /** For a rule that contradicts one in force: "Narrow the new one", which opens the new rule's target for the person to limit
    * (only where the screen has room for the form), and what saving or leaving it does. */
   narrow?: { label: string; run: () => void };
   narrowing: boolean;
   saveNarrow: (scope: S["Scope"]) => void;
   closeNarrow: () => void;
+  /** For a rule asked about beside what the person typed: "Change", which opens the rule's words to write over, and what
+   * saving or leaving them does. */
+  reword?: { label: string; run: () => void };
+  rewording: boolean;
+  saveWords: (text: string) => void;
+  closeWords: () => void;
 }
 
 export function useHeldAnswers(changeset: string, index: number, held: S["HeldAsk"] | null | undefined, onClosed?: () => void): HeldAnswers | null {
@@ -33,17 +41,18 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
   const noted = useNoted();
   const [noting, setNoting] = useState(false);
   const [narrowing, setNarrowing] = useState(false);
+  const [rewording, setRewording] = useState(false);
   if (!held) return null;
   const cs = changeset;
   const words = heldAnswers(held, t);
   // One answer to one held question: a second press while the first is out is ignored.
   const once = { once: `held:${cs}:${index}` };
-  const declineWithNote = (note: string) =>
+  const declineWithNote = (note?: Said) =>
     act(
       () => api.declineOp(cs, index, note),
       (done) => ({
         message: noted(t("queue.held.kept", { what: held.item }), done.request),
-        undo: () => api.undeclineOp(cs, index),
+        undo: () => undone(api.undeclineOp(cs, index)),
       }),
       undefined,
       once,
@@ -58,7 +67,7 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
       undefined,
       once,
     );
-  const decline = () => void declineWithNote("");
+  const decline = () => void declineWithNote();
   const closeNote = () => {
     setNoting(false);
     onClosed?.();
@@ -67,7 +76,38 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
     setNarrowing(false);
     onClosed?.();
   };
-  const none = { narrowing: false, saveNarrow: () => undefined, closeNarrow };
+  const closeWords = () => {
+    setRewording(false);
+    onClosed?.();
+  };
+  const asIs = { rewording: false, saveWords: () => undefined, closeWords };
+  const none = { narrowing: false, saveNarrow: () => undefined, closeNarrow, ...asIs };
+  if (held.ask === "typed_rule") {
+    // The rule as shown, or as the person writes it: saved as theirs either way, with Undo putting the question back.
+    const save = (text?: string) =>
+      void act(
+        () => api.release(cs, index, undefined, undefined, text),
+        () => ({ message: t("queue.held.done.typed_rule", { what: text ?? held.item }), undo: () => api.unreleaseOp(cs, index) }),
+        undefined,
+        { ...once, kinds: ["changeset", "rule", "request"] },
+      );
+    return {
+      title: heldTitle(held, t),
+      primary: { label: words.primary, run: () => save() },
+      other: { label: words.other, run: decline },
+      menu: [],
+      noting: false,
+      closeNote,
+      declineWithNote,
+      ...none,
+      reword: { label: t("queue.held.a.typed_rule_change"), run: () => setRewording(true) },
+      rewording,
+      saveWords: (text) => {
+        setRewording(false);
+        save(text);
+      },
+    };
+  }
   if (held.ask === "contradiction") {
     // Which rule wins. The new one retires the old in a change of its own, so Undo takes both back; keeping both is the
     // plain answer, optionally with the new rule limited first.
@@ -76,10 +116,7 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
         () => api.ruleAnswer(cs, index, choice, scope),
         (done) => ({
           message: t(choice === "new" ? "queue.held.done.rule_new" : "queue.held.done.rule_both", { what: held.item }),
-          undo: async () => {
-            await api.unreleaseOp(cs, index);
-            if (done.retired) await api.undo(done.retired);
-          },
+          undo: () => undoInOrder([() => api.unreleaseOp(cs, index), ...(done.retired ? [() => api.undo(done.retired!)] : [])]),
         }),
         undefined,
         { ...once, kinds: ["changeset", "rule", "request"] },
@@ -99,6 +136,7 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
         answer("both", scope);
       },
       closeNarrow,
+      ...asIs,
     };
   }
   if (held.ask === "organization") {

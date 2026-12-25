@@ -76,17 +76,32 @@ def _me(store: Any, cfg: Any) -> str | None:
 
 def date_moves(view: Any) -> dict[str, int]:
     """How many times the day of each action was moved from one day to another (setting a first day or taking one
-    away is not a move), from the ledger."""
+    away is not a move), from the ledger. A move that was undone counts as nothing, and so does the Undo."""
     counts: dict[str, int] = {}
     for record_id, rows in view.field_changes("action", ("due",)).items():
         moved = sum(
             1
-            for r in rows
-            if r["field"] == "due" and r["before"] is not None and r["after"] is not None and r["before"] != r["after"]
+            for r in _standing(rows)
+            if r["before"] is not None and r["after"] is not None and r["before"] != r["after"]
         )
         if moved:
             counts[record_id] = moved
     return counts
+
+
+def _standing(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One field's ledger rows, oldest first, less every Undo and what each took back: the rows of the same change from
+    the newest one that started at the value the Undo put back."""
+    standing: list[dict[str, Any]] = []
+    for row in rows:
+        if row["op"] != "undo":
+            standing.append(row)
+            continue
+        same = [i for i, r in enumerate(standing) if r["changeset"] == row["changeset"]]
+        start = next((i for i in reversed(same) if standing[i]["before"] == row["after"]), None)
+        if start is not None:
+            standing = [r for i, r in enumerate(standing) if i < start or i not in same]
+    return standing
 
 
 def _open_own(view: Any, me: str | None, d: dict[str, Any], now: datetime | None = None) -> bool:

@@ -137,6 +137,17 @@ def _usable(snap: Any) -> bool:
     return bool(data.get("message")) and not data.get("gone")
 
 
+def written_to(store: Any, cfg: Any, name: str, address: str | None = None) -> Contact | None:
+    """The one correspondent shown under this name whom the person has written to, or None: nobody by that name, one who
+    only wrote to the person, one whose mail the person set aside, or a name two addresses share, unless `address` (the
+    sender's own, when the message came from who it names) says which of them it is."""
+    wanted = " ".join(name.split()).casefold()
+    found = [c for c in tally(store, cfg) if " ".join(c.name.split()).casefold() == wanted] if wanted else []
+    if address and len(found) > 1:
+        found = [c for c in found if c.address == address]
+    return found[0] if len(found) == 1 and found[0].wrote_to and found[0].apart is None else None
+
+
 def held_messages(view: Any, source_id: str) -> list[Any]:
     """The messages of a source the app holds details of: its snapshots that are messages still in the source, and the
     headers kept from its first sign-in's year (`mail_header`) for a message no snapshot stands for. A header is read

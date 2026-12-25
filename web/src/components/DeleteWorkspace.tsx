@@ -1,6 +1,6 @@
-// Settings, Advanced: delete the workspace and everything kept of it (design 12.4). Removing an item keeps its history; this
-// is the one way to take the content out. The dialog lists exactly what goes (each entry of the workspace folder, each backup
-// copy, with its files and size) and what stays because another computer shares it, and the button works only once the
+// Settings, Advanced: delete the workspace and everything kept of it (design 12.4). This is the one way to take the content out. The dialog lists exactly what goes (each entry of the workspace folder, each backup
+// copy, with its files and size) and what stays: the folder another computer shares, each backup place that isn't connected or was used earlier, a workspace set aside beside this one, and, for a workspace restored beside
+// the original, the copies made at the original's place, which may be the original's. The button works only once the
 // workspace's own name has been typed. Nothing is deleted before that; the list is the one the app deletes, so a copy that
 // appeared since is refused and the list is looked at again.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,9 +10,18 @@ import { api, type S } from "../lib/api";
 import { eraseLines } from "../lib/erase-groups";
 import { problemText } from "../lib/problem";
 import { useWords } from "../lib/wording";
+import { Actions } from "../ui/Actions";
 import { Button } from "../ui/Button";
 import { FormField } from "../ui/FormField";
 import { DialogFooter, ModalPanel, restoreFocus } from "./ModalPanel";
+
+/** Why each thing that stays does, by its kind; any other kind is a copy that may be another workspace's. */
+const STAYS: Partial<Record<S["EraseItemView"]["kind"], string>> = {
+  synced_folder: "erase.stays",
+  backup_place_away: "erase.stays_away",
+  backup_place_earlier: "erase.stays_earlier",
+  set_aside_folder: "erase.stays_set_aside",
+};
 
 export function DeleteWorkspace() {
   const { t, tn } = useWords();
@@ -50,14 +59,17 @@ export function DeleteWorkspace() {
   const ready = !!view && typed.trim() === view.name && !busy;
   return (
     <section className="panel-section delete-workspace" aria-labelledby="erase-title" data-erase="">
-      <h3 id="erase-title">{t("erase.title")}</h3>
-      <p className="hint">{t("erase.intro")}</p>
+      <p className="hint" id="erase-title">
+        {t("erase.intro")}
+      </p>
       {gone ? (
         <p role="status">{gone}</p>
       ) : (
-        <Button type="button" variant="danger" onClick={(e) => setAsking(e.currentTarget)}>
-          {t("erase.open")}
-        </Button>
+        <Actions align="start">
+          <Button type="button" size="sm" onClick={(e) => setAsking(e.currentTarget)}>
+            {t("erase.open")}
+          </Button>
+        </Actions>
       )}
       {asking !== false && (
         <ModalPanel titleId={titleId} onClose={close}>
@@ -81,12 +93,13 @@ export function DeleteWorkspace() {
                     <li key={line.group} data-group={line.group}>
                       <strong>{line.group === "backups" ? tn("erase.group.backups", line.count) : t(`erase.group.${line.group}`)}</strong> · {tn("erase.files", line.files, { size: size(line.bytes) })}
                       {line.commits ? ` · ${tn("erase.history", line.commits)}` : ""}
+                      {line.elsewhere ? <span className="hint" data-elsewhere="">{" · "}{tn("erase.elsewhere", line.elsewhere)}</span> : null}
                     </li>
                   ))}
                 </ul>
                 {view.stays.map((item) => (
                   <p key={item.path} className="hint" role="note">
-                    {t("erase.stays", { path: item.path })}
+                    {t(STAYS[item.kind] ?? "erase.stays_original", { path: item.path })}
                   </p>
                 ))}
                 <p>{t("erase.cant_undo", { app: t("app.name") })}</p>

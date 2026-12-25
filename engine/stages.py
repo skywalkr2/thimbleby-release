@@ -2,6 +2,7 @@
 
 import logging
 
+from engine.config.fill_ins import own_words
 from engine.config.schema import STAGE_WORDING
 from engine.plugin_api import StageCheckResult
 from engine.rules import active_rules, rule_names
@@ -10,7 +11,7 @@ log = logging.getLogger(__name__)
 
 
 def wording(cfg, key):
-    return cfg.stages.wording.get(key, STAGE_WORDING[key])
+    return own_words(cfg.stages.wording.get(key, STAGE_WORDING[key]), STAGE_WORDING[key])
 
 
 def covers(scope, record):
@@ -337,3 +338,17 @@ def stage_history(store, kind, record_id):
         for row in store.read().ledger(kind=kind, record_id=record_id)
         if row["field"] == "stage" and row["before"] != row["after"]
     ]
+
+
+def touched_families(store, after, kinds):
+    """The screen families the writes after ledger position `after` touch beyond what their kinds name: the stage tasks
+    waiting for a go, when a request a stage asked for was written, or a request was removed or restored. Any other
+    request leaves them as they were."""
+    if "request" not in kinds:
+        return []
+    view = store.read()
+    written = view.changed_fields(after, ("request",))
+    asked = view.get_many("request", {record_id for _, record_id, *_ in written})
+    if any(r.data.get("stage_start") for r in asked.values()) or any(name is None for _, _, name, *_ in written):
+        return ["stages/requests"]
+    return []

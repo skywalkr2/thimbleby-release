@@ -70,6 +70,12 @@ def backup(ws: Workspace, version: str, now: datetime | None = None) -> Path:
         copies.local_backup_before(ws, now)
     except copies.BackupFirstFailed as err:
         raise UpdateError(str(err)) from None
+    return copy_database(ws, version, now)
+
+
+def copy_database(ws: Workspace, version: str, now: datetime | None = None) -> Path:
+    """The consistent copy of the database alone, with its note: what `restore` puts back. The one made before stays
+    whole when this one can't be made."""
     folder = _folder(ws)
     target = folder / DATABASE
     try:

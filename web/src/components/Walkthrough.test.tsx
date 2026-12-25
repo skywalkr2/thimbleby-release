@@ -6,13 +6,17 @@ import { useEffect } from "react";
 import type { S } from "../lib/api";
 import { ConnectionProvider } from "../lib/connection";
 import { RestartProvider } from "../lib/restart";
+import { requestHandIn } from "../lib/open-hand-in";
 import { announceSignIn } from "../lib/sign-in-window";
 import { useToasts } from "../lib/toasts";
 import { App } from "../App";
-import { Refuse, fakeApi, rcFixture, renderApp, setupStep as step, setupView, statusFixture, snapshotOf, optionsOf, inHours } from "../test-utils";
+import { person } from "../lib/records-fixtures";
+import { Refuse, fakeApi, rcFixture, renderApp, setupStep as step, setupView, statusFixture, snapshotOf, optionsOf, inHours, wholeText } from "../test-utils";
 
 const RETRY = inHours(2);
 import { Walkthrough } from "./Walkthrough";
+import en from "../wording/en.json";
+import { OptionalExtras } from "./OptionalExtras";
 
 // The walkthrough's longer journeys click through several screens; on a slow runner they take longer than the
 // default limit, so the file allows each test a limit that fits the work (the waits inside still wait for the screen).
@@ -320,8 +324,7 @@ describe("opening", () => {
     await waitFor(() => expect(next).toHaveFocus());
   });
 
-  test("it opens by itself on a fresh workspace, on Welcome, and Start goes to You", async () => {
-    const user = userEvent.setup();
+  test("it opens by itself on a fresh workspace on one first screen: a short welcome, then the name and time zone, then Continue", async () => {
     const calls = fakeApi({
       ...routes({}, CORE.map((id) => step(id)), { step: "welcome" }),
       "GET panels": () => [],
@@ -333,39 +336,26 @@ describe("opening", () => {
     renderApp(<App rc={rcFixture()} />);
     expect(await screen.findByRole("heading", { level: 1, name: "Getting started" })).toBeInTheDocument();
     expect(screen.getByText("About 10–20 minutes. You can stop and come back.")).toBeInTheDocument();
-    expect(await screenTitle()).toHaveTextContent("Welcome");
-    expect(screen.getByText(/reads your mail and calendar and keeps track of what you've promised and what you're owed/)).toBeInTheDocument();
-    // What the person will need: three things; the cost line names the app's own daily ceiling, never an expected bill.
-    const need = screen.getByRole("region", { name: "What you'll need" });
-    const items = within(need).getAllByRole("listitem");
-    expect(items).toHaveLength(3);
-    // With no AI account yet, no limit is quoted: the person is only told they choose it (Y07-12).
-    expect(items[0]).toHaveTextContent("An AI account. You choose how much it may spend each day.");
-    expect(items[0]).not.toHaveTextContent("$");
-    expect(items[1]).toHaveTextContent("optional");
-    expect(items[2]).toHaveTextContent("backups");
-    // Welcome is a brand moment (G5c): the mark and the star above the heading, the brand's own line, the needs numbered in the display
-    // face, and Start under them in the page, not in a footer.
-    expect(document.querySelector("[data-brand-mark=day]")).not.toBeNull();
-    expect(document.querySelector("[data-brand-glyph]")).not.toBeNull();
-    expect(document.querySelector("[data-brand-line]")).toHaveTextContent("A little more room to think.");
-    expect(need.querySelector("ol")).not.toBeNull();
-    expect(document.querySelector("[data-step-footer]")).toBeNull();
-    expect(screen.getByRole("button", { name: "Start" }).closest("main")).not.toBeNull();
-    // Welcome is no step: no list of steps, no place, no Back, one Start; the cursor is on the heading, as there is no field.
-    expect(screen.queryByRole("navigation", { name: "Setup steps" })).toBeNull();
-    expect(screen.queryByText(/ of [78]$/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "I'll do this later" })).toBeNull();
-    await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "Welcome" })).toHaveFocus());
-    expect(window.location.hash).toBe("#setup");
-    await user.click(screen.getByRole("button", { name: "Start" }));
+    // The welcome is the top of the You screen, not a screen of its own: no Welcome heading, no Start, no list of needs.
     expect(await screenTitle()).toHaveTextContent("You");
-    await waitFor(() => expect(calls.some((c) => c.route === "POST setup/walkthrough" && (c.body as S["WalkthroughIn"]).step === "you")).toBe(true));
-    // A step that opens by itself starts at its heading, never in a field.
+    expect(screen.queryByRole("heading", { level: 2, name: "Welcome" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "What you'll need" })).toBeNull();
+    expect(screen.getByText(/reads your mail and calendar and keeps track of what you've promised and what you're owed/)).toBeInTheDocument();
+    expect(document.querySelector("[data-brand-mark=day]")).not.toBeNull();
+    expect(document.querySelector("[data-brand-line]")).toHaveTextContent("A little more room to think.");
+    // Then the form, the place in the steps, and one footer with Continue and no Back (nothing comes before it).
+    expect(screen.getByLabelText("Your full name")).toBeInTheDocument();
+    expect(screen.getByText("You · 1 of 6")).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Setup steps" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    // The cursor is on the heading, never in a field.
     await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "You" })).toHaveFocus());
     expect(screen.getByLabelText("Your full name")).not.toHaveFocus();
-    expect(screen.getByText("You · 1 of 6")).toBeInTheDocument();
+    expect(window.location.hash).toBe("#setup");
+    await waitFor(() => expect(calls.some((c) => c.route === "POST setup/walkthrough" && (c.body as S["WalkthroughIn"]).step === "you")).toBe(true));
+    expect(calls.some((c) => c.route === "POST setup/walkthrough" && (c.body as S["WalkthroughIn"]).step === "welcome")).toBe(false);
   });
 
   test("the first screen of a resumed walkthrough is You, not Welcome", async () => {
@@ -486,7 +476,38 @@ describe("opening", () => {
     expect(screen.getByLabelText("Paste or type it here")).toHaveValue("Minutes from the call.");
   });
 
-  test("Hand something in opens the box over setup and leaves the person where they were", async () => {
+  test("while the server says the walkthrough may open, the first screen waits for setup and is the welcome, with no start screen before it", async () => {
+    let release: () => void = () => {};
+    const late = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const base = routes();
+    fakeApi({
+      ...base,
+      "GET setup": async () => {
+        await late;
+        return base["GET setup"]();
+      },
+      "GET panels": () => [],
+      "GET asks": () => [],
+      "GET changes": () => [],
+      "GET followups": () => [],
+      "GET runtime-config": () => ({ instance: null }),
+      "GET today/agenda": () => [],
+      "GET today/todo": () => [],
+      "GET today/arrived": () => ({ items: [], left_out: 0 }),
+      "GET projects": () => [],
+    });
+    renderApp(<App rc={rcFixture({ walkthrough_may_open: true })} />);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeNull();
+    expect(screen.queryByRole("main")).toBeNull();
+    release();
+    expect(await screen.findByRole("heading", { level: 1, name: "Getting started" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeNull();
+  });
+
+  test("Hand in, asked for from the shell, opens the box over setup and leaves the person where they were", async () => {
     const user = userEvent.setup();
     fakeApi({
       ...routes({}, CORE.map((id) => step(id)), { step: "done" }),
@@ -501,7 +522,8 @@ describe("opening", () => {
     });
     renderApp(<App rc={rcFixture()} />);
     expect(await screen.findByRole("heading", { level: 1, name: "Getting started" })).toBeInTheDocument();
-    await user.click((await screen.findAllByRole("button", { name: /^Hand something in/ }))[0]);
+    // Hand in is asked for from the shell (the optional extras that held its button are in Settings now).
+    act(() => requestHandIn());
     expect(await screen.findByLabelText("Paste or type it here")).toBeInTheDocument();
     // The box is modal, so the guide behind it is hidden from the screen reader but is still the page.
     expect(screen.getByText("Getting started")).toBeInTheDocument();
@@ -528,9 +550,115 @@ describe("opening", () => {
     const calls = fakeApi(routes({}, CORE.map((id) => step(id)), { open: false, closed: true }));
     open();
     await screenTitle();
-    await waitFor(() =>
-      expect(calls.find((c) => c.route === "POST setup/walkthrough")?.body).toMatchObject({ closed: false, finished: false }),
-    );
+    await waitFor(() => expect(calls.find((c) => c.route === "POST setup/walkthrough")?.body).toMatchObject({ closed: false }));
+  });
+
+  test("opened again after it was finished, a step keeps it finished, offers Go to Today, and a step left out before goes on with Continue (S-1799)", async () => {
+    const user = userEvent.setup();
+    const steps = CORE.map((id) => step(id, id === "ai" ? { skipped: true } : {}));
+    const calls = fakeApi({ ...routes({}, steps, { open: false, finished: true, step: "ai" }), ...WITH_SERVICE });
+    const h = open({ at: { screen: "ai", n: 1 } });
+    expect(await screenTitle()).toHaveTextContent(/AI/);
+    await waitFor(() => expect(calls.some((c) => c.route === "POST setup/walkthrough")).toBe(true));
+    // Looking at a step never takes back "finished": Today's setup lines stay as they were.
+    expect(calls.filter((c) => c.route === "POST setup/walkthrough").every((c) => (c.body as S["WalkthroughIn"]).finished !== false)).toBe(true);
+    // The step was left out before, and nothing is chosen on it: Continue still goes on, and Go to Today leaves.
+    const carry = screen.getByRole("button", { name: "Continue" });
+    expect(carry).toBeEnabled();
+    const toToday = document.querySelector("[data-to-today]") as HTMLButtonElement;
+    expect(toToday).toBeVisible();
+    await user.click(toToday);
+    await waitFor(() => expect(h.onDone).toHaveBeenCalled());
+  });
+
+  test("on a step left out before, Continue goes on only while the form is untouched: once a service is chosen it is held with the form's own reason, and letting it go frees it (S-1965)", async () => {
+    const user = userEvent.setup();
+    const steps = CORE.map((id) => step(id, id === "ai" ? { skipped: true } : {}));
+    const calls = fakeApi({ ...routes({}, steps, { open: false, finished: true, step: "ai" }), ...WITH_SERVICE });
+    open({ at: { screen: "ai", n: 1 } });
+    await screenTitle();
+    await user.click(await screen.findByRole("radio", { name: /Service A/ }));
+    await screen.findByRole("heading", { name: "Service A" });
+    const carry = screen.getByRole("button", { name: "Continue" });
+    expect(carry).toBeDisabled();
+    expect(carry).toHaveAccessibleDescription("Paste your key to go on.");
+    await user.click(carry);
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/AI/);
+    expect(calls.some((c) => c.route === "POST setup/walkthrough" && (c.body as S["WalkthroughIn"]).step === "mail")).toBe(false);
+    // Go to Today is the way out, so there is no second one beside it.
+    expect(document.querySelector("[data-to-today]")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Choose a different service" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+  });
+
+  test("on an AI step already done, a second account that was begun holds Continue with its reason until it is let go (S-1986)", async () => {
+    const user = userEvent.setup();
+    const steps = CORE.map((id) => step(id, id === "ai" ? { done: true } : {}));
+    const calls = fakeApi({ ...routes({}, steps, { step: "ai" }), ...WITH_SERVICE });
+    open();
+    await screenTitle();
+    await user.click(await screen.findByRole("radio", { name: /Service A/ }));
+    const key = await screen.findByLabelText("Access key");
+    const carry = () => screen.getByRole("button", { name: "Continue" });
+    expect(carry()).toBeEnabled(); // nothing is filled in, so nothing would be lost
+    await user.type(key, "secret-value");
+    await waitFor(() => expect(carry()).toBeDisabled());
+    expect(carry()).toHaveAccessibleDescription(/\S/);
+    await user.click(carry());
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/AI/);
+    expect(calls.some((c) => c.route === "POST setup/walkthrough" && (c.body as S["WalkthroughIn"]).step === "mail")).toBe(false);
+    // Emptying the box lets it go, and so does choosing a different service.
+    await user.clear(screen.getByLabelText("Access key"));
+    await waitFor(() => expect(carry()).toBeEnabled());
+    await user.type(screen.getByLabelText("Access key"), "secret-value");
+    await waitFor(() => expect(carry()).toBeDisabled());
+    await user.click(screen.getByRole("button", { name: "Choose a different service" }));
+    await waitFor(() => expect(carry()).toBeEnabled());
+  });
+
+  test("on the first way through, a step left out and gone back to can be left out again once its form is begun (S-1965)", async () => {
+    const user = userEvent.setup();
+    const steps = CORE.map((id) => step(id, id === "ai" ? { skipped: true } : {}));
+    fakeApi({ ...routes({}, steps, { step: "ai" }), ...WITH_SERVICE });
+    open();
+    await screenTitle();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
+    await user.click(await screen.findByRole("radio", { name: /Service A/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled());
+    // There is no Go to Today here, so Skip for now is the way on.
+    expect(document.querySelector("[data-to-today]")).toBeNull();
+    expect(screen.getByRole("button", { name: "Skip for now" })).toBeEnabled();
+  });
+
+  test("a name cleared on the first step after it was left out holds Continue with what is missing (S-1965)", async () => {
+    const user = userEvent.setup();
+    const steps = CORE.map((id) => step(id, id === "workspace" ? { skipped: true } : {}));
+    fakeApi(routes({ "GET me": () => ({ person: "PER-1", full_name: "Avery Holt" }) }, steps, { open: false, finished: true, step: "you" }));
+    open({ at: { screen: "you", n: 1 } });
+    const name = await screen.findByLabelText("Your full name");
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+    await user.clear(name);
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Continue" })).toHaveAccessibleDescription("Fill in the empty box to go on.");
+  });
+
+  test("on a backup step left out before, a folder that was typed and refused holds Continue with its reason (S-1965)", async () => {
+    const user = userEvent.setup();
+    const steps = CORE.map((id) => step(id, id === "backup" ? { skipped: true } : {}));
+    fakeApi({
+      ...routes({}, steps, { open: false, finished: true, step: "backup" }, { local: false }),
+      "GET setup/folder-check": () => ({ path: "/mnt/bad", ok: false, problem: "That folder isn't there.", free_mb: null }),
+    });
+    open({ at: { screen: "backup", n: 1 } });
+    const folder = await screen.findByLabelText("Folder");
+    const carry = () => screen.getByRole("button", { name: /^(Continue|Back up)/ });
+    await waitFor(() => expect(carry()).toBeEnabled());
+    await user.type(folder, "/mnt/bad");
+    await user.tab();
+    await waitFor(() => expect(carry()).toBeDisabled());
+    expect(carry()).toHaveAccessibleDescription("Choose a folder that works to go on.");
   });
 
   test("opening it records the screen it shows, so it doesn't open by itself again once nothing it needs is missing", async () => {
@@ -805,6 +933,42 @@ describe("toasts", () => {
     expect(await screen.findByRole("heading", { level: 2, name: "Mail and calendar" }, { timeout: 5000 })).toBeInTheDocument();
   });
 
+  test("a step picked while Continue is still being answered is where the person stays (S-2048)", async () => {
+    const user = userEvent.setup();
+    const steps = CORE.map((id) => step(id, id === "workspace" ? { done: true } : {}));
+    let held: Promise<void> | null = null;
+    let release = () => {};
+    const calls = fakeApi(
+      routes(
+        {
+          "GET setup": async () => {
+            if (held) await held;
+            return setupView(steps, { walkthrough: { open: true, step: "you" } });
+          },
+        },
+        steps,
+        { step: "you" },
+      ),
+    );
+    open();
+    await screenTitle();
+    const carry = await screen.findByRole("button", { name: "Continue" });
+    held = new Promise((resolve) => (release = resolve));
+    const before = calls.filter((c) => c.route === "GET setup").length;
+    await user.click(carry);
+    // Continue now waits for setup to be read again; the person goes on by the list meanwhile.
+    await waitFor(() => expect(calls.filter((c) => c.route === "GET setup").length).toBeGreaterThan(before));
+    await user.click(screen.getByRole("button", { name: /^Backups/ }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Backups" })).toBeInTheDocument();
+    held = null;
+    await act(async () => {
+      release();
+      await new Promise((later) => setTimeout(later, 50));
+    });
+    expect(screen.getByRole("heading", { level: 2, name: "Backups" })).toBeInTheDocument();
+    expect(calls.filter((c) => c.route === "POST setup/walkthrough").at(-1)?.body).toMatchObject({ step: "backup" });
+  });
+
   test("a toast stays while the person stays on the screen that made it", async () => {
     const user = userEvent.setup();
     fakeApi(routes({}, CORE.map((id) => step(id)), { step: "you" }));
@@ -841,10 +1005,10 @@ describe("each screen", () => {
     expect(await screenTitle()).toHaveTextContent("You");
     expect(await screen.findByLabelText("Your full name")).toBeInTheDocument();
     expect(screen.getByLabelText("Your time zone")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Workspace name")).toBeNull();
+    expect(screen.queryByLabelText("Name at the top of the menu")).toBeNull();
     expect(screen.queryByLabelText("Your assistant's name")).toBeNull();
     expect(screen.queryByRole("radio")).toBeNull();
-    expect(screen.getByText(/Saving adds you to People/)).toBeInTheDocument();
+    expect(screen.queryByText(/Saving adds you to People/)).toBeNull();
   });
 
   test("what a screen saved is read again at once, so the list of steps and Today's line never lag behind", async () => {
@@ -982,6 +1146,20 @@ describe("each screen", () => {
     expect(await screen.findByRole("heading", { level: 2, name: "Your AI account" }, { timeout: 5000 })).toBeInTheDocument();
     expect(calls.filter((c) => c.route === "POST setup/business").map((c) => c.body)).toEqual([{ name: SHOP, kind: "business" }]);
     expect(calls.filter((c) => c.route === "POST projects").map((c) => c.body)).toEqual(WORKS_ON.map((name) => ({ name, parent: "PRJ-2" })));
+  });
+
+  test("Work in setup asks the kind and the name; what the business does and its projects wait in a closed, optional line (S-1336)", async () => {
+    const user = userEvent.setup();
+    fakeApi(routes({}, CORE.map((id) => step(id)), { step: "work" }));
+    open();
+    await user.click(await screen.findByRole("checkbox", { name: "My own business" }));
+    expect(await screen.findByLabelText("What is your business called?")).toBeInTheDocument();
+    const fold = document.querySelector("details[data-optional-fields]") as HTMLDetailsElement;
+    expect(fold).not.toBeNull();
+    expect(fold.open).toBe(false);
+    expect(fold.querySelector("summary")).toHaveTextContent("What it does and its projects (optional, can wait)");
+    // With a side ticked the note about leaving both empty is gone.
+    expect(screen.queryByText("Leave both empty to go on without either.")).toBeNull();
   });
 
   test("Work: a line another side already holds is still added to this side, with no error", async () => {
@@ -1539,13 +1717,13 @@ describe("each screen", () => {
     const user = userEvent.setup();
     const calls = fakeApi(routes({ ...WITH_SERVICE, "POST setup/ai/skip": () => ({ ok: "ai" }) }, CORE.map((id) => step(id)), { step: "ai" }));
     open();
-    await user.click(await screen.findByRole("button", { name: "I'll do this later" }));
+    await user.click(await screen.findByRole("button", { name: "Skip for now" }));
     await user.click(await screen.findByRole("button", { name: "Leave it out" }));
     await screen.findByRole("heading", { level: 2, name: /mail/i });
     expect(calls.filter((c) => c.route === "GET settings")).toHaveLength(1);
   });
 
-  test("Your AI account: Continue says what is missing until a service is chosen, and I'll do this later skips it", async () => {
+  test("Your AI account: Continue says what is missing until a service is chosen, and Skip for now skips it", async () => {
     const user = userEvent.setup();
     const calls = fakeApi(routes({ ...WITH_SERVICE, "POST setup/ai/skip": () => ({ ok: "ai" }) }, CORE.map((id) => step(id)), { step: "ai" }));
     open();
@@ -1553,7 +1731,7 @@ describe("each screen", () => {
     const go = screen.getByRole("button", { name: "Continue" });
     expect(go).toBeDisabled();
     expect(screen.getByText("Choose an AI service to go on.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "I'll do this later" }));
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
     // Nothing is left out until the confirmation says what that gives up and is answered.
     expect(calls.some((c) => c.route === "POST setup/ai/skip")).toBe(false);
     expect(screen.getByText(/reads nothing and drafts nothing/)).toBeInTheDocument();
@@ -1568,9 +1746,10 @@ describe("each screen", () => {
     expect(await screen.findByLabelText("Folder")).toBeInTheDocument();
     const go = screen.getByRole("button", { name: "Continue" });
     expect(go).toBeDisabled();
-    expect(screen.getByText("Choose a folder to go on.")).toBeInTheDocument();
-    // The notice leads with what to do, and the one button beside the box is Choose a folder (the folder is checked as the box is left).
-    expect(screen.getByText(/^Choose a folder to keep backups in\. No cloud drive folder was found/)).toBeInTheDocument();
+    // The body already says what to do (a Choose a folder button and the named fallback), so the footer doesn't say it again.
+    expect(screen.queryByText("Choose a folder to go on.")).toBeNull();
+    expect(screen.getByText("No cloud drive found? Use a USB drive, or skip for now.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Choose a folder" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Check" })).toBeNull();
   });
 
@@ -1600,7 +1779,7 @@ describe("each screen", () => {
     const calls = fakeApi(
       routes(
         {
-          "GET people": () => (added ? [{ id: "PER-9", name: "Pat Kin", role: null, aliases: [], status: "active", is_pm: false, relation: "my sister", side: "personal", sides: [PERSONAL] }] : []),
+          "GET people": () => (added ? [{ id: "PER-9", version: 1, name: "Pat Kin", role: null, aliases: [], status: "active", is_pm: false, relation: "my sister", side: "personal", sides: [PERSONAL] }] : []),
           "GET setup/business": () => stateWith([side("PRJ-2", "job", EMPLOYER), side("PRJ-3", "business", SHOP)]),
           "POST people": () => {
             added = true;
@@ -1667,7 +1846,7 @@ describe("each screen", () => {
       expect(calls.filter((c) => c.route === "POST people")[1].body).toEqual({ full_name: "Lee Kin", aliases: [], side: "personal", relation: null, how_to_reach: { email: ["lee@example.com"] } });
     });
 
-    test("an email that isn't one is said so under the Email box, adds nobody, and keeps what was typed", async () => {
+    test("an email that isn't one is said so under the Email box, adds nobody, and keeps what was typed; corrected, Add adds the person (S-1796)", async () => {
       const user = userEvent.setup();
       const calls = personalOnly({ "POST people": () => ({ id: "PER-9" }) });
       open();
@@ -1679,6 +1858,14 @@ describe("each screen", () => {
       expect(within(form).getByLabelText(/^Email/)).toHaveAttribute("aria-invalid", "true");
       expect(within(form).getByLabelText("Name")).toHaveValue("Lee Kin");
       expect(calls.some((c) => c.route === "POST people")).toBe(false);
+      // S-1796: correcting the address clears the message, and Add then adds the person.
+      await user.clear(within(form).getByLabelText(/^Email/));
+      await user.type(within(form).getByLabelText(/^Email/), "lee@example.com");
+      expect(within(form).queryByRole("alert")).toBeNull();
+      expect(within(form).getByRole("button", { name: "Add" })).toBeEnabled();
+      await user.click(within(form).getByRole("button", { name: "Add" }));
+      await waitFor(() => expect(calls.some((c) => c.route === "POST people")).toBe(true));
+      expect(calls.find((c) => c.route === "POST people")!.body).toEqual({ full_name: "Lee Kin", aliases: [], side: "personal", relation: null, how_to_reach: { email: ["lee@example.com"] } });
     });
 
     test("a refusal of what is typed says so under the Name box it belongs to, not under the list or the button (G5c)", async () => {
@@ -1695,16 +1882,155 @@ describe("each screen", () => {
       expect(within(form).getByLabelText("Name")).toHaveAttribute("aria-describedby", said.id);
     });
 
-    test("a name that is one word is refused in words by the server's one rule, nothing is added, and the cursor stays in the Name box (S-0370)", async () => {
+    test.each([["Rosa"], ["李小龙"], ["Anna Bank"], ["BOB SMITH"], ["Jo (plumber)"]])("a name typed in the row is taken as it is, whatever it looks like: %s (S-2405)", async (typed) => {
+      const user = userEvent.setup();
+      const people: S["PersonView"][] = [];
+      const calls = personalOnly({
+        "GET people": () => [...people],
+        "POST people": (body: unknown) => {
+          people.push(person("PER-9", (body as S["PersonIn"]).full_name));
+          return { id: "PER-9" };
+        },
+      });
+      open();
+      const form = await addRow();
+      await user.type(within(form).getByLabelText("Name"), typed);
+      await user.click(within(form).getByRole("button", { name: "Add" }));
+      expect(await screen.findByRole("button", { name: `Remove ${typed}` })).toBeInTheDocument();
+      expect(calls.find((c) => c.route === "POST people")?.body).toMatchObject({ full_name: typed });
+      // The strict reading of a pasted list is not asked about a name typed on purpose.
+      expect(calls.some((c) => c.route === "POST setup/people-paste/preview")).toBe(false);
+      expect(within(form).getByLabelText("Name")).toHaveValue("");
+    });
+
+    test("a name with no letter in it is refused in words, nothing is added, and the cursor stays in the Name box (S-2405)", async () => {
       const user = userEvent.setup();
       const calls = personalOnly();
       open();
       const form = await addRow();
-      await user.type(within(form).getByLabelText("Name"), "Alex");
+      await user.type(within(form).getByLabelText("Name"), "555 0100");
       await user.click(within(form).getByRole("button", { name: "Add" }));
-      expect(await within(form).findByRole("alert")).toHaveTextContent("first and a last name");
+      expect(await within(form).findByRole("alert")).toHaveTextContent("That has no letters in it.");
       expect(calls.some((c) => c.route === "POST people")).toBe(false);
       expect(within(form).getByLabelText("Name")).toHaveFocus();
+    });
+
+    test("a word that can name a company gets a hint, from the setting's own words, and Add still works (S-2405)", async () => {
+      const user = userEvent.setup();
+      const calls = fakeApi(routes({ "POST people": () => ({ id: "PER-9" }) }, CORE.map((id) => step(id)), { step: "people" }, { company_words: ["bank", "store"] }));
+      open();
+      const form = await addRow();
+      const box = within(form).getByLabelText("Name");
+      await user.type(box, "Anna Banks");
+      expect(form.querySelector("[data-reads-as-company]")).toBeNull();
+      await user.type(box, "{Backspace}");
+      await waitFor(() => expect(box).toHaveAccessibleDescription("This can read as a company's name. It is added as a person."));
+      await user.click(within(form).getByRole("button", { name: "Add" }));
+      await waitFor(() => expect(calls.find((c) => c.route === "POST people")?.body).toMatchObject({ full_name: "Anna Bank" }));
+    });
+
+    test("the people ticked are added by the button at the foot, which says how many, and the next step opens (S-2403)", async () => {
+      const user = userEvent.setup();
+      const people: S["PersonView"][] = [];
+      let suggested = SUGGESTED;
+      const calls = fakeApi(
+        routes(
+          {
+            // The step is done once someone is added, as the server has it.
+            "GET setup": () => setupView(CORE.map((id) => step(id, id === "people" ? { done: people.length > 0 } : {})), { walkthrough: { open: true, step: "people" } }),
+            "GET people": () => [...people],
+            "GET setup/people-suggestions": () => suggested,
+            "POST setup/people-add": (body: unknown) => {
+              const { full_name, address } = body as { full_name: string; address: string };
+              people.push(person(`PER-${people.length + 1}`, full_name));
+              suggested = { people: suggested.people.filter((p) => p.address !== address) };
+              return { id: "PER-9" };
+            },
+          },
+          CORE.map((id) => step(id)),
+          { step: "people" },
+        ),
+      );
+      open();
+      await user.click(await screen.findByRole("checkbox", { name: "Casey Kin" }));
+      expect(screen.getByRole("button", { name: "Add 1 and go on" })).toBeEnabled();
+      await user.click(screen.getByRole("checkbox", { name: "Lee Kin" }));
+      expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Add 2 and go on" }));
+      expect(await screen.findByRole("heading", { level: 2, name: "Backups" }, { timeout: 5000 })).toBeInTheDocument();
+      expect(calls.filter((c) => c.route === "POST setup/people-add").map((c) => (c.body as { full_name: string }).full_name)).toEqual(["Casey Kin", "Lee Kin"]);
+      expect(calls.some((c) => c.route === "POST setup/people/skip")).toBe(false);
+    });
+
+    test("someone the foot's button couldn't add stays ticked and keeps the person on the step, with the reason (S-2403)", async () => {
+      const user = userEvent.setup();
+      let refuse = true;
+      personalOnly({
+        "GET setup/people-suggestions": () => SUGGESTED,
+        "POST setup/people-add": () => (refuse ? new Refuse(422, "The disk is full.") : { id: "PER-9" }),
+      });
+      open();
+      await user.click(await screen.findByRole("checkbox", { name: "Casey Kin" }));
+      await user.click(screen.getByRole("button", { name: "Add 1 and go on" }));
+      expect(await screen.findByText(/Casey Kin: The disk is full\./)).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 2, name: "People" })).toBeInTheDocument();
+      expect(screen.getByRole("checkbox", { name: "Casey Kin" })).toBeChecked();
+      refuse = false;
+      await user.click(screen.getByRole("button", { name: "Add 1 and go on" }));
+      expect(await screen.findByRole("heading", { level: 2, name: "Backups" }, { timeout: 5000 })).toBeInTheDocument();
+    });
+
+    test("someone ticked whose name is saved already is asked about before the step goes on; unticking them lets it go (S-2403)", async () => {
+      const user = userEvent.setup();
+      const calls = personalOnly({
+        "GET people": () => [person("P-7", "Casey Kin", { is_pm: false })],
+        "GET setup/people-suggestions": () => SUGGESTED,
+        "POST setup/people-add": () => new Refuse(409, "Casey Kin is saved already.", { "X-Cockpit-Needs": "on-file" }),
+      });
+      open();
+      await user.click(await screen.findByRole("checkbox", { name: "Casey Kin" }));
+      await user.click(screen.getByRole("button", { name: "Add 1 and go on" }));
+      expect(await screen.findByRole("button", { name: "That's them" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 2, name: "People" })).toBeInTheDocument();
+      expect(await screen.findByText("Say whether Casey Kin is the person you have saved, or untick them, to go on.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Add 1 and go on" })).toBeDisabled();
+      await user.click(screen.getByRole("checkbox", { name: "Casey Kin" }));
+      expect(screen.queryByRole("button", { name: "That's them" })).toBeNull();
+      expect(document.querySelector("[data-step-footer]")).not.toHaveTextContent("Say whether");
+      expect(calls.filter((c) => c.route === "POST setup/people-add")).toHaveLength(1);
+    });
+
+    test("a person typed in the row, or a pasted list not added, holds the button at the foot with the reason until it is added or cleared (S-2403)", async () => {
+      const user = userEvent.setup();
+      const calls = personalOnly();
+      open();
+      const form = await addRow();
+      const go = () => screen.getByRole("button", { name: "Skip for now" });
+      expect(go()).toBeEnabled();
+      await user.type(within(form).getByLabelText(/^Email/), "pat@example.com");
+      expect(go()).toBeDisabled();
+      expect(screen.getByText("Press Add for the person you typed, or clear the boxes, to go on.")).toBeInTheDocument();
+      await user.clear(within(form).getByLabelText(/^Email/));
+      expect(go()).toBeEnabled();
+      await user.click(screen.getByRole("button", { name: "Paste a list" }));
+      await user.type(screen.getByLabelText(/^One name per line/), "Casey Kin");
+      expect(go()).toBeDisabled();
+      expect(screen.getByText("Add the people in your pasted list, or clear its box, to go on.")).toBeInTheDocument();
+      expect(calls.some((c) => c.route === "POST setup/people/skip")).toBe(false);
+      await user.clear(screen.getByLabelText(/^One name per line/));
+      expect(go()).toBeEnabled();
+    });
+
+    test("going Back and coming again keeps who was ticked (S-2403)", async () => {
+      const user = userEvent.setup();
+      personalOnly({ "GET setup/people-suggestions": () => SUGGESTED });
+      open();
+      await user.click(await screen.findByRole("checkbox", { name: "Casey Kin" }));
+      await user.click(screen.getByRole("button", { name: "Back" }));
+      await screen.findByRole("heading", { level: 2, name: "Mail and calendar" }, { timeout: 5000 });
+      await user.click(screen.getByRole("button", { name: /^People/ }));
+      expect(await screen.findByRole("checkbox", { name: "Casey Kin" })).toBeChecked();
+      expect(screen.getByRole("button", { name: "Add 1 and go on" })).toBeEnabled();
     });
 
     test("a name typed while the last one is still being added stays in the Name box", async () => {
@@ -1769,7 +2095,7 @@ describe("each screen", () => {
 
     test("someone added with no relation can be given one from the list, including Someone else in the person's own words", async () => {
       const user = userEvent.setup();
-      const kin = { id: "PER-9", name: "Casey Kin", role: null, aliases: [], status: "active", is_pm: false, relation: null, side: "personal" };
+      const kin = { id: "PER-9", version: 1, name: "Casey Kin", role: null, aliases: [], status: "active", is_pm: false, relation: null, side: "personal" };
       const calls = personalOnly({ "GET people": () => [kin], "POST people/PER-9": () => ({ id: "PER-9" }) });
       open();
       const box = await screen.findByLabelText("How Casey Kin relates to you");
@@ -1779,7 +2105,7 @@ describe("each screen", () => {
       expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
       await user.type(words, "my dentist");
       await user.click(screen.getByRole("button", { name: "Save" }));
-      await waitFor(() => expect(calls.find((c) => c.route === "POST people/PER-9")?.body).toEqual({ relation: "my dentist" }));
+      await waitFor(() => expect(calls.find((c) => c.route === "POST people/PER-9")?.body).toEqual({ relation: "my dentist", read_version: 1 }));
     });
 
     const SUGGESTED = { people: [
@@ -1840,7 +2166,7 @@ describe("each screen", () => {
       ["not_yet", "Your mail has not been read yet"],
       ["working", "The assistant is reading who you deal with"],
       ["waiting", "is waiting for your go"],
-      ["looked", "looked at who you deal with in your mail and found no one to suggest"],
+      ["looked", "looked at who you deal with in your mail and found no one new you write to"],
       ["reading_more", "The rest of your year of mail is still being read"],
       ["too_little", "holds too little so far to tell who you deal with"],
     ])("with no offer and the look at %s the step says so in plain words, with no tick boxes and a way to add by hand", async (state, words) => {
@@ -1851,6 +2177,15 @@ describe("each screen", () => {
       expect(list).toHaveTextContent("Add anyone by hand below");
       expect(within(list).queryAllByRole("checkbox")).toHaveLength(0);
       expect(screen.getByRole("button", { name: "Paste a list" })).toBeInTheDocument();
+    });
+
+    test("people the assistant added are said with how many, never that it found no one, and there is nothing to tick (S-1975)", async () => {
+      personalOnly({ "GET setup/people-suggestions": () => ({ people: [], state: "looked", added: 2 }) });
+      open();
+      const list = await screen.findByRole("region", { name: "People you write to" });
+      expect(list).toHaveTextContent("added 2 people you write to");
+      expect(list).not.toHaveTextContent("found no one");
+      expect(within(list).queryAllByRole("checkbox")).toHaveLength(0);
     });
 
     test("with no offer and a first read waiting for the mail service, People says until when (S-0667)", async () => {
@@ -1984,6 +2319,23 @@ describe("each screen", () => {
       expect(box).toHaveAccessibleDescription("casey@example.com · 4 messages");
     });
 
+    test("typing a name that is already on the list says so and adds nobody until the person says it is someone else", async () => {
+      const user = userEvent.setup();
+      const calls = personalOnly({
+        "POST setup/people-paste/preview": () => ({ people: [{ name: "Pat Kin", relation: null, address: null, kind: "ask", matches: [] }], left_out: [] }),
+        "GET people": () => [person("P-7", "Pat Kin", { sides: ["PRJ-1"] })],
+        "POST people": () => ({ id: "P-8" }),
+      });
+      open();
+      const box = await screen.findByLabelText("Name");
+      await user.type(box, "Pat Kin");
+      await user.click(screen.getByRole("button", { name: /^Add$/ }));
+      expect(await screen.findByText(/^Pat Kin.* is saved already\. Is that them\?$/)).toBeInTheDocument();
+      expect(calls.some((c) => c.route === "POST people")).toBe(false);
+      await user.click(screen.getByRole("button", { name: "Someone else with the same name" }));
+      await waitFor(() => expect(calls.find((c) => c.route === "POST people")?.body).toMatchObject({ full_name: "Pat Kin", distinct: true }));
+    });
+
     test("Paste a list is a link under the add row that opens a box with the cursor in it; what will be added is shown first, then each is added, and what was on file is said", async () => {
       const user = userEvent.setup();
       const calls = personalOnly({
@@ -1995,7 +2347,7 @@ describe("each screen", () => {
           ],
           left_out: [],
         }),
-        "POST setup/people-paste": () => ({ added: ["Casey Kin", "Lee Kin"], skipped: ["Pat Kin"], asked: [], left_out: [] }),
+        "POST setup/people-paste": () => ({ added: ["Casey Kin", "Lee Kin"], updated: [], skipped: ["Pat Kin"], asked: [], waiting: "", left_out: [] }),
       });
       open();
       await user.click(await screen.findByRole("button", { name: "Paste a list" }));
@@ -2023,11 +2375,11 @@ describe("each screen", () => {
         "POST setup/people-paste/preview": () => ({
           people: [
             { name: "Casey Kin", relation: null, address: null, kind: "new", matches: [] },
-            { name: "Pat Kin", relation: null, address: null, kind: "ask", matches: [{ id: "p1", name: "Pat Kin", address: "pat@example.com", sides: ["Personal"] }] },
+            { name: "Pat Kin", relation: null, address: null, kind: "ask", matches: [{ key: "p1", id: "p1", name: "Pat Kin", address: "pat@example.com", sides: ["Personal"] }] },
           ],
           left_out: [],
         }),
-        "POST setup/people-paste": () => ({ added: ["Casey Kin", "Pat Kin"], skipped: [], asked: [], left_out: [] }),
+        "POST setup/people-paste": () => ({ added: ["Casey Kin", "Pat Kin"], updated: [], skipped: [], asked: [], waiting: "", left_out: [] }),
       });
       open();
       await user.click(await screen.findByRole("button", { name: "Paste a list" }));
@@ -2042,6 +2394,87 @@ describe("each screen", () => {
       expect(calls.find((c) => c.route === "POST setup/people-paste")!.body).toMatchObject({ answers: { "1": "someone_else" } });
     });
 
+    test("a pasted name that several people have asks which one, and what still waits stays in the box", async () => {
+      const user = userEvent.setup();
+      const matches = [
+        { key: "p1", id: "p1", name: "Pat Kin", address: "pat@example.com", sides: ["Personal"] },
+        { key: "p2", id: "p2", name: "Pat Kin", address: null, sides: ["Job one"] },
+      ];
+      const ask = { name: "Pat Kin", relation: null, address: "new@example.com", kind: "ask", matches };
+      const calls = personalOnly({
+        "POST setup/people-paste/preview": () => ({ people: [ask, { ...ask, address: "other@example.com" }], left_out: ["12345"] }),
+        "POST setup/people-paste": () => ({
+          added: [], updated: ["Pat Kin"], skipped: [], asked: ["Pat Kin"], waiting: "Pat Kin <other@example.com>", left_out: ["12345"],
+        }),
+      });
+      open();
+      await user.click(await screen.findByRole("button", { name: "Paste a list" }));
+      await user.type(screen.getByLabelText(/^One name per line/), "x");
+      await user.click(screen.getByRole("button", { name: "Show who will be added" }));
+      const pick = await screen.findByLabelText("Which of these is Pat Kin · new@example.com?");
+      await user.click(pick);
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+        "Choose an answer", "The same as Pat Kin · pat@example.com · Personal", "The same as Pat Kin · Job one", "No, someone else",
+      ]);
+      await user.click(screen.getByRole("option", { name: "The same as Pat Kin · Job one" }));
+      await user.click(screen.getByRole("button", { name: "Save your answers" }));
+      await waitFor(() => expect(calls.find((c) => c.route === "POST setup/people-paste")?.body).toMatchObject({ answers: { "0": "p2" } }));
+      const said = await screen.findByText(/what's new is on their entry: Pat Kin/);
+      expect(said).toHaveTextContent("Waiting for your answer, so not added: Pat Kin.");
+      expect(said).toHaveTextContent("Skipped 1 line that isn't a name: 12345");
+      expect(screen.getByLabelText(/^One name per line/)).toHaveValue("Pat Kin <other@example.com>");
+    });
+
+    test("a pasted list of people on the list already is offered, and what differs is said to stay as it is (S-2583)", async () => {
+      const user = userEvent.setup();
+      const on = { relation: null, address: null, kind: "on_file", matches: [] };
+      const calls = personalOnly({
+        "POST setup/people-paste/preview": () => ({
+          people: [
+            { ...on, name: "Casey Kin", gains: "side", stays: null },
+            { ...on, name: "Lee Kin", gains: "details", stays: null },
+            { ...on, name: "Pat Kin", gains: null, stays: "my aunt" },
+          ],
+          left_out: [],
+        }),
+        "POST setup/people-paste": () => ({ added: [], updated: ["Casey Kin", "Lee Kin"], skipped: ["Pat Kin"], kept: [{ name: "Pat Kin", stays: "my aunt" }], asked: [], waiting: "", left_out: [] }),
+      });
+      open();
+      await user.click(await screen.findByRole("button", { name: "Paste a list" }));
+      await user.type(screen.getByLabelText(/^One name per line/), "x");
+      await user.click(screen.getByRole("button", { name: "Show who will be added" }));
+      const preview = await screen.findByRole("region", { name: "People already on your list" });
+      expect(preview).toHaveTextContent("These will be put on Personal too: Casey Kin.");
+      expect(preview).toHaveTextContent("What's new will go on their entry: Lee Kin.");
+      expect(preview).toHaveTextContent("Already on your list: Pat Kin.");
+      expect(preview).toHaveTextContent("What they are to you stays as it is on your list: Pat Kin (my aunt).");
+      expect(preview).not.toHaveTextContent("No new names to add.");
+      expect(screen.getByRole("button", { name: "Skip for now" })).toBeDisabled();
+      await user.click(within(preview).getByRole("button", { name: "Update 2 people" }));
+      await waitFor(() => expect(calls.some((c) => c.route === "POST setup/people-paste")).toBe(true));
+      const said = await screen.findByRole("status");
+      expect(said).toHaveTextContent("Already on your list, and what's new is on their entry: Casey Kin, Lee Kin. Already on your list: Pat Kin. What they are to you stays as it is on your list: Pat Kin (my aunt).");
+      await waitFor(() => expect(screen.getByRole("button", { name: "Skip for now" })).toBeEnabled());
+    });
+
+    test("a pasted list that adds nothing says so and holds nothing back; changing it holds the button again (S-2583)", async () => {
+      const user = userEvent.setup();
+      personalOnly({
+        "POST setup/people-paste/preview": () => ({ people: [{ name: "Pat Kin", relation: null, address: null, kind: "on_file", matches: [], gains: null, stays: null }], left_out: [] }),
+      });
+      open();
+      await user.click(await screen.findByRole("button", { name: "Paste a list" }));
+      await user.type(screen.getByLabelText(/^One name per line/), "Pat Kin");
+      expect(screen.getByRole("button", { name: "Skip for now" })).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "Show who will be added" }));
+      const preview = await screen.findByRole("region", { name: "These will be added" });
+      expect(preview).toHaveTextContent("No new names to add.");
+      expect(within(preview).getByRole("button", { name: "Add 0 people" })).toBeDisabled();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Skip for now" })).toBeEnabled());
+      await user.click(within(preview).getByRole("button", { name: "Change the list" }));
+      expect(screen.getByRole("button", { name: "Skip for now" })).toBeDisabled();
+    });
+
     test("a pasted list with junk lines shows them as left out and adds only the people, with how they relate", async () => {
       const user = userEvent.setup();
       const calls = personalOnly({
@@ -2052,7 +2485,7 @@ describe("each screen", () => {
           ],
           left_out: ["12345", "!!!", `${WEB}example.com`],
         }),
-        "POST setup/people-paste": () => ({ added: ["Jody Kin", "Drew Kin"], skipped: [], asked: [], left_out: ["12345", "!!!", `${WEB}example.com`] }),
+        "POST setup/people-paste": () => ({ added: ["Jody Kin", "Drew Kin"], updated: [], skipped: [], asked: [], waiting: "", left_out: ["12345", "!!!", `${WEB}example.com`] }),
       });
       open();
       await user.click(await screen.findByRole("button", { name: "Paste a list" }));
@@ -2060,7 +2493,10 @@ describe("each screen", () => {
       await user.click(screen.getByRole("button", { name: "Show who will be added" }));
       const preview = await screen.findByRole("region", { name: "These will be added" });
       expect(within(preview).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Jody Kin · my sister", "Drew Kin · my accountant"]);
-      expect(preview).toHaveTextContent(`Left out, since they don't read as a person: 12345, !!!, ${WEB}example.com.`);
+      expect(preview).toHaveTextContent(`Skipped 3 lines that aren't names: 12345, !!!, ${WEB}example.com`);
+      // The preview stands above the form that adds one name (S-1337), and the skipped lines are counted and not ended with a stray stop.
+      expect(preview.compareDocumentPosition(screen.getByRole("form", { name: "Add someone" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(preview.textContent).not.toMatch(/ \.$/);
       await user.click(within(preview).getByRole("button", { name: "Change the list" }));
       expect(screen.getByLabelText(/^One name per line/)).toHaveValue("x");
       expect(calls.some((c) => c.route === "POST setup/people-paste")).toBe(false);
@@ -2082,7 +2518,7 @@ describe("each screen", () => {
 
     test("every person listed has a Remove that acts at once, and the toast's Undo puts them back", async () => {
       const user = userEvent.setup();
-      const kin = { id: "PER-9", name: "Casey Kin", role: null, aliases: [], status: "active", is_pm: false, relation: "my sister", side: "personal" };
+      const kin = { id: "PER-9", version: 1, name: "Casey Kin", role: null, aliases: [], status: "active", is_pm: false, relation: "my sister", side: "personal" };
       const calls = personalOnly({
         "GET people": () => [kin],
         "POST people/PER-9/remove": () => ({ ok: "PER-9" }),
@@ -2098,13 +2534,13 @@ describe("each screen", () => {
     test("a person added with no relation can be given one from the list", async () => {
       const user = userEvent.setup();
       const calls = personalOnly({
-        "GET people": () => [{ id: "PER-9", name: "Casey Kin", role: null, aliases: [], status: "active", is_pm: false, relation: null, side: "personal" }],
+        "GET people": () => [{ id: "PER-9", version: 1, name: "Casey Kin", role: null, aliases: [], status: "active", is_pm: false, relation: null, side: "personal" }],
         "POST people/PER-9": () => ({ ok: "PER-9" }),
       });
       open();
       await user.selectOptions(await screen.findByLabelText("How Casey Kin relates to you"), "landlord");
       await waitFor(() => expect(calls.some((c) => c.route === "POST people/PER-9")).toBe(true));
-      expect(calls.find((c) => c.route === "POST people/PER-9")!.body).toEqual({ relation: "our landlord" });
+      expect(calls.find((c) => c.route === "POST people/PER-9")!.body).toEqual({ relation: "our landlord", read_version: 1 });
     });
   });
 
@@ -2141,7 +2577,7 @@ describe("each screen", () => {
 
   test("People: someone added to a business or job with no part gets a box to set it, from that side's own list", async () => {
     const user = userEvent.setup();
-    const drew = { id: "PER-8", name: "Drew Kin", role: null, aliases: [], status: "active", is_pm: false, relation: null, side: "business", sides: ["PRJ-3"] };
+    const drew = { id: "PER-8", version: 1, name: "Drew Kin", role: null, aliases: [], status: "active", is_pm: false, relation: null, side: "business", sides: ["PRJ-3"] };
     const calls = fakeApi(
       routes(
         {
@@ -2158,7 +2594,7 @@ describe("each screen", () => {
     expect(within(await snapshotOf(box)).getAllByRole("option").map((o) => o.textContent)).toEqual(expect.arrayContaining(["customer", "supplier", "staff", "Something else"]));
     expect(within(await snapshotOf(box)).getAllByRole("option").map((o) => o.textContent)).not.toContain("manager");
     await user.selectOptions(box, "supplier");
-    await waitFor(() => expect(calls.find((c) => c.route === "POST people/PER-8")?.body).toEqual({ role: "supplier" }));
+    await waitFor(() => expect(calls.find((c) => c.route === "POST people/PER-8")?.body).toEqual({ role: "supplier", read_version: 1 }));
   });
 
   test("People: with no side of work, only the people in the person's life are asked, saved on the personal side", async () => {
@@ -2174,7 +2610,7 @@ describe("each screen", () => {
     const calls = fakeApi(routes({ "POST setup/people/skip": () => ({ ok: "people" }) }, CORE.map((id) => step(id)), { step: "people" }));
     open();
     await screenTitle();
-    await user.click(screen.getByRole("button", { name: "I'll do this later" }));
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
     // People is passed over in the one press: nothing is asked first.
     expect(await screen.findByRole("heading", { level: 2, name: "Backups" }, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -2198,11 +2634,11 @@ describe("each screen", () => {
     expect(calls.filter((c) => c.route === "POST setup/people/skip")).toHaveLength(1);
   });
 
-  test("a screen that is done offers Continue, not I'll do this later", async () => {
+  test("a screen that is done offers Continue, not Skip for now", async () => {
     fakeApi(routes({}, CORE.map((id) => step(id, id === "workspace" ? { done: true } : {}))));
     open();
     expect(await screen.findByRole("button", { name: "Continue" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "I'll do this later" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
   });
 });
 
@@ -2364,7 +2800,7 @@ describe("Mail and calendar", () => {
     const { calls, login } = service("on");
     open();
     const mine = await row();
-    expect(within(mine).getByText("On. Sign in to start reading.")).toBeInTheDocument();
+    expect(within(mine).getByText("Ready. Sign in to start reading.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Restart to finish connecting/ })).toBeNull();
     expect(within(mine).queryByRole("button", { name: /^Connect Service/ })).toBeNull();
     await user.click(within(mine).getByRole("button", { name: "Sign in to The account" }));
@@ -2373,15 +2809,17 @@ describe("Mail and calendar", () => {
     expect(calls.some((c) => c.route === "POST restart")).toBe(false);
   });
 
-  test("a service row says in plain words what it gives and who made it, with what it reaches behind a disclosure", async () => {
+  test("a service row says in plain words what it gives and who made it, with what it reaches behind a disclosure (S-1804)", async () => {
     service("on");
     open();
     const mine = await row();
     expect(within(mine).getByText("Reads your mail and calendar")).toBeInTheDocument();
-    // The reach details are not on the row until asked for, and they are in plain words; who made it is among them.
+    // The reach details are not on the row until asked for, and they are in plain words; who made it is among them. An add-on
+    // the product's own makers ship names the product as its maker, never the account it is published from.
     const reach = within(mine).getByText("What it can access").closest("details")!;
     expect(reach).not.toHaveAttribute("open");
-    expect(within(reach).getByText("Made by Example")).toBeInTheDocument();
+    expect(within(reach).getByText(`Made by ${en["app.name"]}`)).toBeInTheDocument();
+    expect(within(reach).queryByText("Made by Example")).toBeNull();
     expect(within(reach).getByText(/You sign in on the service's own page/)).toBeInTheDocument();
     expect(within(reach).getByText("Connects to: api.service.example.com")).toBeInTheDocument();
     for (const jargon of [/Signs in to/, /Internet:/, /Keys you provide/, /^account$/]) expect(mine.textContent).not.toMatch(jargon);
@@ -2461,7 +2899,11 @@ describe("Mail and calendar", () => {
     open();
     const box = await screen.findByRole("checkbox", { name: "Set aside newsletters, sales and mailing lists" });
     await waitFor(() => expect(box).toBeChecked());
-    expect(screen.getByText(/not the message body/)).toBeInTheDocument();
+    // With no account yet, the privacy sentence sits behind "What it can access", as on the service's card (S-1652).
+    const privacy = screen.getByText(/not the message body/).closest("details") as HTMLDetailsElement;
+    expect(privacy).toHaveAttribute("data-sorting-privacy");
+    expect(privacy.open).toBe(false);
+    expect(within(privacy).getByText("What it can access")).toBeInTheDocument();
     await user.click(box);
     await waitFor(() => expect(calls.some((c) => c.route === "POST settings")).toBe(true));
     expect(calls.find((c) => c.route === "POST settings")!.body).toEqual({
@@ -2478,7 +2920,7 @@ describe("Mail and calendar", () => {
       "GET packs": () => ({
         enabled: true,
         feeds: [],
-        available: [available("mail-addon", { publisher: "" })],
+        available: [available("mail-addon", { publisher: "", maintainers: false })],
         installed: [],
       }),
     });
@@ -2486,10 +2928,20 @@ describe("Mail and calendar", () => {
     expect(within(await row()).queryByText(/^Made by/)).toBeNull();
   });
 
+  test("an add-on someone else made names its publisher as the maker (S-1804)", async () => {
+    fakeApi({
+      ...routes({}, CORE.map((c) => step(c)), { step: "mail" }),
+      "GET packs": () => ({ enabled: true, feeds: [], available: [available("mail-addon", { maintainers: false })], installed: [] }),
+    });
+    open();
+    const reach = within(await row()).getByText("What it can access").closest("details")!;
+    expect(within(reach).getByText("Made by Example")).toBeInTheDocument();
+  });
+
   test("once signed in the account is a row that says what is read there and how it stands, and the service offers no Sign in", async () => {
     service("on", { signed: true });
     open();
-    const rows = await screen.findByRole("list", { name: "The accounts being read" });
+    const rows = await screen.findByRole("list", { name: "What you connected" });
     const mine = within(rows).getAllByRole("listitem");
     expect(mine).toHaveLength(1);
     expect(within(mine[0]).getByText("Your inbox and your calendar")).toBeInTheDocument();
@@ -2566,6 +3018,25 @@ describe("Mail and calendar", () => {
     expect(await screen.findByText(/1 of 2 accounts are connected\./)).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /^Sign in again/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign out me@example.com" })).toBeInTheDocument();
+  });
+
+  test("a sign-out that fails on the mail step names the account and that it is still signed in (S-2123)", async () => {
+    const user = userEvent.setup();
+    const { state } = service("on");
+    state.signed = false;
+    fakeApi({
+      ...routes({}, CORE.map((c) => step(c)), { step: "mail" }),
+      "GET packs": () => ({ enabled: true, feeds: [], available: [available("mail-addon", { installed_version: "1.0.0", enabled: true })], installed: [installedPack("mail-addon", { enabled: true, state: "enabled" })] }),
+      "GET sign-ins": () => [signIn("mail-addon/account", { status: "signed_in", several: true, account: "me@example.com", accounts: [{ key: "k1", address: "me@example.com", status: "signed_in", missing: [], acting: false }] })],
+      "GET watch": () => [source("i1", "Your inbox", { account: "me@example.com" })],
+      "DELETE sign-ins/mail-addon/account?account=k1": () => new Refuse(500, ""),
+      "DELETE sign-ins/mail-addon/account": () => new Refuse(500, ""),
+    });
+    open();
+    await user.click(await screen.findByRole("button", { name: "Sign out me@example.com" }));
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText(wholeText("Couldn't sign out of me@example.com. You are still signed in."))).toBeInTheDocument();
+    expect(screen.queryByText(/That didn't work/)).toBeNull();
   });
 
   test("signing out the only account returns the step to its start: the services to connect, no signed-out list, nothing said to be connected (S-0638)", async () => {
@@ -2664,7 +3135,7 @@ describe("Mail and calendar", () => {
     const step = block.closest(".mail-step") as HTMLElement;
     expect(step.firstElementChild).toBe(block);
     // The account is one row that says what is read there; the headline does not say it again.
-    expect(within(block).getByRole("list", { name: "The accounts being read" })).toBeInTheDocument();
+    expect(within(block).getByRole("list", { name: "What you connected" })).toBeInTheDocument();
     expect(within(block).getByText("Your inbox and your calendar")).toBeInTheDocument();
     expect(within(block).getByText(/Your mail and calendar are fetched when you sign in\. Without an AI account nothing in them is read/)).toBeInTheDocument();
     // That the reading waits for the first Go is said once on the screen, not again in the step's own lead line.
@@ -2711,8 +3182,8 @@ describe("Mail and calendar", () => {
     const line = (await screen.findByText(/The assistant looks at each message and sorts it itself; your rules only give it hints\./)).closest("[data-set-aside-line]") as HTMLElement;
     expect(screen.queryByRole("checkbox", { name: "Set aside newsletters, sales and mailing lists" })).toBeNull();
     // "Change" is a link in the accent colour, underlined, never plain grey text (Y01, G5c).
-    expect(within(line).getByRole("button", { name: "Change" }).className).toMatch(/link/);
-    await user.click(within(line).getByRole("button", { name: "Change" }));
+    expect(within(line).getByRole("button", { name: "Change how mail is sorted" }).className).toMatch(/link/);
+    await user.click(within(line).getByRole("button", { name: "Change how mail is sorted" }));
     expect(await within(line).findByRole("checkbox", { name: "Set aside newsletters, sales and mailing lists" })).toBeInTheDocument();
     expect(within(line).getByText(/not the message body/)).toBeInTheDocument();
   });
@@ -2761,7 +3232,7 @@ describe("Mail and calendar", () => {
     let fail = true;
     const { calls } = ticks(async () => (fail ? new Refuse(500, "") : undefined));
     open();
-    await user.click(await screen.findByRole("button", { name: "Change" }));
+    await user.click(await screen.findByRole("button", { name: "Change how mail is sorted" }));
     const sorting = await screen.findByRole("checkbox", { name: "Set aside newsletters, sales and mailing lists" });
     await user.click(sorting);
     const problem = await screen.findByRole("alert");
@@ -2773,7 +3244,7 @@ describe("Mail and calendar", () => {
 
   /** Two sign-ins of one service, each with an inbox and a calendar, and a job and a business beside Personal. Ticks save
    * through the settings route, which keeps the list of sources. */
-  function twoAccounts(accounts: string[] = ["sam@example.com", "pat@example.com"], expired?: string, level?: "restricted", edit: (s: S["WatchSourceView"]) => S["WatchSourceView"] = (x) => x) {
+  function twoAccounts(accounts: string[] = ["sam@example.com", "pat@example.com"], expired?: string, level?: "restricted", edit: (s: S["WatchSourceView"]) => S["WatchSourceView"] = (x) => x, aiDone = false) {
     service("on", { signed: true });
     const state = {
       sources: accounts.flatMap((_, i) => [
@@ -2783,9 +3254,9 @@ describe("Mail and calendar", () => {
       later: false,
     };
     const calls = fakeApi({
-      ...routes({}, CORE.map((c) => step(c)), { step: "mail" }),
+      ...routes({}, CORE.map((c) => (aiDone && c === "ai" ? step(c, { done: true }) : step(c))), { step: "mail" }),
       // The confirmed "I'll say later" is kept by the server with the setup's other answers.
-      "GET setup": () => setupView(CORE.map((c) => step(c)), { sides_later: state.later, walkthrough: { open: true, step: "mail" } }),
+      "GET setup": () => setupView(CORE.map((c) => (aiDone && c === "ai" ? step(c, { done: true }) : step(c))), { sides_later: state.later, walkthrough: { open: true, step: "mail" } }),
       "POST setup/mail_sides/skip": () => ((state.later = true), { ok: "mail_sides" }),
       "POST setup/mail_sides/reopen": () => ((state.later = false), { ok: "mail_sides" }),
       "GET packs": () => ({
@@ -2831,7 +3302,7 @@ describe("Mail and calendar", () => {
     const user = userEvent.setup();
     const { state } = twoAccounts(["sam@example.com"]);
     open();
-    const rows = await screen.findByRole("list", { name: "The accounts being read" });
+    const rows = await screen.findByRole("list", { name: "What you connected" });
     const mine = within(rows).getAllByRole("listitem");
     expect(mine).toHaveLength(1);
     expect(within(mine[0]).getByText("Your inbox and your calendar")).toBeInTheDocument();
@@ -2854,7 +3325,7 @@ describe("Mail and calendar", () => {
     const user = userEvent.setup();
     const { state } = twoAccounts();
     open();
-    const rows = await screen.findByRole("list", { name: "The accounts being read" });
+    const rows = await screen.findByRole("list", { name: "What you connected" });
     const [sam, pat] = within(rows).getAllByRole("listitem");
     expect(screen.getAllByRole("group", { name: "What is this account for?" })).toHaveLength(2);
     await user.click(within(sam).getByRole("radio", { name: SHOP }));
@@ -2862,11 +3333,24 @@ describe("Mail and calendar", () => {
     expect(within(pat).getAllByRole("radio").every((r) => !(r as HTMLInputElement).checked)).toBe(true);
   });
 
+  test("a third account is asked what it is for too, and its pick shows on its own row (S-1652)", async () => {
+    const user = userEvent.setup();
+    const { state } = twoAccounts(["sam@example.com", "pat@example.com", "lee@example.com"]);
+    open();
+    const rows = await screen.findByRole("list", { name: "What you connected" });
+    const all = within(rows).getAllByRole("listitem");
+    expect(all).toHaveLength(3);
+    for (const row of all) expect(within(row).getByRole("group", { name: "What is this account for?" })).toBeInTheDocument();
+    await user.click(within(all[2]).getByRole("radio", { name: SHOP }));
+    await waitFor(() => expect(state.sources.filter((x) => x.id === "i2" || x.id === "c2").map((x) => x.sides)).toEqual([["PRJ-3"], ["PRJ-3"]]));
+    await waitFor(() => expect(within(all[2]).getByRole("radio", { name: SHOP })).toBeChecked());
+  });
+
   test("Continue waits for every account to be answered, and I'll say later, once confirmed, goes on and shows the account as not assigned", async () => {
     const user = userEvent.setup();
     twoAccounts(["sam@example.com"]);
     open();
-    const rows = await screen.findByRole("list", { name: "The accounts being read" });
+    const rows = await screen.findByRole("list", { name: "What you connected" });
     const next = screen.getByRole("button", { name: "Continue" });
     expect(next).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "I'll say later" }));
@@ -2881,17 +3365,32 @@ describe("Mail and calendar", () => {
     expect(screen.queryByRole("button", { name: "I'll say later" })).toBeNull();
   });
 
+  test("an account whose inbox and calendar are on different sides shows no pick, keeps Continue off and says where its mail goes now; one with none says it goes to no side (S-1685)", async () => {
+    const sides: Record<string, string[]> = { i0: [PERSONAL], c0: ["PRJ-3"] };
+    const { state } = twoAccounts(["sam@example.com", "pat@example.com"], undefined, undefined, (x) => (sides[x.id] ? { ...x, sides: sides[x.id] } : x));
+    state.sources = state.sources.map((x) => (sides[x.id as string] ? { ...x, sides: sides[x.id as string] } : x));
+    open();
+    const rows = await screen.findByRole("list", { name: "What you connected" });
+    const [sam, pat] = within(rows).getAllByRole("listitem");
+    await waitFor(() => expect(within(sam).getByText(`Now Your inbox goes to Personal; Your calendar goes to ${SHOP}. Pick one for the whole account.`)).toBeInTheDocument());
+    expect(within(sam).getAllByRole("radio").every((r) => !(r as HTMLInputElement).checked)).toBe(true);
+    expect(within(pat).getByText("Until you pick one, its mail and calendar go to no side.")).toBeInTheDocument();
+    // Neither account shows a pick, so the step can't go on past them.
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(screen.getByText("Say what each account is for to go on (2 still to say), or skip this step.")).toBeInTheDocument();
+  });
+
   test("a confirmed I'll say later is still confirmed when the step is opened again after Back and Continue (H4-08)", async () => {
     const user = userEvent.setup();
     twoAccounts(["sam@example.com"]);
     const first = open();
-    await screen.findByRole("list", { name: "The accounts being read" });
+    await screen.findByRole("list", { name: "What you connected" });
     await user.click(screen.getByRole("button", { name: "I'll say later" }));
     await user.click(within(await screen.findByRole("dialog", { name: "Leave these accounts not assigned?" })).getByRole("button", { name: "Leave it out" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
     first.unmount();
     open();
-    const rows = await screen.findByRole("list", { name: "The accounts being read" });
+    const rows = await screen.findByRole("list", { name: "What you connected" });
     await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
     expect(within(rows).getByText("Not assigned")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "I'll say later" })).toBeNull();
@@ -2900,7 +3399,7 @@ describe("Mail and calendar", () => {
   test("one account is one row that says what is read there and carries its own question about who it is for", async () => {
     twoAccounts(["sam@example.com"]);
     open();
-    const rows = await screen.findByRole("list", { name: "The accounts being read" });
+    const rows = await screen.findByRole("list", { name: "What you connected" });
     const mine = within(rows).getAllByRole("listitem");
     expect(mine).toHaveLength(1);
     expect(within(mine[0]).getByText("Your inbox and your calendar")).toBeInTheDocument();
@@ -2912,6 +3411,7 @@ describe("Mail and calendar", () => {
   test("while anything is still being read a line beside Continue says the mail keeps coming in, and an account's card says what its read is doing, the second as the first (S-0667, H5-08, H5-10, H5-12)", async () => {
     const { state } = twoAccounts(["sam@example.com", "pat@example.com"], undefined, undefined, (x) =>
       x.account === "pat@example.com" && x.reads?.[0] === "mail" ? { ...x, read_at: null, last: { started_at: "2026-11-19T19:00:00Z", outcome: "throttled", retry_at: RETRY, new: 0, changed: 0, removed: 0, skipped: {} } } : { ...x, read_at: "2026-11-19T18:00:00Z" },
+      true,
     );
     state.later = true;
     open();
@@ -2922,12 +3422,25 @@ describe("Mail and calendar", () => {
     expect(await screen.findByText("Your mail keeps coming in while you go on. The next screen shows where it is.")).toBeInTheDocument();
   });
 
+  test("the line about what keeps coming in names what is connected: a calendar alone is never called mail, and with no AI account no next screen is promised (S-1969)", async () => {
+    const unread = (x: S["WatchSourceView"]) => (x.reads?.[0] === "mail" ? { ...x, enabled: false } : { ...x, read_at: null, last: null });
+    const { state } = twoAccounts(["sam@example.com"], undefined, undefined, unread, true);
+    state.later = true;
+    const first = open();
+    expect(await screen.findByText("Your calendar keeps coming in while you go on. The next screen shows where it is.")).toBeInTheDocument();
+    first.unmount();
+    const without = twoAccounts(["sam@example.com"], undefined, undefined, (x) => ({ ...x, read_at: null, last: null }));
+    without.state.later = true;
+    open();
+    expect(await screen.findByText("Your mail keeps coming in while you go on.")).toBeInTheDocument();
+  });
+
   test("an account whose full-read question is unanswered makes Continue ask first, and going on without choosing goes on (S-0667, H5-12)", async () => {
     const user = userEvent.setup();
     const { state } = twoAccounts(["sam@example.com"], undefined, undefined, (x) => ({ ...x, read_at: "2026-11-19T18:00:00Z", full_read_open: x.id === "i0" ? true : undefined }));
     state.later = true;
     open();
-    await screen.findByRole("list", { name: "The accounts being read" });
+    await screen.findByRole("list", { name: "What you connected" });
     await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(await screen.findByRole("heading", { name: "Go on without choosing how far back to read?" })).toBeInTheDocument();
@@ -2935,11 +3448,11 @@ describe("Mail and calendar", () => {
     expect(screen.queryByRole("heading", { name: "Go on without choosing how far back to read?" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Continue" }));
     await user.click(await screen.findByRole("button", { name: "Go on without choosing" }));
-    await waitFor(() => expect(screen.queryByRole("list", { name: "The accounts being read" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("list", { name: "What you connected" })).toBeNull());
   });
 
   test("two accounts: the reading is one row per account, with its address and what is read there", async () => {
-    twoAccounts();
+    twoAccounts(undefined, undefined, undefined, undefined, true);
     open();
     const rows = await screen.findByRole("list", { name: "The accounts being read" });
     expect(screen.getByText("Helper is reading 2 accounts.")).toBeInTheDocument();
@@ -2950,10 +3463,19 @@ describe("Mail and calendar", () => {
     expect(screen.queryByText(/Tick every one it serves/)).toBeNull();
   });
 
+  test("with no AI account the accounts are said to be connected, never to be read", async () => {
+    twoAccounts();
+    open();
+    await screen.findByRole("list", { name: "What you connected" });
+    expect(screen.getByText("2 accounts connected.")).toBeInTheDocument();
+    expect(screen.queryByText(/is reading 2 accounts/)).toBeNull();
+    expect(screen.getByText(/Without an AI account nothing in them is read/)).toBeInTheDocument();
+  });
+
   test("an account that needs signing in again is the shared row with its state and Sign in again, not Connected", async () => {
     twoAccounts(["sam@example.com", "pat@example.com"], "pat@example.com");
     open();
-    const rows = await screen.findByRole("list", { name: "The accounts being read" });
+    const rows = await screen.findByRole("list", { name: "What you connected" });
     const [sam, pat] = within(rows).getAllByRole("listitem");
     expect(sam).toHaveTextContent("Connected");
     expect(pat).not.toHaveTextContent("Connected");
@@ -2969,7 +3491,7 @@ describe("Mail and calendar", () => {
   });
 
   test("with every account connected the service is said once above the rows and the rows do not repeat it (G5c)", async () => {
-    twoAccounts(["sam@example.com", "pat@example.com"], undefined, "restricted");
+    twoAccounts(["sam@example.com", "pat@example.com"], undefined, "restricted", undefined, true);
     open();
     const rows = await screen.findByRole("list", { name: "The accounts being read" });
     for (const row of within(rows).getAllByRole("listitem")) {
@@ -3025,8 +3547,8 @@ describe("Mail and calendar", () => {
         ]),
     });
     open();
-    const rows = () => within(screen.getByRole("list", { name: "The accounts being read" })).getAllByRole("listitem");
-    await screen.findByRole("list", { name: "The accounts being read" });
+    const rows = () => within(screen.getByRole("list", { name: "What you connected" })).getAllByRole("listitem");
+    await screen.findByRole("list", { name: "What you connected" });
     expect(rows()).toHaveLength(1);
     const before = document.body.textContent?.length ?? 0;
     // Nothing about adding is on the page before the button is pressed.
@@ -3171,6 +3693,25 @@ describe("Mail and calendar", () => {
     expect(screen.queryByRole("form", { name: "Add mail, calendar or folder" })).toBeNull();
   });
 
+  test("a list of add-ons that couldn't be read is said so with its reason, never as an add-on not installed, and Try again brings the sign-in (S-2098)", async () => {
+    const user = userEvent.setup();
+    const feed = { domain: "lists.example.com", read_at: null, error: "Offline: this computer couldn't reach it", notes: [], signed: false, unsigned_own: false };
+    fakeApi({
+      ...routes({}, CORE.map((c) => step(c)), { step: "mail" }),
+      "GET packs": () => ({ enabled: true, feeds: [feed], available: [], installed: [] }),
+      "POST packs/refresh": () => ({ enabled: true, feeds: [{ ...feed, error: null }], available: [available("mail-addon")], installed: [] }),
+    });
+    open();
+    const none = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-mail-none]");
+      expect(found?.textContent).toContain("the list of add-ons couldn't be read. Offline: this computer couldn't reach it.");
+      return found!;
+    });
+    expect(none).not.toHaveTextContent("isn't installed yet");
+    await user.click(within(none).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Service mail-addon")).toBeInTheDocument();
+  });
+
   test("with no service listed and nothing read the step is one sentence and one button, and the way out is the step's own skip", async () => {
     const user = userEvent.setup();
     fakeApi({ ...routes({}, CORE.map((c) => step(c)), { step: "mail" }), "GET watch/kinds": () => [], "GET watch/authors": () => [] });
@@ -3220,6 +3761,338 @@ describe("Mail and calendar", () => {
     expect(within(form).getByText("About the mailbox")).toBeInTheDocument();
   });
 
+  /** A server whose list of connections grows with each one added, as the real one's does: a mailbox by its address (its sent mail with
+   * it), a calendar by its label. */
+  const growing = (start: S["WatchSourceView"][] = []) => {
+    const list = [...start];
+    return {
+      "GET watch/kinds": () => [MAILBOX_KIND],
+      "GET watch/authors": () => [],
+      "GET watch/mail-services": () => [
+        { id: "svc", name: "Example Mail", user_hint: "", app_password_steps: ["Make one."], app_password_page: "", calendar_steps: ["Copy the private address."] },
+        { id: "plain", name: "Plain Mail", user_hint: "", app_password_steps: ["Make one."], app_password_page: "", calendar_steps: [] },
+      ],
+      "GET watch": () => [...list],
+      "POST watch/sources": (body: unknown) => {
+        const asked = body as S["WatchSourceIn"];
+        const label = asked.label ?? "";
+        list.push(source(label, label, { connector: asked.connector, connector_label: asked.connector, reads: [asked.connector === "calendar" ? "calendar" : "mail"] }));
+        return { changes: [], fingerprint: "fp-2", needs_restart: false };
+      },
+    };
+  };
+  const MAILBOX_KIND = {
+    name: "mailbox",
+    label: "Your mailbox (address and app password)",
+    plugin: null,
+    first_run: "intake",
+    reads: ["mail"],
+    items: [{ key: "host", file: "source", group: "", description: "The mail server's name.", type: "text", options: [], value: "", default: "", source: "default", locked: false, basic: false, editable: true }],
+  };
+  /** Connects a mailbox by its service, in the step or in the panel over it. */
+  const connectMailbox = async (user: ReturnType<typeof userEvent.setup>, where: HTMLElement, address: string, service = "svc") => {
+    await user.selectOptions(await within(where).findByLabelText("Mail service"), service);
+    await user.type(within(where).getByLabelText("Your address"), address);
+    await user.type(within(where).getByLabelText("App password"), "app-pass-value");
+    await user.click(within(where).getByRole("button", { name: /^Connect (Example|Plain) Mail$/ }));
+  };
+
+  /** A mailbox connected with an app password, as the server lists it: its inbox, and its sent mail as a part of it. */
+  const withSent = (over: Partial<S["WatchSourceView"]> = {}) => [
+    source("mailbox-1", "ada@example.com", { connector: "mailbox", ...over }),
+    source("mailbox-1-sent", "ada@example.com, sent", { connector: "mailbox", author: "PER-1", mailbox: "mailbox-1", ...over }),
+  ];
+
+  test("a mailbox and its sent mail are one row with one question, and the reason under Continue names it, never an id (S-2404)", async () => {
+    fakeApi({ ...routes({ "GET setup/business": () => stateWith([side("PRJ-3", "business", SHOP, true)]) }, CORE.map((c) => step(c)), { step: "mail" }), ...growing(withSent()) });
+    open();
+    const rows = await screen.findByRole("list", { name: /^(The accounts being read|What you connected)$/ });
+    expect(within(rows).getAllByRole("listitem")).toHaveLength(1);
+    expect(rows).toHaveTextContent("Your inbox and the mail you sent");
+    expect(within(rows).getAllByRole("button", { name: /^Remove / })).toHaveLength(1);
+    expect(await screen.findByText("Say what ada@example.com is for to go on, or skip this step.")).toBeInTheDocument();
+    expect(screen.queryByText(/mailbox-1/)).toBeNull();
+  });
+
+  test("a mailbox connected with an app password offers how far back to read on its row, for its sent mail too (S-2552)", async () => {
+    const reach = { days: 30, count: 12, estimate_usd: 0.4, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 };
+    const user = userEvent.setup();
+    const calls = fakeApi({
+      ...routes({}, CORE.map((c) => step(c)), { step: "mail" }),
+      ...growing(withSent({ full_read_open: true, read_at: "2026-11-19T18:00:00Z" })),
+      "GET watch/mailbox-1/full-read": () => ({ answered: null, options: [reach] }),
+      "GET watch/mailbox-1-sent/full-read": () => ({ answered: null, options: [{ ...reach, count: 5 }] }),
+    });
+    open();
+    const rows = await screen.findByRole("list", { name: /^(The accounts being read|What you connected)$/ });
+    await user.click(await within(rows).findByRole("combobox", { name: "Read in full from: ada@example.com" }));
+    expect(await screen.findByRole("option", { name: /1 month: 17 more messages/ })).toBeInTheDocument();
+    expect(calls.filter((c) => c.route.endsWith("/full-read")).map((c) => c.route)).toEqual(["GET watch/mailbox-1/full-read", "GET watch/mailbox-1-sent/full-read"]);
+  });
+
+  test("the first mailbox's calendar is offered under its row once it is listed, until it is answered (S-2402)", async () => {
+    const user = userEvent.setup();
+    const calls = fakeApi({ ...routes({}, CORE.map((c) => step(c)), { step: "mail" }), ...growing() });
+    open();
+    await connectMailbox(user, document.body, "ada@example.com");
+    const rows = await screen.findByRole("list", { name: /^(The accounts being read|What you connected)$/ });
+    const offer = await within(rows).findByRole("group", { name: "Add your calendar too" });
+    expect(offer.closest("li")).toHaveTextContent("ada@example.com");
+    const box = within(offer).getByLabelText("The calendar's private address");
+    await waitFor(() => expect(box).toHaveFocus());
+    // Something typed and not added is never left behind by Continue; it is said, and either answer frees it.
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+    await user.type(box, "private-address");
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(screen.getByText("Choose Add calendar or Not now above to go on.")).toBeInTheDocument();
+    await user.click(within(offer).getByRole("button", { name: "Add calendar" }));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Add your calendar too" })).toBeNull());
+    expect(calls.filter((c) => c.route === "POST watch/sources").map((c) => (c.body as S["WatchSourceIn"]).connector)).toEqual(["mailbox", "calendar"]);
+    expect(await within(rows).findByRole("button", { name: "Remove Example Mail calendar" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+  });
+
+  test("a mailbox added in the panel closes it and offers its calendar under its own row; one with no calendar steps offers none (S-2402)", async () => {
+    const user = userEvent.setup();
+    fakeApi({ ...routes({}, CORE.map((c) => step(c)), { step: "mail" }), ...growing([source("first", "first@example.com", { connector: "mailbox", reads: ["mail"] })]) });
+    open();
+    await user.click(await screen.findByRole("button", { name: "Connect another account" }));
+    await connectMailbox(user, await screen.findByRole("dialog"), "ada@example.com");
+    const offer = await screen.findByRole("group", { name: "Add your calendar too" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(offer.closest("li")).toHaveTextContent("ada@example.com");
+    await waitFor(() => expect(within(offer).getByLabelText("The calendar's private address")).toHaveFocus());
+    // Another one connected before the first offer is answered leaves that offer where it is.
+    await user.click(screen.getByRole("button", { name: "Connect another account" }));
+    await connectMailbox(user, await screen.findByRole("dialog"), "plain@example.com", "plain");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByRole("button", { name: "Remove plain@example.com" })).toBeInTheDocument();
+    expect(screen.getAllByRole("group", { name: "Add your calendar too" })).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    expect(screen.queryByRole("group", { name: "Add your calendar too" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+  });
+
+  test("Another mailbox in the panel goes straight to the mailbox's own fields too (S-2402)", async () => {
+    const user = userEvent.setup();
+    fakeApi({ ...routes({}, CORE.map((c) => step(c)), { step: "mail" }), ...growing([source("first", "first@example.com", { connector: "mailbox", reads: ["mail"] })]) });
+    open();
+    await user.click(await screen.findByRole("button", { name: "Connect another account" }));
+    await user.selectOptions(await within(await screen.findByRole("dialog")).findByLabelText("Mail service"), "other");
+    const form = await screen.findByRole("form", { name: "Add mail, calendar or folder" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(form).getByLabelText("Mail server")).toBeInTheDocument();
+    expect(within(form).queryByRole("radio")).toBeNull();
+    expect(within(form).queryByLabelText("Mail service")).toBeNull();
+  });
+
+  /** Opens the form that adds a connection over the mail step, at the mailbox's own fields when `kind` says so. */
+  const openForm = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole("button", { name: /^(Connect one|Add mail, calendar or folder)$/ }));
+    return screen.findByRole("form", { name: "Add mail, calendar or folder" });
+  };
+
+  test.each([
+    ["Back", "Your AI account"],
+    ["Skip for now", "People"],
+    ["the step list", "Backups"],
+  ])("the form that adds a connection goes with the mail step: %s shows the next screen's own content (S-2403)", async (way, title) => {
+    const user = userEvent.setup();
+    fakeApi({ ...routes({ ...WITH_SERVICE, "POST setup/mail/skip": () => ({ ok: "mail" }) }, CORE.map((c) => step(c)), { step: "mail" }), ...growing() });
+    open();
+    await openForm(user);
+    if (way === "Back") await user.click(screen.getByRole("button", { name: "Back" }));
+    else if (way === "the step list") await user.click(screen.getByRole("button", { name: /^Backups/ }));
+    else {
+      await user.click(screen.getByRole("button", { name: "Skip for now" }));
+      await user.click(await screen.findByRole("button", { name: "Leave it out" }));
+    }
+    expect(await screen.findByRole("heading", { level: 2, name: title }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "Add mail, calendar or folder" })).toBeNull();
+    if (title === "People") expect(await screen.findByRole("form", { name: "Add someone" })).toBeInTheDocument();
+    // Nothing was typed, so nothing was asked; and the form does not wait on the mail step either.
+    expect(screen.queryByText("Discard what you typed?")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^Mail and calendar/ }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Mail and calendar" }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "Add mail, calendar or folder" })).toBeNull();
+  });
+
+  test.each([
+    ["Back", "Your AI account"],
+    ["Skip for now", "People"],
+    ["the step list", "Backups"],
+  ])("with something typed in the form, %s asks before it goes, and Keep editing keeps it (S-2403)", async (way, title) => {
+    const user = userEvent.setup();
+    const calls = fakeApi({ ...routes({ ...WITH_SERVICE, "POST setup/mail/skip": () => ({ ok: "mail" }) }, CORE.map((c) => step(c)), { step: "mail" }), ...growing() });
+    open();
+    const form = await openForm(user);
+    // The two boxes of a mail service count as typed, as the form's own do.
+    await user.selectOptions(await within(form).findByLabelText("Mail service"), "svc");
+    await user.type(within(form).getByLabelText("Your address"), "ada@example.com");
+    const leave = async () => {
+      if (way === "Back") await user.click(screen.getByRole("button", { name: "Back" }));
+      else if (way === "the step list") await user.click(screen.getByRole("button", { name: /^Backups/ }));
+      else {
+        await user.click(screen.getByRole("button", { name: "Skip for now" }));
+        await user.click(await screen.findByRole("button", { name: "Leave it out" }));
+      }
+      return screen.findByRole("dialog", { name: "Discard what you typed?" });
+    };
+    const ask = await leave();
+    expect(within(ask).getByRole("button", { name: "Keep editing" })).toHaveFocus();
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+    expect(screen.getByLabelText("Your address")).toHaveValue("ada@example.com");
+    expect(calls.some((c) => c.route === "POST setup/mail/skip")).toBe(false);
+    await user.click(within(await leave()).getByRole("button", { name: "Discard" }));
+    expect(await screen.findByRole("heading", { level: 2, name: title }, { timeout: 5000 })).toBeInTheDocument();
+    expect(calls.some((c) => c.route === "POST setup/mail/skip")).toBe(way === "Skip for now");
+  });
+
+  /** Leaves the mail step one of its ways; "Skip for now" confirms leaving it out first. */
+  const leaveBy = async (user: ReturnType<typeof userEvent.setup>, way: string) => {
+    if (way === "the step list") await user.click(screen.getByRole("button", { name: /^Backups/ }));
+    else await user.click(screen.getByRole("button", { name: way }));
+    if (way === "Skip for now") await user.click(await screen.findByRole("button", { name: "Leave it out" }));
+  };
+
+  test.each([
+    ["Back", "Your AI account", {}],
+    ["Skip for now", "People", {}],
+    ["the step list", "Backups", {}],
+    ["Continue", "People", { skipped: true }],
+  ])("with an address and a password typed on the step itself, %s asks before they go, and Keep editing keeps both (S-2590)", async (way, title, state) => {
+    const user = userEvent.setup();
+    const calls = fakeApi({
+      ...routes({ ...WITH_SERVICE, "POST setup/mail/skip": () => ({ ok: "mail" }) }, CORE.map((c) => step(c, c === "mail" ? state : {})), { step: "mail" }),
+      ...growing(),
+    });
+    open();
+    await user.selectOptions(await screen.findByLabelText("Mail service"), "svc");
+    await user.type(screen.getByLabelText("Your address"), "ada@example.com");
+    await user.type(screen.getByLabelText("App password"), "app-pass-value");
+    await leaveBy(user, way);
+    await user.click(within(await screen.findByRole("dialog", { name: "Discard what you typed?" })).getByRole("button", { name: "Keep editing" }));
+    expect(screen.getByLabelText("Your address")).toHaveValue("ada@example.com");
+    expect(screen.getByLabelText("App password")).toHaveValue("app-pass-value");
+    expect(calls.some((c) => c.route === "POST setup/mail/skip")).toBe(false);
+    await leaveBy(user, way);
+    await user.click(within(await screen.findByRole("dialog", { name: "Discard what you typed?" })).getByRole("button", { name: "Discard" }));
+    expect(await screen.findByRole("heading", { level: 2, name: title }, { timeout: 5000 })).toBeInTheDocument();
+    // It is gone, as said: coming back finds the boxes empty.
+    await user.click(screen.getByRole("button", { name: /^Mail and calendar/ }));
+    expect(await screen.findByLabelText("Mail service")).toHaveValue("");
+  });
+
+  test("a mail service picked with nothing typed is left without a question (S-2590)", async () => {
+    const user = userEvent.setup();
+    fakeApi({ ...routes(WITH_SERVICE, CORE.map((c) => step(c)), { step: "mail" }), ...growing() });
+    open();
+    await user.selectOptions(await screen.findByLabelText("Mail service"), "svc");
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Your AI account" }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByText("Discard what you typed?")).toBeNull();
+  });
+
+  test("a look at Another mailbox and back keeps what was typed on the step (S-2590)", async () => {
+    const user = userEvent.setup();
+    fakeApi({ ...routes(WITH_SERVICE, CORE.map((c) => step(c)), { step: "mail" }), ...growing() });
+    open();
+    await user.selectOptions(await screen.findByLabelText("Mail service"), "svc");
+    await user.type(screen.getByLabelText("Your address"), "ada@example.com");
+    await user.selectOptions(screen.getByLabelText("Mail service"), "other");
+    const form = await screen.findByRole("form", { name: "Add mail, calendar or folder" });
+    await user.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByLabelText("Mail service")).toHaveValue("svc");
+    expect(screen.getByLabelText("Your address")).toHaveValue("ada@example.com");
+  });
+
+  test("the panel over the step asks before it closes on something typed, and connecting asks nothing (S-2590)", async () => {
+    const user = userEvent.setup();
+    fakeApi({ ...routes({}, CORE.map((c) => step(c)), { step: "mail" }), ...growing([source("first", "first@example.com", { connector: "mailbox", reads: ["mail"] })]) });
+    open();
+    await user.click(await screen.findByRole("button", { name: "Connect another account" }));
+    const panel = await screen.findByRole("dialog");
+    await user.selectOptions(await within(panel).findByLabelText("Mail service"), "plain");
+    await user.type(within(panel).getByLabelText("Your address"), "ada@example.com");
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: "Keep editing" }));
+    expect(screen.getByLabelText("Your address")).toHaveValue("ada@example.com");
+    await user.type(screen.getByLabelText("App password"), "app-pass-value");
+    await user.click(screen.getByRole("button", { name: "Connect Plain Mail" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByRole("button", { name: "Remove ada@example.com" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Your AI account" }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByText("Discard what you typed?")).toBeNull();
+  });
+
+  test("an account that lands while something is typed for another mailbox leaves it in sight (S-2590)", async () => {
+    const user = userEvent.setup();
+    const list: S["WatchSourceView"][] = [];
+    fakeApi({ ...routes(WITH_SERVICE, CORE.map((c) => step(c)), { step: "mail" }), ...growing(), "GET watch": () => [...list] });
+    const { client } = open();
+    await user.selectOptions(await screen.findByLabelText("Mail service"), "svc");
+    await user.type(screen.getByLabelText("Your address"), "ada@example.com");
+    list.push(source("first", "first@example.com", { connector: "mailbox", reads: ["mail"] }));
+    await act(() => client.invalidateQueries({ queryKey: ["watch"] }));
+    expect(within(await screen.findByRole("dialog")).getByLabelText("Your address")).toHaveValue("ada@example.com");
+  });
+
+  test("a half-typed calendar address holds nothing back once its mailbox is removed (S-2591)", async () => {
+    const user = userEvent.setup();
+    const base = growing([source("first", "first@example.com", { connector: "mailbox", reads: ["mail"] })]);
+    const gone = new Set<string>();
+    fakeApi({
+      ...routes({}, CORE.map((c) => step(c)), { step: "mail" }),
+      ...base,
+      "GET watch": () => base["GET watch"]().filter((s) => !gone.has(s.id)),
+      [`POST watch/sources/${encodeURIComponent("ada@example.com")}/remove`]: () => {
+        gone.add("ada@example.com");
+        return { changes: [], fingerprint: "fp-3", needs_restart: false };
+      },
+    });
+    open();
+    await user.click(await screen.findByRole("button", { name: "Connect another account" }));
+    await connectMailbox(user, await screen.findByRole("dialog"), "ada@example.com");
+    await user.type(within(await screen.findByRole("group", { name: "Add your calendar too" })).getByLabelText("The calendar's private address"), "half");
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Remove ada@example.com" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove ada@example.com" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+    expect(screen.queryByText("Choose Add calendar or Not now above to go on.")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Your AI account" }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByText("Discard what you typed?")).toBeNull();
+  });
+
+  test("with an account connected, Continue waits for the form open over the step, and Cancel gives it back (S-2403)", async () => {
+    const user = userEvent.setup();
+    fakeApi({ ...routes({}, CORE.map((c) => step(c, c === "mail" ? { done: true } : {})), { step: "mail" }), ...growing([source("first", "first@example.com", { connector: "mailbox", reads: ["mail"] })]) });
+    open();
+    await user.click(await screen.findByRole("button", { name: "Connect another account" }));
+    await user.selectOptions(await within(await screen.findByRole("dialog")).findByLabelText("Mail service"), "other");
+    const form = await screen.findByRole("form", { name: "Add mail, calendar or folder" });
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(screen.getByText("Finish the form above, or press Cancel in it, to go on.")).toBeInTheDocument();
+    await user.click(within(form).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+  });
+
+  test("a calendar still offered is there again after a form opened over the step is cancelled, with what its box held (S-2402)", async () => {
+    const user = userEvent.setup();
+    fakeApi({ ...routes({}, CORE.map((c) => step(c)), { step: "mail" }), ...growing() });
+    open();
+    await connectMailbox(user, document.body, "ada@example.com");
+    await user.type(await screen.findByLabelText("The calendar's private address"), "half-typed");
+    await user.click(screen.getByRole("button", { name: "Connect another account" }));
+    await user.selectOptions(await within(await screen.findByRole("dialog")).findByLabelText("Mail service"), "other");
+    await user.click(within(await screen.findByRole("form", { name: "Add mail, calendar or folder" })).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByLabelText("The calendar's private address")).toHaveValue("half-typed");
+    // Leaving the step with it in the box asks, as the form does.
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("dialog", { name: "Discard what you typed?" })).toBeInTheDocument();
+  });
+
   test("a connection read here can be removed right here, with Undo", async () => {
     const user = userEvent.setup();
     const mailbox = {
@@ -3249,8 +4122,49 @@ describe("Mail and calendar", () => {
     open();
     await user.click(await screen.findByRole("button", { name: "Remove ada@example.com" }));
     await waitFor(() => expect(calls.find((c) => c.route === "POST watch/sources/work-mail/remove")?.body).toEqual({ fingerprint: "fp-1" }));
-    expect(await screen.findByText("Removed ada@example.com. What it already brought in stays.")).toBeInTheDocument();
+    expect(await screen.findByText(wholeText("Removed ada@example.com. What it already brought in stays."))).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
+  test("a folder added on the mail step is listed with Remove, Continue goes on, and with no AI account it says it waits for one (S-1801)", async () => {
+    const user = userEvent.setup();
+    const folder = {
+      id: "notes",
+      label: "Notes",
+      connector: "folder",
+      connector_label: "A folder",
+      enabled: true,
+      every_minutes: 60,
+      items: 0,
+      last: null,
+      read_at: null,
+      failures: 0,
+      problem: null,
+      reads: [],
+    };
+    const keeps: S["WalkthroughIn"][] = [];
+    fakeApi({
+      ...routes({}, CORE.map((c) => step(c)), { step: "mail" }),
+      "GET watch": () => [folder],
+      "POST setup/walkthrough": (body: unknown) => {
+        keeps.push(body as S["WalkthroughIn"]);
+        return { open: true, step: "mail", closed: false, finished: false, ...(body as object) };
+      },
+    });
+    open();
+    // It is connected, and nothing on the step says it is being read, or that mail is coming in, with none connected (S-1969).
+    const rows = await screen.findByRole("list", { name: "What you connected" });
+    expect(within(rows).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(rows).getByRole("button", { name: "Remove Notes" })).toBeInTheDocument();
+    expect(document.querySelector("[data-continue-note]")).toBeNull();
+    expect(screen.queryByText(/keeps coming in/)).toBeNull();
+    expect(screen.queryByRole("list", { name: "The accounts being read" })).toBeNull();
+    expect(document.querySelector("[data-besides-wait]")).toHaveTextContent("Nothing added here is read until you add an AI account.");
+    // The step goes on with Continue, never only with Skip.
+    const carry = screen.getByRole("button", { name: "Continue" });
+    expect(carry).toBeEnabled();
+    await user.click(carry);
+    await waitFor(() => expect(keeps.some((k) => k.step && k.step !== "mail")).toBe(true));
   });
 
   test("a service the app can't install from here points to the Add-ons screen", async () => {
@@ -3314,7 +4228,7 @@ describe("Done", () => {
     expect(within(row("workspace")).queryByRole("button")).toBeNull();
   });
 
-  test("the last screen is the finished state: the mark, one status pattern, the one filled button on the first open step, and the extras folded (G5c)", async () => {
+  test("the last screen is the finished state: the mark, one status pattern, Go to Today as the one filled button, and the extras folded (G5c)", async () => {
     fakeApi(routes({}, steps({ workspace: { done: true }, ai: { skipped: true } }), { step: "done" }));
     open();
     const recap = await screen.findByRole("list", { name: "What was set up" });
@@ -3325,12 +4239,15 @@ describe("Done", () => {
     expect(row("workspace").querySelector("[data-state-mark]")).toBeNull();
     expect(row("ai").querySelector("[data-state-mark]")).toHaveTextContent("Skipped");
     expect(row("work").querySelector("[data-state-mark]")).toHaveTextContent("Not set up yet");
-    // The first thing still to do has the one filled button; the others are quiet, and Go to Today is not filled while steps remain.
+    // Every unfinished row's Set up is quiet; Go to Today is the one filled button.
     const filled = Array.from(screen.getByRole("main").querySelectorAll("button")).filter((b) => b.getAttribute("data-variant") === "primary");
-    expect(filled.map((b) => b.getAttribute("aria-label"))).toEqual(["Set up: What it's for"]);
-    expect(screen.getByRole("button", { name: "Go to Today" })).toHaveAttribute("data-variant", "secondary");
-    // The optional extras are folded under their name, and the summary row is a star in the rail, not a number.
-    expect(document.querySelector("details[data-extras-fold]")).not.toHaveAttribute("open");
+    expect(filled.map((b) => b.textContent)).toEqual(["Go to Today"]);
+    // The optional extras are not here: a line says they are in Settings, and the summary row is a star in the rail, not a number.
+    expect(document.querySelector("details[data-extras-fold]")).toBeNull();
+    expect(screen.getByText(/Optional extras are in Settings, under You/)).toBeInTheDocument();
+    // What a person finds out too late is said here: nothing reaches them once the window is closed (S-1850).
+    expect(screen.getByText(/It tells you things only while its window is open\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "What this alpha doesn't do yet" })).toHaveAttribute("href", expect.stringMatching(/#guide\/what-this-alpha-doesn-t-do-yet$/));
     expect(document.querySelector('[data-screen="done"] [class*="star"]')).not.toBeNull();
   });
 
@@ -3364,7 +4281,10 @@ describe("Done", () => {
     expect(screen.getByText(/you can hand in a note or paste something/)).toBeInTheDocument();
   });
 
-  test("it shows the optional extras and they do not count: the last button is there with them undone", async () => {
+  /** The optional extras as Settings shows them, on the same fixtures. */
+  const showExtras = () => renderApp(<OptionalExtras onOpenPeople={() => undefined} onOpenAddons={() => undefined} onHandIn={() => undefined} onChooseSource={() => undefined} />);
+
+  test("the optional extras, in Settings, are folded and do not count: the last button of setup is there with them undone", async () => {
     fakeApi(
       routes(
         {
@@ -3376,14 +4296,14 @@ describe("Done", () => {
         { step: "done" },
       ),
     );
-    open();
+    showExtras();
+    (await screen.findByText("Optional extras", { selector: "summary" })).click();
     const extras = await screen.findByRole("region", { name: "Optional extras" });
     expect(await within(extras).findByText("Book project")).toBeInTheDocument();
     expect(within(extras).getByRole("heading", { name: "What kind of work is this?" })).toBeInTheDocument();
     expect(within(extras).getByRole("heading", { name: "Hand in a first note" })).toBeInTheDocument();
     // The counted steps are not among the extras.
     expect(within(extras).queryByRole("heading", { name: "Choose a backup folder" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Go to Today" })).toBeEnabled();
   });
 
   test("a person with no side besides Personal is never offered the starting template for work", async () => {
@@ -3398,7 +4318,8 @@ describe("Done", () => {
         { step: "done" },
       ),
     );
-    open();
+    showExtras();
+    (await screen.findByText("Optional extras", { selector: "summary" })).click();
     const extras = await screen.findByRole("region", { name: "Optional extras" });
     expect(await within(extras).findByRole("heading", { name: "Hand in a first note" })).toBeInTheDocument();
     expect(within(extras).queryByRole("heading", { name: "What kind of work is this?" })).toBeNull();
@@ -3408,7 +4329,8 @@ describe("Done", () => {
 
   test("the extras include an add-on's step that is not about mail", async () => {
     fakeApi(routes({}, [...steps({}), step("demo/tidy", { label: "Connect the tidy-up tool", plugin: "demo" })], { step: "done" }));
-    open();
+    showExtras();
+    (await screen.findByText("Optional extras", { selector: "summary" })).click();
     const extras = await screen.findByRole("region", { name: "Optional extras" });
     expect(await within(extras).findByRole("heading", { name: "Connect the tidy-up tool" })).toBeInTheDocument();
   });
@@ -3419,6 +4341,17 @@ describe("Done", () => {
 // These walk several screens with typing, about four seconds each alone, so a busy machine gets more time for them.
 describe("the look", { timeout: 20_000 }, () => {
   const primaries = (root: HTMLElement) => Array.from(root.querySelectorAll("button")).filter((b) => /primary/.test(b.className) && !b.disabled);
+
+  test("the time it takes is said once, on Welcome, and the numerals count the numbered steps, each step with the number its title says (S-1334)", async () => {
+    fakeApi(routes({}, CORE.map((id) => step(id)), { step: "people" }));
+    open();
+    await screenTitle();
+    expect(screen.queryByText("About 10–20 minutes. You can stop and come back.")).toBeNull();
+    const list = screen.getByRole("navigation", { name: "Setup steps" });
+    const numeral = (id: string) => list.querySelector(`[data-screen="${id}"] [class*="numeral"]`)?.textContent;
+    expect(["you", "work", "ai", "mail", "people", "backup"].map(numeral)).toEqual(["1", "2", "3", "4", "5", "6"]);
+    expect(screen.getByText("People · 5 of 6")).toBeInTheDocument();
+  });
 
   test("the list has no \"Not done yet\" on a row, marks done and skipped ones, and says which screen is open", async () => {
     fakeApi(routes({}, CORE.map((id) => step(id, id === "workspace" ? { done: true } : id === "ai" ? { skipped: true } : {})), { step: "people" }));
@@ -3435,42 +4368,54 @@ describe("the look", { timeout: 20_000 }, () => {
     expect(within(list).getAllByText("You are here")).toHaveLength(1);
   });
 
-  test("a screen not done yet has Continue as its one primary button, and I'll do this later is the secondary one beside it", async () => {
+  test("People with nobody added has one skip control: its primary, Skip for now, and no second one beside it", async () => {
     fakeApi(routes({}, CORE.map((id) => step(id)), { step: "people" }));
     open();
     await screenTitle();
     const main = screen.getByRole("main");
     expect(primaries(main).map((b) => b.textContent)).toEqual(["Skip for now"]);
-    expect(within(main).getByRole("button", { name: "I'll do this later" })).toBeEnabled();
+    expect(within(main).getAllByRole("button", { name: "Skip for now" })).toHaveLength(1);
+    expect(within(main).getByRole("button", { name: "Skip for now" })).toBeEnabled();
     expect(await within(main).findByRole("button", { name: "Add" })).toBeDisabled();
   });
 
-  test("a screen that is done has the same primary button, Continue, and no I'll do this later", async () => {
+  test("a screen that is done has the same primary button, Continue, and no Skip for now", async () => {
     fakeApi(routes({}, CORE.map((id) => step(id, id === "people" ? { done: true } : {})), { step: "people" }));
     open();
     await screenTitle();
     const main = screen.getByRole("main");
     expect(primaries(main).map((b) => b.textContent)).toEqual(["Continue"]);
-    expect(within(main).queryByRole("button", { name: "I'll do this later" })).toBeNull();
+    expect(within(main).queryByRole("button", { name: "Skip for now" })).toBeNull();
   });
 
-  test("the mail step with nothing connected has one way on, I'll do this later, and no Continue beside it", async () => {
+  test("the mail step with nothing connected has one way on, Skip for now, and no Continue beside it", async () => {
     fakeApi(routes({}, CORE.map((id) => step(id)), { step: "mail" }));
     open();
     await screenTitle();
     const main = screen.getByRole("main");
-    expect(within(main).getByRole("button", { name: "I'll do this later" })).toBeEnabled();
+    expect(within(main).getByRole("button", { name: "Skip for now" })).toBeEnabled();
     expect(within(main).queryByRole("button", { name: "Continue" })).toBeNull();
     expect(primaries(main)).toEqual([]);
   });
 
-  test("the mail step has Continue once something is connected, and no I'll do this later", async () => {
+  test("the mail step says what is kept and how to delete it, before anything is connected and after (S-1853)", async () => {
+    for (const done of [false, true]) {
+      fakeApi(routes({}, CORE.map((id) => step(id, id === "mail" && done ? { done: true } : {})), { step: "mail" }));
+      const { unmount } = open();
+      await screenTitle();
+      const kept = await screen.findByText(/^What it reads is kept/);
+      expect(kept).toHaveTextContent("What it reads is kept with the rest of your work, and stays if you remove the account later. To delete it, use Delete everything in Settings, Advanced");
+      unmount();
+    }
+  });
+
+  test("the mail step has Continue once something is connected, and no Skip for now", async () => {
     fakeApi(routes({}, CORE.map((id) => step(id, id === "mail" ? { done: true } : {})), { step: "mail" }));
     open();
     await screenTitle();
     const main = screen.getByRole("main");
     expect(primaries(main).map((b) => b.textContent)).toEqual(["Continue"]);
-    expect(within(main).queryByRole("button", { name: "I'll do this later" })).toBeNull();
+    expect(within(main).queryByRole("button", { name: "Skip for now" })).toBeNull();
   });
 
   test("a mail step left for later offers Continue when it is opened again", async () => {
@@ -3647,7 +4592,7 @@ describe("one list of six steps", () => {
     open();
     const recap = within(await screen.findByRole("list", { name: "What was set up" }));
     const rows = recap.getAllByRole("listitem");
-    expect(rows.map((r) => r.getAttribute("data-step"))).toEqual(["workspace", "work", "ai", "mail", "backup", "people"]);
+    expect(rows.map((r) => r.getAttribute("data-step"))).toEqual(["workspace", "work", "ai", "mail", "people", "backup"]);
     expect(rows[0]).toHaveTextContent("Done");
     expect(rows[1]).toHaveTextContent("Skipped");
     expect(rows[3]).toHaveTextContent("Skipped");
@@ -3693,22 +4638,18 @@ describe("names", () => {
     expect(recap.querySelectorAll(".sr").length).toBeGreaterThan(0);
   });
 
-  test("Done shows the app's name with Rename", async () => {
-    const user = userEvent.setup();
-    const calls = fakeApi({
-      ...routes({}, CORE.map((id) => step(id)), { step: "done" }),
-      "GET watch": () => [],
-      "POST settings": () => ({ changes: [], fingerprint: "fp-2", needs_restart: false }),
-    });
+  test("Done lists the rows in the order of the steps, every unfinished one with a quiet Set up, and Go to Today as the one primary (S-1339)", async () => {
+    fakeApi({ ...routes({}, CORE.map((id) => step(id)), { step: "done" }), "GET watch": () => [] });
     open();
-    expect(await screen.findByText("The name at the top of the screen is Workspace.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Rename" }));
-    const field = await screen.findByLabelText("The name at the top of the screen");
-    await user.clear(field);
-    await user.type(field, "Avery's");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(calls.some((c) => c.route === "POST settings")).toBe(true));
-    expect((calls.find((c) => c.route === "POST settings")!.body as S["SettingsSave"]).changes).toEqual({ "workspace.name": "Avery's" });
+    const recap = await screen.findByRole("list", { name: "What was set up" });
+    const order = Array.from(recap.querySelectorAll("li")).map((li) => li.querySelector(".what")?.textContent);
+    expect(order).toEqual(["You", "What it's for", "Your AI account", "Mail and calendar", "People", "Backups"]);
+    const main = screen.getByRole("main");
+    expect(Array.from(main.querySelectorAll("button")).filter((b) => /primary/.test(b.className)).map((b) => b.textContent)).toEqual(["Go to Today"]);
+    expect(within(recap).getAllByRole("button", { name: /^Set up:/ }).every((b) => !/primary/.test(b.className))).toBe(true);
+    // The workspace's name is not asked on this screen, and Today's setup line is not named as the way back.
+    expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/The name at the top of the screen/);
   });
 });
 
@@ -3746,7 +4687,7 @@ describe("Reginald is turned on in the AI step, the first reading is waited for,
     const user = userEvent.setup();
     const calls = fakeApi(routes({ ...WITH_SERVICE, "POST setup/ai/skip": () => ({ ok: "ai" }) }, CORE.map((id) => step(id)), { step: "ai" }));
     open();
-    await user.click(await screen.findByRole("button", { name: "I'll do this later" }));
+    await user.click(await screen.findByRole("button", { name: "Skip for now" }));
     expect(await screen.findByText(/reads nothing and drafts nothing/)).toBeInTheDocument();
     expect(screen.getByText(/People will only let you add people by hand/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Keep this step" }));
@@ -3766,12 +4707,12 @@ describe("Reginald is turned on in the AI step, the first reading is waited for,
         ),
     });
     open();
-    await user.click(await screen.findByRole("button", { name: "I'll do this later" }));
+    await user.click(await screen.findByRole("button", { name: "Skip for now" }));
     expect(await screen.findByText(/Nothing is read from your mail or your calendar/)).toBeInTheDocument();
     expect(screen.getByText(/There is no first reading to wait for, and People will only let you add people by hand/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Leave it out" }));
     expect(await screen.findByRole("heading", { level: 2, name: "People" }, { timeout: 5000 })).toBeInTheDocument();
-    expect(await screen.findByText("Helper has nothing to suggest people from, so you add them by hand here.")).toBeInTheDocument();
+    expect(await screen.findByText("Add the people you want Helper to know about here. Once it has read your mail, it adds the people you write to.")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "People we found in your mail" })).toBeNull();
     expect(calls.some((c) => c.route === "GET setup/people-suggestions")).toBe(false);
     expect(screen.queryByRole("heading", { level: 2, name: "First reading" })).toBeNull();

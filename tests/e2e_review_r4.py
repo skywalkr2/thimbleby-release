@@ -101,19 +101,35 @@ def seed_review_r4(ws, store, cfg, side_ids: list[str]) -> dict:
             )
         handled.append({"title": title, "reason": reason})
     made["handled"] = handled
-    # The same unknown name asked about by two inputs (two held items), and one plain question: Today has one line for
-    # the name, and the person's own page counts what the Questions tab counts.
+    # The same unknown name, a first and a last one, asked about by two inputs (two held items), and one plain question:
+    # Today has one line for the name, and the person's own page counts what the Questions tab counts.
     made["me"] = me
-    made["unknown_name"] = "Someone New"
+    made["unknown_name"] = "Gideon Marsh"
     with store.transaction() as tx:
         for n in (1, 2):
+            request = tx.create(
+                "request", {"origin": "input", "state": "done", "task": "intake", "created_at": now.isoformat()}, ctx
+            )
+            step = {"op": "action.create", "text": f"Send the list {n}", "owners": ["Gideon Marsh"]}
+            held = tx.create(
+                "changeset",
+                {
+                    "request": request.id,
+                    "status": "held",
+                    "trust": "trusted",
+                    "created_at": now.isoformat(),
+                    "ops": [{"index": 0, "op": step, "status": "held"}],
+                },
+                ctx,
+            )
+            tx.update("request", request.id, {"changeset": held.id}, ctx, read_version=request.version)
             tx.create(
                 "question",
                 {
                     "to": me,
-                    "title": "Who is \u201cSomeone New\u201d?",
+                    "title": "Who is \u201cGideon Marsh\u201d?",
                     "kind": "routing",
-                    "resolves": {"kind": "held-op", "changeset": f"CS-90{n}", "op": 0, "name": "Someone New"},
+                    "resolves": {"kind": "held-op", "changeset": held.id, "op": 0, "name": "Gideon Marsh"},
                 },
                 ctx,
             )

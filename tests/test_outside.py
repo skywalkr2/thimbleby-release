@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from engine.config import load_config
-from tests.conftest import DEMO_B
+from tests.conftest import DEMO_B, lock_with_a_key
 
 TEXT = "The ferry left at dawn.\n\nNobody on the pier waved.\n"
 
@@ -110,6 +110,7 @@ def env(tmp_path):
     (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
     storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text())
     storage["sync"] = {"folder": str(folder)}
+    lock_with_a_key(ws, storage)
     (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
@@ -164,8 +165,19 @@ def page(folder):
     return folder / "Lake Ferries" / "plan" / "sections" / "03-the-crossing.md"
 
 
-def test_long_text_edited_outside_comes_back_as_a_pending_version(env):
+def folder_change(store):
+    return [c for c in store.read().list("changeset") if c.data["summary"].startswith("Edited outside")][-1]
+
+
+def body_of(store, section):
     from engine.texts import read_text
+
+    return read_text(store, store.read().get("p15/section", section.id).data["body"])
+
+
+def test_long_text_edited_outside_is_the_new_text_at_once_and_undo_puts_the_old_one_back(env):
+    from engine.applier import undo
+    from engine.outside import pending
 
     _, cfg, store, folder = env
     _, section = book(env)
@@ -173,36 +185,57 @@ def test_long_text_edited_outside_comes_back_as_a_pending_version(env):
     edited = page(folder).read_text().replace("at dawn", "before dawn")
     page(folder).write_text(edited)
     assert pick_up(env) == ["Lake Ferries/plan/sections/03-the-crossing.md"]
-    version = [v for v in store.read().list("text_version") if v.data["status"] == "pending"][-1]
-    assert version.data["source"] == "proposal" and version.data["note"] == "edited outside the cockpit"
-    assert version.data["base"] == 1 and "before dawn" in read_text(store, version.data["sha256"])
+    assert not [v for v in store.read().list("text_version") if v.data["status"] == "pending"]
+    assert "before dawn" in body_of(store, section)
     assert pick_up(env) == []  # handled once
     write(env)
-    assert "before dawn" in page(folder).read_text()  # still the person's file while the proposal waits
-    apply(env, [{"op": "text.accept", "version": version.id, "read_version": version.version, "choices": {}}])
-    write(env)
     assert "before dawn" in page(folder).read_text()
-    from engine.outside import pending
-
     assert pending(cfg) == {}
+    undo(store, folder_change(store).id)
+    assert "before dawn" not in body_of(store, section)
 
 
-def test_fields_edited_outside_wait_for_the_person(env):
-    from engine.applier import release
+def test_text_that_moved_on_since_it_was_written_to_the_folder_waits_to_be_compared(env):
+    from engine.texts import read_text
 
-    _, cfg, store, folder = env
+    _, _, store, folder = env
+    _, section = book(env)
+    write(env)
+    page(folder).write_text(page(folder).read_text().replace("at dawn", "before dawn"))
+    propose = {
+        "op": "text.propose",
+        "record": {"kind": section.kind, "id": section.id},
+        "field": "body",
+        "text": "The ferry left at midnight.",
+        "base": 1,
+    }
+    apply(env, [propose])
+    moved = [v for v in store.read().list("text_version") if v.data["status"] == "pending"][-1]
+    apply(env, [{"op": "text.accept", "version": moved.id, "read_version": moved.version, "choices": {}}])
+    pick_up(env)
+    (version,) = [v for v in store.read().list("text_version") if v.data["status"] == "pending"]
+    assert version.data["note"] == "edited outside the cockpit" and version.data["base"] == 1
+    assert "before dawn" in read_text(store, version.data["sha256"])
+    assert "midnight" in body_of(store, section)
+    write(env)
+    assert "before dawn" in page(folder).read_text()  # still the person's file while the proposal waits
+
+
+def test_fields_the_person_edited_outside_apply_at_once_with_undo(env):
+    from engine.applier import undo
+
+    _, _, store, folder = env
     _, section = book(env)
     write(env)
     page(folder).write_text(page(folder).read_text().replace("order: 3", "order: 4"))
     pick_up(env)
-    changeset = [c for c in store.read().list("changeset") if c.data["summary"].startswith("Edited outside")][-1]
-    held = changeset.data["ops"][0]
-    assert held["status"] == "held" and held["op"]["op"] == "record.edit" and held["op"]["fields"] == {"order": 4}
-    assert store.read().get("p15/section", section.id).data["order"] == 3
-    release(store, cfg, changeset.id, 0)
+    change = folder_change(store)
+    assert [o["status"] for o in change.data["ops"]] == ["applied"]
     assert store.read().get("p15/section", section.id).data["order"] == 4
     write(env)
     assert (folder / "Lake Ferries" / "plan" / "sections" / "04-the-crossing.md").is_file()
+    undo(store, change.id)
+    assert store.read().get("p15/section", section.id).data["order"] == 3
 
 
 def test_a_file_the_cockpit_cant_read_is_reported_and_kept(env):
@@ -232,13 +265,23 @@ def test_a_collection_is_one_sorted_file_and_edits_come_back_per_entry(env):
     rules.append({"text": "Brand new rule."})
     rules_file.write_text(yaml.safe_dump(rules))
     pick_up(env)
-    changeset = [c for c in store.read().list("changeset") if c.data["summary"].startswith("Edited outside")][-1]
-    ops = {o["op"]["op"]: o for o in changeset.data["ops"]}
-    assert ops["record.edit"]["status"] == "held" and ops["record.edit"]["op"]["fields"] == {
+    ops = {o["op"]["op"]: o for o in folder_change(store).data["ops"]}
+    assert ops["record.edit"]["status"] == "applied" and ops["record.edit"]["op"]["fields"] == {
         "text": "No dreams at all."
     }
-    assert ops["record.delete"]["status"] == "held" and ops["record.delete"]["op"]["record"]["id"] == removed["id"]
+    assert ops["record.delete"]["status"] == "applied" and ops["record.delete"]["op"]["record"]["id"] == removed["id"]
     assert "1 new entry" in pending(cfg)["Lake Ferries/plan/rules.yaml"]["problem"]
+
+
+def test_a_list_that_comes_back_with_every_entry_gone_is_asked_about(env):
+    _, _, store, folder = env
+    book(env)
+    write(env)
+    kinds = len(store.read().list("p15/rule"))
+    (folder / "Lake Ferries" / "plan" / "rules.yaml").write_text("[]\n")
+    pick_up(env)
+    assert {o["status"] for o in folder_change(store).data["ops"]} == {"held"}
+    assert len(store.read().list("p15/rule")) == kinds
 
 
 def test_a_path_can_use_a_field_of_the_record_it_refers_to(env):
@@ -275,7 +318,8 @@ def test_sources_and_outputs_are_readable_and_their_bytes_travel(env, tmp_path):
         store, cfg, b"%PDF-1.4 fake\n", name="book.pdf", media_type="application/pdf", project=project.id, origin="tool"
     )
     result = write(env)
-    assert (folder / "Lake Ferries" / "sources" / "archive.txt").read_bytes() == b"notes from the archive\n"
+    sealed = (folder / "Lake Ferries" / "sources" / "archive.txt").read_bytes()
+    assert b"notes from the archive" not in sealed  # a source's readable copy is locked with the backup key
     assert (folder / "Lake Ferries" / "outputs" / "book.pdf").is_file()
     assert (folder / ".cockpit" / "files" / built.data["sha256"]).is_file()
     (folder / "Lake Ferries" / "outputs" / "book.pdf").unlink()
@@ -289,7 +333,7 @@ def test_sources_and_outputs_are_readable_and_their_bytes_travel(env, tmp_path):
     (other / "plugins").symlink_to(ws.root / "plugins")
     empty = Store(other / "thimbleby.db", cfg=cfg)
     try:
-        load_folder(empty, folder)
+        load_folder(empty, folder, cfg)
         assert (other / "files" / built.data["sha256"][:2] / built.data["sha256"]).read_bytes() == b"%PDF-1.4 fake\n"
     finally:
         empty.close()
@@ -311,18 +355,19 @@ def test_a_working_copy_in_the_folder_is_taken_back_when_it_changes(env):
     back = store.read().get("working_copy", copy.id)
     assert back.data["status"] == "returned"
     proposal = store.read().get("text_version", back.data["proposal"])
-    assert "at noon" in read_text(store, proposal.data["sha256"])
+    assert "at noon" in read_text(store, proposal.data["sha256"]) and proposal.data["status"] != "pending"
+    assert "at noon" in body_of(store, section)
     write(env)
     assert "at noon" in path.read_text()  # the person's working file is never overwritten
 
 
 def test_the_worker_picks_up_an_edit_and_writes(env):
     _, _, store, folder = env
-    book(env)
+    _, section = book(env)
     sync(env)
     page(folder).write_text(page(folder).read_text().replace("at dawn", "at dusk"))
     sync(env)
-    assert any(v.data["status"] == "pending" for v in store.read().list("text_version"))
+    assert "at dusk" in body_of(store, section)
 
 
 def test_record_edit_is_the_persons_and_checks_its_fields(env):
@@ -391,3 +436,60 @@ def test_the_current_text_version_is_read_directly(env):
     _, section = book(env)
     view = store.plugins._with_files(ReadView(store.read(), "p15"))
     assert view.text_version(section, "body").data["number"] == 1
+
+
+def _plant(folder, rel, entry=None, digest="0" * 64):
+    """Add a name to the folder's plain index and manifest, as anyone who can write the folder can."""
+    import json
+
+    for name, value in (("index.json", entry), ("manifest.json", digest)):
+        if value is None:
+            continue
+        path = folder / ".cockpit" / name
+        data = json.loads(path.read_text())
+        data[rel] = value
+        path.write_text(json.dumps(data))
+
+
+def test_a_folder_index_naming_a_file_outside_it_is_never_read_or_copied_back(env, tmp_path):
+    import json
+
+    from engine import outside
+
+    _, cfg, _, folder = env
+    book(env)
+    write(env)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("made-up key kept outside the folder 7Q2M")
+    index = json.loads((folder / ".cockpit" / "index.json").read_text())
+    entry = next(e for rel, e in index.items() if rel.endswith("03-the-crossing.md"))
+    for rel in ("../secret.txt", str(secret), ".cockpit/index.json"):
+        _plant(folder, rel, entry)
+    pick_up(env)
+    write(env)
+    copied = [p for p in folder.rglob("*") if p.is_file() and b"7Q2M" in p.read_bytes()]
+    assert copied == []
+    pending = outside.pending(cfg)
+    assert {rel: pending[rel]["problem"] for rel in ("../secret.txt", str(secret))} == {
+        "../secret.txt": outside.UNSAFE,
+        str(secret): outside.UNSAFE,
+    }
+
+
+def test_a_folder_manifest_naming_a_file_outside_it_never_gets_that_file_deleted(env, tmp_path):
+    import hashlib
+
+    _, _, _, folder = env
+    book(env)
+    write(env)
+    victims = [tmp_path / "tax-return.txt", tmp_path / "ws" / "config" / "rules-copy.yaml"]
+    for victim in victims:
+        victim.write_text("the person's own file")
+    digest = hashlib.sha256(b"the person's own file").hexdigest()
+    names = ["../tax-return.txt", str(victims[1])]
+    for rel in names:
+        _plant(folder, rel, digest=digest)
+    apply(env, [{"op": "project.add", "name": "Upper Ferries"}])
+    result = write(env)
+    assert all(victim.exists() for victim in victims)
+    assert set(names) <= set(result.changed_outside) and not set(names) & set(result.removed)

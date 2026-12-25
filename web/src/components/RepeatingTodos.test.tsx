@@ -60,7 +60,6 @@ function api(shown: S["OpenActionView"][], extra: Routes = {}) {
     "GET projects": () => [project("PRJ-1", "Harbor")],
     "POST repeats/check": checked,
     "POST records/edit": () => ({ changeset: "CS-1" }),
-    "POST actions/A-1/repeat": () => ({ changeset: "CS-2" }),
     "POST actions/A-1/repeat/stop": () => ({ changeset: "CS-3" }),
     "POST changesets/CS-3/undo": () => ({ restored: [0], skipped: [] }),
     ...extra,
@@ -86,10 +85,11 @@ test("the Repeats field says back what was understood, under the field, before a
   });
   await user.type(field, "Mondays and Thursdays");
   expect(await screen.findByText("Every Monday and Thursday, starting November 2")).toBeInTheDocument();
-  expect(calls.some((c) => c.route === "POST actions/A-1/repeat")).toBe(false);
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(calls.find((c) => c.route === "POST actions/A-1/repeat")?.body).toEqual({ phrase: "Mondays and Thursdays", start: "2026-11-02" }));
   expect(calls.some((c) => c.route === "POST records/edit")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(calls.find((c) => c.route === "POST records/edit")?.body).toEqual({ kind: "action", id: "A-1", read_version: 3, fields: {}, repeat: { phrase: "Mondays and Thursdays", start: "2026-11-02" } }),
+  );
   expect(await screen.findByText("Saved. It repeats.")).toBeInTheDocument();
 });
 
@@ -100,7 +100,7 @@ test("words that aren't clear say so with an example, and keep nothing", async (
   await user.type(await openEdit(user), "quarterly");
   expect(await screen.findByText("Not clear: try 'every Tuesday'")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-  expect(calls.some((c) => c.route === "POST actions/A-1/repeat")).toBe(false);
+  expect(calls.some((c) => c.route === "POST records/edit")).toBe(false);
 });
 
 test("a day that isn't one of the words' days offers the first that is", async () => {
@@ -113,7 +113,7 @@ test("a day that isn't one of the words' days offers the first that is", async (
   await user.click(screen.getByRole("button", { name: /^Use / }));
   expect(dayValue(screen.getByLabelText("Due"))).toBe("2026-11-03");
   await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeDisabled());
-  expect(calls.some((c) => c.route === "POST actions/A-1/repeat")).toBe(false);
+  expect(calls.some((c) => c.route === "POST records/edit")).toBe(false);
 });
 
 test("a to-do that repeats has a repeat mark in words, and its menu stops the repeat at once with Undo", async () => {

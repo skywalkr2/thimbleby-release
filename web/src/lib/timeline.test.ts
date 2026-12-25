@@ -1,4 +1,4 @@
-import { BESIDE_MIN, LABEL_MAX, LABEL_PAD, labelMaxFor, labelWidth, packLane, TOUCH } from "./timeline";
+import { BESIDE_MIN, DATE_MIN, LABEL_MAX, LABEL_PAD, labelMaxFor, labelWidth, measuredLabelWidth, packLane, TOUCH } from "./timeline";
 
 const one = (title: string, start: string) => ({ title, start, end: start });
 
@@ -94,4 +94,17 @@ test("a long range is only its own bar, which holds its words", () => {
   const { placed } = packLane([range("Build week", "2026-11-03", "2026-11-09")], "2026-11-02", 14, 40, (i) => i.title);
   expect(placed[0].stub).toBeUndefined();
   expect(placed[0].w).toBe(7 * 40);
+});
+
+test("a label measured in the page's fonts is given the room its words take: the day whole and the title up to the most a title may take", () => {
+  // A short title the letter count would squeeze gets its measured width, so it stays on one line.
+  const words = { date: 50, title: 135 };
+  const { placed } = packLane([one("Venue walk-through", "2026-11-03")], "2026-11-02", 14, 40, (i) => i.title, LABEL_MAX, undefined, () => words);
+  expect(placed[0].w).toBe(TOUCH + LABEL_PAD + measuredLabelWidth(words));
+  expect(measuredLabelWidth(words)).toBe(50 + 135 + 4);
+  // A day narrower than its column's least is counted at the least; a title past the most goes to a second line.
+  expect(measuredLabelWidth({ date: 30, title: 400 }, 172)).toBe(DATE_MIN + 172 + 4);
+  // Nothing measured: the letters are counted, as before.
+  const counted = packLane([one("Venue walk-through", "2026-11-03")], "2026-11-02", 14, 40, (i) => i.title, LABEL_MAX, undefined, () => null);
+  expect(counted.placed[0].w).toBe(TOUCH + LABEL_PAD + labelWidth("Venue walk-through"));
 });

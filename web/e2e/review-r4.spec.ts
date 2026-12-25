@@ -69,7 +69,9 @@ test.describe("S-0369: Today offers preparation only for an entry the person cho
     const clock = `${String(soon.getUTCHours()).padStart(2, "0")}:${String(soon.getUTCMinutes()).padStart(2, "0")}`;
     const add = async (title: string, part?: string) => {
       await page.getByRole("button", { name: /^Add (to schedule|an event|a meeting)$|^Add$/ }).first().click();
-      const drawer = page.getByRole("dialog", { name: /^Add (a meeting|an event)$/ });
+      const drawer = page.getByRole("dialog", { name: /^Add (entry|an event)$/ });
+      // The part is behind More options.
+      await drawer.getByRole("button", { name: "More options" }).click();
       await expect(drawer).toBeVisible(LOADED);
       const role = drawer.getByRole("combobox", { name: "Your part" });
       // Nobody else is on a form entry, so no part is chosen until the person picks one.
@@ -82,7 +84,7 @@ test.describe("S-0369: Today offers preparation only for an entry the person cho
         await role.click();
         await page.getByRole("option", { name: part, exact: true }).click();
       }
-      await drawer.getByRole("button", { name: "Add", exact: true }).click();
+      await drawer.getByRole("button", { name: "Add entry", exact: true }).click();
       await expect(drawer).toHaveCount(0, LOADED);
     };
     await add("Walk by the river");
@@ -102,8 +104,8 @@ test.describe("S-0346 (S3-B2): Handled for you, Undo after Bring it in", () => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto("?token=e2e-token#work/handled");
     const folder = page.locator("[data-handled]");
-    await expect(folder.getByRole("heading", { level: 1, name: "Handled for you" })).toBeVisible(LOADED);
-    // Handled opens on Work taken care of (design 7.20); the mail set aside is its own view.
+    await expect(folder.getByRole("heading", { level: 2, name: "Taken care of" })).toBeVisible(LOADED);
+    // Handled opens on what the assistant did (design 7.20); the mail set aside is its own view.
     await folder.getByRole("button", { name: /^Set aside/ }).click();
     await expect(folder.locator("[data-group]").first()).toBeVisible(LOADED);
     const openAll = async () => {
@@ -117,7 +119,7 @@ test.describe("S-0346 (S3-B2): Handled for you, Undo after Bring it in", () => {
       group: ((await groupOf(sale.title).locator("> h2").innerText()) ?? "").replace(/\s+/g, " ").trim(),
       row: ((await rowOf(sale.title).innerText()) ?? "").replace(/\s+/g, " ").trim(),
     };
-    expect(before.row).toContain(sale.reason);
+    expect(before.row, "the reason is said once under the kind's heading, never on the row").not.toContain(sale.reason);
     await rowOf(sale.title).getByRole("button", { name: `Bring it in: ${sale.title}` }).click();
     // This person has sides, so it asks which one to bring it in as.
     await rowOf(sale.title).getByRole("button", { name: `Bring it in as Personal: ${sale.title}` }).click();
@@ -130,7 +132,7 @@ test.describe("S-0346 (S3-B2): Handled for you, Undo after Bring it in", () => {
       row: ((await rowOf(sale.title).innerText()) ?? "").replace(/\s+/g, " ").trim(),
     };
     expect(after.group, "the message is back under its own group").toBe(before.group);
-    expect(after.row, "and says why it was set aside as before").toBe(before.row);
+    expect(after.row, "and reads as before").toBe(before.row);
   });
 });
 
@@ -144,7 +146,7 @@ test.describe("S-0345 (S3-B1): one unknown name asked about by two inputs", () =
     const tab = (await (await request.get("api/open-items", { headers: { Authorization: "Bearer e2e-token" } })).json()) as { questions: Array<{ id: string; title: string }> };
     await page.goto(`?token=e2e-token#records/person/${seed.me}`);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible(LOADED);
-    const onPage = page.getByText(/Who is .?Someone New/);
+    const onPage = page.getByText(new RegExp(`Who is .?${String(seed.unknown_name)}`));
     await expect(onPage).toHaveCount(0);
     expect(tab.questions.filter((q) => /^Who is/.test(q.title))).toHaveLength(0);
     await expect(page.getByText("Which paper for the program?").first()).toBeVisible(LOADED);

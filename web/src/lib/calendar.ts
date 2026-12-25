@@ -1,25 +1,51 @@
 // The calendar page's arithmetic (design 7.7): which days each view shows, how far an arrow moves, where an entry sits on
 // the time grid and how entries that overlap share a column. Plain functions of dates and numbers, so the screen only draws.
 // Days are yyyy-mm-dd text on the person's own calendar; weekdays count from Monday as 0.
+import { toldApart } from "./connections";
 import { addDays, clockDay } from "./dates";
 
-export type CalendarView = "day" | "work_week" | "week" | "month" | "timeline";
-export const VIEWS: readonly CalendarView[] = ["day", "work_week", "week", "month", "timeline"];
+export type CalendarView = "day" | "week" | "month" | "timeline";
+export const VIEWS: readonly CalendarView[] = ["day", "week", "month", "timeline"];
 
 const KEY = "cockpit:schedule-view";
-/** What a person who has never chosen sees: the working days of the week, as a desktop calendar starts. */
-export const DEFAULT_VIEW: CalendarView = "work_week";
+const WEEKENDS_KEY = "cockpit:schedule-weekends";
+/** What a person who has never chosen sees: the week, as a desktop calendar starts. */
+export const DEFAULT_VIEW: CalendarView = "week";
 const isView = (v: unknown): v is CalendarView => typeof v === "string" && (VIEWS as readonly string[]).includes(v);
 
-/** The view remembered on this browser; the default when none is kept or storage can't be read. */
+/** The view remembered on this browser; the default when none is kept or storage can't be read. A browser that kept the
+ * work week from before the two weeks became one gets the week. */
 export function storedView(): CalendarView {
   try {
     const saved = window.localStorage.getItem(KEY);
+    if (saved === "work_week") return "week";
     if (isView(saved)) return saved;
   } catch {
     // Storage can be blocked.
   }
   return DEFAULT_VIEW;
+}
+
+/** Whether the week shows the days nobody works, as the person last chose on this browser; null when they never chose (the week then shows
+ * them only while today is one). */
+export function storedWeekends(): boolean | null {
+  try {
+    const saved = window.localStorage.getItem(WEEKENDS_KEY);
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+  } catch {
+    // Storage can be blocked.
+  }
+  return null;
+}
+
+/** Remembers the "Show weekends" choice on this browser; when storage is blocked it lasts until the page is closed. */
+export function rememberWeekends(on: boolean): void {
+  try {
+    window.localStorage.setItem(WEEKENDS_KEY, on ? "1" : "0");
+  } catch {
+    // Storage can be blocked.
+  }
 }
 
 /** Remembers the view on this browser; when storage is blocked the pick lasts until the page is closed. */
@@ -65,13 +91,14 @@ export interface Range {
   /** The first day to ask the server for, and how many days from it. */
   first: string;
   days: number;
-  /** The days the view draws, in order: the week's working days for a work week, six weeks for a month. */
+  /** The days the view draws, in order: the week's working days (or all seven), six weeks for a month. */
   shown: string[];
 }
 
-/** The days a view shows around the day the person is looking at. A work week whose week holds today on a day off (a weekend)
- * shows the whole week, so the view that opens by default has today in it and no day between is skipped. */
-export function rangeOf(view: CalendarView, date: string, startsOn: number, workDays: readonly number[], today?: string): Range {
+/** The days a view shows around the day the person is looking at. The week shows its working days, or all seven when `weekends` is on;
+ * with no choice made (`weekends` null) it shows all seven only while its week holds today on a day off, so the view that opens by
+ * default has today in it and no day between is skipped. */
+export function rangeOf(view: CalendarView, date: string, startsOn: number, workDays: readonly number[], today?: string, weekends: boolean | null = null): Range {
   // The timeline has its own answer, which says its days.
   if (view === "day" || view === "timeline") return { first: date, days: 1, shown: [date] };
   if (view === "month") {
@@ -81,7 +108,8 @@ export function rangeOf(view: CalendarView, date: string, startsOn: number, work
   const first = startOfWeek(date, startsOn);
   const week = Array.from({ length: 7 }, (_, n) => addDays(first, n));
   const todayOff = today !== undefined && week.includes(today) && !workDays.includes(weekdayIndex(today));
-  return { first, days: 7, shown: view === "week" || todayOff ? week : week.filter((d) => workDays.includes(weekdayIndex(d))) };
+  const whole = weekends === null ? todayOff : weekends;
+  return { first, days: 7, shown: whole ? week : week.filter((d) => workDays.includes(weekdayIndex(d))) };
 }
 
 /** Where an arrow press `n` steps (negative: back) takes the day being looked at: a day, a week or a month, by the view. */
@@ -300,7 +328,7 @@ export function clashPhrase(tn: Say, clashes: number, meetings: number, overlapp
   return tn(clashes === 1 || !firstDay ? key : `${key}_first`, clashes, { meetings: tn("schedule.things", meetings), day: firstDay });
 }
 
-/** One clash on its own line: "4 things overlap · Wed 4:11 PM", or for travel "Not enough time to get there · 30 min short". */
+/** One clash on its own line: "Clash: 4 things overlap · Wed 4:11 PM", or for travel "Clash: not enough time to get there · 30 min short". */
 export function clashEach(t: (key: string, values?: Record<string, string | number>) => string, tn: Say, meetings: number, when: string, shortBy = 0): string {
   return shortBy > 0 ? t("clash.each_close", { n: shortBy }) : t("clash.each", { meetings: tn("schedule.things", meetings), when });
 }
@@ -315,20 +343,23 @@ export interface NamedCalendar {
   sides?: string[];
 }
 
-/** Whether a calendar's label is one the person gave it: a label that is an address, or says the account it reads, is the
- * connection's own and is not a name. */
-const isGiven = (c: NamedCalendar): boolean => {
-  const local = (c.account ?? "").split("@")[0].toLowerCase();
-  const label = c.label.toLowerCase();
-  return !label.includes("@") && !(local !== "" && label.includes(local));
+/** Where the app itself wrote the start of an account's address into a name: after a comma at its end ("Your calendar, avery.lane"),
+ * -1 when it didn't. The same letters anywhere else are the person's own words, or part of one. */
+const startWritten = (label: string, account?: string | null): number => {
+  const ending = `, ${(account ?? "").split("@")[0].toLowerCase()}`;
+  const text = label.trimEnd().toLowerCase();
+  return ending.length > 2 && text.endsWith(ending) ? text.length - ending.length : -1;
 };
 
-/** A calendar's label with the account's address, and the part of it before the "@", left out: the Schedule never says an address (it is
- * on Connections). What is left is the connection's own wording ("Your calendar"), or nothing. */
+/** Whether a calendar's label is one the person gave it: a label that holds an address, or that the app ended with the start of its
+ * account's, is the connection's own and is not a name. */
+const isGiven = (c: NamedCalendar): boolean => !ADDRESS.test(c.label) && startWritten(c.label, c.account) < 0;
+
+/** A calendar's label with any address, and the start of its account's where the app wrote it, left out: the Schedule never says an address
+ * (it is on Connections). What is left is the connection's own wording ("Your calendar"), or nothing. */
 export function withoutAddress(label: string, account?: string | null): string {
-  const local = (account ?? "").split("@")[0].toLowerCase();
-  let out = label.replace(new RegExp(ADDRESS.source, "g"), "");
-  if (local) out = out.replace(new RegExp(local.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "");
+  const written = startWritten(label, account);
+  const out = (written < 0 ? label : label.slice(0, written)).replace(new RegExp(ADDRESS.source, "g"), "");
   return out.replace(/\s+/g, " ").replace(/^[\s,·:\-–]+|[\s,·:\-–]+$/g, "").trim();
 }
 
@@ -348,25 +379,21 @@ export function calendarNames(
     if (isGiven(c)) return withoutAddress(c.label, c.account) || words.fallback;
     return word ?? (withoutAddress(c.label, c.account) || words.fallback);
   });
-  const seen = new Map<string, number>();
-  const names = new Map<string, string>();
-  calendars.forEach((c, n) => {
-    const count = (seen.get(base[n]) ?? 0) + 1;
-    seen.set(base[n], count);
-    names.set(c.id, count === 1 ? base[n] : words.numbered(base[n], count));
-  });
-  return names;
+  const said = toldApart(base, words.numbered);
+  return new Map(calendars.map((c, n) => [c.id, said[n]]));
 }
 
 /** Entries that are the same thing said more than once (the key says what "the same" is) folded into one with how many there
  * were, in the order of each one's first appearance. */
-export function foldIdentical<T>(items: readonly T[], keyOf: (item: T) => string): { item: T; count: number }[] {
-  const folded = new Map<string, { item: T; count: number }>();
+export function foldIdentical<T>(items: readonly T[], keyOf: (item: T) => string): { item: T; count: number; items: T[] }[] {
+  const folded = new Map<string, { item: T; count: number; items: T[] }>();
   for (const item of items) {
     const key = keyOf(item);
     const found = folded.get(key);
-    if (found) found.count += 1;
-    else folded.set(key, { item, count: 1 });
+    if (found) {
+      found.count += 1;
+      found.items.push(item);
+    } else folded.set(key, { item, count: 1, items: [item] });
   }
   return [...folded.values()];
 }

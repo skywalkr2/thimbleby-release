@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
+from engine.legacy_names import db_file
 from engine.storage import Store, WriteContext
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, fixture_records
@@ -53,6 +54,14 @@ def api(tmp_path):
         yield client
 
 
+def add_person(tmp_path, **data) -> str:
+    store = Store(db_file(tmp_path / "ws"))
+    with store.transaction() as tx:
+        made = tx.create("person", data, _PM).id
+    store.close()
+    return made
+
+
 def found(client, q):
     r = client.get("/api/search", params={"q": q})
     assert r.status_code == 200
@@ -86,3 +95,43 @@ def test_a_file_is_found_by_its_name(api):
 def test_a_kept_piece_of_knowledge_is_found_by_its_words(api):
     rows = found(api, "venue capacity")
     assert any(r["kind"] == "lesson" and r["title"] == LESSON_TEXT for r in rows)
+
+
+def test_a_kind_with_more_matches_than_it_shows_says_how_many_and_gives_them_all_when_asked(api):
+    r = api.get("/api/search", params={"q": "a"}).json()
+    assert all(n >= sum(1 for x in r["results"] if x["kind"] == k) for k, n in r["totals"].items())
+    kinds = [k for k, n in r["totals"].items() if n > 5]
+    full = api.get("/api/search", params={"q": "a", "all": ",".join(r["totals"])}).json()
+    assert sum(r["totals"].values()) == len(full["results"])
+    assert not kinds or len(full["results"]) > len(r["results"])
+
+
+@pytest.mark.parametrize("typed", ["José", "Jose", "JOSE NUNEZ", "nun\u0303ez"])
+def test_a_name_with_accents_is_found_however_it_is_typed(api, tmp_path, typed):
+    made = add_person(tmp_path, full_name="José Núñez", role="Printer")
+    (row,) = [r for r in found(api, typed) if r["id"] == made]
+    assert row["title"] == "José Núñez" and row["detail"] == "Printer"
+
+
+@pytest.mark.parametrize("typed", ["O'Brien", "O’Brien", "o`brien", "OBrien", "siobhan o'b"])
+def test_a_name_with_an_apostrophe_is_found_whichever_one_is_typed(api, tmp_path, typed):
+    curly = add_person(tmp_path, full_name="Siobhan O’Brien")
+    assert curly in [r["id"] for r in found(api, typed)]
+
+
+@pytest.mark.parametrize("typed", ["jose.nunez", "jose.nunez@example.com", "JOSE.NUNEZ@EXAMPLE.COM", "núñez@example"])
+def test_a_person_is_found_by_a_saved_address_and_the_row_shows_the_one_that_matched(api, tmp_path, typed):
+    reach = {"phone": ["555 0100"], "email": ["desk@example.org", "jose.nunez@example.com"]}
+    made = add_person(tmp_path, full_name="Pepe", role="Printer", how_to_reach=reach)
+    (row,) = [r for r in found(api, typed) if r["id"] == made]
+    assert row["detail"] == "jose.nunez@example.com"
+    assert "Printer" in [r["detail"] for r in found(api, "pepe") if r["id"] == made]
+    assert made not in [r["id"] for r in found(api, "555 0100")]
+
+
+def test_projects_to_dos_and_files_compare_words_the_same_way(api, tmp_path):
+    store = Store(db_file(tmp_path / "ws"))
+    with store.transaction() as tx:
+        project = tx.create("project", {"name": "Café O’Hara"}, _PM).id
+    store.close()
+    assert project in [r["id"] for r in found(api, "cafe o'hara")]

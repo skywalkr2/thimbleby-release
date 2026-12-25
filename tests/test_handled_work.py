@@ -1,7 +1,7 @@
-"""Handled's work taken care of (design 7.20, 7.7; B5a): results listed under their day with time, source and side; a
-result's detail and View source, which write nothing; Ask to reconsider, one rerun with a receipt and one Undo; the
-count under the side choice; the batches that need no decision leave Today for Handled, a decision stays; Dismiss on
-a routine batch; and the three reading events that move independently. Everything here is made up."""
+"""What the assistant did (design 7.20, 7.7): results listed under their day with time, source and side; a result opened
+into every step with how it stands now, which writes nothing; Ask to reconsider, one rerun with a receipt and one Undo;
+the count under the side choice and since the person last looked; and what is a line of Today instead. Everything here
+is made up."""
 
 from __future__ import annotations
 
@@ -11,9 +11,8 @@ import pytest
 import yaml
 
 from engine import review_batches, sides
-from engine.handled_work import NOT_READ, READ_UNCHECKED, reading_state
 from engine.storage import WriteContext
-from engine.today_queue import queue, routine_queue
+from engine.today_queue import queue
 from tests.test_handled import code_mail, get, start
 
 _CTX = WriteContext(actor="engine", trust="trusted", op="test.handled_work")
@@ -49,7 +48,7 @@ def make_source(ws, store, *, key="k1", watched_source="m", text=SOURCE_TEXT, ti
 
 def make_result(
     store,
-    source: str,
+    source: str | None,
     *,
     state="done",
     ops=None,
@@ -137,26 +136,31 @@ def test_results_are_listed_under_their_day_with_time_source_and_side_and_each_h
     assert len(view["days"]) == 2 and ids_of(view) == [today, older]
     row = view["days"][0]["items"][0]
     assert row["title"] == "Back cover" and row["sentence"] == "Added the back-cover task."
-    assert row["source"] == "Inbox" and datetime.fromisoformat(row["at"]) == NOW and row["made"] == 1
+    assert row["source"] == "Inbox" and datetime.fromisoformat(row["at"]) == NOW and row["steps"] == 1
     assert row["side"] == sides.UNASSIGNED, "the side the source serves is on each row"
     assert view["counts"]["work"] == 2 and view["kept_days"] == cfg.watch.handled_keep_days
 
 
-def test_what_is_not_a_result_is_not_listed_work(app):
+def test_everything_that_came_in_or_was_asked_for_is_a_row_and_what_is_not_a_result_is_none(app):
     ws, cfg, store, client, base = app
-    keep = make_result(store, make_source(ws, store, key="a"))[0]
-    waiting = make_result(store, make_source(ws, store, key="b"), state="review")[0]
+    came_in = make_result(store, make_source(ws, store, key="a"))[0]
+    new = make_result(store, make_source(ws, store, key="b"), state="review")[0]
     queued = make_result(store, make_source(ws, store, key="c"), state="queued")[0]
     nothing = make_result(store, make_source(ws, store, key="d"), ops=[])[0]
     refused = make_result(store, make_source(ws, store, key="e"), ops=[("action.add", "refused", None)])[0]
-    own = make_result(store, make_source(ws, store, key="f"), origin="pm")[0]
+    handed_in = make_result(store, make_source(ws, store, key="f"), origin="pm")[0]
+    on_a_screen = make_result(store, None, origin="pm")[0]
+    waits = make_result(store, make_source(ws, store, key="h"), ops=[("action.add", "held", None)])[0]
     gone = make_result(
         store, make_source(ws, store, key="g"), at=NOW - timedelta(days=cfg.watch.handled_keep_days + 3)
     )[0]
-    listed = ids_of(work(client, base))
-    assert listed == [keep]
-    for left_out in (waiting, queued, nothing, refused, own, gone):
-        assert left_out not in listed
+    rows = {r["id"]: r for d in work(client, base)["days"] for r in d["items"]}
+    assert set(rows) == {came_in, new, refused, handed_in, waits}
+    for left_out in (queued, nothing, on_a_screen, gone):
+        assert left_out not in rows
+    assert rows[refused]["standing"] == "not_done" and rows[refused]["steps"] == 1
+    assert rows[waits]["standing"] == "asks" and rows[came_in]["standing"] == "done"
+    assert rows[handed_in]["came"] == "asked" and rows[came_in]["came"] == "in"
 
 
 def test_the_search_narrows_results_by_their_words_and_the_side_choice_narrows_them_and_the_count(app):
@@ -216,7 +220,7 @@ def test_viewing_a_result_and_its_source_writes_no_record_signal_or_ledger_row(a
     client.get(f"{base}/handled/work")
     client.get(f"{base}/handled/work/{request}")
     client.get(f"{base}/sources/{source}")
-    client.get(f"{base}/handled/batches")
+    client.get(f"{base}/handled/work/new")
     assert state_of(store) == before
 
 
@@ -324,7 +328,7 @@ def test_a_taken_back_asking_no_longer_counts_as_a_correction_anywhere_it_is_cou
     assert after.id == asked.id and after.data["note"] == "taken back" and not quality.counts(after)
 
 
-# ---- B5a.5: routine acknowledgements leave Today for Handled ----
+# ---- B5a.5: what is only done is not a line on Today ----
 
 
 def review_request(store, ops, *, source=None, **fields):
@@ -335,9 +339,7 @@ def review_request(store, ops, *, source=None, **fields):
 
 def lines(app, kind=None):
     ws, cfg, store, client, base = app
-    today = [line for line in queue(ws, store, cfg, NOW) if kind is None or line.kind == kind]
-    routine = [line for line in routine_queue(ws, store, cfg, NOW) if kind is None or line.kind == kind]
-    return today, routine
+    return [line for line in queue(ws, store, cfg, NOW) if kind is None or line.kind == kind]
 
 
 def with_op_names(store, changeset, names):
@@ -348,147 +350,88 @@ def with_op_names(store, changeset, names):
         tx.update("changeset", changeset, {"ops": ops}, _CTX, read_version=cur.version)
 
 
-def test_a_batch_that_needs_no_decision_is_not_on_today_and_is_listed_by_handled(app):
+def test_what_was_only_done_is_never_a_line_on_today_whatever_else_its_change_asks(app):
     ws, cfg, store, client, base = app
-    request, changeset = review_request(store, [("action.add", "applied", QUOTE)], source=make_source(ws, store))
-    today, routine = lines(app, "review")
-    assert [line.request for line in today] == [] and [line.request for line in routine] == [request]
-    listed = client.get(f"{base}/handled/batches").json()
-    assert [line["request"] for line in listed] == [request] and listed[0]["kind"] == "review"
-    assert all(line["request"] != request for line in client.get(f"{base}/today/queue").json())
+    done, _ = review_request(store, [("action.add", "applied", QUOTE)], source=make_source(ws, store))
+    assert lines(app, "review") == []
+    assert [r["id"] for d in work(client, base)["days"] for r in d["items"]] == [done]
+    assert all(line["request"] != done for line in client.get(f"{base}/today/queue").json())
 
 
-def test_a_batch_with_something_held_or_refused_stays_on_today_with_its_own_action(app):
+def test_a_batch_with_something_refused_stays_on_today_until_it_is_dismissed_and_comes_back_with_undo(app):
     ws, cfg, store, client, base = app
-    held, _ = review_request(
-        store, [("action.add", "applied", QUOTE), ("action.add", "held", None)], source=make_source(ws, store, key="h")
-    )
-    refused, _ = review_request(
+    request, changeset = review_request(
         store,
         [("action.add", "applied", QUOTE), ("action.add", "refused", None)],
         source=make_source(ws, store, key="r"),
     )
-    today, routine = lines(app, "review")
-    assert {line.request for line in today} == {held, refused} and routine == []
-    assert client.get(f"{base}/handled/batches").json() == []
-
-
-def test_folded_batches_are_reached_from_handled_and_not_a_pointer_row_on_today(app):
-    ws, cfg, store, client, base = app
-    old = (NOW - timedelta(days=cfg.ui.today.fold_batches_after_days + 1)).isoformat()
-    for key in ("x", "y", "z"):
-        review_request(
-            store,
-            [("action.add", "applied", QUOTE)],
-            source=make_source(ws, store, key=key),
-            at=datetime.fromisoformat(old),
-        )
-    today, routine = lines(app)
-    assert not [line for line in today if line.kind in ("review", "batches", "intake_review")]
-    folded = [line for line in routine if line.kind == "batches"]
-    assert len(folded) == 1 and folded[0].count == 3 and len(folded[0].changesets) == 3
-    shown = client.get(f"{base}/handled/batches").json()
-    assert [line["kind"] for line in shown] == ["batches"] and len(shown[0]["parts"]) == 3
-
-
-def test_dismiss_on_a_routine_batch_records_dismissed_with_undo_and_refuses_one_that_holds_a_yes(app):
-    ws, cfg, store, client, base = app
-    request, changeset = review_request(store, [("action.add", "applied", QUOTE)], source=make_source(ws, store))
-    held_request, held_cs = review_request(
-        store, [("action.add", "held", None)], source=make_source(ws, store, key="h")
-    )
-    refused = client.post(f"{base}/changesets/dismiss", json={"changesets": [held_cs], "routine": True})
-    assert refused.status_code >= 400 and not store.read().get("changeset", held_cs).data["reviewed"]
-    plain = client.post(f"{base}/changesets/dismiss", json={"changesets": [changeset]})
-    assert plain.status_code >= 400, "outside Handled a batch with something applied is not dismissed"
-    done = client.post(f"{base}/changesets/dismiss", json={"changesets": [changeset], "routine": True})
-    assert done.status_code == 200
-    body = done.json()
-    assert store.read().get("changeset", changeset).data["reviewed"]
-    signal = store.read().get("signal", body["signals"][0]).data
+    assert [line.request for line in lines(app, "review")] == [request]
+    # Opening the list does not take the line away: what could not be recorded is still for the person to see.
+    assert client.post(f"{base}/waiting/looked", json={"screen": "handled"}).status_code == 200
+    assert [line.request for line in lines(app, "review")] == [request]
+    done = client.post(f"{base}/changesets/dismiss", json={"changesets": [changeset]})
+    assert done.status_code == 200 and lines(app, "review") == []
+    signal = store.read().get("signal", done.json()["signals"][0]).data
     assert signal["kind"] == "dismissed" and signal["refs"] == [request]
-    assert [line["request"] for line in client.get(f"{base}/handled/batches").json()] == []
-    undone = client.post(
-        f"{base}/changesets/unconfirm", json={"changesets": body["changesets"], "signals": body["signals"]}
-    )
-    assert undone.status_code == 200 and not store.read().get("changeset", changeset).data["reviewed"]
-    assert [line["request"] for line in client.get(f"{base}/handled/batches").json()] == [request]
+    assert store.read().get("changeset", changeset).data["ops"][0]["status"] == "applied", "what was done stays"
+    assert client.post(f"{base}/changesets/bring-back", json=done.json()).json() == {"reopened": 1}
+    assert [line.request for line in lines(app, "review")] == [request]
 
 
-def test_routine_is_only_an_acknowledgement_never_a_decision():
+def test_a_change_that_asks_the_person_something_is_answered_never_dismissed(app):
+    ws, cfg, store, client, base = app
+    _, changeset = review_request(store, [("action.add", "held", None)], source=make_source(ws, store, key="h"))
+    assert client.post(f"{base}/changesets/dismiss", json={"changesets": [changeset]}).status_code >= 400
+    assert not store.read().get("changeset", changeset).data["reviewed"]
+
+
+def test_routine_is_only_what_was_done_never_what_was_refused():
     class Line:
         kind = "review"
         deciding: list[str] = []
         outcome = {"actions_added": 2, "drafts": 1}
 
     assert review_batches.routine(Line)
+    Line.deciding = ["question:Q-1"]
+    assert review_batches.routine(Line), "what it asks is a line of its own"
     for words in ({"held": 1, "actions_added": 1}, {"refused": 1}, {}):
         Line.outcome = words
         assert not review_batches.routine(Line)
     Line.outcome = {"questions": 1}
-    Line.deciding = ["question:Q-1"]
-    assert not review_batches.routine(Line), "a question put to the person on a line of its own is a decision"
-    Line.deciding = []
     Line.kind = "refused"
     assert not review_batches.routine(Line)
 
 
-# ---- B5a.6: the reading states ----
+# ---- S-1976: looked at once shown, and nothing to approve ----
 
 
-def test_what_the_app_sets_aside_or_closes_itself_stays_unchecked_until_the_person_checks_it():
-    base = {"state": "done", "intake": "m", "changeset": "CS-1"}
-    cs = {"status": "applied", "reviewed": False, "ops": []}
-    for by_the_app in (
-        {"set_aside": {"reason": "A newsletter."}},
-        {"auto_closed": {"reason": "Nothing to do."}},
-        {"set_aside": {"reason": "x"}, "auto_closed": {"reason": "y"}},
-    ):
-        assert reading_state({**base, **by_the_app}, cs)["checked"] is False
-    # Only the person's own act makes it checked: Looks good (the change reviewed) or Dismiss.
-    assert reading_state({**base, "set_aside": {"reason": "x"}}, {**cs, "reviewed": True})["checked"] is True
-    assert reading_state({**base, "auto_closed": {"reason": "y"}, "dismissed": True}, cs)["checked"] is True
-
-
-def test_dismissed_is_written_only_by_the_persons_own_routes(app):
-    """`checked` reads `dismissed`, so nothing automatic may write it: the engine's own work on a request leaves it
-    unset, and the person's Dismiss route sets it."""
+@pytest.mark.parametrize("screen", ["handled", "changed"])
+def test_opening_a_list_of_what_was_done_counts_all_of_it_as_looked_at_with_no_signal(app, screen):
     ws, cfg, store, client, base = app
-    request, _ = make_result(store, make_source(ws, store), state="needs_you")
-    assert not store.read().get("request", request).data.get("dismissed")
-    version = store.read().get("request", request).version
-    assert client.post(f"{base}/requests/{request}/dismiss", json={"read_version": version}).status_code == 200
-    assert store.read().get("request", request).data["dismissed"] is True
+    new, changeset = review_request(store, [("action.add", "applied", QUOTE)], source=make_source(ws, store, key="a"))
+    asks, asking = review_request(store, [("action.add", "held", None)], source=make_source(ws, store, key="b"))
+    assert client.get(f"{base}/waiting").json()["changed"]["total"] == 2
+    assert client.get(f"{base}/handled/work/new").json() == {"new": 2}
+    signals = len(store.read().list("signal"))
+    assert client.post(f"{base}/waiting/looked", json={"screen": screen}).status_code == 200
+    for cs_id in (changeset, asking):
+        found = store.read().get("changeset", cs_id).data
+        assert found["reviewed"] is True and found["reviewed_by"] == "app", "shown, never the person's own check"
+    assert store.read().get("request", new).data["state"] == "done"
+    assert store.read().get("changeset", asking).data["ops"][0]["status"] == "held", "a question is still a question"
+    assert len(store.read().list("signal")) == signals, "being shown something says nothing about whether it was right"
+    assert client.get(f"{base}/waiting").json()["changed"]["total"] == 0
+    if screen == "handled":
+        assert client.get(f"{base}/handled/work/new").json() == {"new": 0}
+    rows = {c["id"]: c for c in client.get(f"{base}/changes").json()}
+    assert rows[new]["views"] == [] and rows[new]["review"] == "seen"
 
 
-def test_reading_applying_and_checking_are_three_separate_events():
-    """Each event moves only its own answer: reading is the intake request finishing, applying is an item taking effect,
-    the check is the person's own act (Looks good, or Dismiss)."""
-    op = {"op": {"op": "action.add"}, "status": "applied"}
-    unread = {"state": "queued", "intake": "m", "created_at": NOW.isoformat()}
-    nothing = reading_state(unread, None)
-    assert nothing == {"read": False, "applied": False, "checked": False, "word": NOT_READ}
-    # The assistant reads it: only the reading moves (nothing applied, nothing checked by the person).
-    read = reading_state({"state": "review", "intake": "m", "changeset": "CS-1"}, {"status": "held", "ops": []})
-    assert read == {"read": True, "applied": False, "checked": False, "word": READ_UNCHECKED}
-    # A change is applied: the reading state and the person's check both stay as they were.
-    applied = reading_state(
-        {"state": "review", "intake": "m", "changeset": "CS-1"}, {"status": "applied", "reviewed": False, "ops": [op]}
-    )
-    assert applied == {**read, "applied": True}
-    # The person checks it: the reading state stays read, and what was applied stays applied.
-    checked = reading_state(
-        {"state": "done", "intake": "m", "changeset": "CS-1"}, {"status": "applied", "reviewed": True, "ops": [op]}
-    )
-    assert checked == {"read": True, "applied": True, "checked": True, "word": None}
-    # The person's check without anything applied is still only the check.
-    only_checked = reading_state({"state": "done", "intake": "m", "changeset": "CS-1"}, {"reviewed": True, "ops": []})
-    assert (only_checked["read"], only_checked["applied"], only_checked["checked"]) == (True, False, True)
-    # Dismissing an item that was never read does not make it read.
-    dismissed = reading_state({**unread, "state": "done", "dismissed": True, "dismissed_from": "queued"}, None)
-    assert (dismissed["read"], dismissed["checked"], dismissed["word"]) == (False, True, None)
-    # Applied by an item that is not from an intake carries no word: the state is the intake item's only.
-    assert reading_state({"state": "review", "changeset": "CS-1"}, {"ops": [op]})["word"] is None
+@pytest.mark.parametrize("route", ["changesets/{cs}/looks-good", "changesets/confirm", "changesets/{cs}/reopen"])
+def test_there_is_no_way_to_approve_what_was_done(app, route):
+    ws, cfg, store, client, base = app
+    _, changeset = make_result(store, make_source(ws, store))
+    assert client.post(f"{base}/{route.format(cs=changeset)}", json={}).status_code in (404, 405)
 
 
 def test_an_intake_item_not_read_yet_is_listed_with_its_state_and_leaves_once_read(app):
@@ -510,55 +453,86 @@ def test_an_intake_item_not_read_yet_is_listed_with_its_state_and_leaves_once_re
     view = work(client, base)
     assert [(u["id"], u["reading"], u["source"]) for u in view["unread"]] == [(waiting, "not_read", "Inbox")]
     assert ids_of(view) == [], "an item not read is not a result"
+    # The tab counts the work taken care of: an item not read yet is said on its own line and is never in that count.
+    assert len(view["unread"]) == 1
+    assert view["counts"]["work"] == 0
     with store.transaction() as tx:
         cur = tx.get("request", waiting)
         tx.update("request", waiting, {"state": "done"}, _CTX, read_version=cur.version)
     assert work(client, base)["unread"] == []
+    assert work(client, base)["counts"]["work"] == 0
 
 
-def test_a_read_intake_item_awaiting_review_is_read_unchecked_on_its_batch_and_a_plain_batch_has_no_state(app):
+# ---- S-1977: a row opens into every single thing ----
+
+
+def test_a_row_opens_into_every_step_with_how_each_ended(app):
     ws, cfg, store, client, base = app
-    request, _ = review_request(
-        store, [("action.add", "applied", QUOTE)], source=make_source(ws, store, key="i"), intake="m"
+    request, changeset = make_result(
+        store,
+        make_source(ws, store),
+        ops=[
+            ("fact", "applied", QUOTE),
+            ("question.add", "applied", None),
+            ("lesson.add", "applied", None),
+            ("lesson.add", "applied", None),
+            ("action.close", "held", None),
+            ("action.add", "undone", None),
+            ("action.add", "refused", None),
+        ],
     )
-    shown = client.get(f"{base}/handled/batches").json()
-    assert [line["kind"] for line in shown] == ["intake_review"] and shown[0]["source"] == "m"
-    state = reading_state(
-        store.read().get("request", request).data,
-        store.read().get("changeset", store.read().get("request", request).data["changeset"]).data,
-    )
-    assert state["word"] == READ_UNCHECKED
+    lesson = {
+        "origin": "input",
+        "text": "A proof is a printed sample.",
+        "activated": "input",
+        "learned_at": NOW.isoformat(),
+    }
+    with store.transaction() as tx:
+        asked = tx.create(
+            "question",
+            {"title": "Which day suits?", "to": "The printer", "status": "answered", "answer": "Tuesday"},
+            _CTX,
+        ).id
+        used = tx.create("lesson", {**lesson, "status": "active", "kept_at": NOW.isoformat()}, _CTX).id
+        out = tx.create("lesson", {**lesson, "status": "retired"}, _CTX).id
+        cur = tx.get("changeset", changeset)
+        refs = {1: ("question", asked), 2: ("lesson", used), 3: ("lesson", out)}
+        ops = [
+            {**o, "records": [{"kind": refs[i][0], "id": refs[i][1]}] if i in refs else []}
+            for i, o in enumerate(cur.data["ops"])
+        ]
+        tx.update("changeset", changeset, {"ops": ops, "status": "held"}, _CTX, read_version=cur.version)
+    got = client.get(f"{base}/handled/work/{request}").json()
+    assert got["standing"] == "asks" and got["can_reconsider"] is True
+    assert [i["index"] for i in got["items"]] == list(range(7)), "nothing is left out"
+    assert [i["status"] for i in got["items"]] == [o["status"] for o in ops]
+    assert [i["ended"] for i in got["items"]] == [None, "answered", None, "taken_out", "waiting", None, None]
+    assert got["items"][1]["answer"] == "Tuesday"
+    assert [i["learned"] for i in got["items"]] == [False, False, True, True, False, False, False]
+    # Each step in full, with its Undo, is the same index of the change.
+    full = client.get(f"{base}/changes/{request}").json()["changeset"]
+    assert {o["index"] for o in full["ops"]} == {i["index"] for i in got["items"]}
 
 
-def test_a_change_the_app_closes_by_itself_is_never_the_persons_check_and_looks_good_is(app):
-    """S-0965: the record says who marked a change reviewed. The two automatic paths (a read with nothing to do, an
-    answer that changed nothing else) are the app's; only the person's own Looks good counts as their check, in the
-    reading state and in what a row of What changed says."""
-    from engine import handled_work
-    from engine.dispatcher import close_nothing_to_do, looks_good
-
+def test_a_row_stays_when_everything_in_it_was_taken_back_and_says_so(app):
     ws, cfg, store, client, base = app
-    source = make_source(ws, store)
-    asked, changed = make_result(store, source, state="review", ops=[], intake="m")
-    close_nothing_to_do(store, changed)
-    cs = store.read().get("changeset", changed).data
-    assert cs["reviewed"] is True and cs["reviewed_by"] == "app"
-    request = store.read().get("request", asked).data
-    state = reading_state(request, cs)
-    assert state["checked"] is False and state["word"] == READ_UNCHECKED
-    assert not review_batches.person_checked(cs)
+    request, changeset = make_result(store, make_source(ws, store), ops=[("action.add", "undone", None)])
+    with store.transaction() as tx:
+        cur = tx.get("changeset", changeset)
+        tx.update("changeset", changeset, {"status": "undone"}, _CTX, read_version=cur.version)
+    (row,) = [r for d in work(client, base)["days"] for r in d["items"]]
+    assert row["id"] == request and row["standing"] == "undone" and row["steps"] == 1
 
-    # A look-worthy change the app marked reviewed is filed, never "checked"; the person's own mark is.
-    look = {"status": "applied", "ops": [{"op": {"op": "question.add"}, "status": "applied"}]}
-    assert review_batches.review_of({**look, "reviewed": True, "reviewed_by": "app"}) == "filed"
-    assert review_batches.review_of({**look, "reviewed": True, "reviewed_by": "person"}) == "checked"
-    assert review_batches.review_of({**look, "reviewed": True}) == "checked", "marked before the record said who"
-    assert review_batches.review_of({**look, "reviewed": False}) == "unchecked"
 
-    again, second = make_result(store, source, state="review", ops=[("action.add", "applied", QUOTE)], intake="m")
-    looks_good(store, second)
-    cs = store.read().get("changeset", second).data
-    assert cs["reviewed"] is True and cs["reviewed_by"] == "person"
-    assert reading_state(store.read().get("request", again).data, cs)["checked"] is True
-    row = next(r for r in handled_work.results(ws, store, cfg, NOW) if r["id"] == again)
-    assert row["checked"] is True
+def test_the_home_screens_count_is_what_was_done_since_the_person_last_looked(app):
+    ws, cfg, store, client, base = app
+    make_result(store, make_source(ws, store, key="a"))
+    assert client.get(f"{base}/handled/work/new").json() == {"new": 1}
+    client.post(f"{base}/waiting/looked", json={"screen": "handled"})
+    assert client.get(f"{base}/handled/work/new").json() == {"new": 0}
+    late, changeset = make_result(store, make_source(ws, store, key="b"), at=NOW - timedelta(days=1))
+    with store.transaction() as tx:
+        cur = tx.get("changeset", changeset)
+        later = (NOW + timedelta(hours=1)).isoformat()
+        tx.update("changeset", changeset, {"created_at": later}, _CTX, read_version=cur.version)
+    assert client.get(f"{base}/handled/work/new").json() == {"new": 1}, "by when it was done, not when it came in"

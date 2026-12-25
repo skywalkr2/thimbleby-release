@@ -30,6 +30,8 @@ export interface EraseLine {
   bytes: number;
   /** For the records: how many changes the history holds, when it could be counted. */
   commits: number | null;
+  /** For the backups: how many of the copies say they were made while the workspace was at another place. */
+  elsewhere: number;
 }
 
 /** The plan's items as one line per group that has anything in it, in the listed order. */
@@ -37,11 +39,12 @@ export function eraseLines(items: Item[]): EraseLine[] {
   const lines = new Map<EraseGroup, EraseLine>();
   for (const item of items) {
     const group = groupOf(item);
-    const line = lines.get(group) ?? { group, count: 0, files: 0, bytes: 0, commits: null };
+    const line = lines.get(group) ?? { group, count: 0, files: 0, bytes: 0, commits: null, elsewhere: 0 };
     line.count += 1;
     line.files += item.files;
     line.bytes += item.bytes;
     if (item.commits) line.commits = (line.commits ?? 0) + item.commits;
+    if (item.elsewhere) line.elsewhere += 1;
     lines.set(group, line);
   }
   return ERASE_ORDER.flatMap((g) => (lines.has(g) ? [lines.get(g)!] : []));

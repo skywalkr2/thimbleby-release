@@ -11,22 +11,23 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { api, type S } from "../lib/api";
 import { problemText } from "../lib/problem";
 import { useIsNarrow } from "../lib/media";
-import { useSides } from "../lib/sides";
 import { useToastCount, useToasts } from "../lib/toasts";
-import { after, before, counted, SCREENS, standing, STEP_OF, stepOf, type Screen } from "../lib/walkthrough";
-import { ContinueSlotProvider, type ContinueSlot, type ContinueSpec } from "../lib/walkthrough-continue";
+import { after, before, counted, opening, SCREENS, standing, STEP_OF, stepOf, type Screen } from "../lib/walkthrough";
+import { ContinueSlotProvider, useContinue, type ContinueSlot, type ContinueSpec } from "../lib/walkthrough-continue";
 import { useLoadFailure } from "../lib/load-failure";
+import { guideView, LIMITS_SECTION, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { OfflineBanner } from "../ui/OfflineBanner";
 import { Skeleton } from "../ui/Skeleton";
-import { RenameName } from "./RenameName";
 import { StepList, WorkspaceStep } from "./Welcome";
 import { WalkthroughWelcome } from "./WalkthroughWelcome";
 import { WalkthroughPeople } from "./WalkthroughPeople";
 import { WorkStep } from "./WalkthroughWork";
 import { AddConnection } from "./Sources";
-import { WalkthroughMail } from "./WalkthroughMail";
+import { mailboxHolds, NO_MAILBOX_TYPED } from "./MailServiceConnect";
+import { calendarHolds, WalkthroughMail, type CalendarOffered } from "./WalkthroughMail";
+import { DiscardConfirm } from "./DiscardConfirm";
 import { WalkthroughReading } from "./WalkthroughReading";
 import { ReginaldOn } from "./ReginaldOn";
 import { SkipConfirm } from "./SkipConfirm";
@@ -49,6 +50,14 @@ export interface Handlers {
 /** What the screen is given: adding a connection happens inside the step itself, so it asks for no way to leave. */
 type Given = Omit<Handlers, "onChooseSource">;
 
+/** The form that adds a connection, in the mail step's own place. While it is open what the step still asks is out of sight, so
+ * Continue waits for the form to be finished or cancelled; a step left out before goes on past a form nothing was typed in. */
+function AddHere(props: { plugin: string | null; kind?: string; first: boolean; dirty: boolean; onDirty: (dirty: boolean) => void; onClose: () => void }) {
+  const { t } = useWords();
+  useContinue(props.first ? null : { run: async () => false, disabled: true, why: t("walkthrough.mail.form_open"), untouched: !props.dirty });
+  return <AddConnection plugin={props.plugin} kind={props.kind} onClose={props.onClose} onDirty={props.onDirty} />;
+}
+
 export function Walkthrough(
   props: Given & {
     /** Open at this screen, when a line elsewhere sent the person to a step; `n` tells one request from the next. */
@@ -67,6 +76,9 @@ export function Walkthrough(
   const [chosen, setChosen] = useState<Screen | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const reopened = useRef(false);
+  // Opened again: from Today or Settings after it was finished or closed, or by a line elsewhere. Every screen then has a way
+  // back to Today in its footer.
+  const again = useRef(false);
   const requested = useRef(0);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -78,8 +90,33 @@ export function Walkthrough(
   // Whether the person moved forward to the screen they are on (a finished reading then moves on by itself) or came to it by
   // going back or picking it in the list.
   const forward = useRef(false);
-  // The form that adds a connection, shown in the step's own place while it is open, then back to the step.
+  // The form that adds a connection, shown in the mail step's own place while it is open, then back to the step; and whether
+  // something was typed in it. It belongs to that step, and goes with it.
   const [adding, setAdding] = useState<{ plugin: string | null; kind?: string } | null>(null);
+  const [formTyped, setFormTyped] = useState(false);
+  const openForm = (form: { plugin: string | null; kind?: string } | null) => {
+    setAdding(form);
+    setFormTyped(false);
+  };
+  // The calendars the mail step offers for the mailboxes connected on this visit.
+  const [calendars, setCalendars] = useState<CalendarOffered[]>([]);
+  // What is typed there for a mailbox and not connected yet.
+  const [mailbox, setMailbox] = useState(NO_MAILBOX_TYPED);
+  const watched = useQuery({ queryKey: ["watch"], queryFn: api.watchSources, enabled: calendars.length > 0 });
+  // A move the person asked for while something typed on the step would go with it: made once they say to discard it.
+  const [leavingFor, setLeavingFor] = useState<{ move: () => void } | null>(null);
+  const holdsTyped = (!!adding && formTyped) || mailboxHolds(mailbox) || calendarHolds(calendars, watched.data);
+  const leave = (move: () => void) => (holdsTyped ? setLeavingFor({ move }) : move());
+  /** What belongs to the screen being left goes with it: its form, its offers, its questions and what went wrong on it. */
+  const clearScreen = () => {
+    openForm(null);
+    setCalendars([]);
+    setMailbox(NO_MAILBOX_TYPED);
+    setLeavingFor(null);
+    setConfirming(false);
+    setAsking(null);
+    setProblem("");
+  };
   // On a phone the list of steps is behind a Steps button; this is whether it is showing.
   const [listOpen, setListOpen] = useState(false);
   const narrow = useIsNarrow();
@@ -90,13 +127,17 @@ export function Walkthrough(
   const register: ContinueSlot = useCallback((spec) => {
     const before = slot.current;
     slot.current = spec;
-    if (!before !== !spec || before?.disabled !== spec?.disabled || before?.why !== spec?.why || before?.label !== spec?.label || before?.inline !== spec?.inline || before?.quiet !== spec?.quiet || before?.note !== spec?.note || before?.confirmFirst !== spec?.confirmFirst) redraw();
+    if (!before !== !spec || before?.disabled !== spec?.disabled || before?.untouched !== spec?.untouched || before?.why !== spec?.why || before?.label !== spec?.label || before?.inline !== spec?.inline || before?.quiet !== spec?.quiet || before?.note !== spec?.note || before?.confirmFirst !== spec?.confirmFirst) redraw();
   }, []);
   const data = setup.data;
   // The screen the server named when this opened stays until the person moves: finishing a step must not move them on.
   const first = useRef<Screen | null>(null);
   if (data && first.current === null) first.current = data.walkthrough.step;
-  const current: Screen | null = data ? (chosen ?? props.at?.screen ?? first.current) : null;
+  // The welcome is part of the first screen (the server may still name it for a new start).
+  const current: Screen | null = data ? opening(chosen ?? props.at?.screen ?? first.current) : null;
+
+  // How often the person has moved to a screen: a Continue that is still being answered when they pick another step stays out of their way.
+  const moves = useRef(0);
 
   // The request being sent, so the next waits for it: requests sent together can be handled in either order, and an
   // earlier screen arriving after a later one would be the one remembered.
@@ -117,13 +158,14 @@ export function Walkthrough(
     return sending.current;
   };
 
-  // Opening it is the person's choice, so a walkthrough closed or finished before is open again from here. Keeping its
-  // screen also records that it was shown, so it opens by itself again only while something it needs is missing.
+  // Keeping its screen records that it was shown, so it opens by itself again only while something it needs is missing. Opening
+  // it is the person's choice, so one closed before is open again from here; one finished before stays finished, so what Today
+  // shows of setup is unchanged by looking at a step, and the screen it shows offers the way back to Today (`again`).
   useEffect(() => {
     if (!data || !current || reopened.current) return;
     reopened.current = true;
-    const again = data.walkthrough.closed || data.walkthrough.finished ? { closed: false, finished: false } : {};
-    void keep({ step: current, ...again });
+    again.current = data.walkthrough.closed || data.walkthrough.finished || !!props.at;
+    void keep({ step: current, ...(data.walkthrough.closed ? { closed: false } : {}) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
 
@@ -146,8 +188,14 @@ export function Walkthrough(
   useEffect(() => {
     if (!props.at || props.at.n === requested.current) return;
     requested.current = props.at.n;
-    setChosen(props.at.screen);
-    void keep({ step: props.at.screen, closed: false });
+    const { screen } = props.at;
+    leave(() => {
+      moves.current += 1;
+      clearScreen();
+      setChosen(screen);
+      again.current = true;
+      void keep({ step: screen, closed: false });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.at?.n]);
 
@@ -193,7 +241,9 @@ export function Walkthrough(
 
   const steps = data.steps;
   const go = (screen: Screen, how: "forward" | "free" = "free") => {
+    moves.current += 1;
     forward.current = how === "forward";
+    clearScreen();
     setChosen(screen);
     setListOpen(false);
     void keep({ step: screen });
@@ -212,6 +262,7 @@ export function Walkthrough(
   const skip = async () => {
     const id = STEP_OF[current];
     if (!id) return;
+    const from = moves.current;
     setBusy(true);
     setProblem("");
     try {
@@ -219,7 +270,7 @@ export function Walkthrough(
       await client.invalidateQueries({ queryKey: ["setup"] });
       setConfirming(false);
       const onward = after(current, noWait());
-      if (onward) go(onward, "forward");
+      if (onward && moves.current === from) go(onward, "forward");
     } catch (err) {
       setProblem(problemText(err, t));
     } finally {
@@ -227,12 +278,18 @@ export function Walkthrough(
     }
   };
 
+  /** Leaving the step out was confirmed; something typed on it is asked about once more, in place of that question. */
+  const leaveOut = () => {
+    if (holdsTyped) setConfirming(false);
+    leave(() => void skip());
+  };
+
   /** Continue: what the screen saves (when it has something), then the next screen. A screen that says it couldn't save
    * keeps the person where they are. */
   const carryOn = async () => {
-    // Going on from People with nobody added leaves the step out in the one press: nothing is lost by it (people are added any time,
-    // and the assistant asks about names it doesn't know), and the last screen offers the way back.
-    if (current === "people" && here === "todo") {
+    // Going on from People with nobody added or ticked leaves the step out in the one press: nothing is lost by it (people are added
+    // any time, and the assistant asks about names it doesn't know), and the last screen offers the way back.
+    if (current === "people" && here === "todo" && !slot.current?.saves) {
       await skip();
       return;
     }
@@ -242,6 +299,7 @@ export function Walkthrough(
       return;
     }
     asked.current = false;
+    const from = moves.current;
     // This press is the one that saves the account when the AI step was not yet done and the assistant not yet on: the person stays
     // on the step to turn it on, even if the go is given while the press is still waiting for the screen to be read again.
     const savesAccount = current === "ai" && !aiDone && !data.first_go_given;
@@ -265,12 +323,17 @@ export function Walkthrough(
       if (view && view.steps.some((s) => s.id === "ai" && s.done) && (savesAccount || !view.first_go_given)) return;
     }
     const onward = after(current, noWait());
-    if (onward) go(onward, "forward");
+    if (onward && moves.current === from) go(onward, "forward");
   };
 
   const finish = async () => {
     leaving.current = true;
     await keep({ finished: true });
+    props.onDone();
+  };
+  // The way back to Today from a step opened again: it leaves where setup stands as it was (finished or not).
+  const toToday = () => {
+    leaving.current = true;
     props.onDone();
   };
 
@@ -281,21 +344,25 @@ export function Walkthrough(
   const screenName = (screen: Screen) => t(screen === "done" && left ? "walkthrough.screen.done_left" : `walkthrough.screen.${screen}`);
   // The last screen's own heading says how it ended: "You're set." when nothing is left (the rail keeps the step's own name).
   const stepTitle = current === "done" && !left ? t("walkthrough.done.title_all") : screenName(current);
-  const brand = current === "welcome" || current === "done";
+  const brand = current === "you" || current === "done";
   const why = current === "done" ? t(waitingGo ? "walkthrough.why.done" : left ? "walkthrough.why.done_left" : "walkthrough.why.done_all") : t(`walkthrough.why.${current}`);
   const stepData = (id: string) => steps.find((s) => s.id === id);
   const aiDone = !!stepData("ai")?.done;
   // The AI step goes on only once the assistant is turned on there: its first go is given in this step.
   const needsGo = current === "ai" && aiDone && !data.first_go_given;
+  // A step left out before goes on as it is while its form is untouched. Once something is chosen or typed there, what the form
+  // still needs holds Continue back with its reason, so nothing filled in is ever left behind without a word.
+  const passOn = here === "skipped" && !!slot.current?.disabled && !!slot.current.untouched;
+  const heldBack = here === "skipped" && !!slot.current?.disabled && !passOn;
   const hasMailSteps = steps.some((s) => s.group === "mail" && !!s.plugin && !s.sign_in);
   const handlers = {
     onOpenPeople: props.onOpenPeople,
     onOpenAddons: props.onOpenAddons,
     onHandIn: props.onHandIn,
-    onChooseSource: (plugin: string | null, kind?: string) => setAdding({ plugin, kind }),
+    onChooseSource: (plugin: string | null, kind?: string) => openForm({ plugin, kind }),
   };
 
-  const railSteps: RailStep[] = SCREENS.filter((screen) => screen !== "welcome" && !(screen === "reading" && noWait(data) && current !== "reading")).map((screen) => {
+  const railSteps: RailStep[] = SCREENS.filter((screen) => !(screen === "reading" && noWait(data) && current !== "reading")).map((screen) => {
     const state = standing(steps, screen);
     const reason = stepOf(steps, screen)?.reason;
     return {
@@ -326,11 +393,10 @@ export function Walkthrough(
         brand={<SetupHeaderBrand />}
         titleId="walkthrough-title"
         title={t("walkthrough.title")}
-        intro={t("walkthrough.intro")}
+        intro={current === "you" ? t("walkthrough.intro") : undefined}
         banner={<OfflineBanner words={{ title: "walkthrough.offline.title", text: "walkthrough.offline.text" }} />}
-        headAction={narrow && current !== "welcome" ? stepsToggle : undefined}
+        headAction={narrow ? stepsToggle : undefined}
         rail={
-          current !== "welcome" ? (
             <WizardRail
               label={t("walkthrough.screens")}
               place={position ? t("walkthrough.place", { label: screenName(current), ...position }) : screenName(current)}
@@ -339,10 +405,9 @@ export function Walkthrough(
               onToggle={() => setListOpen((open) => !open)}
               listId="walkthrough-steps"
               steps={railSteps}
-              onGo={(id) => go(id as Screen)}
+              onGo={(id) => leave(() => go(id as Screen))}
               toggle={narrow ? null : stepsToggle}
             />
-          ) : undefined
         }
       >
         <WizardStep
@@ -351,46 +416,57 @@ export function Walkthrough(
           title={stepTitle}
           titleId="walkthrough-screen-title"
           titleRef={heading}
-          explanation={current === "welcome" ? undefined : why}
+          explanation={why}
           screen={current}
           footer={
-            current === "welcome" ? undefined : (
             <StepFooter
               footRef={foot}
               note={slot.current?.note}
-              back={previous ? <Button onClick={() => go(previous)}>{t("walkthrough.back")}</Button> : undefined}
+              back={previous ? <Button onClick={() => leave(() => go(previous))}>{t("walkthrough.back")}</Button> : undefined}
               later={
-                current !== "done" && here === "todo" && STEP_OF[current] ? (
-                  <Button variant="quiet" disabled={busy} onClick={() => (current === "people" ? void skip() : setConfirming(true))}>
-                    {t("walkthrough.skip")}
-                  </Button>
-                ) : undefined
+                <>
+                  {again.current && current !== "done" && (
+                    <Button variant="quiet" disabled={busy} data-to-today="" onClick={() => leave(toToday)}>
+                      {t("walkthrough.finish")}
+                    </Button>
+                  )}
+                  {
+                    // A step left out before whose form was begun can be left out again, where there is no Go to Today to leave by.
+                    // People's own primary says "Skip for now" while nobody is added, so it has no second skip beside it.
+                    current !== "done" && current !== "people" && (here === "todo" || (heldBack && !again.current)) && STEP_OF[current] ? (
+                      <Button variant="quiet" disabled={busy} onClick={() => setConfirming(true)}>
+                        {t("walkthrough.skip")}
+                      </Button>
+                    ) : undefined
+                  }
+                </>
               }
               primary={
                 current === "done" ? (
-                  <Button variant={left ? "secondary" : "primary"} onClick={() => void finish()}>
+                  <Button variant="primary" onClick={() => void finish()}>
                     {t("walkthrough.finish")}
                   </Button>
                 ) : next && !(current === "mail" && here === "todo" && !slot.current) && !slot.current?.inline ? (
                   <Button
                     variant={slot.current?.quiet ? "secondary" : "primary"}
                     loading={busy}
-                    disabled={!!slot.current?.disabled || needsGo}
-                    reason={slot.current?.disabled ? slot.current.why : needsGo ? t("reginald_on.needed") : undefined}
-                    onClick={() => void carryOn()}
+                    disabled={(!!slot.current?.disabled && !passOn) || needsGo}
+                    reason={slot.current?.disabled && !passOn ? slot.current.why : needsGo ? t("reginald_on.needed") : undefined}
+                    onClick={() => leave(() => (passOn ? go(next, "forward") : void carryOn()))}
                   >
                     {slot.current?.label ?? t("walkthrough.next")}
                   </Button>
                 ) : undefined
               }
             />
-            )
           }
         >
-          {adding && <AddConnection plugin={adding.plugin} kind={adding.kind} onClose={() => setAdding(null)} />}
-          {!adding && (
+          {adding && current === "mail" && (
+            <AddHere plugin={adding.plugin} kind={adding.kind} first={here === "todo"} dirty={formTyped} onDirty={setFormTyped} onClose={() => openForm(null)} />
+          )}
+          {!(adding && current === "mail") && (
           <>
-          {current === "welcome" && <WalkthroughWelcome onStart={() => next && go(next, "forward")} />}
+          {current === "you" && <WalkthroughWelcome />}
           {current === "you" && <WorkspaceStep done={here !== "todo"} onContinue={next ? () => go(next, "forward") : undefined} />}
           {current === "work" && <WorkStep done={here !== "todo"} onContinue={next ? () => go(next, "forward") : undefined} />}
           {current === "ai" && (
@@ -402,15 +478,20 @@ export function Walkthrough(
           {current === "mail" && (
             <>
               <WalkthroughMail
+                local={data.local}
                 onChooseSource={handlers.onChooseSource}
-                onOpenAddons={props.onOpenAddons}
+                calendars={calendars}
+                onCalendars={setCalendars}
+                typed={mailbox}
+                onTyped={setMailbox}
+                onOpenAddons={() => leave(props.onOpenAddons)}
               />
               {hasMailSteps && <StepList include={(s) => s.group === "mail" && !!s.plugin && !s.sign_in} {...handlers} />}
             </>
           )}
           {current === "backup" && <WelcomeBackup local={data.local} />}
           {current === "reading" && <WalkthroughReading autoAdvance={forward.current} onDone={() => next && go(next, "forward")} />}
-          {current === "people" && <WalkthroughPeople done={here !== "todo"} byHand={data.people_by_hand} />}
+          {current === "people" && <WalkthroughPeople done={here !== "todo"} byHand={data.people_by_hand} companyWords={data.company_words} />}
           {current === "done" && <DoneScreen go={go} finished={!left} {...handlers} />}
           </>
           )}
@@ -432,23 +513,34 @@ export function Walkthrough(
               }}
             />
           )}
-          {confirming && STEP_OF[current] && <SkipConfirm step={STEP_OF[current] as string} busy={busy} onCancel={() => setConfirming(false)} onConfirm={() => void skip()} />}
+          {confirming && STEP_OF[current] && <SkipConfirm step={STEP_OF[current] as string} busy={busy} onCancel={() => setConfirming(false)} onConfirm={leaveOut} />}
+          {leavingFor && (
+            <DiscardConfirm
+              onKeep={() => setLeavingFor(null)}
+              onDiscard={() => {
+                const { move } = leavingFor;
+                clearScreen();
+                move();
+              }}
+            />
+          )}
         </WizardStep>
       </WizardShell>
     </ContinueSlotProvider>
   );
 }
 
-/** The last screen: what was set up and what was skipped (each with a way back to it), then the optional extras. */
+/** The last screen: what was set up and what was skipped (each with a way back to it), then where the optional extras are. */
 function DoneScreen(props: Handlers & { go: (screen: Screen) => void; finished: boolean }) {
   const { t } = useWords();
-  // A person with no side beside Personal is never offered the starting template for work.
-  const { justMe } = useSides();
   const setup = useQuery({ queryKey: ["setup"], queryFn: api.setup });
   if (!setup.data) return <Skeleton />;
-  const steps = counted(setup.data.steps);
-  // The one filled button of the rows is the first thing still to do; the others are quiet, and a finished step has none.
-  const firstOpen = steps.find((step) => !step.done)?.id;
+  // The rows stand in the order of the steps the person walked through, never the order the server lists them.
+  const place = (group: string) => {
+    const at = SCREENS.indexOf(group as Screen);
+    return at < 0 ? SCREENS.length : at;
+  };
+  const steps = [...counted(setup.data.steps)].sort((a, b) => place(a.group) - place(b.group));
   return (
     <>
       {props.finished && (
@@ -479,7 +571,7 @@ function DoneScreen(props: Handlers & { go: (screen: Screen) => void; finished: 
               <span className={styles.act}>
                 {state !== "done" && (
                   <Button
-                    variant={step.id === firstOpen ? "primary" : "quiet"}
+                    variant="quiet"
                     aria-label={t("walkthrough.done.set_up_named", { label })}
                     onClick={() => props.go(screen)}
                   >
@@ -491,31 +583,11 @@ function DoneScreen(props: Handlers & { go: (screen: Screen) => void; finished: 
           );
         })}
       </ul>
-      <RenameName
-        settingKey="workspace.name"
-        sentence={(name) => t("walkthrough.done.name", { name })}
-        label={t("walkthrough.done.name_label")}
-        rename={t("walkthrough.done.name_rename")}
-        save={t("walkthrough.done.name_save")}
-        cancel={t("walkthrough.done.name_cancel")}
-        blank={t("walkthrough.assistant.blank")}
-        sentenceOnly
-      />
-      <details className={styles.fold} data-extras-fold="">
-      <summary>{t("walkthrough.extras.title")}</summary>
-      <section className={styles.extras} aria-labelledby="walkthrough-extras">
-        <h3 id="walkthrough-extras" className="sr">{t("walkthrough.extras.title")}</h3>
-        <p className={styles.aside}>{t("walkthrough.extras.why")}</p>
-        <StepList
-          include={(s) => s.group === "done" && !(justMe && s.id === "template")}
-          onOpenPeople={props.onOpenPeople}
-          onOpenAddons={props.onOpenAddons}
-          onHandIn={props.onHandIn}
-          onChooseSource={props.onChooseSource}
-        />
-      </section>
-      </details>
+      <p className={styles.aside} data-extras-pointer="">{t("walkthrough.extras.in_settings")}</p>
       <p className={styles.aside}>{t(setup.data.first_go_waiting > 0 ? "walkthrough.done.next" : steps.some((s) => s.id === "ai" && s.done) ? "walkthrough.done.next_hand_in" : "walkthrough.done.next_no_ai")}</p>
+      <p className={styles.aside} data-window-only="">
+        {t("walkthrough.done.window_only")} <a href={viewHref(guideView(LIMITS_SECTION))}>{t("walkthrough.done.limits")}</a>
+      </p>
     </>
   );
 }

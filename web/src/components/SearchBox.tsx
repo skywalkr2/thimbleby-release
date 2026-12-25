@@ -5,6 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
 import { api, type S } from "../lib/api";
 import { plain } from "../lib/read";
+import { labelOf, matches } from "../lib/settings";
+import { isListed, sectionOfItem } from "../lib/settings-sections";
 import { useStableJustMe } from "../lib/sides";
 import { useWords } from "../lib/wording";
 import { Icon, type IconName } from "../ui/Icon";
@@ -17,7 +19,7 @@ import styles from "./SearchBox.module.css";
 export const SEARCH_FIELD = "data-search-field";
 
 /** The glyph of a kind of result, so a row says what it is before it is read. */
-const KIND_ICON: Record<string, IconName> = { person: "users", project: "grid", action: "check", file: "folder", lesson: "book", glossary_entry: "book", routing_entry: "chat", style_note: "book" };
+const KIND_ICON: Record<string, IconName> = { guide: "note", setting: "gear", person: "users", project: "grid", action: "circle", file: "folder", lesson: "book", glossary_entry: "book", routing_entry: "chat", style_note: "book" };
 
 export function SearchBox(props: {
   onOpenRecord: (kind: string, id: string) => void;
@@ -28,27 +30,53 @@ export function SearchBox(props: {
   /** Where the results open: below the field (the header) or above it (the bar at the bottom). */
   opens?: "down" | "up";
   autoFocus?: boolean;
+  /** What Escape does where the field itself can be put away (the phone's strip); elsewhere it closes the results and stays. */
+  onEscape?: () => void;
   className?: string;
   /** Marks the header's own field, which the header measures to keep it wide enough. */
   headerAsk?: boolean;
   /** The key that reaches the field, drawn in it while it is empty. */
   keyHint?: string;
 }) {
-  const { t, tn } = useWords();
+  const { t, tn, has } = useWords();
   const justMe = useStableJustMe();
   const base = useId();
   const [text, setText] = useState("");
   const [open, setOpen] = useState(false);
+  // The kinds whose every match is listed, and whether the line saying what is searched is open.
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const [coversOpen, setCoversOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const words = text.trim();
   const found = useQuery({
-    queryKey: ["search", words],
-    queryFn: () => api.search(words),
+    queryKey: ["search", words, expanded],
+    queryFn: () => api.search(words, expanded),
     enabled: words !== "",
     placeholderData: (previous) => previous,
   });
-  const rows = words ? (found.data?.results ?? []) : [];
+  // The person's settings are looked up the same way, in the list the Settings screen already holds: a row opens the page that has it.
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, enabled: words.length >= 2 });
+  const settingRows = !words || !settings.data
+    ? []
+    : settings.data.items
+        .filter((item) => isListed(item) && !item.plugin && matches(item, words, t, has, settings.data.search_words ?? {}))
+        .slice(0, 5)
+        .map((item) => ({ kind: "setting", id: sectionOfItem(item), key: item.key, title: labelOf(item, t, has), detail: t(`settings.section.${sectionOfItem(item)}`) }));
+  // The user guide's sections are found by their titles, in the guide the app ships with: a row opens the guide at that section.
+  const guide = useQuery({ queryKey: ["guide"], queryFn: api.guide, enabled: words.length >= 2, staleTime: Infinity });
+  const typed = words.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const guideRows = !words || !guide.data
+    ? []
+    : guide.data.sections
+        .map((s) => ({ kind: "guide", id: s.id, title: s.title.replaceAll("{assistant}", t("guide.assistant")), detail: undefined }))
+        .filter((s) => typed.every((w) => s.title.toLocaleLowerCase().includes(w)))
+        .slice(0, 5);
+  const rows = words ? [...(found.data?.results ?? []), ...settingRows, ...guideRows] : [];
+  const totals = found.data?.totals ?? {};
+  // The count is every match there is, and each group that shows fewer offers the rest, so the count and the rows agree.
+  const counted = Object.values(totals).reduce((sum, n) => sum + n, 0);
+  const total = Math.max(counted + settingRows.length + guideRows.length, rows.length);
   // For a person with only their own life, a project is an area of their life, and their Personal page is named for what it is.
   const groupLabel = (kind: string) => (justMe && kind === "project" ? t("search.group.project.just_me") : t(`search.group.${kind}`));
   // The results are grouped by what they are, in the order the first of each kind came; the heading says the kind, so a row does not.
@@ -92,10 +120,11 @@ export function SearchBox(props: {
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
           move(e.target instanceof HTMLButtonElement ? e.target : null, e.key === "ArrowDown" ? 1 : -1);
-        } else if (e.key === "Escape" && open) {
+        } else if (e.key === "Escape" && (open || props.onEscape)) {
           e.stopPropagation();
           setOpen(false);
-          field?.focus();
+          if (props.onEscape) props.onEscape();
+          else field?.focus();
         }
       }}
     >
@@ -106,6 +135,7 @@ export function SearchBox(props: {
         value={text}
         onChange={(v) => {
           setText(v);
+          setExpanded([]);
           setOpen(true);
         }}
         autoFocus={props.autoFocus}
@@ -125,10 +155,10 @@ export function SearchBox(props: {
           {words && !found.isError && !found.isFetching && rows.length === 0 && <p className={styles.none}>{t("search.none", { query: words })}</p>}
           {words && rows.length > 0 && (
             <p className={styles.count} data-search-count="">
-              {tn("search.count", rows.length)}
+              {tn("search.count", total)}
             </p>
           )}
-          {words && !found.isError && !found.isFetching && <p className="hint">{t("search.covers")}</p>}
+          {words && !found.isError && !found.isFetching && rows.length === 0 && <p className="hint">{t("search.covers")}</p>}
           {/* One list: the results, and the question to ask last. The question stays at the foot of the panel while the results scroll, so
               the one paid choice is always in reach. */}
           <RowList aria-label={t("search.results")} detail className={styles.results}>
@@ -139,7 +169,7 @@ export function SearchBox(props: {
                 </GroupLabel>
               </li>,
               ...g.rows.map((r) => (
-                <li key={`${r.kind}/${r.id}`}>
+                <li key={`${r.kind}/${r.id}/${r.title}`}>
                   <button type="button" className={styles.row} onClick={() => pick(r.kind, r.id)}>
                     <span className={styles.lead} aria-hidden="true">
                       <Icon name={KIND_ICON[r.kind] ?? "search"} size={16} />
@@ -149,7 +179,29 @@ export function SearchBox(props: {
                   </button>
                 </li>
               )),
+              ...((totals[g.kind] ?? 0) > g.rows.length
+                ? [
+                    <li key={`more-${g.kind}`}>
+                      <button
+                        type="button"
+                        className={styles.more}
+                        aria-label={t("search.show_all.label", { n: String(totals[g.kind]), group: groupLabel(g.kind).toLowerCase() })}
+                        onClick={() => setExpanded((was) => [...was, g.kind])}
+                      >
+                        {t("search.show_all", { n: String(totals[g.kind]) })}
+                      </button>
+                    </li>,
+                  ]
+                : []),
             ])}
+            {words && !found.isError && !found.isFetching && rows.length > 0 && (
+              <li className={styles.covers}>
+                <button type="button" className={styles.coversLink} aria-expanded={coversOpen} onClick={() => setCoversOpen((o) => !o)}>
+                  {t("search.covers_link")}
+                </button>
+                {coversOpen && <p className="hint">{t("search.covers")}</p>}
+              </li>
+            )}
             <li className={styles.askItem}>
               <button type="button" className={styles.row} aria-describedby={words ? `${base}-hint` : undefined} onClick={ask}>
                 <span className={styles.lead} aria-hidden="true">

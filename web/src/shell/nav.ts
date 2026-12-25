@@ -18,8 +18,6 @@ export interface NavEntry {
   view: View;
   label: string;
   icon?: IconName;
-  /** The project of the side this entry is: drawn as that side's dot, in place of the icon, when sides are colored. */
-  side?: string;
   /** A plugin's panel has no icon of its own: its first letter stands in. */
   glyph?: string;
   count?: number | null;
@@ -27,6 +25,12 @@ export interface NavEntry {
   countWords?: string;
   /** Shown a step in from its group's own entries (a plugin's panel, or a view the person reaches less often). */
   sub?: boolean;
+}
+
+/** Whether a menu entry is the one open: its own view, and for Projects also a project's page, so a side's page (reached
+ * from the Projects page) still marks where the person is. */
+export function isCurrent(entry: NavEntry, current: View): boolean {
+  return current === entry.view || (entry.view === "records/projects" && current.startsWith("records/project/"));
 }
 
 export interface NavModel {
@@ -38,10 +42,8 @@ export interface NavModel {
   /** What the first group is called: the work group, or, with no work, a plain "your things". */
   workTitle: string;
   work: NavEntry[];
-  /** The projects among `records`: Personal and each side by its own mark, or Projects. */
+  /** The projects among `records`: Projects, or Personal for a person with nothing beside it. */
   projects: NavEntry[];
-  /** Personal and each side, as a group of their own when there is a side beside Personal; empty otherwise (they are then among `records`). */
-  sides: NavEntry[];
   records: NavEntry[];
   bottom: NavEntry[];
 }
@@ -103,22 +105,20 @@ export function useNav(): NavModel {
   const panels = useStablePanels();
   const waiting = useWaiting();
   const needsYou = useTodayCount();
-  const { personal, sides } = useSides();
+  const { personal } = useSides();
   const justMe = useStableJustMe();
   const plugin = (tab: string, group: "work" | "records"): NavEntry[] =>
     panels
       .filter((p) => p.tab === tab)
       .map((p) => ({ view: panelView(p.name, group), label: p.title, glyph: [...p.title.trim()][0]?.toUpperCase() ?? "", sub: true }));
-  // Personal and each side by its own name, each a link to that top project's page; a person with nothing beside Personal
-  // has Personal alone, where Projects would be. With a side, the projects live inside each side's page. Anyone else (a
-  // workspace with projects and no side) keeps Projects.
-  // Each by its side's dot (the same colored dot as everywhere a side is named), so the icon rail tells sides apart without letters;
-  // a person with no colored sides has the grid icon.
-  const named = [...(personal ? [{ view: recordView("project", personal), label: t("nav.personal"), project: personal }] : []), ...sides.map((s) => ({ view: recordView("project", s.project), label: s.name, project: s.project }))];
-  const sideEntries: NavEntry[] = named.map((n) => ({ view: n.view, label: n.label, icon: "grid", side: n.project }));
-  const projects: NavEntry[] = justMe || sides.length > 0 ? sideEntries : [{ view: "records/projects", label: t("nav.projects"), icon: "grid" }];
+  // Projects, whose page lists Personal and each side (each a link to its own page) and then the projects inside them. The side
+  // the screens show is picked in the header ("Filter by side"), not here. A person with nothing beside Personal has Personal's own
+  // page where Projects would be.
+  const projects: NavEntry[] =
+    justMe ? (personal ? [{ view: recordView("project", personal), label: t("nav.personal"), icon: "grid" }] : []) : [{ view: "records/projects", label: t("nav.projects"), icon: "grid" }];
   // Stages is listed only while some kind of record has stages; the page still answers when opened by its address.
   const hasStages = useStableHasStages();
+  const did = (waiting?.changed.total ?? 0) + (waiting?.handled.total ?? 0);
   const wait: NavEntry[] = !hasStages
     ? []
     : [
@@ -130,17 +130,16 @@ export function useNav(): NavModel {
     justMe,
     workTitle: t(justMe ? "nav.work.just_me" : "nav.work"),
     work: [
-      { view: "work/changed", label: t("nav.changed"), icon: "inbox", count: some(waiting?.changed.total), countWords: waiting?.changed.total ? tn("nav.count.changed", waiting.changed.total) : undefined },
-      { view: "work/handled", label: t("nav.handled"), icon: "archive", count: some(waiting?.handled.total), countWords: waiting?.handled.total ? tn("nav.count.handled", waiting.handled.total) : undefined },
+      // One entry for what the assistant did; its three tabs (Since yesterday, Changes, Set aside) are inside it.
+      { view: "work/changed", label: t("nav.did"), icon: "inbox", count: some(did), countWords: did ? tn("nav.count.did", did) : undefined },
       { view: "work/followups", label: t("nav.followups"), icon: "send", count: some(waiting?.followups.total), countWords: waiting?.followups.total ? tn("nav.count.followups", waiting.followups.total) : undefined },
       { view: "work/open", label: t("nav.open"), icon: "check", count: some(waiting?.open.total), countWords: waiting?.open.total ? tn("nav.count.open", waiting.open.total) : undefined },
       ...wait,
       ...plugin("work", "work"),
     ],
     projects,
-    sides: justMe || sides.length === 0 ? [] : sideEntries,
     records: [
-      ...(justMe || sides.length === 0 ? projects : []),
+      ...projects,
       { view: "records/people", label: t("nav.people"), icon: "users" },
       { view: "records/files", label: t("nav.files"), icon: "folder" },
       { view: "records/notes", label: t("nav.notes"), icon: "note", sub: true },

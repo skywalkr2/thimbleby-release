@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -179,18 +180,18 @@ class Trust:
 
 
 def trust_for(cfg: Config, product: dict[str, Any]) -> Any:
-    """For each feed address, its `Trust`: the key this build ships for the product's own catalog (with no key shipped,
-    that catalog is read as unsigned and shown with the warning), or the keys the person added and whether they marked
-    that address as their own."""
+    """For each feed address, its `Trust`: the key this build ships for the product's own catalog, or the keys the
+    person added and whether they marked that address as their own. With no key shipped, a copy run from source reads
+    the product's catalog as unsigned, shown with the warning; a built app (one with a build number) refuses it."""
+    from engine import build_info
+
     settings = cfg.workspace.plugins.catalog
     shipped_key = product.get("pack_catalog_key")
     shipped_keys = (shipped_key.strip(),) if isinstance(shipped_key, str) and shipped_key.strip() else ()
 
     def trust(url: str) -> Trust:
         if is_shipped_catalog(url, product):
-            # A build that ships no key (a source checkout) reads the product's catalog as an unsigned one of its own,
-            # shown with the warning; a build that ships a key accepts only what that key signed.
-            return Trust(shipped_keys, own=not shipped_keys)
+            return Trust(shipped_keys, own=not shipped_keys and build_info.stamp()[0] is None)
         return Trust(tuple(settings.keys), url in settings.own_feeds)
 
     return trust
@@ -251,7 +252,33 @@ _UNREAD_WORDS = {
     "not_found": "nothing is at that address",
     "outage": "the site isn't answering",
     "offline": "there is no internet connection",
+    "certificate": "this computer doesn't trust the site's security certificate",
 }
+
+
+#: The note on a kept copy shown because a newer copy was refused.
+REFUSED_NOTE = (
+    "a newer copy couldn't be checked, so the copy kept earlier is shown; the app tries again in a few minutes"
+)
+
+
+#: How long a catalog that couldn't be reached is left alone before it is asked again, in seconds: the screens that show
+#: add-ons each ask for the list, and none of them waits out a network that just didn't answer. Refresh asks at once.
+UNREACHED_RETRY_SECONDS = 60
+#: The catalogs that couldn't be reached, by kept file and address: when, and the kind of failure. Not kept on disk.
+_unreached: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+#: How soon the app itself asks again, in seconds, for a catalog it has no copy of yet and couldn't reach when it
+#: started (a network that comes up a moment later): each wait in turn, then once every `UNREACHED_RETRY_SECONDS`.
+UNREACHED_FIRST_WAITS = (5, 10, 20, 40)
+
+
+def missing(urls: list[str], cache_dir: Any) -> bool:
+    """Whether a listed catalog that couldn't be reached has no kept copy, so what it lists is on no screen."""
+    path = cache_dir / CACHE_FILE
+    kept = _read_cache(path)
+    return any(url not in kept and (str(path), url) in _unreached for url in urls)
 
 
 def _why_unread(kind: str) -> str:
@@ -293,10 +320,15 @@ def read_feeds(
     web_for: Any = None,
     now: float | None = None,
     trust: Any = None,
+    refused_retry_minutes: int = 10,
 ) -> list[Feed]:
     """Each feed from the kept copy when it is fresh enough, else read again; a feed that can't be read falls back to
     its kept copy, with the reason. A feed is used only when its signature (read from `<address>.sig`) verifies against
-    a key `trust(address)` allows, or it is unsigned and marked the person's own; `trust` None trusts nothing."""
+    a key `trust(address)` allows, or it is unsigned and marked the person's own; `trust` None trusts nothing. A fresh
+    copy that is refused (it doesn't parse, or its signature doesn't verify, as when the list and its signature are
+    caught mid-release) falls back to a kept copy that verifies, with a note, and isn't read again for
+    `refused_retry_minutes` unless `refresh` asks. A feed that couldn't be reached isn't asked again for
+    `UNREACHED_RETRY_SECONDS` unless `refresh` asks."""
     from engine.connectors import ConnectorError
     from engine.net import WebClient
 
@@ -317,15 +349,25 @@ def read_feeds(
             vetted_feed.notes.insert(0, copy["unread"])
         return vetted_feed
 
+    def unread(copy: dict[str, Any], kind: str) -> dict[str, Any]:
+        return {**copy, "unread": f"couldn't read it just now ({_why_unread(kind)}); showing the copy kept earlier"}
+
     for url in urls:
         copy = kept.get(url)
-        fresh = copy and not refresh and now - float(copy.get("read_at") or 0) < refresh_hours * 3600
+        refused_at = float(copy.get("refused_at") or 0) if copy else 0.0
+        waiting = bool(refused_at) and now - refused_at < refused_retry_minutes * 60
+        fresh = copy and not refresh and (now - float(copy.get("read_at") or 0) < refresh_hours * 3600 or waiting)
+        failed_at, failed = _unreached.get((str(path), url), (0.0, ""))
+        if not fresh and not refresh and failed and 0 <= now - failed_at < UNREACHED_RETRY_SECONDS:
+            feeds.append(vetted(url, unread(copy, failed)) if copy else Feed(url, error=_unread_line(failed)))
+            continue
         if not fresh:
             client = web_for(url) if web_for else WebClient([urlsplit(url).hostname or ""])
             try:
                 response = client.get(url, headers={"Accept": "application/json, application/yaml, text/plain"})
                 if len(response.content) > MAX_FEED_BYTES:
                     raise ConnectorError("outage", "the catalog is too large")
+                _unreached.pop((str(path), url), None)
                 fresh_copy = {"text": response.content.decode("utf-8", errors="replace"), "read_at": now, "sig": None}
                 try:
                     signature = client.get(f"{url}.sig", headers={"Accept": "text/plain"})
@@ -338,17 +380,22 @@ def read_feeds(
                 refused = vetted(url, fresh_copy)
                 if refused.error:
                     # Not a catalog, signed wrongly or not at all: refused, and never kept in place of an earlier copy.
-                    feeds.append(refused)
+                    # A kept copy that verifies is shown meanwhile, and the next read waits a few minutes.
+                    if copy and not vetted(url, copy).error:
+                        copy = {**copy, "unread": REFUSED_NOTE, "refused_at": now}
+                        kept[url] = copy
+                        changed = True
+                        feeds.append(vetted(url, copy))
+                    else:
+                        feeds.append(refused)
                     continue
                 copy = fresh_copy
                 kept[url] = copy
                 changed = True
             except ConnectorError as err:
+                _unreached[(str(path), url)] = (now, err.kind)
                 if copy:
-                    copy = {
-                        **copy,
-                        "unread": f"couldn't read it just now ({_why_unread(err.kind)}); showing the copy kept earlier",
-                    }
+                    copy = unread(copy, err.kind)
                     kept[url] = copy
                     changed = True
                     feeds.append(vetted(url, copy))
@@ -365,7 +412,13 @@ def read_feeds(
 
 
 def refresh_kept(
-    urls: list[str], cache_dir: Any, refresh_hours: int, *, trust: Any = None, web_for: Any = None
+    urls: list[str],
+    cache_dir: Any,
+    refresh_hours: int,
+    *,
+    trust: Any = None,
+    web_for: Any = None,
+    refused_retry_minutes: int = 10,
 ) -> bool:
     """Read every feed again now and keep what came; true when the kept lists or the reason one couldn't be read
     changed, so a screen showing them should read them again."""
@@ -375,7 +428,15 @@ def refresh_kept(
         return {u: (c.get("text"), c.get("unread")) for u, c in _read_cache(path).items() if isinstance(c, dict)}
 
     before = shown()
-    read_feeds(urls, cache_dir, refresh_hours, refresh=True, web_for=web_for, trust=trust)
+    read_feeds(
+        urls,
+        cache_dir,
+        refresh_hours,
+        refresh=True,
+        web_for=web_for,
+        trust=trust,
+        refused_retry_minutes=refused_retry_minutes,
+    )
     return shown() != before
 
 
@@ -391,11 +452,15 @@ def _list(value: Any) -> list[str]:
 
 
 def summary(
-    provides: dict[str, Any], requires: dict[str, Any], sign_in_labels: dict[str, str] | None = None
+    provides: dict[str, Any],
+    requires: dict[str, Any],
+    sign_in_labels: dict[str, str] | None = None,
+    supplied: Collection[str] = (),
 ) -> dict[str, Any]:
     """What a manifest adds, reaches and keeps, in counts and plain names, for the screen to word. A sign-in is named by
     the label its add-on declares for it (`sign_in_labels`, by the sign-in's id); where the add-on isn't running there
-    is no label to read, and the entry is empty, so the screen says only that it signs in to a service, never the id."""
+    is no label to read, and the entry is empty, so the screen says only that it signs in to a service, never the id.
+    `keys` counts the secrets the person gives: the declared ones less those that come with the add-on (`supplied`)."""
     tools = requires.get("tools") if isinstance(requires.get("tools"), list) else []
     levels = [lvl for lvl in _list(requires.get("data_levels")) if lvl in LEVELS] or ["open", "internal"]
     declared = provides.get("connector_reads")
@@ -414,7 +479,7 @@ def summary(
             "sign_ins": [(sign_in_labels or {}).get(k, "") for k in _list(provides.get("sign_ins"))],
             "hosts": _list(requires.get("network")),
             "programs": [str(t.get("name")) for t in tools if isinstance(t, dict) and t.get("name")],
-            "keys": len(_list(requires.get("secrets"))),
+            "keys": len([k for k in _list(requires.get("secrets")) if k not in supplied]),
         },
         "keeps": max(levels, key=LEVELS.index),
         "reads": [
@@ -425,10 +490,37 @@ def summary(
     }
 
 
-def manifest_summary(manifest: Any, sign_in_labels: dict[str, str] | None = None) -> dict[str, Any]:
+def manifest_summary(
+    manifest: Any, sign_in_labels: dict[str, str] | None = None, supplied: Collection[str] = ()
+) -> dict[str, Any]:
     """The same summary for an installed plugin, from its checked manifest."""
     data = manifest.model_dump(mode="json")
-    return summary(data.get("provides") or {}, data.get("requires") or {}, sign_in_labels)
+    return summary(data.get("provides") or {}, data.get("requires") or {}, sign_in_labels, supplied)
+
+
+def supplied_secrets(sign_ins: Iterable[Any], fits: Callable[[Any], bool]) -> dict[str, set[str]]:
+    """By add-on with a running sign-in, the secrets its sign-ins fill with the add-on's own app registration (one that
+    allows this app's address, `fits`): the person never gives those. An add-on whose sign-ins have none is listed
+    with an empty set."""
+    out: dict[str, set[str]] = {}
+    for sign_in in sign_ins:
+        names = out.setdefault(sign_in.plugin, set())
+        if sign_in.default_client_id and fits(sign_in):
+            names.add(sign_in.client_id)
+            if sign_in.client_secret:
+                names.add(sign_in.client_secret)
+    return out
+
+
+def entry_supplied(entry: Entry, running: dict[str, set[str]]) -> Collection[str]:
+    """The secrets of a catalog entry that come with it. A running add-on says which (`supplied_secrets`). Before it
+    runs, an entry the app's maintainers make that signs in comes with its sign-ins' app registration, which is the only
+    way the maintainers' add-ons take keys, so none is asked of the person; any other entry's declared secrets count."""
+    if entry.id in running:
+        return running[entry.id]
+    if entry.maintainers and _list(entry.provides.get("sign_ins")):
+        return _list(entry.requires.get("secrets"))
+    return ()
 
 
 # ---- what its AI work costs here -------------------------------------------------------------------------------------

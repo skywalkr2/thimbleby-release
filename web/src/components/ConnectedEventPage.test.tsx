@@ -100,11 +100,24 @@ test("an event that is gone from its calendar says so, and Back goes back", asyn
   const onBack = vi.fn();
   renderApp(<ConnectedEventPage id="snap-9" onBack={onBack} />);
   expect(await screen.findByText("This event isn't on a connected calendar any more.")).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Back" }));
+  await user.click(screen.getByRole("link", { name: "Back to Today" }));
   expect(onBack).toHaveBeenCalledTimes(1);
 });
 
+test("an event that is gone from its calendar still has the name and time the clash gave it (S-1398)", async () => {
+  fakeApi({
+    "GET watch": () => [],
+    "GET today/queue": () => [
+      { key: "clash:a:b", group: "risk", kind: "clash", count: 1, untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {}, text: "Proof review", other: "Supplier call", event_page: `snap-9@${START}`, state: "overlap", minutes: 30 },
+    ],
+  });
+  renderApp(<ConnectedEventPage id={`snap-9@${START}`} onBack={vi.fn()} />);
+  expect(await screen.findByRole("heading", { level: 1, name: "Proof review" })).toBeInTheDocument();
+  expect(await screen.findByText(/^This event, .*9:00.*, isn't on a connected calendar any more\.$/)).toBeInTheDocument();
+});
+
 test("opened from a clash, the page shows the clash it came from: both meetings and how to open each", async () => {
+  const user = userEvent.setup();
   fakeApi({
     [`GET schedule/events/snap-1?start=${encodeURIComponent(START)}`]: () => view(),
     "GET watch": () => [{ id: "cal-work", label: "Work calendar" }],
@@ -132,7 +145,10 @@ test("opened from a clash, the page shows the clash it came from: both meetings 
   const clash = await screen.findByRole("region", { name: "It clashes with another meeting" });
   expect(within(clash).getByRole("group", { name: "Proof review" })).toBeInTheDocument();
   expect(within(clash).getByRole("group", { name: "Supplier call" })).toBeInTheDocument();
-  expect(within(clash).getAllByRole("link", { name: "Open the event" })).toHaveLength(2);
+  // Both meetings can be opened from the clash's menu, and the one primary action is the fix.
+  await user.click(within(clash).getByRole("button", { name: "More actions for The clash" }));
+  expect(screen.getByRole("menuitem", { name: "Open Proof review" })).toBeInTheDocument();
+  expect(screen.getByRole("menuitem", { name: "Open Supplier call" })).toBeInTheDocument();
 });
 
 test("the kind of page is said in the line under the title, not as a tag beside it", async () => {

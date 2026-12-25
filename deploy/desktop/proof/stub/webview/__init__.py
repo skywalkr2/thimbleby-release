@@ -14,10 +14,9 @@ class _Event:
 
 
 class _Events:
-    closing = None
-
     def __init__(self):
         self.closing = _Event()
+        self.initialized = _Event()
 
 
 class Window:
@@ -46,6 +45,7 @@ class Window:
         self.gone.set()
 
 
+renderer = ""  # no engine draws a window here
 _windows = []
 
 

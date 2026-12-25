@@ -65,6 +65,9 @@ export type SignInPhase = "idle" | "starting" | "waiting" | "done" | "refused" |
 
 const WATCH_MS = 1000;
 
+/** How long a sign-in is waited for: the server forgets one it was not answered for by then, so its answer can't come any more. */
+export const GIVE_UP_MS = 10 * 60 * 1000;
+
 export function useSignInWindow(name: string): {
   /** Opens the service's page. With `account` (an address) the sign-in is for that account: another one is refused. */
   start: (account?: string) => Promise<void>;
@@ -88,6 +91,9 @@ export function useSignInWindow(name: string): {
   const [away, setAway] = useState(false);
   const opened = useRef<Window | null>(null);
   const timer = useRef<number | undefined>(undefined);
+  const deadline = useRef<number | undefined>(undefined);
+  // Which start this is: one that was cancelled or started again while the server was still answering goes no further.
+  const turn = useRef(0);
   // Listening for the answer lasts until it comes, the sign-in is cancelled or started again, or the screen goes: not until the
   // window is seen closed (its answer may be read after that) and not while the screen redraws (new words, the sign-in's name
   // unknown for one draw), so the words and the name are read from refs and the effect is set up once.
@@ -100,9 +106,21 @@ export function useSignInWindow(name: string): {
 
   const stopWatching = useCallback(() => window.clearInterval(timer.current), []);
   const stop = useCallback(() => {
+    turn.current += 1;
     live.current = false;
     window.clearInterval(timer.current);
+    window.clearTimeout(deadline.current);
   }, []);
+  /** The answer is waited for from here, until the deadline: then the button works again and the screen says it took too long. */
+  const wait = useCallback(() => {
+    live.current = true;
+    setPhase("waiting");
+    deadline.current = window.setTimeout(() => {
+      stop();
+      setPhase("failed");
+      setText(words.current("sign_in.return.expired"));
+    }, GIVE_UP_MS);
+  }, [stop]);
 
   const answered = useRef<(m: SignInAnnounced) => void>(() => undefined);
   useEffect(() => {
@@ -123,7 +141,7 @@ export function useSignInWindow(name: string): {
         setText(refusedWords(m.error, m.detail, t));
       } else {
         setPhase("failed");
-        setText(t(`sign_in.return.${m.outcome === "expired" ? "expired" : "failed"}`));
+        setText(t(`sign_in.return.${m.outcome === "expired" ? "expired" : m.error === "unnamed" ? "unnamed" : "failed"}`));
       }
     };
     return () => {
@@ -146,6 +164,7 @@ export function useSignInWindow(name: string): {
 
   const start = useCallback(async (account?: string) => {
     stop();
+    const mine = turn.current;
     sentFor.current = current.current;
     const t = words.current;
     setText("");
@@ -158,15 +177,16 @@ export function useSignInWindow(name: string): {
       let ticket = "";
       try {
         const started = await api.startSignIn(current.current, false, account, true);
+        if (turn.current !== mine) return;
         ticket = started.ticket ?? "";
         if (!ticket || !openInBrowser(started.url)) throw new Error("not opened");
       } catch (err) {
+        if (turn.current !== mine) return;
         setPhase("failed");
         setText(err instanceof Error && err.message === "not opened" ? t("sign_in.window.blocked") : problemText(err, t));
         return;
       }
-      live.current = true;
-      setPhase("waiting");
+      wait();
       timer.current = window.setInterval(() => {
         api.signInOutcome(ticket).then(
           (o) => {
@@ -197,8 +217,10 @@ export function useSignInWindow(name: string): {
     opened.current = win;
     try {
       const started = await api.startSignIn(current.current, false, account);
+      if (turn.current !== mine) return;
       win.location.href = started.url;
     } catch (err) {
+      if (turn.current !== mine) return;
       try {
         win.close();
       } catch {
@@ -208,8 +230,7 @@ export function useSignInWindow(name: string): {
       setText(problemText(err, t));
       return;
     }
-    live.current = true;
-    setPhase("waiting");
+    wait();
     timer.current = window.setInterval(() => {
       if (!opened.current?.closed) return;
       // Closed: the window stops being watched, but the answer it sent is still waited for (it may be read after this).
@@ -232,7 +253,7 @@ export function useSignInWindow(name: string): {
         },
       );
     }, WATCH_MS);
-  }, [stop, stopWatching]);
+  }, [stop, stopWatching, wait]);
 
   const busy = phase === "starting" || phase === "waiting";
   return { start, cancel, phase, text, refreshed, busy, problem: phase === "done" ? "" : text, away };

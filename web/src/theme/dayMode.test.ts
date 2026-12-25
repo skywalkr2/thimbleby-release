@@ -153,7 +153,9 @@ test("panes take their edge from the tokens, and a group label has no band and i
 });
 
 test("the held and learned lines of Today are rows (ui/Row), so they take the same actions and the same cursor look", () => {
-  for (const file of ["shell/HeldLines.tsx", "components/LearnedToday.tsx"]) expect(read(file), file).toMatch(/<Row\b/);
+  // The lines about held work and about an account's models are drawn by one row, which is the shared one.
+  for (const file of ["shell/HeldRow.tsx", "components/LearnedToday.tsx"]) expect(read(file), file).toMatch(/<Row\b/);
+  for (const file of ["shell/HeldLines.tsx", "shell/ModelLines.tsx"]) expect(read(file), file).toMatch(/<HeldRow\b/);
   expect(read("shell/HeldLines.module.css")).not.toMatch(/grid-template-columns/);
   expect(read("ui/Button.module.css")).not.toMatch(/data-tonal|row-action/);
 });

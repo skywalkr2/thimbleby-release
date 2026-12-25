@@ -3,9 +3,10 @@
 // as rows underneath. A sign-in that came back as another account is refused in words, in the card, with Try again. The state
 // is told from the same account states the header reads, so the card and the header never say different things.
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
-import { SIGNED_OUT_READS, NO_RECORD_ACTS, useAct } from "../lib/act";
+import { NO_RECORD_ACTS, useAct } from "../lib/act";
+import { useSignOut } from "../lib/sign-out";
 import type { ConnectionCard } from "../lib/connection-cards";
 import { signInNeed, sourceState, type AccountState } from "../lib/connections";
 import { failureText } from "../lib/sources";
@@ -18,6 +19,7 @@ import { Icon } from "../ui/Icon";
 import { MarkDot } from "../ui/MarkDot";
 import { StateMark, type StateTone } from "../ui/StateMark";
 import { useAccountWords, useSignInAgain } from "./AccountRow";
+import { SignInWaiting } from "./SignInWaiting";
 import { restoreFocus } from "./ModalPanel";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { SignOutConfirm, addonOfSignIn } from "./SignIns";
@@ -25,6 +27,7 @@ import { ProblemDetails } from "./ProblemDetails";
 import { addSkipped, skippedWords } from "../lib/skipped";
 import { OlderReadWaiting } from "./OlderReadWaiting";
 import { FullReadChoice } from "./FullReadChoice";
+import { AccountActing } from "./ActingAccounts";
 import { SourceSides } from "./SourceSides";
 import { AccountReadEvery } from "./AccountReadEvery";
 import { ReadingCheck } from "./ReadingCheck";
@@ -44,9 +47,13 @@ export function ConnectionCardView(props: {
   /** The card's privacy, said once for the account when all its connections share it; none when they differ. */
   privacy: ReactNode | null;
   onChooseSource: (plugin: string | null, kind?: string, account?: string) => void;
+  /** Whether the account's parts show from the start: the one account there is, or one that needs the person. With several
+   * accounts each is one short row that opens, so the third isn't two scrolls down; left out, the parts show. */
+  openAtFirst?: boolean;
 }) {
   const { t, tn, has } = useWords();
   const act = useAct();
+  const leave = useSignOut();
   const client = useQueryClient();
   const { card } = props;
   const offline = useConnection().offline;
@@ -74,10 +81,10 @@ export function ConnectionCardView(props: {
   const slotOf = useSideSlot();
   const { personal, sides } = useSides();
   const [editing, setEditing] = useState(false);
+  const [shown, setShown] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [checking, setChecking] = useState(false);
-  const changeRef = useRef<HTMLButtonElement>(null);
   const editorId = useId();
   // The account as the header reads it; a card that reads nothing (or nothing is on) has a quiet state of its own.
   const stub: AccountState = card.state ?? { key: card.key, name: card.name, connector: card.sources[0]?.connector ?? "", sources: card.sources, need: null, fare: "never", waiting: false, since: null, latest: null, tone: "neutral" };
@@ -101,26 +108,29 @@ export function ConnectionCardView(props: {
   const skipped = skippedWords(addSkipped(card.sources.map((s) => s.skipped)), tn);
   const signIn = card.signIn;
   const signedIn = card.signedIn;
+  // The account's one menu: each of its actions is in one place. Sign out stands on the card beside who is signed in, so the
+  // menu offers it only when that line isn't there (an account that has to sign in again).
   const menu: MenuAction[] = [];
   // The check asks the account for its newest messages, so it is offered where the account reads mail.
   const mailSource = card.sources.find((s) => (s.reads ?? []).includes("mail"));
+  const signOutShown = !!(signIn && signedIn && !need && card.address);
   if (signIn && signedIn) {
     menu.push({ id: "choose", label: t("sign_in.choose_source"), run: () => props.onChooseSource(addonOfSignIn(signIn.name), undefined, card.address ?? undefined), disabled: offline });
     if (mailSource) menu.push({ id: "check-reading", label: t("connection.check_reading"), run: () => setChecking(true), disabled: offline });
-    menu.push({ id: "sign-out", label: t("sign_in.sign_out"), run: () => setConfirming(true), disabled: signingOut || offline });
   }
+  if (showSides) menu.push({ id: "sides", label: t("connection.change_sides"), run: () => setEditing(true) });
+  if (signIn && signedIn && !signOutShown) menu.push({ id: "sign-out", label: t("sign_in.sign_out"), run: () => setConfirming(true), disabled: signingOut || offline });
   const signOut = async () => {
     if (!signIn || !signedIn) return;
     setSigningOut(true);
-    await act(
-      () => api.signOut(signIn.name, signedIn.key),
-      () => ({ message: t("sign_in.signed_out_account_toast", { account: accountName, label: signIn.label }) }),
-      undefined,
-      SIGNED_OUT_READS,
-    );
+    await leave({ name: signIn.name, service: signIn.label, key: signedIn.key, account: accountName });
     setSigningOut(false);
   };
   const menuId = `${titleId}-menu`;
+  const bodyId = `${titleId}-body`;
+  // A card that needs the person is always open: what is wrong is never behind a button.
+  const open = card.kind !== "account" || shown || props.openAtFirst !== false || need !== null;
+  const canFold = card.kind === "account" && props.openAtFirst === false && need === null && card.sources.length > 0;
   // The account's connection whose last read failed and that asks the person to sign in: the card says why in a plain sentence, and its
   // reply, if the service gave one, is behind a button.
   const failing = need ? card.sources.find((s) => s.last?.outcome === "failed" && signInNeed(s)) : undefined;
@@ -144,7 +154,7 @@ export function ConnectionCardView(props: {
             </StateMark>
             {props.privacy && <span className={`${styles.sep} ${styles.privacy}`} aria-hidden="true">·</span>}
             {props.privacy && <span className={styles.privacy}>{props.privacy}</span>}
-            {signIn && signedIn && !need && card.address && (
+            {signOutShown && card.address && (
               <span className={styles.signed} data-signed-in-as="">
                 <span>{t("sign_in.status.signed_in_as", { account: card.address })}</span>
                 <span className={styles.sep} aria-hidden="true">·</span>
@@ -164,21 +174,8 @@ export function ConnectionCardView(props: {
                   <span className={styles.chipName}>{chip.name}</span>
                 </span>
               ))}
-              <Button
-                ref={changeRef}
-                variant="quiet"
-                size="sm"
-                className={styles.change}
-                aria-expanded={editing}
-                aria-controls={editing ? editorId : undefined}
-                aria-label={t("connection.change_named", { account: accountName })}
-                onClick={() => setEditing((on) => !on)}
-              >
-                {t("connection.change")}
-              </Button>
             </div>
           )}
-          {card.sources.length > 0 && <AccountReadEvery sources={card.sources} account={accountName} />}
           <div className={styles.acts}>
             {need && again.item && (
               <Button
@@ -190,6 +187,18 @@ export function ConnectionCardView(props: {
                 onClick={() => void again.start()}
               >
                 {t("account.sign_in_again")}
+              </Button>
+            )}
+            {canFold && (
+              <Button
+                variant="quiet"
+                size="sm"
+                aria-expanded={open}
+                aria-controls={bodyId}
+                aria-label={t(open ? "connection.hide_named" : "connection.show_named", { account: accountName })}
+                onClick={() => setShown((on) => !on)}
+              >
+                {t(open ? "connection.hide" : "connection.show")}
               </Button>
             )}
             {menu.length > 0 && (
@@ -215,21 +224,14 @@ export function ConnectionCardView(props: {
             size="sm"
             onClick={() => {
               setEditing(false);
-              restoreFocus(() => changeRef.current);
+              restoreFocus(() => document.getElementById(menuId) ?? document.getElementById(titleId));
             }}
           >
             {t("connection.sides_done")}
           </Button>
         </div>
       )}
-      {(again.phase === "waiting" || again.phase === "starting") && (
-        <p className={styles.waiting} role="status" data-sign-in-waiting="">
-          <span>{again.phase === "starting" ? t("sign_in.working") : t(again.away ? "sign_in.window.away" : "sign_in.window.waiting")}</span>
-          <Button size="sm" onClick={again.cancel} aria-label={t("connection.cancel_named", { account: accountName })}>
-            {t("action.cancel")}
-          </Button>
-        </p>
-      )}
+      <SignInWaiting flow={again} account={accountName} className={styles.waiting} />
       {failing && !refused && !problem && (
         <div className={styles.cardProblem} data-card-problem="">
           <Icon name="alert" size={16} />
@@ -258,6 +260,8 @@ export function ConnectionCardView(props: {
           </Button>
         </div>
       )}
+      <div id={bodyId} hidden={!open} data-card-body="">
+        {card.kind === "account" && card.sources.length > 0 && <AccountReadEvery sources={card.sources} account={accountName} />}
       {card.sources.length > 0 ? (
         <ul className={styles.parts} aria-label={t("connection.parts_of", { account: card.kind === "account" ? accountName : t("connection.other.title") })}>
           {card.sources.map((source) => props.renderPart(source, props.privacy === null, waitingFirst))}
@@ -265,13 +269,20 @@ export function ConnectionCardView(props: {
       ) : (
         <p className={styles.empty}>{t("connection.empty_account")}</p>
       )}
-      {card.kind === "account" && skipped && (
-        <p className="hint" data-skipped="" role="status">
-          {skipped}
-        </p>
+      {card.kind === "account" && (
+        // What waits on the person (a restart, how far back to read) sits in the card's own text column, in line with the rows above.
+        <div className={styles.notes} data-card-notes="">
+          {skipped && (
+            <p className="hint" data-skipped="" role="status">
+              {skipped}
+            </p>
+          )}
+          <OlderReadWaiting sources={card.sources} leaveRestart />
+          <FullReadChoice sources={card.sources} account={accountName} />
+          {card.address && signedIn && <AccountActing address={card.address} />}
+        </div>
       )}
-      {card.kind === "account" && <OlderReadWaiting sources={card.sources} />}
-      {card.kind === "account" && <FullReadChoice sources={card.sources} account={accountName} />}
+      </div>
       {checking && mailSource && <ReadingCheck sourceId={mailSource.id} account={accountName} onClose={() => setChecking(false)} />}
       {confirming && signIn && signedIn && (
         <SignOutConfirm

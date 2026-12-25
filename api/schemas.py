@@ -29,6 +29,28 @@ class HandIn(BaseModel):
     project: str | None = Field(None, description="The project it is about, when the person says.")
 
 
+class HandInFile(BaseModel):
+    """A file of the Hand in sheet: its bytes follow the sheet's line in the request body."""
+
+    name: str
+    media_type: str = ""
+    size: int = Field(ge=0, description="How many bytes it is.")
+
+
+class HandInSheet(BaseModel):
+    """All that one press of Hand in sends: the first line of the request body, before the files' bytes."""
+
+    note: str = Field("", description="The person's own words: only what they typed.")
+    pasted: str = Field("", description="What they brought in: outside content.")
+    files: list[HandInFile] = Field(default_factory=list)
+    mine: bool = Field(False, description="The person said they wrote what they handed in.")
+    data_level: Literal["open", "internal", "restricted"] | None = None
+    project: str | None = None
+    key: str | None = Field(
+        None, max_length=100, description="The sheet's own mark, so a second press is no second one."
+    )
+
+
 class SendBack(BaseModel):
     note: str
     undo_first: bool = Field(True, description="Undo what the assistant did before it tries again (the default).")
@@ -46,6 +68,13 @@ class PersonChoice(BaseModel):
     person: str | None = None
     organization: str | None = Field(
         None, description='For a step held on "is this the same organization?": the id of the one it is.'
+    )
+    text: str | None = Field(
+        None,
+        min_length=1,
+        max_length=500,
+        description="For a rule the person is asked about beside what they typed (`typed_rule`): the rule as they want "
+        "it saved. Left out, it is saved as shown.",
     )
 
 
@@ -182,6 +211,11 @@ class Answer(BaseModel):
         None,
         description="A written answer; with a person chosen, a note that goes with the choice (it is read).",
     )
+    pasted: str = Field(
+        "",
+        description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
+        "beside their own words.",
+    )
     person: str | None = Field(None, description="The person chosen, for questions that ask who.")
     business: bool | None = Field(
         None, description="For a question asking who a name is: true when the name is a business, not a person."
@@ -197,6 +231,11 @@ class ActionState(BaseModel):
     note: str = Field(
         "", description="Anything the person wrote with the change, in their own words; the assistant reads it."
     )
+    pasted: str = Field(
+        "",
+        description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
+        "beside their own words.",
+    )
 
 
 class NoteIn(BaseModel):
@@ -205,12 +244,22 @@ class NoteIn(BaseModel):
         description="Anything the person wrote with the change; the assistant reads it. On a button that relays "
         "another person it is what they report about that person.",
     )
+    pasted: str = Field(
+        "",
+        description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
+        "beside their own words.",
+    )
 
 
 class OwnerPick(BaseModel):
     person: str | None = None
     note: str = Field(
         "", description="Anything the person wrote with the choice, in their own words; the assistant reads it."
+    )
+    pasted: str = Field(
+        "",
+        description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
+        "beside their own words.",
     )
 
 
@@ -276,6 +325,12 @@ class HoldState(BaseModel):
     until: str | None = Field(
         None, description="When it ends on its own: the start of its day in the person's time zone, as a moment."
     )
+    entry: str | None = Field(
+        None, description="The called-off calendar entry that made it: it ends when the entry has a new date."
+    )
+    source: str | None = Field(
+        None, description="The input its words were read from, when they came from outside and not from the person."
+    )
 
 
 class HeldForIn(BaseModel):
@@ -287,6 +342,7 @@ class HeldForIn(BaseModel):
     series: str | None = Field(None, description="The id of the series to wait for: its next instance.")
     on: date | None = Field(None, description="The day to send it.")
     since: date | None = Field(None, description="The day it was held, when putting a hold back as it was.")
+    words: str | None = Field(None, description="The person's words that held it, when putting a hold back as it was.")
 
 
 class HeldForState(BaseModel):
@@ -294,6 +350,7 @@ class HeldForState(BaseModel):
     series: str | None = None
     on: date | None = None
     since: date | None = None
+    words: str | None = Field(None, description="What the person typed to put it off, when their own words did.")
 
 
 class HeldIn(BaseModel):
@@ -311,6 +368,11 @@ class HeldMessageIn(BaseModel):
     held_for: HeldForIn = Field(
         description="What to hold the person's whole message for: a meeting, a series or a day."
     )
+    scope: SectionScope | None = Field(
+        None,
+        description="The section the message is for, when Follow-ups shows one per side: only that side's questions "
+        "are held. Left out, the person's questions across sides.",
+    )
 
 
 class HeldMessageRestore(BaseModel):
@@ -324,6 +386,7 @@ class HoldRestore(BaseModel):
 
 
 class QuestionRewordIn(BaseModel):
+    read_version: int = Field(ge=1, description="The version of the question that was read; the change waits on it.")
     title: str | None = Field(None, min_length=1, description="The new title; left out, it stays as it is.")
     text: str | None = Field(None, description="The new text, in the person's own words; left out, it stays as it is.")
 
@@ -446,6 +509,7 @@ class NewPersonIn(BaseModel):
         None, description="What kind of contact detail the value is, from the offered kinds."
     )
     contact_value: str | None = Field(None, description="A way to reach them, of that kind.")
+    distinct: bool | None = Field(None, description="Someone else than whoever on file has the same name.")
 
 
 class NewPersonPrefillView(BaseModel):
@@ -465,9 +529,10 @@ class NewPersonDone(BaseModel):
 
     person: str = Field(description="The new person's id.")
     name: str = Field(description="Their full name.")
-    undo: list[str] = Field(description="The changes that add them, newest first, to undo after the released items.")
+    undo: list[str] = Field(description="The changes that add them, newest first, to undo after the answer.")
     changeset: str | None = Field(None, description="The change whose held items went ahead.")
     released: list[int] = Field(description="The positions of the held items that went ahead.")
+    filled: list[int] = Field(description="The positions of the to-dos already made that they were put on.")
 
 
 class PartOfIn(BaseModel):
@@ -480,15 +545,31 @@ class QuestionSentIn(BaseModel):
 
 class ChangeIn(BaseModel):
     note: str = Field(
-        min_length=1,
-        description="What to change about it, in the person's own words; the assistant reads it. Required: a change "
-        "with no words is never sent.",
+        "",
+        description="What to change about it, in the person's own words; the assistant reads it. A change with no "
+        "words here and nothing pasted is refused.",
     )
+    pasted: str = Field(
+        "",
+        description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
+        "beside their own words.",
+    )
+
+    @model_validator(mode="after")
+    def _says_something(self) -> ChangeIn:
+        if not self.note and not self.pasted:
+            raise ValueError("A change needs words: what to change about it.")
+        return self
 
 
 class MissedIn(BaseModel):
     text: str = Field(
-        description="What the assistant missed, in a plain sentence in the person's own words; it needs no source."
+        "", description="What the assistant missed, in a plain sentence in the person's own words; it needs no source."
+    )
+    pasted: str = Field(
+        "",
+        description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
+        "beside their own words.",
     )
 
 
@@ -505,6 +586,14 @@ class ChangeRequested(BaseModel):
         description="The id of the correction recorded for it; none when the words only put the question off to a "
         "later day (it is held, nothing is corrected).",
     )
+    held_until: date | None = Field(
+        None,
+        description="The day a question comes back on, when the words only put it off (it stays open and nothing is "
+        "handed in).",
+    )
+    held_before: HeldForState | None = Field(
+        None, description="What it was held for before that, for undoing it (none: it was not held)."
+    )
 
 
 # ---- responses -------------------------------------------------------------------------------------------------------
@@ -512,6 +601,21 @@ class ChangeRequested(BaseModel):
 
 class Ok(BaseModel):
     ok: str
+
+
+class UpdateLook(BaseModel):
+    """The version running, and how the last look for a newer one ended; no `at` when none was made yet."""
+
+    running: str
+    at: str | None = Field(None, description="When the look was made, an ISO time.")
+    state: Literal["found", "newest", "no_installer", "unsigned", "no_feed", "failed"] | None = Field(
+        None,
+        description="found (`version` is on offer), newest (nothing newer), no_installer (`version` is out with no "
+        "installer for this computer), unsigned (`version` is listed, but no trusted key signed its files), no_feed "
+        "(this copy names nowhere to look) or failed, with `reason`.",
+    )
+    version: str | None = None
+    reason: Literal["offline", "certificate", "other"] | None = None
 
 
 class PersonRemoval(BaseModel):
@@ -544,7 +648,15 @@ class FeedbackProblem(BaseModel):
     )
     status: int | None = Field(None, description="The status code the service answered with, if it did.")
     error_kind: str | None = Field(None, description="How it failed: the error kind, or the app error's type.")
-    text: str = Field("", description="The service's or error's own text, masked and cut short.")
+    text: str = Field(
+        "",
+        description="Words the app writes itself (the checks that sent a stopped request back), masked and cut short; "
+        "never the service's own words.",
+    )
+    count: int = Field(1, description="How many times this same failure happened in the window.")
+    first: datetime | None = Field(
+        None, description="When the first of them happened, when it happened more than once."
+    )
 
 
 class FeedbackProblems(BaseModel):
@@ -554,11 +666,19 @@ class FeedbackProblems(BaseModel):
 
 
 class ReportFacts(BaseModel):
-    """GET /api/report/facts: what a problem report carries besides the person's words and the problem lines."""
+    """GET /api/report/facts: what goes to the makers besides the person's words and the problem lines. `kind` says what
+    is being written; the details, the answer and the slow screens are read for a problem only, and empty otherwise."""
 
-    enabled: bool = Field(description="A report address is set, so Report a problem is offered.")
-    version: str = Field(description="The app's version, as the report states it.")
-    system: str = Field(description="The operating system and release, as the report states it.")
+    enabled: bool = Field(description="A report address is set, so the makers' form is offered.")
+    version: str = Field(
+        description="The app's version with its build number and commit (or that it has none), as the report states it."
+    )
+    system: str = Field(
+        description="The operating system with its real version and the processor type, as the report states it."
+    )
+    words_max: int = Field(
+        5000, description="The most characters the person's words may have: the makers' form refuses more."
+    )
     reply_to: str = Field("", description="The person's own address when their record holds one, else empty.")
     details: str = Field(
         "",
@@ -604,9 +724,16 @@ class AlphaNumbers(BaseModel):
 
 
 class ReportSend(BaseModel):
-    """POST /api/report/send: the report exactly as the person was shown it."""
+    """POST /api/report/send: a problem report, an idea or a comment, or the alpha's numbers, exactly as the person was
+    shown it."""
 
-    words: str = Field(min_length=1, max_length=5000, description="What happened, in the person's words.")
+    kind: Literal["problem", "comment", "numbers"] = Field(
+        "problem",
+        description="What it is, as the makers' form names it. Only a problem carries anything besides the words, the "
+        "address, the version and the system: for the others the problem lines, details, answer and slow screens are "
+        "left out, whatever was posted.",
+    )
+    words: str = Field(min_length=1, max_length=5000, description="What the person wrote, or the numbers as shown.")
     reply_to: str = Field("", max_length=200, description="Where the makers may answer; empty for nowhere.")
     problems: str = Field("", max_length=20000, description="The masked problem lines shown, or empty.")
     details: str = Field("", max_length=40000, description="The technical details as shown, or empty.")
@@ -636,7 +763,7 @@ class ReportSent(BaseModel):
     """The answer to a send: whether the report arrived, and if not, why, as a kind the screen puts in words."""
 
     ok: bool
-    why: Literal["offline", "busy", "refused", "unavailable"] | None = None
+    why: Literal["offline", "busy", "refused", "unavailable", "certificate"] | None = None
     removed_lines: int = Field(
         0,
         ge=0,
@@ -663,6 +790,17 @@ class Noted(BaseModel):
     ok: str
     request: str | None = Field(
         None, description="The work queued for the assistant from the note that came with the change, if there was one."
+    )
+    questions_closed: int = Field(
+        0, description="How many open or sent questions about a to-do closed with it, when the change ended one."
+    )
+    held_until: date | None = Field(
+        None,
+        description="The day a question comes back on, when the words only put it off (it stays open and nothing is "
+        "handed in).",
+    )
+    held_before: HeldForState | None = Field(
+        None, description="What it was held for before that, for undoing it (none: it was not held)."
     )
 
 
@@ -757,6 +895,37 @@ class Handed(BaseModel):
     pointed: PointedView | None = None
 
 
+class HandedPart(BaseModel):
+    """What became of one file of a submission: read, waiting to be turned into text (a picture, a voice note), or
+    kept because nothing here can read it, with why."""
+
+    kind: Literal["document", "picture", "voice"]
+    name: ScreenText
+    state: Literal["read", "waiting", "unread"]
+    file: str | None
+    reason: ScreenText | None
+
+
+class HandedSheet(BaseModel):
+    """What one press of Hand in became: one request about everything in it. No request when it held only files that
+    nothing can read, which are kept."""
+
+    request: str | None
+    source: str | None
+    files: list[HandedPart]
+    pointed: PointedView | None = None
+
+
+class HandInWaitingView(BaseModel):
+    """Something the person handed in that waits its turn (with no AI account nothing reads it): its first words, when
+    it was handed in, and the version Remove (POST /api/requests/{request}/dismiss) states."""
+
+    request: str
+    version: int
+    words: str = Field(description="Its first words: the note, else what was pasted.")
+    at: str = Field(description="When it was handed in (ISO 8601).")
+
+
 class HandedFile(BaseModel):
     """What happened to a file handed in: read as an outside input, or kept in the person's files."""
 
@@ -803,8 +972,9 @@ class BackupStatus(BaseModel):
     )
     problem: str | None = Field(
         None,
-        description="What is wrong with the backup, one state for every screen: failed, overdue, never, smaller or "
-        "folder_missing (the folder off this computer isn't there); null when all is well.",
+        description="What is wrong with the backup, one state for every screen: failed, overdue, never, smaller, "
+        "settings (the newest copy holds settings that can't be used as they are) or folder_missing (the folder off "
+        "this computer isn't there); null when all is well.",
     )
     key_pending: bool = Field(
         False,
@@ -824,6 +994,10 @@ class BackupTargetView(BaseModel):
     reachable: bool = Field(description="The folder is there now (a drive that isn't connected is not).")
     last_success: str | None
     last_error: ScreenText | None
+    held_copies: int | None = Field(
+        None, description="How many of this workspace's copies the place held at its last copy."
+    )
+    held_bytes: int | None = Field(None, description="How much space those copies take together, in bytes.")
 
 
 class BackupCopyView(BaseModel):
@@ -880,6 +1054,11 @@ class BackupsView(BaseModel):
     message: ScreenText
     targets: list[BackupTargetView]
     copies: list[BackupCopyView]
+    other_copies: list[BackupCopyView] = Field(
+        default_factory=list,
+        description="Dated copies in the chosen folders that another workspace made (this workspace on an earlier "
+        "computer, say), newest first. They can be restored from; they are never counted or removed from here.",
+    )
     schedule: bool = Field(
         description="Backups are made on their own now: the setting is on and there is a place to put them."
     )
@@ -889,6 +1068,8 @@ class BackupsView(BaseModel):
     )
     local_last_success: str | None = Field(None, description="When the last copy kept on this computer was made.")
     local_last_error: ScreenText | None = Field(None, description="Why the last try at that copy didn't work.")
+    local_held_copies: int | None = Field(None, description="How many copies this computer holds of its own.")
+    local_held_bytes: int | None = Field(None, description="How much space those copies take together, in bytes.")
     pending: PendingRestoreView | None = Field(
         None, description="A restore waiting for the next start, if there is one."
     )
@@ -950,8 +1131,8 @@ class SpendStatus(BaseModel):
     month_state: Literal["normal", "approaching", "reached", "exceeded"] = Field(
         "normal", description="Where this month's total stands against the monthly limit."
     )
-    day_resets_at: str = Field("", description="When the daily budget starts over (an instant).")
-    month_resets_at: str = Field("", description="When the monthly budget starts over (an instant).")
+    day_resets_at: str = Field("", description="When the daily budget starts over, on the person's clock.")
+    month_resets_at: str = Field("", description="When the monthly budget starts over, on the person's clock.")
 
 
 class ReadingHoldView(BaseModel):
@@ -1060,6 +1241,14 @@ class AssistantPaused(BaseModel):
         description="A subscription account (a command-line agent, or one marked flat-rate): with no reset given, its "
         "plan's allowance is used up rather than its credit. Left out for a pay-per-use account.",
     )
+    hold_cause: Literal["auth", "signed_out", "no_key", "unsupported", "too_long", "unsafe"] | None = Field(
+        None,
+        description="Why the account is held when it isn't a usage limit: it refused its key (auth), its sign-in ended "
+        "(signed_out), its key wasn't found (no_key), the service no longer lets the program run with this kind of "
+        "account (unsupported), its model holds less than one read takes (too_long), or its check hasn't shown its "
+        "tools are off (unsafe). The work waiting on it goes on once a check of the account passes or the accounts "
+        "change. Left out for a usage limit.",
+    )
 
 
 class TierAvailabilityView(BaseModel):
@@ -1079,7 +1268,7 @@ class BackgroundLoopView(BaseModel):
     run, and whether it is stalled. Deadlines on single operations (an AI step, a fetch) end those operations and are
     not shown here."""
 
-    loop: Literal["requests", "jobs", "backups", "sync"] = Field(description="Which loop.")
+    loop: Literal["requests", "jobs", "backups", "sync", "folders", "clock"] = Field(description="Which loop.")
     alive: bool = Field(description="Its thread is running; a stopped loop is started again by the watchdog.")
     doing: str | None = Field(None, description="What its current pass is doing, in words; none between passes.")
     step_seconds: float = Field(
@@ -1234,6 +1423,15 @@ class Ask(BaseModel):
     suggestion: OwnerSuggestionView | None = Field(
         None, description="For owner questions: who the routing entries suggest and the nearest open action."
     )
+    also_person: list[str] | None = Field(
+        None,
+        description="For an open who-is question: the title of each other message that saying who it is settles too.",
+    )
+    also_business: list[str] | None = Field(
+        None,
+        description="For an open who-is question: the title of each other message that saying it is a business settles "
+        "too.",
+    )
 
 
 class RecordRef(BaseModel):
@@ -1276,6 +1474,9 @@ class OpMeta(BaseModel):
         None,
         description="For a fact that is one person's word: their name, so the row reads 'Pat says …', not as settled.",
     )
+    said_by_you: bool | None = Field(
+        None, description="For a fact that is the person's own word: the row reads 'You said'."
+    )
     as_of: str | None = Field(None, description="For a fact that names who said it: the day it was true as of.")
     before: Any = Field(
         None,
@@ -1284,6 +1485,11 @@ class OpMeta(BaseModel):
     )
     before_field: str | None = Field(
         None, description="The field `before` is the previous value of, when it is not the op's own `field`."
+    )
+    edited: list[str] = Field(
+        default_factory=list,
+        description="For the person's own edit of a record: the names of the fields it changed, which the screen "
+        "says by their labels.",
     )
     after: Any = Field(
         None, description="What that field holds after the op, written beside `before` (ids shown as names)."
@@ -1344,6 +1550,15 @@ class ReadBackItem(BaseModel):
     title: str
 
 
+class ReadBackPause(BaseModel):
+    """The record a rule holds off questions about, and until when, in the person's words."""
+
+    kind: str
+    id: str
+    title: str
+    until: str
+
+
 class ReadBackView(BaseModel):
     """The four lines shown next to Undo for a rule the person states (design 6.7). `count` is None when the rule names
     no record type, so there is nothing to count; `items` lists the first of the records counted."""
@@ -1351,9 +1566,16 @@ class ReadBackView(BaseModel):
     applies: ReadBackApplies
     unchanged: list[ReadBackUnchanged] = Field(default_factory=list)
     overlaps: list[ReadBackOverlap] = Field(default_factory=list)
+    replaces: list[ReadBackOverlap] = Field(
+        default_factory=list, description="The rules it took the place of: no longer followed, and back with Undo."
+    )
     count: int | None = None
     items: list[ReadBackItem] = Field(default_factory=list)
     matches_nothing: bool = False
+    pauses: ReadBackPause | None = Field(None, description="What the rule holds off questions about, when it does.")
+    check: str | None = Field(
+        None, description="The check the rule runs on the assistant's work, which can hold a change for the person."
+    )
 
 
 class OpView(BaseModel):
@@ -1361,6 +1583,13 @@ class OpView(BaseModel):
     op: str
     status: Literal["applied", "held", "refused", "undone"]
     reason: ScreenText | None
+    lapsed: Literal["no_answer", "said_no", "not_added", "asked", "settled"] | None = Field(
+        None,
+        description="For a question that is over with no answer to it: `said_no`, the person said no to the same words "
+        "before; `asked`, the same words already ask it in another message; `settled`, something newer settled it; "
+        "`not_added`, someone the person never wrote to, who isn't asked about; `no_answer`, an earlier version closed "
+        "it because nobody answered. Nothing changed, and Undo asks it.",
+    )
     group: str
     answer_group: str | None = Field(
         None,
@@ -1374,9 +1603,8 @@ class OpView(BaseModel):
     ask: Ask | None = None
     held: HeldAsk | None = Field(
         None,
-        description="For a held item that rests on an inference, ends or moves a promise, or would drop something that "
-        "reached someone: the question the person is asked, shaped as Today's line asks it, so the change's card "
-        "offers the same two answers in the same words.",
+        description="For a held item: the question the person is asked, shaped as Today's line asks it, so the "
+        "change's card offers the same answers in the same words.",
     )
     read_back: ReadBackView | None = Field(
         None,
@@ -1514,6 +1742,9 @@ class ItemTitle(BaseModel):
     person: str | None = Field(None, description="The id of who it came from, when known.")
     person_name: str | None = Field(None, description="That person's full name.")
     sender: str | None = Field(None, description="Who it came from as written, when not a known person.")
+    sender_address: str | None = Field(
+        None, description="The address it came from, when nobody known has it: a name alone never says who wrote."
+    )
     topic: str = Field(
         "",
         description="A few words on what it is about; empty when the assistant gave none and the input has no line "
@@ -1563,6 +1794,13 @@ class AnyChange(BaseModel):
     any: bool = Field(description="True when `GET /api/changes` would list at least one change.")
 
 
+class UnreadPart(BaseModel):
+    """A file of a hand-in that couldn't be read: its name, and the line that says so and why."""
+
+    name: ScreenText
+    line: ScreenText
+
+
 class ChangeItem(BaseModel):
     id: str
     version: int
@@ -1603,6 +1841,10 @@ class ChangeItem(BaseModel):
         False, description="The account declined it under its own policy; it can be sent to another account."
     )
     cause: StopCauseView | None = Field(None, description="For a stopped request: the cause an action can clear.")
+    unread_parts: list[UnreadPart] = Field(
+        default_factory=list,
+        description="The files handed in with it that couldn't be read: each is kept, and the rest was read.",
+    )
     stopped_rounds: list[StoppedRoundView] = Field(
         default_factory=list,
         description="Each round that was sent back or refused, with its try and reasons: for a stopped request, and "
@@ -1619,18 +1861,17 @@ class ChangeItem(BaseModel):
         "from the send-back shows on this row too.",
     )
     changeset: ChangesetView | None
-    views: list[Literal["decision", "unchecked", "checked"]] = Field(
+    views: list[Literal["decision", "new"]] = Field(
         default_factory=list,
         description="The views of What changed the row belongs to (`engine/change_rows.py::views_of`): decision (it "
-        "holds something only the person can answer), unchecked (it waits for Looks good) or checked. A row in none "
+        "holds something only the person can answer) or new (no list the person opened has shown it). A row in neither "
         "shows under All only.",
     )
-    review: Literal["filed", "checked", "unchecked", "not_done"] | None = Field(
+    review: Literal["filed", "new", "seen", "not_done"] | None = Field(
         None,
-        description="How the assistant's finished work reads in What changed: filed (nothing in it needed a look: "
-        "facts, sources and notes are filed quietly), checked (the person confirmed what did), unchecked (still to "
-        "look over on Today) or not_done (every item was refused, so there is nothing to look over); none while it is "
-        "running, stopped or undone.",
+        description="How the assistant's finished work reads in What changed: filed (nothing in it was worth a look: "
+        "facts, sources and notes are filed quietly), new (no list the person opened has shown it), seen, or not_done "
+        "(every item was refused); none while it is running, stopped or undone.",
     )
     title: ItemTitle | None = Field(None, description="The item's title, by the title rule.")
     mail_item: str | None = Field(
@@ -1669,26 +1910,18 @@ class ChangeItem(BaseModel):
     )
 
 
-class BatchConfirmIn(BaseModel):
-    changesets: list[str] = Field(min_length=1, description="The changesets of the batch the person looked over.")
-    routine: bool = Field(
-        False,
-        description="For Dismiss on a batch in Handled that needs no decision: what was applied may be dismissed "
-        "unlooked-at; one that still holds something for the person's yes is refused.",
+class BatchDismissIn(BaseModel):
+    changesets: list[str] = Field(min_length=1, description="The changesets of the batch the person let go.")
+
+
+class BatchDismissed(BaseModel):
+    changesets: list[str] = Field(description="The changesets marked reviewed, to send back to undo it.")
+    signals: list[str] = Field(
+        default_factory=list, description="The `dismissed` signals recorded, one for each request, to send back."
     )
 
 
-class BatchConfirmed(BaseModel):
-    changesets: list[str] = Field(description="The changesets marked reviewed, to send back to undo it.")
-    signals: list[str] = Field(description="The `confirmed` signals recorded, one for each request, to send back.")
-
-
-class BatchUnconfirmIn(BaseModel):
-    changesets: list[str]
-    signals: list[str] = Field(default_factory=list)
-
-
-class BatchUnconfirmed(BaseModel):
+class BatchBroughtBack(BaseModel):
     reopened: int
 
 
@@ -1702,12 +1935,27 @@ class KeptAct(BaseModel):
     )
 
 
+class UndoLeft(BaseModel):
+    """A field an Undo left as it is now, because it was changed since."""
+
+    kind: str
+    id: str
+    field: str
+
+
 class UndoReport(BaseModel):
     restored: list[Any]
     skipped: list[Any]
     kept: list[KeptAct] = Field(
         default_factory=list,
         description="The acts the change made, or drafted because of it, that the undo left, and where each stands.",
+    )
+    left: list[UndoLeft] = Field(
+        default_factory=list,
+        description="For a join of two entries taken back: what was changed since and so was not put back.",
+    )
+    rules_left: bool = Field(
+        False, description="The sorting rules a join changed could not be put back; they name the entry that stayed."
     )
 
 
@@ -1815,8 +2063,19 @@ class StillWaitingView(BaseModel):
     source_title: str | None = Field(None, description="The source's name.")
 
 
+class FollowupOutgoing(BaseModel):
+    """An item's words as they go to its person, with no password or code in them: what the copied table holds."""
+
+    text: str
+    project_name: str
+    links: list[Link]
+
+
 class FollowupQuestion(BaseModel):
     id: str
+    outgoing: FollowupOutgoing | None = Field(
+        None, description="Its words as the message to its person holds them; none when the message doesn't hold it."
+    )
     version: int | None = Field(None, description="Its version as read; sent back with a copied message's items.")
     title: str
     text: str
@@ -1929,6 +2188,9 @@ class FollowupQuestion(BaseModel):
 
 class FollowupAction(BaseModel):
     id: str
+    outgoing: FollowupOutgoing | None = Field(
+        None, description="Its words as the message to its person holds them; none when the message doesn't hold it."
+    )
     version: int | None = Field(None, description="Its version as read; sent back when its owners change.")
     owners: list[OwnerNameView] | None = Field(None, description="Its owners, for Reassign.")
     text: str
@@ -1952,8 +2214,13 @@ class FollowupAction(BaseModel):
     told: str | None
     to_send: bool = Field(
         True,
-        description="Whether it is ready to send to this owner: never told (or changed since), and not a promise they "
-        "made themselves, which they already know and which is only waited on.",
+        description="Whether it is ready to send to this owner: never told (or changed since), not on hold, and not a "
+        "promise they made themselves, which they already know and which is only waited on.",
+    )
+    out: bool | None = Field(
+        None,
+        description="Whether they know about it: they were told, or they made the promise themselves. A to-do that is "
+        "neither out nor to send is paused before it ever went, so there is nothing to follow up or put off yet.",
     )
     told_days: int | None
     told_names: list[str] = Field(
@@ -1978,8 +2245,8 @@ class FollowupAction(BaseModel):
     )
     chase_due: bool = Field(
         False,
-        description="Whether the follow-up rule says chasing is the next step: its due date is near or past, "
-        "or it has waited long enough with no word, and it is not on hold.",
+        description="Whether a follow-up is the next step: its due date is near or past, or it has waited long "
+        "enough, with no word since, and it is not on hold, put off, or waiting for the person's yes to its ending.",
     )
     due_soon: bool | None = Field(
         None,
@@ -2097,6 +2364,10 @@ class NudgeView(BaseModel):
         description="A warning shown with the message when it mentions a name the assistant goes by without "
         "attributing anything to it; the message can still be copied and sent.",
     )
+    secret_left_out: bool | None = Field(
+        None,
+        description="Whether a password, a code or an account number was left out of the draft, said beside it.",
+    )
     uses_sides: list[ActSideView] = Field(
         default_factory=list,
         description="The sides other than their own that the questions it lists use information from and the person "
@@ -2175,6 +2446,10 @@ class FollowupSection(BaseModel):
         description="A warning shown with the message when it mentions a name the assistant goes by without "
         "attributing anything to it (it may be someone else's name); the message can still be copied and sent.",
     )
+    secret_left_out: bool | None = Field(
+        None,
+        description="Whether a password, a code or an account number was left out of the draft, said beside it.",
+    )
     limited_out: list[LimitedOutView] = Field(
         default_factory=list,
         description="What no message to this person carries, because its source is limited to a group that leaves "
@@ -2244,6 +2519,7 @@ class Unmark(BaseModel):
 
 class PersonView(BaseModel):
     id: str
+    version: int = Field(description="The version of the person's record as read; sent back with a change.")
     name: str
     first_name: str | None = Field(None, description="The name a greeting to them uses; empty means the first word.")
     role: str | None
@@ -2268,6 +2544,10 @@ class PersonView(BaseModel):
         description="How to reach them: a kind of contact detail mapped to every address, number or handle they have "
         "of it, the first being the one used when a single one is needed.",
     )
+    not_same_as: list[str] = Field(
+        default_factory=list,
+        description="The people the person said this is not, though something is alike.",
+    )
     relation: str | None = Field(None, description="How they relate to the person, in plain words ('my sister').")
     side: Literal["personal", "business", "both"] | None = Field(
         None,
@@ -2290,7 +2570,9 @@ class PersonIn(BaseModel):
     )
     role: str | None = None
     org: str | None = Field(None, description="An organization's id, from GET /api/organizations.")
-    aliases: list[str] = []
+    aliases: list[str] | None = Field(
+        None, description="Other names they go by; none for a new person, and left out of an edit keeps the ones held."
+    )
     relation: str | None = Field(None, description="How they relate to the person, in plain words ('my sister').")
     how_to_reach: dict[str, list[str]] | None = Field(
         None,
@@ -2313,6 +2595,15 @@ class PersonIn(BaseModel):
     sides: list[str] | None = Field(
         None, description="The ids of the top-level projects that hold the sides they belong to."
     )
+    distinct: bool | None = Field(
+        None,
+        description="Someone else than whoever on file has the same name. Without it an add whose name or address is "
+        "on file is refused, with `X-Cockpit-Needs: on-file`; one address is one person's either way.",
+    )
+    part_side: str | None = Field(
+        None,
+        description="The side the role and the organization are for, when `sides` holds more than one side of work.",
+    )
 
 
 class PersonSuggestion(BaseModel):
@@ -2323,6 +2614,10 @@ class PersonSuggestion(BaseModel):
     address: str
     count: int
     why: str
+
+
+class PersonDetailsAdded(BaseModel):
+    changeset: str | None = Field(description="What Undo takes back; none when the entry had it all.")
 
 
 class SetupPersonIn(PersonIn):
@@ -2341,6 +2636,7 @@ class PeopleSuggestionsView(BaseModel):
     lets a waiting read go on."""
 
     people: list[PersonSuggestion]
+    added: int = Field(0, description="How many people the assistant added from the mail who are still in People.")
     state: Literal["no_account", "not_yet", "working", "waiting", "reading_more", "looked", "too_little"]
     request: str | None = Field(
         None, description="With state `waiting`: the look that waits for the person's go, to start from the step."
@@ -2370,26 +2666,44 @@ class PeoplePasteIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(max_length=20000)
+    text: str = Field(max_length=2_000_000)
     side: Literal["personal", "business", "both"] | None = None
     sides: list[str] | None = None
-    answers: dict[str, Literal["same", "someone_else"]] = Field(
+    answers: dict[str, str] = Field(
         default_factory=dict,
         description=(
             "The person's answer to each line the preview asked about, keyed by the line's position in the preview "
-            "(from 0): `same` leaves the line out, `someone_else` adds a new person."
+            "(from 0): `same` puts what the line says on the entry of the one person it might be, a match's `key` on "
+            "that match's, and `someone_else` adds a new person. With several matches `same` doesn't say which, so "
+            "the line still waits."
         ),
     )
 
 
+class PeoplePasteKept(BaseModel):
+    """A line that says something else than the entry of someone on file, which keeps what it said."""
+
+    name: str
+    stays: str = Field(description="How they relate, or their part, as the entry has it.")
+
+
 class PeoplePasteDone(BaseModel):
     added: list[str] = Field(description="The names added, in the order given.")
-    skipped: list[str] = Field(
-        description="The names left out because they are on file already, or said to be the same."
+    updated: list[str] = Field(
+        default_factory=list,
+        description="The names of people on file already whose entry gained something the line said: the side, how "
+        "they relate or their part, or the address.",
+    )
+    skipped: list[str] = Field(description="The names of people on file already whose entry gained nothing.")
+    kept: list[PeoplePasteKept] = Field(
+        default_factory=list,
+        description="The lines whose way of relating, or part, differs from the one on the entry. The entry's stays; "
+        "`updated` says whether it gained anything else.",
     )
     asked: list[str] = Field(
         description="The names of lines that wait for an answer (the same person, or someone else) and were not saved.",
     )
+    waiting: str = Field("", description="The lines that wait for an answer, as a list that can be pasted again.")
     left_out: list[str] = Field(
         default_factory=list,
         description="The lines left out because they don't read as a person (numbers, marks, a web address).",
@@ -2397,6 +2711,7 @@ class PeoplePasteDone(BaseModel):
 
 
 class PeoplePasteMatch(BaseModel):
+    key: str = Field(description="What an answer names this match by.")
     id: str | None = Field(None, description="The person on file; none for a contact in the same paste.")
     name: str
     address: str | None = None
@@ -2409,11 +2724,20 @@ class PeoplePasteEntry(BaseModel):
     address: str | None = None
     kind: Literal["on_file", "new", "ask"] = Field(
         description=(
-            "`on_file`: the address is a person's on file, so the line is skipped. `new`: added. `ask`: a name alone "
-            "that someone on the side has already, so the person is asked and nothing is saved until they answer."
+            "`on_file`: the address is a person's on file, so nobody is added, and what else the line says goes on "
+            "their entry. `new`: added. `ask`: a name someone on file has already, so the person is asked and nothing "
+            "is saved until they answer."
         )
     )
     matches: list[PeoplePasteMatch] = Field(description="For `ask`, who the line might be; empty otherwise.")
+    gains: Literal["side", "details"] | None = Field(
+        None,
+        description="For `on_file`, what adding the list does to their entry: `side` puts them on the side the list is "
+        "for (with what else is new), `details` only adds what is new, and none changes nothing.",
+    )
+    stays: str | None = Field(
+        None, description="For `on_file`, how they relate (or their part) as the entry keeps it, when the line differs."
+    )
 
 
 class PeoplePastePreview(BaseModel):
@@ -2423,8 +2747,21 @@ class PeoplePastePreview(BaseModel):
     left_out: list[str] = Field(description="The lines that don't read as a person, which would be left out.")
 
 
+class ImportantDateIO(BaseModel):
+    """A named date in someone's life: a yearly date needs only its month and day."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=80, description="What the date is, such as Birthday.")
+    month: int = Field(ge=1, le=12, description="The month, 1 to 12.")
+    day: int = Field(ge=1, le=31, description="The day of the month.")
+    year: int | None = Field(None, ge=1, le=9999, description="The year, when known.")
+
+
 class PersonPatch(BaseModel):
     full_name: str | None = Field(None, min_length=1)
+    distinct: bool | None = Field(
+        None, description="The new name, address or number is somebody else's too, and they are not the same person."
+    )
     first_name: str | None = Field(None, description="The name a greeting uses; null clears it.")
     role: str | None = None
     org: str | None = Field(None, description="An organization's id; null for none.")
@@ -2438,7 +2775,17 @@ class PersonPatch(BaseModel):
         "map clears them all.",
     )
 
-    @field_validator("how_to_reach", mode="before")
+    reach_add: dict[str, list[str]] | None = Field(
+        None,
+        description="Contact details to add to the ones kept when the change lands, by kind; what is kept already "
+        "stays, so a page that has not caught up with an earlier change never writes over it.",
+    )
+    reach_remove: dict[str, list[str]] | None = Field(
+        None,
+        description="Contact details to take away from the ones kept when the change lands, by kind; the rest stay.",
+    )
+
+    @field_validator("how_to_reach", "reach_add", "reach_remove", mode="before")
     @classmethod
     def _each_kind_a_list(cls, value: Any) -> Any:
         from engine.contacts import reach_lists
@@ -2453,10 +2800,38 @@ class PersonPatch(BaseModel):
     sides: list[str] | None = Field(
         None, description="The ids of the top-level projects that hold the sides they belong to."
     )
+    part_side: str | None = Field(
+        None,
+        description="The side the role and the organization sent here are for, when the person is on more than one "
+        "side of work once this is saved. With one they go there; with more and none named, nothing is saved.",
+    )
+    dates: list[ImportantDateIO] | None = Field(
+        None, description="Named dates in their life, kept on the person's own personal side, replacing the ones kept."
+    )
+    read_version: int | None = Field(
+        None,
+        ge=1,
+        description="The version of the person that was read: a detail sent that changed since is refused, and nothing "
+        "of the change is saved; one changed elsewhere on them is kept, each kind of contact detail on its own. Left "
+        "out, nothing is refused.",
+    )
+
+
+class PersonSaved(Ok):
+    """A person's details were saved."""
+
+    changeset: str | None = Field(None, description="The change, for Undo; none when nothing was different.")
+
+
+class DetailsSaved(Ok):
+    """A project's, a side's or an organization's details were saved."""
+
+    changeset: str | None = Field(None, description="The change, for Undo; none when nothing was different.")
 
 
 class OrganizationView(BaseModel):
     id: str
+    version: int = Field(description="The version of the organization's record as read; sent back with a change.")
     name: str
     aliases: list[str] = []
     notes: str | None = None
@@ -2484,16 +2859,6 @@ class RoleIO(BaseModel):
     note: str | None = Field(None, max_length=400, description="Something true of this part only.")
 
 
-class ImportantDateIO(BaseModel):
-    """A named date in someone's life: a yearly date needs only its month and day."""
-
-    model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1, max_length=80, description="What the date is, such as Birthday.")
-    month: int = Field(ge=1, le=12, description="The month, 1 to 12.")
-    day: int = Field(ge=1, le=31, description="The day of the month.")
-    year: int | None = Field(None, ge=1, le=9999, description="The year, when known.")
-
-
 class ImportantDateView(ImportantDateIO):
     next_on: str | None = Field(None, description="The next day it falls on, as YYYY-MM-DD.")
 
@@ -2515,6 +2880,21 @@ class MembershipFields(BaseModel):
     )
 
 
+class MembershipEdit(MembershipFields):
+    """A change to what a person is on one side. `relation` is how they relate to the person, kept on the person and
+    changed only from the personal side."""
+
+    relation: str | None = Field(
+        None, description="How they relate to the person, in plain words ('my daughter'): personal side only."
+    )
+    read_version: int | None = Field(
+        None,
+        ge=1,
+        description="The version of the person that was read: a field changed since is refused, and one changed "
+        "elsewhere on them is kept. Left out, nothing is refused.",
+    )
+
+
 class MembershipJoinIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     person: str = Field(min_length=1, description="The id of the saved person to add to the side.")
@@ -2525,6 +2905,7 @@ class SidePerson(BaseModel):
     """One person as a side sees them: their shared name and contact, and that side's membership only."""
 
     id: str
+    version: int = Field(description="The version of the person's record as read; sent back with a change.")
     name: str
     roles: list[RoleIO] = []
     stance: Literal["manage", "alongside", "report_to", "watch"] | None = None
@@ -2536,6 +2917,9 @@ class SidePerson(BaseModel):
     track_only: bool = False
     since: str | None = None
     dates: list[ImportantDateView] = []
+    relation: str | None = Field(
+        None, description="How they relate to the person, in plain words; filled on the personal side only."
+    )
 
 
 class PersonMembershipView(BaseModel):
@@ -2610,6 +2994,12 @@ class OrganizationIn(BaseModel):
 
 class OrganizationPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    read_version: int | None = Field(
+        None,
+        ge=1,
+        description="The version the change was made from (`version` as read): a detail sent that changed since is "
+        "refused, and one not sent stays as it is now.",
+    )
     name: str | None = Field(None, min_length=1)
     aliases: list[str] | None = None
     notes: str | None = None
@@ -2620,6 +3010,7 @@ class OrganizationPatch(BaseModel):
 
 class ProjectView(BaseModel):
     id: str
+    version: int = Field(description="The version of the project's record as read; sent back with a change.")
     name: str
     aliases: list[str] = Field(
         default_factory=list, description="Other forms it is called by: another name, a code or a ticket-key prefix."
@@ -2778,7 +3169,7 @@ class FilingMove(BaseModel):
 
 class FilingMoved(BaseModel):
     """What a move did: `changeset` is what Undo takes, `count` how many items moved and `rule` the standing rule it
-    proposed (for Keep on Today's learned line), when the same sender's items were moved a second time."""
+    added, in use at once and taken back by the same Undo, when the same sender's items were moved a second time."""
 
     changeset: str
     count: int
@@ -2786,6 +3177,177 @@ class FilingMoved(BaseModel):
     kept: int = Field(
         0, description="How many of the question's other items were kept where they are in the same step."
     )
+
+
+class WhoseItem(BaseModel):
+    kind: Literal["note", "action", "question", "fact"]
+    id: str
+    text: str
+
+
+class WhoseCandidate(BaseModel):
+    person: str
+    name: str
+    why: Literal["name", "first_name", "address", "domain", "mentioned"] = Field(
+        description="Why it may be them: they have the name, their first name fits, the address holds their name, they "
+        "write from the same domain, or the words mention them."
+    )
+
+
+class WhoseQuestion(BaseModel):
+    """One question about where something came from (design 6.7): `new` asks which side someone is on whom the message
+    names and nobody on file could be, `who` whom it is from, `side` which side `person` is on, `sender` which side
+    mail from this address is for, `item` which side these items are for."""
+
+    key: str
+    about: Literal["new", "who", "side", "sender", "item"]
+    name: str = Field("", description="The sender as the message names them, else their address; empty for none.")
+    address: str = ""
+    person: str | None = None
+    person_name: str | None = None
+    forged: bool = Field(
+        False, description="The mail service found the sender isn't who it says: the answer files these items only."
+    )
+    items: list[WhoseItem] = Field(description="What the answer settles.")
+    candidates: list[WhoseCandidate] = Field(description="For `who`: the people on file it may be, likeliest first.")
+
+
+class WhoseQuestions(BaseModel):
+    """The questions that wait, and the sides to answer with, the person's own life first."""
+
+    questions: list[WhoseQuestion]
+    sides: list[FilingSide]
+
+
+class WhoseAnswer(BaseModel):
+    """An answer. For `who`: `person` on file, `name` for someone new, or `business` with one side; the side may be
+    said in the same answer. For `new` the same, and `sides` alone adds the person the question names. For the
+    others: `sides`, more than one only for a person."""
+
+    key: str
+    person: str | None = None
+    name: str | None = Field(None, max_length=200)
+    business: bool = False
+    sides: list[str] = Field(default_factory=list)
+    distinct: bool | None = Field(None, description="`name` is someone else than whoever on file has it.")
+
+
+class SamePersonAsk(BaseModel):
+    """Whether two entries, or a sender and an entry, are one person (design 6.11): `person` is the entry that would
+    stay, `other` the second entry. For a sender `other` is none, and `name` and `address` are what their mail shows."""
+
+    key: str
+    person: str
+    person_name: str
+    other: str | None = None
+    name: str = Field(description="The second entry's name, or the name the sender writes under.")
+    address: str = ""
+    why: Literal["name", "address", "fits"] = Field(
+        description="Why it is asked: they have the same name, share a way to be reached, or an address of one holds "
+        "the other's first name and surname."
+    )
+    shared: str = Field(description="The name or the address the two share.")
+
+
+class SamePersonAsks(BaseModel):
+    questions: list[SamePersonAsk]
+
+
+class SamePersonAnswer(BaseModel):
+    """`same` yes makes one entry, or puts the sender's address on the entry there is; no is never asked again.
+    `keep` is the entry that stays when it isn't the one offered."""
+
+    key: str
+    same: bool
+    keep: str | None = None
+
+
+class SamePersonAnswered(BaseModel):
+    changeset: str = Field(description="What Undo takes back.")
+    person: str = Field(description="The entry that stands; for a sender who is someone else, the entry added.")
+    person_name: str
+
+
+class SamePersonLost(BaseModel):
+    """A detail both entries have: the one that stays and the one that goes."""
+
+    field: str
+    side: str | None = Field(None, description="The name of the side the detail is about, when it is about one.")
+    kept: str
+    lost: str
+
+
+class SamePersonMoves(BaseModel):
+    kind: str
+    count: int
+
+
+class SamePersonPreview(BaseModel):
+    """What joining two entries would do, before anything changes. `problem` says why it can't be done."""
+
+    person: str
+    person_name: str
+    other: str
+    other_name: str
+    read_version: int
+    other_read_version: int
+    problem: str | None = None
+    moves: list[SamePersonMoves] = Field(
+        default_factory=list, description="How many records of each kind name the second entry, the most first."
+    )
+    reach: list[str] = Field(default_factory=list, description="The ways to reach them the first entry gets.")
+    names: list[str] = Field(default_factory=list, description="The other names the first entry gets.")
+    sides: list[str] = Field(default_factory=list, description="The names of the sides the first entry gets.")
+    lost: list[SamePersonLost] = Field(default_factory=list)
+    rules: list[str] = Field(default_factory=list, description="The sorting rules that name the second entry.")
+    approved: int = Field(0, description="Messages the person said yes to that need a new yes.")
+    into_you: bool = Field(False, description="The entry that stays is the person's own.")
+
+
+class SamePersonJoin(BaseModel):
+    """The person's own word that `other` is a second entry for `person`, at the versions the preview gave."""
+
+    person: str
+    other: str
+    read_version: int
+    other_read_version: int
+
+
+class WhoseAnswered(BaseModel):
+    """What the answer did: `changeset` is what Undo takes back, all of it in one step."""
+
+    changeset: str
+    person_name: str | None = None
+    count: int = Field(description="How many waiting items it filed.")
+    side: str | None = Field(None, description="The name of the side they went to.")
+
+
+class WhoseWrong(BaseModel):
+    """ "That's wrong" on an item filed from an answer."""
+
+    kind: Literal["note", "action", "question", "fact"]
+    id: str
+
+
+class FilingWrongSide(BaseModel):
+    """ "Wrong side?" on an item the assistant filed by its own judgment."""
+
+    kind: Literal["note", "action", "question", "fact"]
+    id: str
+    side: str = Field(description="The side's top project, from `filed.move_options` of the item.")
+    read_version: int | None = Field(None, description="The version the person saw.")
+    with_message: bool = Field(
+        False, description="Also move the other open items from the same message or thread that sit on its side."
+    )
+
+
+class FilingWronged(BaseModel):
+    """What "Wrong side?" did: `changeset` is what Undo takes, `count` how many items moved, `lesson` the describing
+    lesson recorded (active at once, shown in Handled for you with "That's wrong"), none when the sender isn't known."""
+
+    changeset: str
+    count: int
+    lesson: str | None = None
 
 
 class FilingKept(BaseModel):
@@ -2809,6 +3371,12 @@ class ProjectIn(BaseModel):
 
 
 class ProjectPatch(BaseModel):
+    read_version: int | None = Field(
+        None,
+        ge=1,
+        description="The version the change was made from (`version` as read): a detail sent that changed since is "
+        "refused, and one not sent stays as it is now.",
+    )
     name: str | None = Field(None, min_length=1)
     aliases: list[str] | None = Field(None, description="Other forms it is called by; replaces the list.")
     parent: str | None = None
@@ -2862,6 +3430,12 @@ class SessionOpened(BaseModel):
         description="A sign-in for this browser, kept in the page's own storage and sent as a bearer header, "
         "never as a cookie."
     )
+
+
+class NoticesView(BaseModel):
+    """The third-party notices of this copy of the app (`engine/notices.py`): plain text, shown as text."""
+
+    text: str
 
 
 class RuntimeConfig(BaseModel):
@@ -2931,16 +3505,30 @@ class RuntimeConfig(BaseModel):
     logo: bool = Field(False, description="The workspace has a logo, served at the API's brand/logo address.")
     theme: Literal["system", "light", "dark"] = Field("system", description="The workspace's default theme.")
     density: Literal["comfortable", "compact"] = Field("comfortable", description="The workspace's default density.")
+    text_size: Literal["normal", "larger", "largest"] = Field(
+        "normal", description="The workspace's default text size in the installed app's window."
+    )
     timezone: str = Field(
         "UTC",
         description="The person's time zone (workspace.user.timezone), an IANA name: the screens write every time of "
         "day "
         "on that clock, whatever the computer showing them is set to.",
     )
+    browser_notices: bool = Field(
+        False,
+        description="Notices are on and shown by this computer's browser (ui.notifications): only then does the open "
+        "screen ask what waits for one.",
+    )
     language: str = Field(
         "en-US",
         description="The workspace's language tag (workspace.language): the screens write numbers and amounts of money "
         "in its number format.",
+    )
+    walkthrough_may_open: bool = Field(
+        False,
+        description="The walkthrough may still open by itself (not closed or finished, not a sandbox): the first "
+        "screen waits for setup to be read before drawing Today, so a new workspace opens on the welcome with nothing "
+        "before it.",
     )
 
 
@@ -3020,8 +3608,11 @@ class FiledMove(BaseModel):
 
 class FiledView(BaseModel):
     """Why the assistant filed an item under a project when words or a mail domain did (design 6.32): `by` is the
-    signal (`source`: the watched source it was read from, `word` its label; `domain`: the sender's mail domain;
-    `alias`, `name`: a project's alias or name; `word`: a configured side word) and `word` what matched, under
+    signal (`sender`: the person's word on where this sender's mail goes, `word` the address; `thread`: the rest of
+    its conversation is there; `source`: the watched source it was read from, `word` its label; `domain`: the sender's
+    mail domain;
+    `alias`, `name`: a project's alias or name; `word`: a configured side word; `judgment`: the assistant's own
+    placing, no rule named anything, with `side_name` the side it is on) and `word` what matched, under
     `project_name`; `side_name` is that name again when the project is a side (a group, not a project), so it reads
     "filed in <side>, not in a project". `move_options` lists every other side it can move to (Personal first), each
     by its top project and name; `move_to` and `move_to_name` name the one when there is exactly one (a one-click
@@ -3029,7 +3620,7 @@ class FiledView(BaseModel):
     POST /api/records/edit with `{field: id}` (a list for `projects`) and `read_version` set to `version`. Absent once
     the item is anywhere else."""
 
-    by: Literal["source", "domain", "alias", "name", "word"]
+    by: Literal["sender", "thread", "source", "domain", "alias", "name", "word", "judgment"]
     word: str | None = None
     project: str
     project_name: str
@@ -3041,6 +3632,11 @@ class FiledView(BaseModel):
     move_options: list[FiledMove] = Field(default_factory=list)
     field: Literal["project", "projects"]
     version: int
+    same_message: int = Field(
+        0,
+        description="For `by` judgment: how many other open items from the same message or thread sit on the same "
+        'side, which "Wrong side?" can move with it.',
+    )
 
 
 class RecordDetail(BaseModel):
@@ -3109,6 +3705,9 @@ class FactLine(BaseModel):
     said_by: str | None = Field(
         None, description="Who said it, by name, when it is one person's claim; the line keeps whose word it is."
     )
+    by_you: bool | None = Field(
+        None, description="It is the person's own word, so the line says 'You said', never a name."
+    )
 
 
 class FactSource(BaseModel):
@@ -3124,6 +3723,10 @@ class FactSource(BaseModel):
         None, description="The kind of input it came from, never the input's own title."
     )
     sender: str | None = Field(None, description="Name of the person whose input it was, when that is known.")
+    by_you: bool | None = Field(
+        None, description="It is the person's own word, so the line says 'You said', never a name."
+    )
+    from_you: bool | None = Field(None, description="The input it came from was the person's own (mail they sent).")
     on: str | None = Field(None, description="The day it was confirmed, true as of, or filed, YYYY-MM-DD.")
     title: str | None = Field(
         None, description="The input's own short name (a message's subject), for a short label in the facts list."
@@ -3139,11 +3742,15 @@ class ActivityEntry(BaseModel):
     id: str
     name: str
     op: str
-    field: str | None = None
+    fields: list[str] = Field(
+        default_factory=list,
+        description="Every field the change wrote, in the order it wrote them. One that only says how another is known "
+        "is left out beside it.",
+    )
     made: Literal["added", "setup"] | None = Field(
         None,
         description="Set when the entry is the record being made, with every value written in that change folded in "
-        "(then there is no field): added by the person, or by the workspace's own setup.",
+        "(then it names no field): added by the person, or by the workspace's own setup.",
     )
     actor: str
     by_assistant: bool
@@ -3315,9 +3922,11 @@ class AreaDismiss(BaseModel):
 
 
 class AreaDismissed(BaseModel):
-    """What turning an offered area down did: the one change that Undo takes back."""
+    """What turning an offered area down did: the one change that Undo takes back, and how many messages it set aside
+    (Undo brings those back too)."""
 
     changeset: str
+    mail: int = 0
 
 
 class ProjectReader(BaseModel):
@@ -3344,12 +3953,14 @@ class ReaderChoice(BaseModel):
     )
 
 
-class AreaReadersIn(BaseModel):
-    """POST /api/projects/{id}/readers: the accounts that may read the area, as the person ticked them."""
+class AreaReaderIn(BaseModel):
+    """POST /api/projects/{id}/readers: one account the person ticked or unticked on the area's page. Who else reads
+    the area is worked out from the state as it is, never from what the page showed."""
 
     model_config = ConfigDict(extra="forbid")
 
-    accounts: list[str] = Field(description="The short names of the accounts that may read it; the rest may not.")
+    account: str = Field(description="The account's short name.")
+    may_read: bool = Field(description="Whether it may read the area.")
 
 
 class ProjectReading(BaseModel):
@@ -3463,6 +4074,26 @@ class TodoDayView(BaseModel):
 
     status: Literal["ok", "unclear", "none"]
     day: date | None = None
+
+
+class TodoTitleIn(BaseModel):
+    text: str = Field(max_length=4000, description="A to-do's title as it is being typed.")
+
+
+class TodoTitleView(BaseModel):
+    """What a to-do's title says of its day (POST /api/todos/title). `ok`: `phrase` is the words of it that say a day
+    or a repeat, `title` the title to save, `day` the day (a repeat's first), `repeat` the words that set the repeat
+    and `shape` what they mean; `time` is a time of day the title says beside its day, and stays in the title. `none`:
+    it says no day of its own, so it is saved as typed. `unread`: `phrase` clearly means a day and none could be read
+    from it ("by mid-June"), so it is saved as typed with no day."""
+
+    status: Literal["ok", "none", "unread"]
+    title: str
+    phrase: str = ""
+    day: date | None = None
+    time: str | None = Field(None, description="The time of day, HH:MM.")
+    repeat: str = ""
+    shape: RepeatShapeView | None = None
 
 
 class TodoAddIn(BaseModel):
@@ -3596,6 +4227,17 @@ class TreatAsIn(ReadVersion):
     )
 
 
+class BringInIn(TreatAsIn):
+    """Treat a message as work from Handled for you, with one line of the person's own on why it matters."""
+
+    note: str | None = Field(
+        None,
+        max_length=500,
+        description="One line of the person's own on why it matters, read with the message as their words; used when "
+        "the message was set aside and is brought in.",
+    )
+
+
 class StageTaskOrigin(BaseModel):
     kind: str
     record: str
@@ -3648,12 +4290,20 @@ class FileEdit(BaseModel):
     read_version: int = Field(ge=1, description="The version of the file that was read; the change waits on it.")
     name: str | None = Field(None, description="The new name; left out to keep the name.")
     description: str | None = Field(None, description="The new description; left out to keep it.")
+    project: str | None = Field(None, description="The project the file now belongs to; left out to keep it.")
+    clear_project: bool | None = Field(None, description="Take the file out of its project, so it belongs to none.")
 
 
 class FileRemove(BaseModel):
     """POST /api/files/{id}/remove: take a file away, resting on the version the person read."""
 
     read_version: int = Field(ge=1, description="The version of the file that was read; the removal waits on it.")
+
+
+class UnreadFilesIn(BaseModel):
+    """POST /api/files/unread/put-away and put-back: the files of the line, as its `unread` gives them."""
+
+    files: list[str] = Field(min_length=1)
 
 
 class FileForget(BaseModel):
@@ -3668,6 +4318,49 @@ class PersonForget(BaseModel):
     read_version: int = Field(
         ge=1, description="The version of the person's record that was read; the forget waits on it."
     )
+    with_named_mail: bool = Field(
+        False,
+        description="Also forget what shows only one of their names, as the preview counted it: the mail that shows "
+        "one of their names but none of their addresses, and their first name and other names in the other records "
+        "that are not about them.",
+    )
+    renew_copies: bool = Field(
+        False,
+        description="Afterwards make a fresh backup in every place, and delete the older copies where it was made.",
+    )
+
+
+class KeptCopies(BaseModel):
+    """Copies of the workspace of one kind in one place, which hold everything as it was when they were made. `kind`:
+    daily, before (made before a change), unchecked (they don't say which workspace made them, so they are never
+    deleted), away (the place isn't there now, so nothing can be said of what it holds), restore and handover (set aside
+    by a restore, and when the synced folder's copy was taken or passed over), update (what an update can go back to)
+    and waiting (a restore staged for the next start)."""
+
+    kind: Literal["daily", "before", "unchecked", "away", "restore", "handover", "update", "waiting"]
+    place: str = Field("", description="What the place is called; empty for this computer.")
+    made: list[str] = Field(default_factory=list, description="When each was made, oldest first (ISO times).")
+    until: str | None = Field(
+        None, description="When the last of them goes, on the backup schedule; null when newer ones replace them."
+    )
+
+
+class PersonForgetPreview(BaseModel):
+    """GET /api/records/person/{id}/forget: what forgetting them would reach, counted before anything changes. `mail`
+    is the mail from one of their addresses; `named_only` the mail that shows one of their names but none of their
+    addresses, which may be someone else and is kept unless the person ticks it; `named_records` the other records that
+    show only their first name or another of their names and are not about them, changed only when the person ticks
+    it too; `files` the files kept from their mail; `records` the other records whose words would lose their name or
+    details; `people` the other people (id and name) whose records would change; `copies` the kept copies of the
+    workspace, which hold them until they go."""
+
+    mail: int
+    named_only: int
+    named_records: int
+    files: int
+    records: int
+    people: list[Option]
+    copies: list[KeptCopies] = Field(default_factory=list)
 
 
 class PersonForgotten(BaseModel):
@@ -3679,6 +4372,9 @@ class PersonForgotten(BaseModel):
     changeset: str | None = None
     refused: Literal["changed", "forgotten", "you", "history"] | None = None
     reason: str | None = None
+    copies: list[KeptCopies] | None = Field(
+        None, description="With `renew_copies`: the older copies that stay after all; empty when none does."
+    )
 
 
 class FileChanged(BaseModel):
@@ -3731,6 +4427,13 @@ class TextVersionView(BaseModel):
         default_factory=list, description="Taken back from a working copy: what couldn't be read back, to show."
     )
     questions: list[str] = Field(default_factory=list, description="A draft's questions for the person, to show.")
+    secret_left_out: bool | None = Field(
+        None,
+        description="Whether a password, a code or an account number was left out of the draft, said beside it.",
+    )
+    day: date | None = Field(
+        None, description="For a prep note of a repeating calendar entry: the day of the date it is for."
+    )
     created_at: str
 
 
@@ -3742,7 +4445,8 @@ class AuthorSpan(BaseModel):
 
 
 class TextFieldView(BaseModel):
-    """A long text field: its current text, who wrote what, and every version."""
+    """A long text field: its current text, who wrote what, and every version. For the prep note of a repeating
+    calendar entry the text is the one kept for the date asked about."""
 
     text: str
     current: int | None
@@ -3768,6 +4472,13 @@ class TextReview(BaseModel):
     pending_text: str
 
 
+class DeliveryCarriersView(BaseModel):
+    """The carriers a person can pick for a delivery."""
+
+    model_config = ConfigDict(extra="forbid")
+    carriers: list[str]
+
+
 class TextChoices(BaseModel):
     model_config = ConfigDict(extra="forbid")
     read_version: int = Field(ge=1)
@@ -3780,6 +4491,11 @@ class TextEdit(BaseModel):
     id: str
     field: str
     text: str
+    occurrence: str | None = Field(
+        None,
+        description="For the prep of a calendar entry that repeats: which date of it the page was on, as when its rule "
+        "had it (the prep's `occurrence`). Left out, the text is for the date that is coming.",
+    )
 
 
 class Applied(BaseModel):
@@ -3983,6 +4699,14 @@ class KindView(BaseModel):
     fields: list[FieldView]
 
 
+class RepeatChangeIn(BaseModel):
+    """How a to-do repeats from now on, as typed in its editor."""
+
+    model_config = ConfigDict(extra="forbid")
+    phrase: str = Field(max_length=120, description="The words typed for the repeat; empty stops it repeating.")
+    start: date | None = Field(None, description="The first day; the to-do's own day when left out.")
+
+
 class RecordEdit(BaseModel):
     """The person's own change to fields of a shown record."""
 
@@ -3991,6 +4715,16 @@ class RecordEdit(BaseModel):
     id: str
     fields: dict[str, Any]
     read_version: int = Field(ge=1)
+    repeat: RepeatChangeIn | None = Field(
+        None,
+        description="For a to-do: how it repeats, saved with the fields as one change with one Undo. Left out, the "
+        "repeat stays as it is.",
+    )
+    opened: str | None = Field(
+        None,
+        description="For a calendar entry that repeats: which of its dates the form showed, so a new day or time is "
+        "about that one and the others move with it. Left out, it is the first one.",
+    )
 
 
 class GenericRecordView(BaseModel):
@@ -4029,7 +4763,7 @@ class SyncView(BaseModel):
     outside_edits: list[OutsideEditView]
     conflict_copies: list[str]
     shared: bool = Field(description="Anyone else can change the folder, so outside edits are content to check.")
-    handover: Literal["diverged", "chosen", "elsewhere", "taken"] | None = Field(
+    handover: Literal["diverged", "chosen", "unreadable", "elsewhere", "taken"] | None = Field(
         None,
         description="Why the folder isn't being written, when the person has something to settle "
         "(GET /api/sync/handover).",
@@ -4042,6 +4776,10 @@ class HandoverSideView(BaseModel):
     computer: str = Field(description="The computer that made the changes; empty when it isn't known.")
     changes: int = Field(description="How many changes the other side doesn't have.")
     latest: datetime | None = Field(None, description="When the latest of them was made, on the person's own clock.")
+    recent: list[str] = Field(
+        default_factory=list, description="The newest of those changes in a few plain words each."
+    )
+    newer: bool | None = Field(None, description="This side's latest change is later than the other side's.")
 
 
 class HandoverView(BaseModel):
@@ -4050,9 +4788,11 @@ class HandoverView(BaseModel):
     choice is carried out at the next start (`chosen` once noted). `elsewhere`: another computer opened the workspace
     (`computer`, `last_seen`, `minutes_left` until it can be opened here without it closing first); there is nothing to
     choose. `taken`: another copy of the app took over the workspace on this computer (`computer`), so nothing more is
-    saved here; the person closes this copy. `clear`: nothing to settle."""
+    saved here; the person closes this copy. `unreadable`: the folder's history can't be read (`problem` says why), so
+    the app opened on this computer's copy and reads and writes nothing in the folder until a start reads it cleanly;
+    the person puts a good copy back or turns the synced folder off in Settings. `clear`: nothing to settle."""
 
-    state: Literal["clear", "diverged", "chosen", "elsewhere", "taken"]
+    state: Literal["clear", "diverged", "chosen", "unreadable", "elsewhere", "taken"]
     here: HandoverSideView | None = Field(None, description="This computer's side (diverged, chosen).")
     folder: HandoverSideView | None = Field(None, description="The synced folder's side (diverged, chosen).")
     computer: str = Field("", description="The other computer (elsewhere).")
@@ -4063,6 +4803,7 @@ class HandoverView(BaseModel):
     last_checked: datetime | None = Field(
         None, description="When the app last looked over the synced folder without a problem; none before the first."
     )
+    problem: str = Field("", description="Why the folder's history can't be read, in the refusal's words (unreadable).")
 
 
 class HandoverChoice(BaseModel):
@@ -4298,6 +5039,22 @@ class ScheduleClashView(BaseModel):
     )
 
 
+class ScheduleLeftOutView(BaseModel):
+    """Two entries that are on at the same time but make no clash, and why, so the screen can say so where it draws
+    them over one another."""
+
+    day: date = Field(description="The day the later of the two starts, on the person's clock.")
+    first: ScheduleClashEntryView = Field(description="The entry that starts first.")
+    second: ScheduleClashEntryView
+    reason: Literal["called_off", "declined", "not_accepted", "window", "free", "same_asked", "same", "fine"] = Field(
+        description="called_off: one is called off; declined: the person declined one; not_accepted: the person "
+        "hasn't accepted one yet; window: one is a time window (a booking, a stay or a delivery), not a meeting; "
+        "free: the calendar shows the person as free during one; "
+        "same_asked: they look like one appointment held twice and the person was asked; same: they are one "
+        "appointment held twice; fine: the person said this clash is fine."
+    )
+
+
 class TimelineOffView(BaseModel):
     """A day people don't work, on the timeline."""
 
@@ -4336,6 +5093,11 @@ class ScheduleView(BaseModel):
         description="The pairs of entries on these days that clash, by the same rules as Today's clash lines (design "
         "6.32): never an all-day entry, one called off, declined or not accepted, or a pair the person said is fine. "
         "The screen draws a clash only for these pairs.",
+    )
+    left_out: list[ScheduleLeftOutView] = Field(
+        default_factory=list,
+        description="The pairs of timed entries on these days that are on at the same time but are not in `clashes`, "
+        "each with why, so the screen can say why two entries drawn over one another are not a clash.",
     )
     work_days: list[int] = Field(
         description="The days of the working week, Monday as 0 through Sunday as 6, from "
@@ -4453,8 +5215,9 @@ class ArrivedView(BaseModel):
         description="Who it came from, as a name when the message gives one or the sender is a person on file, else "
         "as written.",
     )
-    sender_address: str | None = Field(
-        None, description="The sender's bare address when `sender` is shown as a name; for a tooltip."
+    sender_address: str | None = Field(None, description="The sender's bare address when `sender` is shown as a name.")
+    sender_known: bool | None = Field(
+        None, description="A person on file has the address; the screen shows the address of anyone else."
     )
     received: str = Field(description="ISO 8601 date-time with its offset.")
     unread: bool | None = None
@@ -4548,6 +5311,9 @@ class HeldAsk(BaseModel):
         "contact",
         "relation",
         "sender",
+        "person",
+        "typed_rule",
+        "step",
     ]
     item: str
     value: str | None = None
@@ -4557,6 +5323,11 @@ class HeldAsk(BaseModel):
     told: list[str] = Field(default_factory=list)
     told_on: str | None = None
     quote: str | None = None
+    quotes: list[str] | None = Field(
+        default=None,
+        description="When several messages made the same proposal and it is shown once: the distinct words each rests "
+        "on, `quote` the first. Absent for a proposal made once.",
+    )
     record: str | None = None
     owners: list[str] = Field(default_factory=list)
     reporter: str | None = None
@@ -4565,6 +5336,29 @@ class HeldAsk(BaseModel):
     delivered: str | None = None
     left: str | None = None
     reason: str | None = None
+    step: str | None = Field(
+        None,
+        description="For any other change that waits (`step`): which kind of change it is (`engine.held_steps`), so "
+        "the screen words its question and its two answers.",
+    )
+    field: str | None = Field(None, description="For a `step` that sets one field of a record: the field.")
+    until: str | None = Field(None, description="For a `step` that has an end as well as a start: the end.")
+    record_kind: str | None = Field(None, description="The kind of `record`, so the screen can open it.")
+    day_passed: str | None = Field(
+        None,
+        description="The day the change would set or is about, when that day has passed while the question waited.",
+    )
+    typed: str | None = Field(
+        None,
+        description="For a rule written beside someone else's words that isn't just the whole of what the person typed "
+        "(`typed_rule`): their message. `item` is the rule that would be saved, `added` and `left_out` the "
+        "difference, `applies` where the rule applies, and `pauses` and `check` what it pauses and checks.",
+    )
+    applies: ReadBackApplies | None = None
+    pauses: ReadBackPause | None = None
+    check: str | None = None
+    added: list[str] = Field(default_factory=list)
+    left_out: list[str] = Field(default_factory=list)
     against: list[str] | None = Field(
         None,
         description="For a rule that contradicts rules already in force (`contradiction`): the words of each of them. "
@@ -4630,7 +5424,12 @@ class PromiseCorrection(BaseModel):
     known, or a new day. Only the fields given change; `read_version` is the version the screen showed."""
 
     read_version: int = Field(ge=1)
-    owner: str | None = Field(None, description="The person who owes it now; they become its only owner.")
+    owner: str | None = Field(
+        None, description="The person who owes it now. When several people owe it, `part` says whose part they take."
+    )
+    part: str | None = Field(
+        None, description="With `owner`: the id of the owner whose part is taken over; the other owners stay."
+    )
     promised_to: list[str] | None = Field(None, description="The people it is promised to, replacing the list.")
     basis: Literal["inferred", "said"] | None = None
     due: date | None = Field(None, description="The new day; the words the old one came from are dropped.")
@@ -4799,7 +5598,7 @@ class QueueLineView(BaseModel):
     there before is POST /api/restore/put-back and Dismiss is POST /api/restore/dismiss;
     `intake_review` is what the first read of a newly added source found (`source`, `subject`, `count` items with
     something to look over, `outcome` their results counted, `items` what needs a look), one line in place of a line
-    for each; the list opens on Today and "All looks good" confirms it (POST /api/changesets/confirm); `batches` is
+    for each; the list opens on Today and Dismiss lets it go (POST /api/changesets/dismiss); `batches` is
     the batches left unopened for `ui.today.fold_batches_after_days`, folded into one line (`count` of them, each in
     `parts`, oldest first); `sends` is the lines of messages to send, one for each person, folded into one when
     `ui.today.fold_sends_from` or more people have some (`count` the items in all, each person's line in `parts`,
@@ -4836,8 +5635,16 @@ class QueueLineView(BaseModel):
     mapped to an account, so that work runs on the core tier named in `text` until they do (GET /api/ai/pack-tiers
     lists it for mapping); `slow_work` is background work that now runs in the app itself, more slowly, because the
     programs it builds the assistant's packets in stopped working (`text` says why in plain words, `since` when); it
-    goes after a restart or when the settings change; `extractor` is a kind of file that
-    isn't being read (`file_kind`, and `text` says why), which clears once a file of that kind reads well;
+    goes after a restart or when the settings change; `failing_step` is parts of the background work that keep failing
+    while the rest goes on (`names` the parts: backup, reading, synced_folder, export, notices, requests or other;
+    `count` how many, `waiting_since` when the first began to), which clears once they work, once a report went, or by
+    Not now (POST /api/report/failing/seen); `addon_off` is an add-on the app turned off while it runs, or
+    the parts of a running one it turned off (`subject` its name, `text` why; Start again is POST
+    /api/packs/{name}/start-again); `extractor` is a kind of file that
+    isn't being read (`file_kind`, and `text` says why), which clears once a file of that kind reads well, or one file
+    that couldn't be read for a cause of its own (`subject` its name, `file` the copy kept, `text` why), or, with no
+    name, how many more there are (`count`), which goes when it is put away (POST /api/files/unread/put-away with
+    `unread`);
     `source_unread` is a watched source that has failed for longer than its usual gap (`source` its id, `subject` its
     label, `problem_kind` the kind of failure, `text` what went wrong and what to do, `waiting_since` when it was last
     read, or first tried when it never was), which clears once it is read again; `promise` is one open action that
@@ -4854,7 +5661,9 @@ class QueueLineView(BaseModel):
     in `actions`, its words in `text`, the message's `subject`, who it is to in `person` or, for nobody known, `sender`
     as written, and the drafted `reply` with `reply_reviewed`; Copy reply and Edit are POST /api/actions/{id}/reply, No
     reply needed is POST /api/actions/{id}/drop and Answered another way is POST /api/replies/{id}/answered, each with
-    Undo); `sent_check` asks whether a message the person copied went out (`sent_copy` its copy's id, `person` who it
+    Undo); `work_draft` is what the assistant wrote for one to-do and waits to be used or dropped (`draft` its version,
+    looked over with GET /api/text-versions/{id}/review); `sent_check` asks whether a message the person copied went
+    out (`sent_copy` its copy's id, `person` who it
     was for, `questions` and `actions` what it covered; the answers are POST /api/copies/{id}/settle with `how`,
     each undone by POST /api/copies/{id}/unsettle; it is there only while a sent folder is being read and no sent
     message has matched the copy); `since_yesterday` is what the assistant or a rule did that the person hasn't looked
@@ -4889,7 +5698,8 @@ class QueueLineView(BaseModel):
     they belong to, the business's name in `subject`); `nudge` is the one follow-up line for a person the person is
     waiting on (`person`, `count` their items, `overdue` how many are past their date with the oldest in `due`,
     `waiting_days` the longest wait; it opens the one message to them, GET /api/followups); `backup` is no backup
-    that works, or one place that is behind (`state`: unset, never, failed, overdue or smaller; `age_hours` since the
+    that works, or one place that is behind (`state`: unset, never, failed, overdue, smaller or settings, whose copy
+    holds settings that can't be used, with why in `text`; `age_hours` since the
     last copy that worked there, and with more than one place its name in `subject`; Back up now is POST /api/backup);
     `invitation` is a calendar entry that came as an invitation, has not been answered and starts within
     `steward.meetings.invitation_days_ahead` days (`event`, its title in `text`, who invited in `subject`, `at` when it
@@ -4903,12 +5713,20 @@ class QueueLineView(BaseModel):
     `quiet_promise` is an open promise with no news for `steward.people.quiet_promise_days` (its id in `actions`, its
     words in `text`, `person` to follow up with, `state` to when the person promised it to them and from when they
     promised it to the person, `due` and `waiting_days` with no news; GET /api/people/{id}/memory says what else is
-    open with them); `terms` is the questions the assistant asked about unknown words, as one line (`count` of them,
-    their ids in `questions`; each is answered or dropped with the question routes, and a dropped one is never asked
-    again); `project_ending` is an ending of the project named in `subject` that was read from an input and waits for
-    the person, with the open items it would drop (`count`, their ids in `actions` and `questions`); the changeset is in
-    `changeset` and the held op in `op`; GET /api/changesets/{id}/ops/{index}/project-ending lists the items to keep
-    and what the add-ons leave open, and POST to it keeps the ticked items and ends the project with the rest."""
+    open with them); `whose` asks who something is from, or which side they are on, for `count` items made with their
+    place left open (their words in `names`, the first in `text`; `state` new, who, side, sender or item, `subject` the
+    sender as the message names them, `sender_address`, `person` once they are known; it opens GET /api/whose and is
+    answered with POST /api/whose/answer, with Undo); `same_person` asks whether two are one person: `person` with the
+    name in `subject` is the entry that would stay, `other` the second entry's name or the name a sender writes under
+    (with `sender_address`), `state` why it is asked (name, address, fits) and `text` what they share (GET
+    /api/same-person, answered with POST /api/same-person/answer, with Undo); `terms` is the questions the
+    assistant asked about unknown words,
+    as one line (`count` of them, their ids in `questions`; each is answered or dropped with the question routes, and a
+    dropped one is never asked again); `project_ending` is an ending of the project named in `subject` that was read
+    from an input and waits for the person, with the open items it would drop (`count`, their ids in `actions` and
+    `questions`); the changeset is in `changeset` and the held op in `op`; GET
+    /api/changesets/{id}/ops/{index}/project-ending lists the items to keep and what the add-ons leave open, and POST to
+    it keeps the ticked items and ends the project with the rest."""
 
     key: str = Field(description="Stable while the thing it stands for waits.")
     group: Literal["decide", "risk", "review", "send", "setup"]
@@ -4926,6 +5744,8 @@ class QueueLineView(BaseModel):
         "source_older_copy",
         "source_gone",
         "side_needed",
+        "whose",
+        "same_person",
         "draft_offer",
         "person_side",
         "intake_review",
@@ -4947,6 +5767,7 @@ class QueueLineView(BaseModel):
         "reminder_digest",
         "reply",
         "sent_check",
+        "work_draft",
         "account_check",
         "switch_failed",
         "account_move",
@@ -4964,12 +5785,14 @@ class QueueLineView(BaseModel):
         "backup",
         "extractor",
         "slow_work",
+        "failing_step",
+        "ended",
+        "addon_off",
+        "forget_unfinished",
         "source_unread",
         "review",
         "rule_review",
-        "learned",
         "people_offers",
-        "catch_up",
         "send",
         "sends",
         "nudge",
@@ -5044,6 +5867,15 @@ class QueueLineView(BaseModel):
     other_ends: str | None = Field(None, description="For a clash line: when the second meeting ends.")
     other_entry: str | None = Field(
         None, description="For a clash line: the calendar entry to open, when one is kept for the second meeting."
+    )
+    occurrence: str | None = Field(
+        None,
+        description="For a line about one date of the person's own repeating entry (`event`, or `entry` for a clash): "
+        "when its rule had that date, as ISO 8601 text. The entry's prep, its prep note and what happened at it are "
+        "asked for by it, and a change to that date names it.",
+    )
+    other_occurrence: str | None = Field(
+        None, description="For a clash line: the same for the second meeting (`other_entry`)."
     )
     event_page: str | None = Field(
         None,
@@ -5184,6 +6016,30 @@ class QueueLineView(BaseModel):
         None,
         description="For a `batch_item` with a `quote`: the id of the input the words are in (GET /api/sources/{id}).",
     )
+    assistant_settles: bool | None = Field(
+        None,
+        description="The assistant's own continuing work can answer this line's question (the items it asks about get "
+        "filed or closed as more is read): when it leaves unanswered by the person, the screen says the assistant "
+        "worked it out.",
+    )
+    settled: Literal["dropped", "done", "answered", "gone"] | None = Field(
+        None,
+        description="For a `batch_item` whose to-do or question is no longer as the assistant made it: where it stands "
+        "now, so the review says so and offers no Correct; null while it is as made.",
+    )
+    settled_by_you: bool | None = Field(None, description="With `settled`: the person's own hand did it.")
+    settled_change: str | None = Field(
+        None, description="With `settled`: the change that did it; Undo takes back its op `settled_op` alone."
+    )
+    settled_op: int | None = Field(
+        None, description="With `settled_change`: the op in that change that settled it, the only one Undo takes back."
+    )
+    person_you: bool | None = Field(None, description="The line's `person` is the person using the app, shown as You.")
+    copies: int | None = Field(
+        None,
+        description="For a held line: how many messages made the same proposal when it is shown once (the one answer "
+        "applies to every copy); none or 1 when only one did.",
+    )
     deciding: list[str] = Field(
         default_factory=list,
         description="For a review line: the keys of the lines under Decide that ask about its own held ops, which the "
@@ -5202,12 +6058,13 @@ class QueueLineView(BaseModel):
     )
     parts: list[QueueLineView] = Field(
         default_factory=list,
-        description="For `batches`: the review and intake_review lines folded into it, oldest first.",
+        description="For `batches`: the review and intake_review lines folded into it, oldest first. For a who_is line "
+        "whose answer settles several messages: the other messages' lines, `count` counting this one too.",
     )
     changesets: list[str] = Field(
         default_factory=list,
-        description='For a batch to look over, and `batches`: the changesets "All looks good" confirms '
-        "(POST /api/changesets/confirm, undone by POST /api/changesets/unconfirm).",
+        description="For a batch to look over, and `batches`: the changesets Dismiss lets go "
+        "(POST /api/changesets/dismiss, undone by POST /api/changesets/bring-back).",
     )
     untrusted: bool = Field(False, description="Built from outside content.")
     estimate_usd: float | None = Field(
@@ -5226,6 +6083,14 @@ class QueueLineView(BaseModel):
         None,
         description="The paused account is a subscription (a command-line agent, or one marked flat-rate): with no "
         "reset given, its plan's allowance is used up rather than its credit. Left out for a pay-per-use account.",
+    )
+    hold_cause: Literal["auth", "signed_out", "no_key", "unsupported", "too_long", "unsafe"] | None = Field(
+        None,
+        description="Why the account is held when it isn't a usage limit: it refused its key (auth), its sign-in ended "
+        "(signed_out), its key wasn't found (no_key), the service no longer lets the program run with this kind of "
+        "account (unsupported), its model holds less than one read takes (too_long), or its check hasn't shown its "
+        "tools are off (unsafe). The work waiting on it goes on once a check of the account passes or the accounts "
+        "change. Left out for a usage limit.",
     )
     until: datetime | None = Field(
         None,
@@ -5248,6 +6113,7 @@ class QueueLineView(BaseModel):
         Literal[
             "diverged",
             "chosen",
+            "unreadable",
             "elsewhere",
             "taken",
             "changed",
@@ -5259,9 +6125,18 @@ class QueueLineView(BaseModel):
             "place_asked",
             "never",
             "smaller",
+            "settings",
             "failed",
             "overdue",
+            "name",
+            "address",
+            "fits",
             "which_side",
+            "new",
+            "who",
+            "side",
+            "sender",
+            "item",
             "newer",
             "price",
             "to",
@@ -5314,9 +6189,10 @@ class QueueLineView(BaseModel):
         "less than the configured travel time between them). For a model_watch line: newer (a newer model of a tier's "
         "family exists) or price (a tier's current model went up in price). For a handover line: diverged (this "
         "computer and the synced folder each changed; the person chooses which copy to keep), chosen (the choice "
-        "waits for the restart) or elsewhere "
+        "waits for the restart), unreadable (the folder's history can't be read, so the app opened on this computer's "
+        "copy and syncing is paused until a start reads it cleanly; `text` is the refusal's own words) or elsewhere "
         "(another computer opened the workspace, so this copy stopped writing to the folder) or taken (another copy of "
-        "the app took the workspace over, so nothing more is saved here). `text` is the other "
+        "the app took the workspace over, so nothing more is saved here). Otherwise `text` is the other "
         "computer's name. For an "
         "identity line: changed (the agent's sign-in is a different one than the one recorded) or level (its sign-in "
         "isn't set for the level of the work waiting). For a backup line: unset (no backup folder is chosen), never (a "
@@ -5372,32 +6248,24 @@ class QueueLineView(BaseModel):
         description="For a rule_review line: how many days the flagged rules have been given and never applied. For "
         "an intake_go line: how many days back the source's mail was read; none when it holds no mail.",
     )
-    origins: dict[str, int] = Field(
-        default_factory=dict,
-        description="For a learned line: how many of the proposals came from an input (`input`) and how many from one "
-        "of the person's corrections (`correction`).",
-    )
-    expired: int | None = Field(
-        None,
-        description="For a learned line: how many proposals from inputs expired unreviewed since the person last "
-        "looked at what was learned.",
-    )
-    left_out: int | None = Field(
-        None,
-        description="For a catch_up line: how many kinds of earlier correction were too many for the list and expired "
-        "unread.",
-    )
     file_kind: str | None = Field(
         None,
         description="For an extractor line: the kind of file that isn't being read (document, spreadsheet, "
-        "presentation, pdf or text), or the label an add-on gave its own kind. `text` says why.",
+        "presentation, pdf or text), or the label an add-on gave its own kind. `text` says why. For a source_gone "
+        "line: `event` when what the source lacks are a calendar's events, not a folder's files.",
+    )
+    file: str | None = Field(
+        None, description="For an extractor line about one file: the id of the copy kept, when one was."
+    )
+    unread: list[str] = Field(
+        default_factory=list, description="For an extractor line about files: the files Put away and its Undo name."
     )
     source: str | None = Field(
         None,
         description="For a source_unread, source_older_copy or source_gone line: the watched source's id; its label is "
         "in GET /api/watch. A source_older_copy line (`waiting_since` is when the newer copy was last read) is "
-        "answered by POST /api/watch/{id}/accept-copy; a source_gone line (`count` files a folder read lacked) by "
-        "POST /api/watch/{id}/removals/confirm or /removals/wait.",
+        "answered by POST /api/watch/{id}/accept-copy; a source_gone line (`count` files a folder read, or events "
+        "a calendar read, lacked) by POST /api/watch/{id}/removals/confirm or /removals/wait.",
     )
     problem_kind: str | None = Field(
         None,
@@ -5414,6 +6282,11 @@ class QueueLineView(BaseModel):
     credential_name: str | None = Field(
         None, description="For a credential line: the account's short name or the sign-in's name."
     )
+    credential_account: str | None = Field(
+        None,
+        description="For a credential line of a sign-in: the address of the account to sign in again, when the add-on "
+        "names its accounts; the button starts the sign-in for that account.",
+    )
     places: list[str] = Field(
         default_factory=list,
         description="For a credential line: every place the same credential is used, in plain words.",
@@ -5428,6 +6301,11 @@ class QueueLineView(BaseModel):
         description="For a switch_failed line: what the check found didn't come out right, by name, the first few. "
         "For a side_needed line and a person_side line: the names of the sides in `choices`, in the same order. "
         "For a sent_folder line that covers several mailboxes: their names.",
+    )
+    mail: list[str] = Field(
+        default_factory=list,
+        description="For an area line: the subjects of the messages waiting with the offer until it is answered, "
+        "newest first.",
     )
     sources: list[str] = Field(
         default_factory=list,
@@ -5455,7 +6333,8 @@ class QueueLineView(BaseModel):
     reason: str | None = Field(
         None,
         description="For a model_watch line of a newer model: why it isn't moved to on its own (asks, costs_more, "
-        "price_unknown, check_failed or check_cost).",
+        "price_unknown, check_failed or check_cost). For an update line: other_key when its files are signed by a key "
+        "the person's settings add, not by the one built into the app.",
     )
     candidates: dict[str, str] = Field(
         default_factory=dict,
@@ -5507,6 +6386,10 @@ class QueueLineView(BaseModel):
         None,
         description="For a reply line: the reply the assistant drafted, none when no recorded fact holds the answer.",
     )
+    secret_left_out: bool | None = Field(
+        None,
+        description="Whether a password, a code or an account number was left out of the drafted reply.",
+    )
     reply_reviewed: bool | None = Field(
         None,
         description="For a reply line: whether the person has approved or written the reply; until then it is a draft.",
@@ -5528,10 +6411,42 @@ class QueueLineView(BaseModel):
     sender: str | None = Field(
         None, description="For a reply line to nobody known: who the message is from, as the message writes it."
     )
+    sender_address: str | None = Field(
+        None, description="For a reply line to nobody known: the address the message is from."
+    )
+    sender_alike_name: str | None = Field(
+        None,
+        description="For a reply line to nobody known: the name of the person on file whose name the message gives, "
+        "when it came from an address that isn't theirs.",
+    )
+    reply_unread: str | None = Field(
+        None,
+        description="For a reply line to nobody known: the assistant's draft, which may say what the records hold. "
+        "`reply` is empty until the person has read it and kept it (POST /api/actions/{id}/reply with its words). The "
+        "same for a message that can't be read.",
+    )
+    sender_unsaid: bool | None = Field(
+        None,
+        description="For a reply line: nothing says who asked, as the message names nobody or can't be read. The line "
+        "says so.",
+    )
+    reply_address: str | None = Field(
+        None,
+        description="For a reply line: where a reply goes, when the message asks for replies at another address than "
+        "the one it is from.",
+    )
+    reply_leaves_out: list[str] = Field(
+        default_factory=list,
+        description="For a reply line: who on the message a reply to everyone can't reach, as their address can't be "
+        "read, each as the message wrote them.",
+    )
     stance: Literal["manage", "alongside", "report_to", "watch"] | None = Field(
         None,
         description="For a promise line someone else owes: who they are to the person (design 6.34). The screen says "
         "Chase for manage and alongside, and Waiting on, with no follow-up, for report_to; null for the person's own.",
+    )
+    draft: str | None = Field(
+        None, description="For a work_draft line: the version of the to-do's text the assistant wrote that waits."
     )
     sent_copy: str | None = Field(
         None, description="For a sent_check line: the id of the copy the person is asked about."
@@ -5544,8 +6459,9 @@ class QueueLineView(BaseModel):
     )
     replaces: list[str] = Field(
         default_factory=list,
-        description="For a review line that redoes work the person sent back: the keys of the lines of the earlier "
-        "attempts it replaces, so a screen that had one of them open follows it to this line.",
+        description="For a line that follows from the person's answer to another (which side someone is on), or a "
+        "review line that redoes work the person sent back: the keys of the lines it takes the place of, so a screen "
+        "that had one of them open follows it to this line.",
     )
     held: HeldAsk | None = Field(
         None,
@@ -5654,6 +6570,18 @@ class IntakeStarted(BaseModel):
     started: int = Field(description="How many requests of the source's intake the go started.")
 
 
+class OlderReadStopped(BaseModel):
+    """What stopping a source's read of older mail did, or what its Undo put back."""
+
+    stopped: bool = Field(
+        description="True: the read of older mail is stopped (what it took in stays); false: nothing was stopped, or "
+        "Undo set it going again."
+    )
+    requests: int = Field(
+        description="How many of the older mail's requests that had not started were withdrawn, or came back on Undo."
+    )
+
+
 class IntakeSeen(BaseModel):
     requests: list[str] = Field(
         description="The requests of the source's intake marked seen, which Undo "
@@ -5708,8 +6636,18 @@ class FullReadOptionView(BaseModel):
     )
     unknown: bool = Field(
         False,
-        description="The service could not say how many there are (it asked to wait, failed or could not be reached): "
-        "no number is shown and the read goes on all the same.",
+        description="How many there are isn't known: the source has not been read yet, or the service could not say "
+        "(it asked to wait, failed or could not be reached). `most_items` and `most_usd` are then the most the "
+        "choice agrees to.",
+    )
+    most_items: int = Field(
+        0,
+        description="With `unknown`: the most messages the choice can take in, what the first days hold included.",
+    )
+    most_usd: float | None = Field(
+        None,
+        description="With `unknown`: the most they could cost. Work that would go past it waits for a new go. None "
+        "when no price is known.",
     )
 
 
@@ -5879,8 +6817,8 @@ class OlderReadView(BaseModel):
     """A read of older mail that stopped partway and waits to carry on from where it stopped."""
 
     kind: str = Field(
-        description="Why it waits: throttled, outage or offline when it stopped; queued before its first page and "
-        "reading between slices."
+        description="Why it waits: throttled, outage or offline when it stopped; failed when a page of it couldn't be "
+        "worked through here; queued before its first page and reading between slices."
     )
     at: datetime | None = Field(None, description="When it carries on by itself; none once it gave up.")
     gave_up: bool = Field(False, description="It ran out of tries: Today offers to read the rest.")
@@ -5929,8 +6867,18 @@ class PersonLookCostView(BaseModel):
     per_week_usd: float | None = Field(None, description="What the looks of a week cost, for a priced account.")
 
 
+class MailboxCount(BaseModel):
+    source: str = Field(description="The id of the watched source.")
+    count: int
+
+
 class InboxView(BaseModel):
-    items: list[ArrivedView]
+    items: list[ArrivedView] = Field(description="At most `ui.today.mail_max` of them, newest first.")
+    total: int = Field(description="Every message of these hours, also the ones past the most that are listed.")
+    mailboxes: list[MailboxCount] = Field(
+        description="The same total for each mailbox that has any; a message two mailboxes hold counts once, under the "
+        "one it is listed under."
+    )
     left_out: int = Field(description="Messages in the same hours that a triage rule closed (newsletters, say).")
     set_aside: int = Field(0, description="Messages in the same hours that are in the Set aside folder.")
 
@@ -6492,6 +7440,11 @@ class SetupView(BaseModel):
         description="The People step offers adding by hand only: mail was left out or there is no AI account, so "
         "Reginald has no one to suggest.",
     )
+    company_words: list[str] = Field(
+        default_factory=list,
+        description="The words that can name a company (`ui.walkthrough.not_people_names`, in lower case): a name "
+        "typed on the People step that holds one gets a hint, and is taken all the same.",
+    )
     sides_later: bool = Field(
         False,
         description="The person confirmed \"I'll say later\" on the Mail step's account question, so the accounts stay "
@@ -6538,6 +7491,11 @@ class FolderCheckView(BaseModel):
     ok: bool
     problem: ScreenText | None = None
     free_mb: float | None = None
+    same_disk: bool = Field(
+        False,
+        description="The folder is on the same disk as the workspace and in no cloud drive's folder the app found: a "
+        "copy there is lost with the disk.",
+    )
 
 
 class FolderStepView(BaseModel):
@@ -6571,6 +7529,12 @@ class FolderListView(BaseModel):
         default_factory=list,
         description="The folders from where the person can start down to this one, for the breadcrumb: never a folder "
         "the computer keeps for itself.",
+    )
+    top: bool = Field(False, description="The level above every way down (asked with top=true): `places` lists it.")
+    places: list[FolderStepView] = Field(
+        default_factory=list,
+        description="On the top level: the home folder and the other drives (a USB drive, a second disk, a network "
+        "share).",
     )
 
 
@@ -6720,6 +7684,11 @@ class EndpointView(BaseModel):
     summary: str | None = Field(
         None, description="One short line for its card; the card shows the note when there is none."
     )
+    free_way: str | None = Field(
+        None,
+        description="For a kind that costs nothing: one line with its limits, offered over the choice of a service to "
+        "a person with no key; empty for the rest.",
+    )
 
 
 class BackupLimitView(BaseModel):
@@ -6772,6 +7741,12 @@ class AiAccountView(BaseModel):
         "declared, or an address not given yet.",
     )
     data_path_host: str | None = Field(None, description="The address's host, for a remote path; none otherwise.")
+    unprotected: Literal["network", "service"] | None = Field(
+        None,
+        description="Set while what it sends isn't encrypted (an http:// address): on the person's own network, which "
+        "they haven't accepted (`ai.providers.<name>.accepted_unencrypted`), or to a service on the internet. The "
+        "account keeps working.",
+    )
     models: dict[str, str]
     used_for: list[str] = Field(description="The tiers whose main account it is.")
     backup_for: list[str] = Field(default_factory=list, description="The tiers it stands in for as a backup.")
@@ -6806,6 +7781,11 @@ class AiAccountView(BaseModel):
     key_ending: bool = Field(
         False, description="Its key stops working within the days Today warns ahead (`ai.credential_warn_days`)."
     )
+    wait_seconds: int | None = Field(
+        None,
+        description="How long, in seconds, a call waits with nothing coming from it (`ai.providers.<name>."
+        "timeout_seconds`); for a command-line agent, how long its whole run may take.",
+    )
     answered_at: datetime | None = Field(
         None, description="When it last answered a call, on the person's own clock; none before the first."
     )
@@ -6829,6 +7809,14 @@ class AiAccountView(BaseModel):
     )
     paused_until: datetime | None = Field(
         None, description="When the usage limit holding it resets, on the person's own clock; none when not paused."
+    )
+    hold_cause: Literal["auth", "signed_out", "no_key", "unsupported", "too_long", "unsafe"] | None = Field(
+        None,
+        description="Why the account is held when it isn't a usage limit: it refused its key (auth), its sign-in ended "
+        "(signed_out), its key wasn't found (no_key), the service no longer lets the program run with this kind of "
+        "account (unsupported), its model holds less than one read takes (too_long), or its check hasn't shown its "
+        "tools are off (unsafe). The work waiting on it goes on once a check of the account passes or the accounts "
+        "change. Left out for a usage limit.",
     )
     subscription: bool | None = Field(
         None,
@@ -7060,6 +8048,16 @@ class AiModelSkills(BaseModel):
         "`measure_why` says why). None when none is asked for.",
     )
     measure_why: ScreenText | None = Field(None, description="Why the last measuring failed, in plain words.")
+    measure_done: int = Field(0, description="How many of the asked-for measuring's runs are finished and kept.")
+    measure_total: int = Field(0, description="How many runs it makes in all; 0 when that isn't kept.")
+    measure_spent_usd: float | None = Field(
+        None,
+        description="What it has cost so far; none for an account that costs nothing by the call, and while its cost "
+        "isn't known.",
+    )
+    measure_cost_unknown: bool = Field(
+        False, description="Its model has no known price, so what it costs can't be said."
+    )
     skills: list[AiSkillView]
 
 
@@ -7106,7 +8104,12 @@ class AiMeasureEstimate(BaseModel):
     )
     state_text: str = Field(description="The state in plain words, with the case count and the estimate.")
     runs: int = Field(description="How many times each runs.")
-    usd: float | None = Field(None, description="About what all of it costs; none when a model has no known price.")
+    done: int = Field(
+        0, description="How many of all the runs an earlier test finished and kept; they aren't made or paid for again."
+    )
+    usd: float | None = Field(
+        None, description="About what the runs still to be made cost; none when a model has no known price."
+    )
     confirm_above_usd: float = Field(description="The amount above which the person is asked first.")
     per_day_usd: float = Field(
         description="The most the assistant's work may spend in a day (`ai.budgets.per_day_usd`). A measuring is "
@@ -7132,10 +8135,40 @@ class AiMeasureStarted(BaseModel):
     estimate: AiMeasureEstimate
 
 
+class AiMeasureStopped(BaseModel):
+    stopped: list[str] = Field(description="The models whose measuring was stopped, by short name.")
+
+
+class AiSwitchProgress(BaseModel):
+    """The check that came with a switch of a kind of work's account or model, told beside the accounts while it runs,
+    and for some days when it stopped before the end."""
+
+    tier: str = Field(description="The kind of work that was switched.")
+    account: str = Field(description="The account it was switched to.")
+    model: str = Field(description="The short name of the model it was switched to.")
+    checking: bool = Field(description="It waits its turn or runs now; false when it stopped before the end.")
+    why: ScreenText | None = Field(None, description="Why it stopped before the end, in plain words.")
+    done: int = Field(description="How many of its cases are finished.")
+    total: int = Field(description="How many it has in all; 0 before it starts.")
+    spent_usd: float | None = Field(
+        None,
+        description="What it has cost so far; none for an account that costs nothing by the call, and while its cost "
+        "isn't known.",
+    )
+    cost_unknown: bool = Field(False, description="Its model has no known price, so what it costs can't be said.")
+
+
 class AiAccountChange(BaseModel):
     """A change to an existing account: a new key, other models, or the work it does."""
 
     model_config = ConfigDict(extra="forbid")
+
+    confirmed: bool | None = Field(
+        None,
+        description="The person's go for the check that comes with a switch, when it costs more than the amount they "
+        "asked to be asked about, its cost isn't known or it is more than is left today; without it such a switch and "
+        "check is refused and nothing is changed.",
+    )
 
     key: str | None = Field(None, description="A new pasted key; kept on this computer.")
     key_ref: str | None = Field(None, description="Or where the key is now: env:NAME or file:/path.")
@@ -7146,6 +8179,9 @@ class AiAccountChange(BaseModel):
         None, description="Forget the end date of its key (it has none, or is renewed)."
     )
     label: str | None = Field(None, description="The name the person gives it; empty clears it.")
+    wait_seconds: int | None = Field(
+        None, ge=5, le=3600, description="How long, in seconds, a call waits with nothing coming from it."
+    )
     models: dict[str, str] | None = Field(None, description="Its models, replacing the ones it has.")
     use: dict[str, str] = Field(default_factory=dict, description="Tiers to one of its models by short name.")
     backup: dict[str, str] = Field(
@@ -7153,6 +8189,11 @@ class AiAccountChange(BaseModel):
         description="Tiers to one of its models by short name, added to each tier's backups: the accounts tried in "
         "order when the main one can't answer. An account already a backup there with another model has that entry "
         "moved to this one. Only a checked account, or one accepted unchecked, may be one.",
+    )
+    accept_unchecked: bool | None = Field(
+        None,
+        description="Use the account although its check didn't pass, saved with the work it is given here, so one Undo "
+        "takes back both.",
     )
     stop_backup: bool | None = Field(None, description="Take the account out of every kind of work's backups.")
     fingerprint: str
@@ -7261,6 +8302,13 @@ class AiSwitchEstimate(BaseModel):
     usd: float | None = Field(
         None, description="About what the check would cost; none when the new choice has no known price."
     )
+    needs_go: bool = Field(
+        False,
+        description="Making the switch with its check needs `confirmed`: the estimate is above the amount to be asked "
+        "about, isn't known, or is more than is left today.",
+    )
+    confirm_above_usd: float = Field(0, description="The amount above which the person is asked first.")
+    left_today_usd: float = Field(0, description="What may still be spent today, by the day's limit or the month's.")
     cases: int = Field(0, description="How many cases the check runs, each `runs` times.")
     runs: int = Field(0, description="How many times each case runs.")
 
@@ -7319,6 +8367,11 @@ class AiModelsAsk(BaseModel):
 
     endpoint: str = Field(description="The kind of account, from GET /api/ai/endpoints.")
     base_url: str | None = Field(None, description="Its address, for a kind whose address the person enters.")
+    accept_unencrypted: bool | None = Field(
+        None,
+        description="The person accepted that nothing protects what is sent to this http:// address on their own "
+        "network. An address on the internet has to be https:// all the same.",
+    )
     key: str | None = Field(None, description="A pasted key; used for this request only and never kept.")
     key_ref: str | None = Field(None, description="Or where the key is: env:NAME or file:/path.")
     account: str | None = Field(
@@ -7336,6 +8389,11 @@ class AiAccountCheck(BaseModel):
 
     endpoint: str = Field(description="The kind of account, from GET /api/ai/endpoints.")
     base_url: str | None = Field(None, description="Its address, for a kind whose address the person enters.")
+    accept_unencrypted: bool | None = Field(
+        None,
+        description="The person accepted that nothing protects what is sent to this http:// address on their own "
+        "network. An address on the internet has to be https:// all the same.",
+    )
     key: str | None = Field(None, description="A pasted key; used for this request only and never kept.")
     key_ref: str | None = Field(None, description="Or where the key is: env:NAME or file:/path.")
     models: dict[str, str] = Field(description="Short names for the account's models, to their ids.")
@@ -7359,6 +8417,7 @@ class AiAccountChecked(BaseModel):
         "wait",
         "not_signed_in",
         "model_retired",
+        "own_network",
         "failed",
     ]
     message: ScreenText = Field(description="What to do about it, in plain words; empty when it works.")
@@ -7392,6 +8451,13 @@ class AiModelsView(BaseModel):
     suggested: str | None = Field(None, description="The model to offer first for everyday work.")
     suggested_harder: str | None = Field(None, description="The model to offer first for harder work.")
     problem: ScreenText | None = Field(None, description="Why the list couldn't be read, in plain words.")
+    problem_kind: str | None = Field(
+        None,
+        description="The kind of failure behind the problem, when the app knows it (auth, no_key, quota, "
+        "provider_down, timeout, offline and the like), so the screen can mark the key only when the key is at fault. "
+        "own_network: the address is http:// on the person's own network, which they have to accept first "
+        "(`accept_unencrypted`).",
+    )
     examples_only: bool | None = Field(
         None,
         description="True when the program doesn't list its own models (a command-line agent): the list holds the "
@@ -7449,6 +8515,11 @@ class AiAccountAdd(BaseModel):
         None, description="The kind of account chosen; its starting provider settings are added to the account's."
     )
     base_url: str | None = None
+    accept_unencrypted: bool | None = Field(
+        None,
+        description="The person accepted that nothing protects what is sent to this http:// address on their own "
+        "network. An address on the internet has to be https:// all the same.",
+    )
     key: str | None = Field(None, description="A key pasted on the screen; kept in this computer's private folder.")
     key_ref: str | None = Field(None, description="Or a reference: env:NAME or file:/path.")
     credential_expires: date | None = Field(
@@ -7541,7 +8612,10 @@ class PointedPick(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     words: str = Field(min_length=1, max_length=300, description="The reference, as the person wrote it.")
-    file: str = Field(pattern=r"^FILE-[1-9][0-9]*$", description="The id of the file they picked.")
+    file: str = Field(
+        pattern=r"^(FILE|SRC)-[1-9][0-9]*$",
+        description="The id of the file they picked, or of the saved item that holds it when it has no record.",
+    )
 
 
 class AskIn(BaseModel):
@@ -7655,9 +8729,7 @@ class AskView(BaseModel):
         False, description="The work is estimated and waits for the person's go (Today has its line)."
     )
     estimate_usd: float | None = Field(None, description="What the work was estimated to cost, when it waits for a go.")
-    reviewed: bool = Field(
-        False, description="The person has kept what the assistant changed (Keep all, or looked it over)."
-    )
+    reviewed: bool = Field(False, description="What the assistant changed was shown to the person.")
     side: str | None = (
         Field(
             None,
@@ -7951,6 +9023,11 @@ class WatchSourceView(BaseModel):
     account: str | None = Field(
         None, description="For a source of an add-on that signs in as you: the account it reads, by its address."
     )
+    mailbox: str | None = Field(
+        None,
+        description="For a part of a mailbox (its sent mail): the id of the mailbox's source. It has that source's "
+        "sides, privacy and sign-in, and is turned off and removed with it.",
+    )
     removal_deletes_sign_in: bool | None = Field(
         None,
         description="Removing it would delete a saved password or key from this computer at once, because its kept "
@@ -8142,6 +9219,11 @@ class MailFoldersView(BaseModel):
         "its folders: `folders` is then the usual names for sent mail, the likeliest first, and the person may name "
         "another.",
     )
+    spelled: dict[str, str] = Field(
+        default_factory=dict,
+        description="The real spelling of each folder this source's settings hold in the encoded form mail servers "
+        "use, by the form held: saved before names were shown as they are spelled, and still working.",
+    )
     reason: Literal["unavailable"] | None = Field(
         None,
         description="Why `folders` is empty when the mailbox could not be asked (its settings are incomplete); the "
@@ -8214,6 +9296,9 @@ class SilentCloseView(BaseModel):
     snapshot: str | None = Field(None, description="The mail item, for one set aside.")
     record: RecordRef | None = Field(None, description="The record that was closed.")
     item: ItemKind = Field("other", description="What kind of item was closed (mail, a file, a page, an action...).")
+    source: str | None = Field(None, description="The saved input the close rests on (a mail, a file), to open it.")
+    source_title: str | None = Field(None, description="That input's title, as the row names it.")
+    side: str | None = Field(None, description="The side of the record that was closed; none when it is on no side.")
 
 
 class CloseKindCountView(BaseModel):
@@ -8255,6 +9340,7 @@ class SinceEntryView(BaseModel):
     when it was the person themselves), `reason` the rule's own words (or the assistant's, for a
     drop), `day` the date a move or a reply carries and `detail` what was heard (news, a delivered part, an answer).
     `seen` follows the silent-close rule for closes and is whether the person looked the change over for the rest.
+    `changed_since` says the item no longer holds what was done then: `you` changed it, or something `other` did.
     `undo` says how to put it back: `changeset` (POST /api/changesets/{changeset}/undo with `ops: [op]`),
     `closer_look` (POST /api/requests/{request}/closer-look with `version`) or `set_aside` (POST
     /api/set-aside/{snapshot}/work with `version`); none when it can no longer be put back."""
@@ -8276,6 +9362,9 @@ class SinceEntryView(BaseModel):
     record: RecordRef | None = Field(None, description="The action or question it is about, which the screen opens.")
     filed: FiledView | None = Field(
         None, description="For a new item filed by words or the sender's domain: why, and where it can move."
+    )
+    changed_since: Literal["you", "other"] | None = Field(
+        None, description="Who changed the item since, when it is no longer as this line says."
     )
     changeset: str | None = None
     op: int | None = None
@@ -8345,7 +9434,7 @@ class WaitingCount(BaseModel):
 class WaitingCounts(BaseModel):
     """What waits for the person on each screen that lists it, for the side menu and the side tabs."""
 
-    changed: WaitingCount = Field(description="What changed: finished work not yet checked.")
+    changed: WaitingCount = Field(description="What changed: finished work the person has not been shown yet.")
     followups: WaitingCount = Field(description="Follow-ups: what is ready to send.")
     open: WaitingCount = Field(description="To-dos and questions: what waits on the person themselves.")
     handled: WaitingCount = Field(description="Handled for you: what was handled since the person last opened it.")
@@ -8354,7 +9443,7 @@ class WaitingCounts(BaseModel):
 class LookedAt(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    screen: Literal["handled"] = Field(
+    screen: Literal["handled", "changed"] = Field(
         description="The screen the person opened; what came before now is no longer new."
     )
 
@@ -8476,6 +9565,9 @@ class HandledRow(BaseModel):
     )
     title: str
     sender: str | None = None
+    sender_known: bool | None = Field(
+        None, description="A person on file has the sender's address; the screen shows the address of anyone else."
+    )
     source: str = Field(description="The watched source's label.")
     side: str | None = Field(
         None,
@@ -8488,6 +9580,11 @@ class HandledRow(BaseModel):
         None,
         description="Why it was set aside or closed, in plain words; empty for mail the assistant read.",
     )
+    read_part: str | None = Field(
+        None,
+        description="For mail the assistant read only in part (longer than the largest input): the line that says how "
+        "much was read and that the rest wasn't, from the wording sheet; empty when all of it was read.",
+    )
     link: str | None = Field(
         None,
         description="Where the message opens in the person's mail service, when it has one: the link the source gave "
@@ -8496,7 +9593,7 @@ class HandledRow(BaseModel):
     preview: list[str] = Field(
         default_factory=list,
         description="The first lines of the message, from the copy kept on this computer (plain text, untrusted); "
-        "empty when none is kept or the item is not mail.",
+        "empty when none is kept, the item is not mail, or it is a set-aside mail past the group's first rows.",
     )
     saved: str | None = Field(None, description="The saved source record of the message, whose page opens it.")
     address: str = Field("", description="The sender's address, when the mail holds one.")
@@ -8504,6 +9601,19 @@ class HandledRow(BaseModel):
         None,
         description="The sender's domain, when a rule for the whole domain may be offered: empty when the mail has no "
         "address or the domain is a public mail domain.",
+    )
+    sender_group: str = Field(
+        "",
+        description="The place the mail comes from, which groups it under one row of its kind: the sender's domain "
+        "with its sending subdomains folded in, senders under one display name joined, and an address at a public "
+        "mail service (`watch.public_mail_domains_extra` adds to the shipped list) kept on its own. Empty when none "
+        "is known "
+        "and for what is not mail.",
+    )
+    sender_name: str = Field(
+        "",
+        description="The name the mail gives for that place (the display name most of its mail carries), else the "
+        "place itself; empty with `sender_group`.",
     )
     section: Literal["sales", "notices"] = Field(
         description="The section Always set aside mail like this files it in: its own for set-aside mail (the "
@@ -8529,8 +9639,11 @@ class HandledGroup(BaseModel):
         description="By reason: the reason in words. By sender: the sender's name or address. Empty when the screen "
         "words it (a kind, or no known reason or sender).",
     )
-    count: int
-    items: list[HandledRow] = Field(description="Newest first.")
+    count: int = Field(description="Every row of the group, those not in `items` included.")
+    items: list[HandledRow] = Field(
+        description="Newest first: the group's first rows (`rows` of the request, `ui.handled_rows_shown` to start "
+        "with), and every set-aside mail of it, which the screen lists by sender."
+    )
 
 
 class HandledCounts(BaseModel):
@@ -8566,14 +9679,24 @@ class HandledView(BaseModel):
     page_rows: int = Field(description="How many rows a group shows before Show more.")
     counts: HandledCounts
     kinds: list[HandledKindCount] = Field(description="The kinds of item the chosen list holds, most first.")
-    groups: list[HandledGroup]
+    groups: list[HandledGroup] = Field(
+        description="The first groups of the list (`groups` of the request, `ui.handled_groups_shown` to start with)."
+    )
+    more_groups: int = Field(0, description="How many groups after these the list holds.")
 
 
 # ---- Handled: work taken care of (B5a, design 7.20) --------------------------------------------------------------
 
 
+HandledStanding = Literal["done", "asks", "part_undone", "undone", "not_done"]
+_STANDING = (
+    "How it stands: done; asks (a step waits for the person's answer); part_undone or undone (they took some or all of "
+    "it back); not_done (nothing in it could be recorded)."
+)
+
+
 class HandledWorkRow(BaseModel):
-    """One result of work taken care of: an outside input's finished work with at least one item that took effect."""
+    """One thing the assistant did: its finished work on something that came in or that the person asked for."""
 
     id: str = Field(description="The request, which View result, View source and Ask to reconsider name.")
     changeset: str = Field(description="The change it made, for See in What changed.")
@@ -8587,19 +9710,47 @@ class HandledWorkRow(BaseModel):
         "empty when it serves several.",
     )
     at: str = Field(description="When it was taken care of (ISO 8601 date-time with its offset).")
-    made: int = Field(description="How many items it made.")
-    reading: Literal["not_read", "read_unchecked"] | None = Field(
-        None,
-        description="For an item of a source's first read: `read_unchecked` while it is read and waits for the "
-        "person's check; empty otherwise.",
+    steps: int = Field(description="How many steps it opens into, whatever became of each.")
+    standing: HandledStanding = Field(description=_STANDING)
+    came: Literal["in", "asked", "own"] = Field(
+        description="in: it came in. asked: the person asked for it or handed it over. own: the app settled what was "
+        "learned."
     )
-    checked: bool = Field(description="Whether the person marked it looked over.")
+    done_at: str = Field(description="When the work was done (ISO 8601 date-time with its offset).")
 
 
 class HandledWorkDay(BaseModel):
     day: str = Field(description="The person's own day, yyyy-mm-dd.")
     count: int
     items: list[HandledWorkRow] = Field(description="Newest first.")
+
+
+class HandledFiledRow(BaseModel):
+    """An item that left the "which side" question: where it is now, and how it got there (`filed` by the assistant or a
+    rule, `moved` by the person, `kept` where it was by the person), or that was filed with no question because of
+    whose it is (`known`, with `by` and `word` as in `FiledView`)."""
+
+    kind: Literal["note", "action", "question", "fact"]
+    id: str
+    version: int
+    title: str
+    how: Literal["filed", "moved", "kept", "known"]
+    by: Literal["people", "sender", "thread"] | None = None
+    word: str | None = None
+    again: bool = Field(
+        False,
+        description="It rests on the person's own answer: That's wrong (POST /api/whose/wrong) takes that back and "
+        "asks again.",
+    )
+    at: str
+    where: str = Field(description="The name of the project or side it is under now.")
+    side: str | None = Field(None, description="The side it is on now.")
+    others: list[FiledMove] = Field(description="The sides it can be moved to.")
+
+
+class HandledFiledView(BaseModel):
+    page_rows: int = Field(description="How many rows are shown before Show more.")
+    items: list[HandledFiledRow]
 
 
 class HandledUnreadRow(BaseModel):
@@ -8632,23 +9783,43 @@ class HandledWorkItem(BaseModel):
     kind: str | None = Field(None, description="The kind of record it made.")
     record: str | None = Field(None, description="The record it made, which the person opens.")
     quote: str | None = Field(None, description="The exact words of the input it rests on.")
+    status: Literal["applied", "held", "refused", "undone"]
+    learned: bool = Field(False, description="Something the assistant learned: That's wrong takes it out of use.")
+    version: int | None = Field(
+        None, description="The version of what was learned, to send back with That's wrong or Use again."
+    )
+    ended: Literal["waiting", "yes", "no", "answered", "dropped", "taken_out"] | None = Field(
+        None,
+        description="How it ended when it is not simply done: a held step waits, or the person said yes or no; a "
+        "question waits, was answered or dropped; something learned was taken_out.",
+    )
+    answer: str | None = Field(None, description="The answer a question got.")
 
 
 class HandledWorkDetail(BaseModel):
-    """A result opened: Taken care of, one sentence, the items made, and what View source opens."""
+    """A result opened: what was done in one sentence, every step of it, and what View source opens. Each step in full,
+    with its Undo, is the same `index` of the change (GET /api/changes/{id})."""
 
     id: str
     changeset: str
     title: str
     sentence: str
     at: str
-    checked: bool
+    standing: HandledStanding = Field(description=_STANDING)
+    came: Literal["in", "asked", "own"]
     items: list[HandledWorkItem]
     source: str | None = Field(None, description="The saved input the result cites, which View source opens read-only.")
     quote: str | None = Field(None, description="Its first exact quote, where View source opens the input.")
     reconsidering: str | None = Field(
         None, description="The rerun already asked for and not finished, if any: asking again queues nothing more."
     )
+    can_reconsider: bool = Field(True, description="Whether there is work of the assistant's to do again.")
+
+
+class HandledWorkNew(BaseModel):
+    """What the home screen's way to what the assistant did says."""
+
+    new: int = Field(description="How many things were done since the person last opened the list.")
 
 
 class HandledReconsidered(BaseModel):
@@ -8711,6 +9882,25 @@ class VersionChosen(BaseModel):
     changes: list[SettingChangeView]
     request: str | None = None
     asked: str | None = Field(None, description="The question the choice answered.")
+    signal: str | None = Field(None, description="The correction the choice recorded, taken back by its Undo.")
+
+
+class DocumentAnswered(BaseModel):
+    """The person's answer about who wrote a document, or several, as kept."""
+
+    question: str = Field(description="The question it answers, to undo the answer with.")
+    let_in: int = Field(description="How many held changes went in because the person wrote the documents.")
+
+
+class DocumentAuthorView(BaseModel):
+    """One answer of the person's about whose words documents hold, as Knowledge lists it: the files, or a name in
+    files' own fields that is somebody else's."""
+
+    id: str
+    name: str = Field(description="The name the files give, cleaned for showing; empty for an answer about files.")
+    files: list[str] = Field(description="The files the answer is about; empty for a name.")
+    mine: bool = Field(description="Whether the person said they wrote them.")
+    answered_at: str
 
 
 class VersionAnswerIn(BaseModel):
@@ -8721,6 +9911,7 @@ class VersionUndoIn(BaseModel):
     changes: list[SettingChangeView]
     request: str | None = Field(None, description="A change handed in after all by the choice, to set aside again.")
     asked: str | None = Field(None, description="A question the choice answered, to open again.")
+    signal: str | None = Field(None, description="The correction the choice recorded, to take back.")
 
 
 class SortingRuleIn(BaseModel):
@@ -9340,6 +10531,10 @@ class SideView(BaseModel):
     """One side of the person's work beside their own life: the id of its top project, what it is and its name."""
 
     project: str
+    version: int | None = Field(
+        None,
+        description="The version of the side's record as read; sent back with a change to its details.",
+    )
     kind: Literal["job", "business"]
     name: str
     hours: Literal["working", "any"] | None = Field(
@@ -9652,6 +10847,23 @@ class WatchSourceChange(BaseModel):
     fingerprint: str
 
 
+class PackStarted(BaseModel):
+    """What starting an add-on again did."""
+
+    name: str
+    running: bool = Field(description="It runs again now.")
+    needs_restart: bool = Field(
+        description="It was turned off as the app started (its files or what it declares), so only a restart retries "
+        "it; False when it runs again now or the app is already replacing itself in place (`applying`)."
+    )
+    applying: bool | None = Field(
+        None,
+        description="The app is replacing itself in place, between requests, to start it again: nothing for the "
+        "person to choose.",
+    )
+    reason: ScreenText | None = Field(None, description="Why it is still off, when it is.")
+
+
 class PackInstalled(BaseModel):
     name: str = Field(description="The installed package's name.")
     version: str
@@ -9721,17 +10933,19 @@ class KnowledgeView(KnowledgeUse):
     look_up: str | None = None
     audience: str | None = None
     observation: str | None = None
-    activated: Literal["person_note", "correction", "agreement"] | None = Field(
+    activated: Literal["person_note", "correction", "input", "agreement"] | None = Field(
         None,
-        description="How it became active with no Keep: from the person's own typed words, from one of their "
-        "corrections, or because several messages agreed. Empty for one the person kept.",
+        description="How it came into use: from the person's own typed words, from one of their corrections, or from "
+        "something that came in (`agreement` for several messages, in an earlier version). Empty for one the person "
+        "chose to use.",
     )
     messages: int = Field(0, description="How many different messages it was seen in (its evidence, merged).")
-    asks: bool = Field(
-        False,
-        description="A proposed entry that is a question for the person: it grants power, so no input makes it "
-        "active. A proposed entry that only describes is tentative (false): kept, unused, never asked about.",
+    reach_side: str | None = Field(
+        None,
+        description="The one side it reaches because it was learned there; the person can choose every side "
+        "(POST /api/knowledge/{id}/narrow with `every_side`).",
     )
+    reach_side_name: str | None = Field(None, description="The name of `reach_side`.")
 
 
 class RuleView(KnowledgeUse):
@@ -9761,21 +10975,6 @@ class RuleView(KnowledgeUse):
     origin: Origin | None = Field(None, description="Where it came from, for its link.")
 
 
-class KnowledgeKeep(BaseModel):
-    """Keep a proposed entry. A new wording or target made here is the person's own."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    read_version: int = Field(ge=1, description="The entry's version that was read.")
-    text: str | None = Field(None, min_length=1, description="The entry's wording, when the person changed it.")
-    applies_to: Scope | None = Field(None, description="What it applies to, when the person changed it.")
-    every_side: bool | None = Field(
-        None,
-        description="The person's choice that an entry learned on one side reaches every side. Left out, it reaches "
-        "only that side. It has no effect for an entry with no single side.",
-    )
-
-
 class KnowledgeTermAdd(BaseModel):
     """A word of the person's own and what it means here: kept as an active glossary entry in their words."""
 
@@ -9792,13 +10991,16 @@ class KnowledgeNarrow(BaseModel):
 
     read_version: int = Field(ge=1, description="The entry's version that was read.")
     applies_to: Scope = Field(description="What it applies to from now on.")
+    every_side: bool | None = Field(
+        None, description="The person's choice that an entry learned on one side reaches every side."
+    )
 
 
 class RuleReviewRule(BaseModel):
     """A standing rule offered for review: given to runs and never shown to apply."""
 
     id: str
-    version: int = Field(description="The rule's version, to send back with Keep, Narrow or Retire.")
+    version: int = Field(description="The rule's version, to send back with Narrow or Stop using.")
     name: str
     text: str = Field(description="The rule in the person's wording.")
     applies_to: Scope
@@ -9833,133 +11035,74 @@ class KnowledgeGuesses(BaseModel):
     count: int = Field(ge=0, description="The open to-dos still marked with its guess.")
 
 
-class KnowledgeDiscard(BaseModel):
-    """Discard a proposed entry; it is kept, with the reason if one is given."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    read_version: int = Field(ge=1, description="The entry's version that was read.")
-    reason: str | None = Field(None, description="Why, if the person says.")
-
-
-class OverlapView(BaseModel):
-    """The entry a proposal would merge with: one of its kind that says the same thing over a target that overlaps."""
-
-    id: str
-    kind: Literal["lesson", "glossary_entry", "routing_entry", "style_note", "rule"]
-    text: str = Field(description="The entry in plain words.")
-    status: Literal["proposed", "active"]
-
-
-class ProposalView(KnowledgeView):
-    """One proposal waiting for the person: a piece of what the assistant learned, or a standing rule, to keep, set
-    aside "just this time" or discard. `came_from` says where it came from (an input, or one of the person's
-    corrections); proposals from inputs expire at `expires_at`, those from corrections never do."""
-
-    kind: Literal["lesson", "glossary_entry", "routing_entry", "style_note", "rule"]
-    name: str | None = Field(None, description="A rule's own name.")
-    came_from: Literal["input", "correction"]
-    batch: Literal["daily", "catch_up"] = Field(
-        description="daily: reviewed on Today's one line for what was learned. catch_up: part of the one list made "
-        "from corrections recorded before the assistant could learn from them."
-    )
-    more_evidence: list[KnowledgeEvidence] = Field(
-        default_factory=list, description="What other proposals of the same thing were learned from, merged into it."
-    )
-    just_this_time_before: int = Field(
-        0, description='How many times the person said "just this time" to the same correction before.'
-    )
-    overlaps_with: OverlapView | None = Field(
-        None,
-        description="The other entry it would merge with (an active one first, else the oldest proposed), when it "
-        "says what that one says over an overlapping target; none when it stands alone.",
-    )
-    expires_at: datetime | None = Field(None, description="When it expires unreviewed; none for one that never does.")
-    from_changeset: str | None = Field(
-        None,
-        description="For one learned from a correction: the change the correction was about, so its card can show "
-        "the proposal.",
-    )
-    reach_side: str | None = Field(
-        None,
-        description="The one side it reaches when kept without a choice: set for a proposal from one side whose scope "
-        'is the whole workspace. Keeping it then offers "Only this side" (the default) and "Every side".',
-    )
-    reach_side_name: str | None = Field(None, description="The name of `reach_side`.")
-
-
 class LearnedLine(BaseModel):
     """What the assistant learned from one correction, for the line under that correction's card (design 7.18).
-    `learning`: the assistant is still working on it (`waiting` says why and until when). `proposed`: there is a
-    `proposal` to keep. `kept`: the person's own words were kept at once; `undo` is the change that makes Undo.
-    `nothing`: the run ended with nothing to propose for a to-do, so its row says the correction applies
-    to that to-do only."""
+    `learning`: the assistant is still working on it (`waiting` says why and until when). `learned`: the `entry` it
+    made is in use, and "That's wrong" takes it out. `nothing`: the run ended with nothing learned from a to-do, so its
+    row says the correction applies to that to-do only."""
 
     signal: str = Field(description="The id of the correction.")
     kind: str = Field(description="What the person did (sent_back, answered_assistant, change_requested and so on).")
     changeset: str | None = Field(None, description="The change the correction was about, when it was about one.")
     refs: list[str] = Field(default_factory=list, description="The records the correction was about.")
-    state: Literal["learning", "proposed", "kept", "nothing"]
+    state: Literal["learning", "learned", "nothing"]
     waiting: ScreenText | None = Field(None, description="While learning: why it waits, in plain words.")
-    proposal: ProposalView | None = Field(None, description="The entry, for a proposal or one kept at once.")
-    undo: str | None = Field(None, description="For one kept at once: the change to undo.")
+    entry: KnowledgeView | None = Field(None, description="What was learned, when something was.")
 
 
 class LearnedView(BaseModel):
-    """The learning of the corrections that have something to show: still being learned, a proposal to keep, or the
-    person's own words kept at once. The catch-up list's proposals are not here."""
+    """The learning of the corrections that have something to show: still being learned, or learned and in use."""
 
     lines: list[LearnedLine]
 
 
+class PersonHoldRef(BaseModel):
+    """Where a held add of a person waits: the change and the step in it. Its first copy is answered with the held
+    answers (POST /api/changesets/{id}/ops/{index}/release or /decline); every other copy of the same person is settled
+    with it."""
+
+    changeset: str
+    op: int
+
+
 class PersonOfferView(BaseModel):
-    """Someone the assistant offers to add to the people on file (design 6.22): kept from the review card with the
-    relation the offer gave and the sides of the accounts their mail came from, or left out ("Not this one")."""
+    """Someone offered for the people on file (design 6.22, 7.7), one row for each person: whether the weekly look
+    offered them (`offered`, kept with POST /api/knowledge/people/{id}/keep, or left out with `not-this-one`), or only
+    messages name them (`hold`, answered as the held add, whose other copies are settled with it). `copies` is how many
+    held adds name them and `messages` the titles of the messages; `group` the group offer that holds their mail;
+    `business` that their name is an organization on file, so the answer is that it is a business."""
 
     id: str
     version: int
     name: str
-    address: str
-    why: str = Field(description="In a sentence, why they are someone the person deals with.")
+    address: str | None = Field(None, description="Their address, when the mail shows one.")
+    why: str = Field(description="In a sentence, why they are someone the person deals with; empty when not said.")
     relation: str | None = Field(None, description="How they relate to the person, when the offer says.")
     sides: list[str] = Field(
         default_factory=list, description="The names of the sides they would be added on; none when not known."
     )
     count: int = Field(description="How many messages there are between them and the person.")
+    offered: bool = Field(True, description="The weekly look offered them (the offer record is `id`).")
+    hold: PersonHoldRef | None = Field(None, description="The first held add that names them, when messages do.")
+    copies: int = Field(0, description="How many held adds name them, one for each message that did.")
+    messages: list[str] = Field(default_factory=list, description="The titles of the messages that name them.")
+    group: str | None = Field(None, description="The name of the group offer that holds their mail, when one does.")
+    business: bool = Field(False, description="Their name is an organization on file: a business, not a person.")
 
 
-class ProposalsView(BaseModel):
-    """Everything the assistant learned that waits for the person, oldest first, apart from the catch-up list."""
+class PeopleOffersView(BaseModel):
+    """The people the assistant offers to add, the ones with most messages first."""
 
-    people: list[PersonOfferView] = Field(
-        default_factory=list, description="The people the assistant offers to add, the ones with most messages first."
-    )
-    proposals: list[ProposalView]
-    origins: dict[str, int] = Field(description="How many came from an input and how many from a correction.")
-    expired: int = Field(description="How many from inputs expired unreviewed since the person last looked.")
-    tentative: int = Field(
-        0, description="How many describing entries from inputs wait for more messages to agree; never asked about."
-    )
+    people: list[PersonOfferView] = Field(default_factory=list)
 
 
 class LearnedTodayView(BaseModel):
-    """What the assistant learned on its own today, for the Learned today line on Handled for you: entries made active
-    with no Keep (from the person's words, a correction or agreeing messages), newest first, each with what it means and
+    """What the assistant learned on its own today, for the Learned today line on Handled for you: entries in use since
+    today (from the person's words, a correction or something that came in), newest first, each with what it means and
     where it was seen. Each can be said to be wrong."""
 
     count: int
     items: list[KnowledgeView]
-
-
-class CatchUpView(BaseModel):
-    """The one list of what the assistant learned from corrections made before it could learn from them (design
-    6.22): at most the configured number of kinds of correction, the most repeated first."""
-
-    proposals: list[ProposalView]
-    made_at: datetime | None = Field(None, description="When the list was made; none before it has been.")
-    waiting: int = Field(description="Kinds of correction chosen that the assistant hasn't learned from yet.")
-    left_out: int = Field(description="Kinds of correction too many for the list; they expired unread.")
-    most: int = Field(description="The most kinds of correction one list holds.")
 
 
 class QualityKnowledgeUsed(BaseModel):
@@ -10576,6 +11719,15 @@ class OpenItemsView(BaseModel):
     rows_shown: int = Field(15, description="How many to-dos a group shows before Show more (`ui.open_rows_shown`).")
 
 
+class NotShownView(BaseModel):
+    """A record a list couldn't show, so the list says so instead of failing (design 7.5): GET /api/left-out."""
+
+    kind: str
+    id: str
+    title: str = Field(description="Its own words, or empty when they can't be read either.")
+    can_remove: bool = Field(description="Whether it can be dropped from here: a to-do or a question.")
+
+
 class DoneActionView(BaseModel):
     """One to-do finished in the last days, for the Done tab (design 7.13)."""
 
@@ -10760,6 +11912,11 @@ class LearningNoticeView(BaseModel):
         description="For held on the service: its kind of stop (throttled, outage or offline), the same word the "
         "account card tells.",
     )
+    left: int = Field(
+        0,
+        description="Messages still to read, of the days now and of older mail: waiting, running or held by a wait "
+        "that carries on by itself. The notice says done only when none is left.",
+    )
 
 
 class AcquisitionCounts(BaseModel):
@@ -10813,6 +11970,7 @@ class AcquisitionHistory(BaseModel):
     finding: bool = Field(description="Older mail is still being found; the total isn't known yet.")
     active: bool = Field(description="Older mail has work that isn't finished.")
     complete: bool = Field(description="Older mail is read for its scope.")
+    left: int = Field(0, description="Messages of the days now and of older mail still to read.")
     stopped_reason: Literal["go", "limit", "pause", "retry", "restart", "blocked", "carry_on", "gave_up"] | None = None
     stopped_until: datetime | None = None
     stopped_why: str | None = None
@@ -10823,6 +11981,11 @@ class AcquisitionNewMail(BaseModel):
     waiting: int = 0
     running: int = 0
     held: int = 0
+    more: list[str] = Field(
+        default_factory=list,
+        description="The labels of the sources whose last read left new messages for the next: the newest are in and "
+        "the rest is still being read.",
+    )
 
 
 class CheckProblem(BaseModel):
@@ -10878,15 +12041,18 @@ class ThisWeekView(BaseModel):
 
 class ActRecipientView(BaseModel):
     """A recipient of an act as the person sees it before their yes: who, the address as it resolves now and, when they
-    must be acknowledged, why (`new`, `outside`, `untrusted`, `flagged`)."""
+    must be acknowledged, why (`new`, `outside`, `untrusted`, `flagged`, `limited`)."""
 
     key: str = Field(description="What the yes names this recipient by: the person's id, else the lowercased address.")
     person: str | None = Field(None, description="The known person's id; none for an address no known person holds.")
     name: str = Field(description="The person's name, or the address when no known person holds it.")
     address: str = Field(description="The address as it resolves now.")
     role: Literal["to", "cc"]
-    reasons: list[Literal["new", "outside", "untrusted", "flagged"]] = Field(
+    reasons: list[Literal["new", "outside", "untrusted", "flagged", "limited"]] = Field(
         default_factory=list, description="Why they are called out; empty when nothing about them needs a look."
+    )
+    limited_by: str | None = Field(
+        None, description="For `limited`, the title of the message whose limit they are outside of."
     )
     side_names: list[str] = Field(
         default_factory=list, description="The names of the sides the known person's record puts them on."
@@ -10894,10 +12060,40 @@ class ActRecipientView(BaseModel):
     org_name: str | None = Field(None, description="The known person's organization, by name.")
 
 
+class ActCodeView(BaseModel):
+    """A password, a code or an account number an act holds, ticked before their yes: never the value."""
+
+    key: str = Field(description="What the yes names it by.")
+    name: str = Field(description="What it is called, in the person's own words where they gave it a name.")
+
+
 class ActFailureView(BaseModel):
-    kind: Literal["auth", "refused", "outage", "offline"]
+    kind: Literal["auth", "refused", "outage", "offline", "no_folder"] = Field(
+        description="How it failed; no_folder: the mailbox has no folder to archive to, or the one set is gone."
+    )
     reason: str
+    unclear: bool = Field(False, description="For one asked back: it may have come back all the same.")
     at: datetime
+
+
+class ActPickFolderView(BaseModel):
+    """Where the archive folder of a refused Archive is picked from: the mail source whose folders
+    GET /api/watch/{source}/folders lists, the folder the messages are in (never one to archive to), and the archive
+    folder set now, if any."""
+
+    source: str
+    reading: str
+    chosen: str | None = None
+
+
+class ActArchiveFolderIn(BaseModel):
+    """POST /api/acts/{id}/archive-folder: the folder picked for a refused Archive and the fingerprint the screen
+    showed. The pick is the person's yes on this act, with that folder."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    folder: str = Field(min_length=1, description="A folder of the mailbox, as its list names it.")
+    fingerprint: str
 
 
 class ActAboutView(BaseModel):
@@ -10954,6 +12150,18 @@ class ActView(BaseModel):
     account: str | None = Field(None, description="The account that carries it, as its id.")
     account_label: str | None = Field(None, description="What that account is called on screen.")
     acting: bool = Field(False, description="Whether the person switched acting on for that account.")
+    reply_from: str | None = Field(
+        None,
+        description="For a reply that goes to another address than the one its message is from: where it is from.",
+    )
+    reply_address: str | None = Field(
+        None, description="With `reply_from`: the address the message asks for replies at, which this one goes to."
+    )
+    left_out: list[str] = Field(
+        default_factory=list,
+        description="For a reply to everyone: who on the message it doesn't go to, as their address can't be read, "
+        "each as the message wrote them.",
+    )
     copied_because: Literal["acting_off"] | None = Field(
         None, description="Why Copy carries it instead of the channel the draft named: acting is off for its account."
     )
@@ -10971,6 +12179,11 @@ class ActView(BaseModel):
         description="A sent act the person can take back: its channel can, and what it did is the kind that can be "
         "undone.",
     )
+    goes_at: datetime | None = Field(
+        None,
+        description="For a reminder by mail the person's standing yes covers: when it goes by itself. No yes is asked "
+        "for then.",
+    )
     undone_at: datetime | None = None
     undo_failure: ActFailureView | None = Field(
         None, description="Why the channel could not take it back; the act stays sent."
@@ -10982,6 +12195,11 @@ class ActView(BaseModel):
     status: Literal["draft", "approved", "sending", "sent", "failed", "uncertain", "stale", "withdrawn", "undone"]
     parts: dict[str, str] = Field(description="The content exactly as it will go, by part.")
     recipients: list[ActRecipientView] = Field(default_factory=list)
+    codes: list[ActCodeView] = Field(
+        default_factory=list,
+        description="The passwords, codes and account numbers its content, title, place or notes hold, each to be "
+        "ticked before a yes. Empty once it went out or was taken back.",
+    )
     calendar: str | None = None
     when: str | None = None
     folder: str | None = Field(
@@ -11013,7 +12231,15 @@ class ActView(BaseModel):
         description="A warning shown with the content when a part mentions a name the assistant goes by without "
         "attributing anything to it (it may be someone else's name); the content can still be approved and sent.",
     )
+    week: str | None = Field(None, description="The week's record it is the message of, when it is the week's message.")
+    secret_left_out: bool | None = Field(
+        None,
+        description="Whether a password, a code or an account number was left out of the draft, said beside it.",
+    )
     failure: ActFailureView | None = None
+    pick_folder: ActPickFolderView | None = Field(
+        None, description="For an Archive that failed for want of a folder: where the person picks one."
+    )
     why: list[str] = Field(default_factory=list, description="Codes for why it is stale or uncertain.")
     changes: list[ActChangeView] = Field(
         default_factory=list,
@@ -11077,7 +12303,16 @@ class ActDraftIn(BaseModel):
         default_factory=list, description="The saved messages a mailbox act changes, or the entry."
     )
     in_reply_to: str | None = Field(None, description="The saved message a reply, reply all or forward is about.")
+    week: str | None = Field(
+        None,
+        description="For the Monday briefing's message: the week's record it is for. A week whose message waits "
+        "already answers with the one that waits instead of drafting another.",
+    )
     recipients: list[ActRecipientIn] = Field(default_factory=list, description="Who a message goes to.")
+    secret_left_out: bool | None = Field(
+        None,
+        description="Whether a password, a code or an account number was left out of the draft, said beside it.",
+    )
     parts: dict[str, str] = Field(default_factory=dict, description="The content by part, for a message.")
     folder: str | None = Field(None, description="The folder a move puts the messages in.")
     label: str | None = Field(None, description="The label a label act puts on the messages.")
@@ -11112,6 +12347,11 @@ class EventMoveIn(BaseModel):
         None,
         description="For an entry that repeats: the date to move alone, as `occurrence` of its entry on the schedule "
         "gives it. Left out, the entry itself moves, and with it every date.",
+    )
+    opened: str | None = Field(
+        None,
+        description="For an entry that repeats and moves as a whole: the date the person moved, as `occurrence` of its "
+        "entry on the schedule gives it, with `start` as that date's new time. Every other date moves as far.",
     )
 
 
@@ -11338,7 +12578,8 @@ class FreeSlotsView(BaseModel):
 
 
 class ActApproveIn(BaseModel):
-    """The person's yes: the fingerprint their screen showed and the recipients called out that they acknowledged."""
+    """The person's yes: the fingerprint their screen showed, and the keys of the recipients called out and of the
+    passwords and codes the act holds that they ticked."""
 
     fingerprint: str
     acknowledged: list[str] = Field(default_factory=list)
@@ -11354,11 +12595,22 @@ class ActAllowSidesIn(BaseModel):
 
 
 class ActEditIn(BaseModel):
-    """The person's change to a draft's content: the version of the act they were looking at, and each named part as it
-    should read now. It clears any yes, so the act needs a new one."""
+    """The person's change to a draft: the version of the act they were looking at, and what should be different, any of
+    each named part as it should read now, everyone it should go to (replacing the list there), and the account that
+    sends it. It clears any yes, so the act needs a new one."""
+
+    model_config = ConfigDict(extra="forbid")
 
     read_version: int = Field(ge=1)
-    parts: dict[str, str]
+    parts: dict[str, str] | None = None
+    recipients: list[ActRecipientIn] | None = Field(None, description="Everyone a message goes to, to and copied.")
+    account: str | None = Field(None, description="The account that sends a message, from GET /api/acts/{id}/accounts.")
+
+    @model_validator(mode="after")
+    def _changes_something(self) -> ActEditIn:
+        if self.parts is None and self.recipients is None and self.account is None:
+            raise ValueError("name what to change")
+        return self
 
 
 class ActYesOne(ActApproveIn):
@@ -11390,6 +12642,13 @@ class ActResultView(BaseModel):
     status: Literal["draft", "approved", "sending", "sent", "failed", "uncertain", "stale", "withdrawn", "undone"]
     reason: str | None = None
     changeset: str | None = Field(None, description="The change the person's own choice made, which Undo takes.")
+    waiting: bool = Field(False, description="It still waits for its turn among several; `status` is where it is now.")
+    unclear: bool = Field(
+        False,
+        description="Its service gave no clear answer: it may or may not have gone, or, for one taken back, come back. "
+        "It has had its turn, and is never counted with those that didn't go.",
+    )
+    undoable: bool = Field(False, description="Among several: it went out, and its channel can take it back.")
 
 
 class ActBatchYesIn(BaseModel):
@@ -11401,10 +12660,22 @@ class ActBatchYesIn(BaseModel):
     acts: list[ActYesOne] = Field(min_length=1)
 
 
+class ActBatchUndoIn(BaseModel):
+    """POST /api/acts/batch/undo: the person takes back several sent acts at once."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    acts: list[str] = Field(min_length=1)
+
+
 class ActBatchResultView(BaseModel):
-    """What the person's one yes did, act by act: each one's state now and, for a failure, the channel's reason."""
+    """What the person's one yes on several acts, or taking several back, has done so far, act by act: each one's state
+    now and, for one that didn't go as asked, why. The acts are carried out one after another in the background; the
+    page reads GET /api/acts/batch/progress until `finished`."""
 
     results: list[ActResultView]
+    done: int = Field(description="How many have had their turn.")
+    finished: bool = Field(description="Every one has had its turn.")
 
 
 class ReminderTextView(BaseModel):
@@ -11461,8 +12732,14 @@ class ReminderWhereView(BaseModel):
     missing: dict[str, Literal["no_account", "acting_off", "no_channel"]] = Field(
         default_factory=dict,
         description="For `mail` and `calendar` when no account can carry that form, what is really missing: no account "
-        "signed in or connected (`no_account`), accounts there but none switched on to act (`acting_off`), or accounts "
-        "switched on whose add-on can't carry it (`no_channel`). Absent for a form some account carries.",
+        "that has one signed in or connected (`no_account`; a plain mailbox has no calendar), an account that could "
+        "carry it but isn't switched on to act (`acting_off`, the accounts in `switch_on`), or accounts whose add-on "
+        "can't carry it, switched on or not (`no_channel`). Absent for a form some account carries.",
+    )
+    switch_on: list[ReminderAccountView] = Field(
+        default_factory=list,
+        description="The accounts not switched on to act that could carry a reminder once they are, with the forms "
+        "each would carry. The screen offers a switch only for these.",
     )
     template_version: str
     example: ReminderExampleView
@@ -11479,13 +12756,21 @@ class StandingYesIn(BaseModel):
     template_version: str = Field(min_length=1)
 
 
+class BriefDateView(BaseModel):
+    """A date and, unless it is a whole day, the time of day on the person's own clock."""
+
+    day: date | None = None
+    at: str | None = None
+
+
 class BriefLineView(BaseModel):
     """One thing in a section of the morning brief, the evening wrap-up or the Monday briefing (design 6.32). The screen
     words it from its `kind`, with `change` or `state` when the kind has variants. `queue` is the key of the Today line
     the person opens (the lines that wait for their yes), `link` the record it opens. `ready` says a message is already
     drafted for it, and `you` that the person themselves owns it or did it. An `on_today` line is a count of what Today
     already has lines for (`change` need, late or clash; `count` of them) that opens the first of those lines (`queue`):
-    the brief never lists a line Today has."""
+    the brief never lists a line Today has. A `carried_late` line counts (`count`) the to-dos of the person (`person`)
+    that were late before today, and opens the to-dos list on them."""
 
     key: str
     kind: str
@@ -11532,6 +12817,10 @@ class BriefLineView(BaseModel):
         default_factory=list,
         description="For the count of what needs the person (`on_today`, change `need`): what each of those things is "
         "about, in its own words, so the line says what they are and not only how many.",
+    )
+    also: list[BriefDateView] = Field(
+        default_factory=list,
+        description="For a meeting that repeats on several days of the week, the first date on each of the others.",
     )
     side: str | None = Field(
         None,
@@ -11596,16 +12885,36 @@ class BriefChoiceView(OwnerNameView):
 class BriefMessageView(BaseModel):
     """Where the message to whoever the person reports to stands: `none` (not asked for), `working` (with the
     assistant), `needs_go` (held for the person's go, about `estimate_usd`), `draft` (a draft waits, not yet reviewed:
-    its `text`), `kept` (the person copied it) or `ask` (nobody is marked as someone the person reports to, and they
-    haven't said nobody: `choices` are the people to pick from). `to` are the people it is for."""
+    its `text`), `kept` (the person copied it), `stopped` (the draft last asked for didn't come: `why`, and it can be
+    asked for again), `waiting` (drafted to go out and not gone for certain: `act`, with `act_status`), `sent` (it
+    went out, at `sent_at`) or `ask` (nobody is marked as someone the person reports to, and they haven't said nobody:
+    `choices` are the people to pick from). `to` are the people it is for."""
 
-    state: Literal["none", "working", "needs_go", "draft", "kept", "ask"]
+    state: Literal["none", "working", "needs_go", "draft", "kept", "stopped", "waiting", "sent", "ask"]
     to: list[OwnerNameView]
     choices: list[BriefChoiceView] = Field(
         default_factory=list,
         description="For `ask`: the people on the job the person can pick as the one they report to.",
     )
     text: str | None = None
+    week: str | None = Field(
+        None, description="The week's record: what the act drafted from this message names (`POST /api/acts`, `week`)."
+    )
+    act: str | None = Field(None, description="For `waiting` and `sent`: the message as it waits or went out.")
+    act_status: Literal["draft", "approved", "sending", "stale", "failed", "uncertain"] | None = Field(
+        None,
+        description="For `waiting`: where the message stands on its way out: waiting for the yes, approved and not "
+        "gone yet, being sent, changed after the yes, not sent, or impossible to confirm.",
+    )
+    why: str | None = Field(
+        None,
+        description="For `stopped`, and for a waiting message that didn't go or couldn't be confirmed: the reason.",
+    )
+    secret_left_out: bool | None = Field(
+        None,
+        description="Whether a password, a code or an account number was left out of the draft, said beside it.",
+    )
+    sent_at: datetime | None = Field(None, description="For `sent`: when it went out.")
     estimate_usd: float | None = None
     left_out_goals: int | None = Field(
         None,
@@ -11701,6 +13010,11 @@ class WeekAheadRowView(BaseModel):
     words: str
     kind: Literal["delivery", "deadline", "window", "meeting", "routine", "task", "entry"]
     link: RecordRef
+    at: str | None = Field(
+        None,
+        description="The time of day it starts now, on the person's own clock, such as 14:30; null for a day alone "
+        "and where the words say the time themselves.",
+    )
     side: str | None = Field(
         default=None,
         description="The side (project id) of the record the row cites; null when it is on no side, so it shows under "
@@ -11719,16 +13033,27 @@ class WeekAheadView(BaseModel):
     """The assistant's reading of this week (GET /api/week-ahead): `sentence` and `rows` when it has read the week
     (`state` read), rows built by rules with no sentence when it has not (rules), a reading under way (working),
     one held for the person's go with its `estimate_usd` (needs_go), or nothing dated in the week (empty).
-    `waiting` says why a reading stopped. `read_again` is false while a reading is in hand."""
+    `asked` says where the reading last asked for stands, apart from the one there already is, and `waiting` why it
+    stopped. `read_again` is false while a reading is in hand."""
 
     first: date
     last: date
     state: Literal["read", "rules", "working", "needs_go", "empty"]
+    asked: Literal["working", "needs_go", "stopped"] | None = Field(
+        None,
+        description="The reading last asked for: with the assistant, held for the person's go, or stopped; null when "
+        "it came or none was asked for.",
+    )
     sentence: str | None = None
     rows: list[WeekAheadRowView]
+    more: list[WeekAheadRowView] = Field(
+        default_factory=list,
+        description="What is dated in the week beside the most rows the card shows: counted in one line that opens it.",
+    )
     request: str | None = None
     estimate_usd: float | None = None
     waiting: str | None = None
+    read_at: datetime | None = Field(None, description="When the assistant read the week; null with no reading.")
     read_again: bool = True
     days_off: list[WeekAheadDayOffView] = Field(
         description="The holidays and closures on the working week in the days the week ahead covers, each with its "
@@ -11736,6 +13061,11 @@ class WeekAheadView(BaseModel):
     )
     working_days: int = Field(
         description="The working days left in the week, today included while today is a working day."
+    )
+    coverage: BriefCoverageView | None = Field(
+        None,
+        description="What the week's reading and any message drawn from it rest on: the sources behind are named "
+        "beside them.",
     )
 
 
@@ -11761,10 +13091,18 @@ class BriefGoalsIn(BaseModel):
     goals: list[str] = Field(
         description="The goals for this week in the person's own words; none takes the week's goals back out."
     )
+    seen: list[str] = Field(
+        description="The confirmed goals the person was looking at when they saved; none when none were confirmed. The "
+        "save is refused (409) when the week holds others now."
+    )
+    week: date | None = Field(
+        None, description="The first day of the week the goals are for; refused (409) when another week has begun."
+    )
 
 
 class BriefGoalsKept(BaseModel):
     previous: list[str] = Field(description="The goals the week held before; sending them again is Undo.")
+    goals: list[str] = Field(description="The goals as they are kept now: what an Undo names as `seen`.")
 
 
 class BriefMessageFor(BaseModel):
@@ -11970,6 +13308,14 @@ class MeetingCaptureIn(BaseModel):
         "",
         description="What happened at the entry, in the person's own words; empty says there is nothing to note.",
     )
+    pasted: str = Field(
+        "",
+        description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
+        "beside their own words.",
+    )
+    occurrence: str | None = Field(
+        None, description="For the person's own repeating entry: the date it is about, as when its rule had it."
+    )
 
 
 class MeetingCaptureUndo(BaseModel):
@@ -11988,6 +13334,9 @@ class MeetingCaptured(BaseModel):
 
 class PrepNoteAsk(BaseModel):
     note: str | None = Field(None, description="What the person wants from the note, in their own words.")
+    occurrence: str | None = Field(
+        None, description="For the person's own repeating entry: the date the note is for, as when its rule had it."
+    )
 
 
 class ReachView(BaseModel):
@@ -12120,6 +13469,10 @@ class QuietFollowUpView(BaseModel):
     person: str
     person_name: str
     parts: dict[str, str] = Field(description="The message by part: subject and body.")
+    secret_left_out: bool | None = Field(
+        None,
+        description="Whether a password, a code or an account number was left out of the draft, said beside it.",
+    )
 
 
 class NotNowDone(BaseModel):
@@ -12140,8 +13493,27 @@ class SearchHit(BaseModel):
     detail: str | None = Field(None, description="A few more words to tell it from another, when there are any.")
 
 
+class GuideSection(BaseModel):
+    id: str = Field(description="The section's lasting id, made from its title.")
+    title: str
+    text: str = Field(
+        description='The section\'s words: one line per paragraph and per list item (an item starts with its "- " '
+        "or number), with nothing in them that is drawn as markup."
+    )
+
+
+class GuideView(BaseModel):
+    """The user guide (design 7.1, Help): every section, read from the install with no AI call."""
+
+    sections: list[GuideSection]
+
+
 class SearchResults(BaseModel):
     results: list[SearchHit]
+    totals: dict[str, int] = Field(
+        default_factory=dict,
+        description="How many records of each kind matched, so a kind that shows only some can offer the rest.",
+    )
 
 
 class ViewProjectView(BaseModel):
@@ -12181,23 +13553,88 @@ class ViewProjectsIn(BaseModel):
     projects: list[str] = Field(description="The projects the view now holds, replacing the list it had.")
 
 
+class PasswordWhere(BaseModel):
+    kind: str = Field(description="The kind of record it stands in.")
+    id: str = Field(description="That record's id.")
+    title: str = Field(description="Its title, with the password or code left out.")
+
+
+class PasswordRow(BaseModel):
+    """One password or code the app keeps. The value is never here: POST /api/passwords/show gives one."""
+
+    id: str = Field(description="The row's id, for showing or changing it.")
+    version: int = Field(description="The version that was read, sent back with a change.")
+    name: str = Field(description="What it is for.")
+    earlier: bool = Field(description="True for an old one that another took the place of.")
+    where: PasswordWhere | None = Field(None, description="Where it stands, when that has a page.")
+
+
+class PasswordsView(BaseModel):
+    rows: list[PasswordRow]
+
+
+class PasswordOf(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(max_length=200, description="The row's id.")
+    version: int = Field(description="The version of the row, as it was read.")
+
+
+class PasswordShown(BaseModel):
+    value: str
+
+
+class PasswordPickedIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["fact", "note", "action"]
+    id: str = Field(max_length=200)
+
+
+class PasswordKeepIn(BaseModel):
+    """Remember one, or change one (`instead`). What is too short is refused in words."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(max_length=80, description="What it is for.")
+    value: str = Field(max_length=300, description="The password or the code itself.")
+    record: PasswordPickedIn | None = Field(None, description="The fact, note or to-do its words were picked in.")
+    instead: PasswordOf | None = Field(None, description="The row it takes the place of.")
+
+
+class PasswordChanged(BaseModel):
+    changeset: str
+
+
 class ViewApplied(BaseModel):
     changeset: str
     view: str | None = Field(None, description="The id of the view that was added; none for a change or a removal.")
 
 
 class EraseItemView(BaseModel):
-    kind: Literal["workspace", "backup", "unfinished_backup", "synced_folder"] = Field(
+    kind: Literal[
+        "workspace",
+        "backup",
+        "unfinished_backup",
+        "synced_folder",
+        "backup_place_away",
+        "backup_place_earlier",
+        "set_aside_folder",
+    ] = Field(
         description="workspace: an entry of the workspace folder (the database, its history, the readable export, the "
         "text of what came in, files, settings, private files). backup: a finished backup copy of this workspace. "
-        "unfinished_backup: a backup copy that was never finished. synced_folder: the folder shared with another "
-        "computer, which stays."
+        "unfinished_backup: a backup copy that was never finished. The rest stay: synced_folder, the folder shared "
+        "with another computer; backup_place_away, a place backups go or went to that isn't connected or doesn't "
+        "answer; backup_place_earlier, a place backups went to earlier that still holds copies of this workspace; "
+        "set_aside_folder, the workspace as it was set aside beside this one when it couldn't be opened."
     )
     path: str = Field(description="Where it is on this computer.")
     name: str = Field(description="The entry's own name.")
     files: int = Field(description="How many files are in it.")
     bytes: int = Field(description="How much space it takes.")
     commits: int | None = Field(None, description="For the workspace's own history: how many changes it holds.")
+    elsewhere: bool = Field(
+        False,
+        description="For a backup copy: it says it was made while the workspace was at another place, so it may be "
+        "one this workspace shares a history with rather than one it made here.",
+    )
 
 
 class ErasePlanView(BaseModel):
@@ -12205,7 +13642,12 @@ class ErasePlanView(BaseModel):
 
     name: str = Field(description="The workspace folder's name.")
     items: list[EraseItemView] = Field(description="Everything that is deleted.")
-    stays: list[EraseItemView] = Field(description="What stays: shared with another computer, so deleted there.")
+    stays: list[EraseItemView] = Field(
+        description="What stays: the folder shared with another computer, deleted there; and, for a workspace restored "
+        "beside the original or yet to say whether it was moved, the backup copies made at another place, which may be "
+        "the original's (kind backup, elsewhere set); and each place that couldn't be opened, was used earlier or was "
+        "set aside, by its kind."
+    )
     token: str = Field(description="Identifies this list; deleting needs it back, so only this list is deleted.")
 
 
@@ -12223,6 +13665,13 @@ class EraseFailedView(BaseModel):
 class EraseDone(BaseModel):
     removed: int = Field(description="How many places were deleted.")
     failed: list[EraseFailedView] = Field(description="The places that could not be deleted; the rest are gone.")
+
+
+class LogFilesView(BaseModel):
+    available: bool = Field(
+        description="Whether the button that shows the log files is offered: only on the computer the app runs on."
+    )
+    folder: str = Field(description="The folder the app writes its log files in; empty when not offered.")
 
 
 class RemovalView(BaseModel):

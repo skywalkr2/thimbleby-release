@@ -416,25 +416,6 @@ def test_the_review_route_lists_the_flagged_rules_with_counts_and_the_size(app):
     assert (body["days"], body["stable_chars"], body["moved"], body["due"]) == (30, 700, 1, True)
 
 
-def test_keep_resets_the_clock_with_a_signal_and_undo_puts_the_old_clock_back(app):
-    client, store = app
-    quiet = rule(store, "quiet")
-    version = store.read().get("rule", quiet).version
-    done = client.post(f"/api/knowledge/{quiet}/keep-rule", json={"read_version": version})
-    assert done.status_code == 200, done.text
-    assert store.read().get("rule", quiet).data["reviewed_at"] is not None
-    assert [s.data["refs"] for s in signals(store, "kept")] == [[quiet]]
-    assert client.post(f"/api/changesets/{done.json()['changeset']}/undo", json={}).status_code == 200
-    assert store.read().get("rule", quiet).data["reviewed_at"] is None
-    # A stale version, a rule that isn't active and an id that isn't a rule are refused.
-    assert client.post(f"/api/knowledge/{quiet}/keep-rule", json={"read_version": version}).status_code == 409
-    version = store.read().get("rule", quiet).version
-    client.post(f"/api/knowledge/{quiet}/retire", json={"read_version": version})
-    version = store.read().get("rule", quiet).version
-    assert client.post(f"/api/knowledge/{quiet}/keep-rule", json={"read_version": version}).status_code == 409
-    assert client.post("/api/knowledge/NOPE-1/keep-rule", json={"read_version": 1}).status_code == 404
-
-
 def test_narrow_changes_the_scope_as_the_persons_own_edit_with_a_new_signal_and_undo(app):
     client, store = app
     quiet = rule(store, "quiet")

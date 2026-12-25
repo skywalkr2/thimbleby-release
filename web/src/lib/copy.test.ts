@@ -51,7 +51,7 @@ const read = (blob: Blob) =>
   });
 
 class FakeItem {
-  constructor(public parts: Record<string, Blob>) {}
+  constructor(public parts: Record<string, Blob | Promise<Blob>>) {}
 }
 
 function stubClipboard(write?: (items: FakeItem[]) => Promise<void>, writeText?: (text: string) => Promise<void>) {
@@ -68,8 +68,8 @@ test("a message is put on the clipboard formatted and plain together", async () 
   expect(written).toHaveLength(1);
   const parts = written[0].parts;
   expect(Object.keys(parts).sort()).toEqual(["text/html", "text/plain"]);
-  expect(await read(parts["text/plain"])).toBe("Hi <Ana>,\n\nThanks.");
-  expect(await read(parts["text/html"])).toBe("<p>Hi &lt;Ana&gt;,</p><p>Thanks.</p>");
+  expect(await read(await parts["text/plain"])).toBe("Hi <Ana>,\n\nThanks.");
+  expect(await read(await parts["text/html"])).toBe("<p>Hi &lt;Ana&gt;,</p><p>Thanks.</p>");
 });
 
 test("a browser with no rich clipboard gets the plain text, and says so", async () => {
@@ -106,4 +106,92 @@ test("a rich copy the browser refuses falls back to plain text, and a refused pl
   });
   expect(await copyMessage("Hi")).toBe("blocked");
   expect(await copyPlain("Hi")).toBe("blocked");
+});
+
+// S-1423: a browser that allows a clipboard write only during the click (WebKit, the Mac app's window) refuses one made after a
+// network read, so a copy checked against the server starts its write at once and the browser waits for the checked words.
+
+/** A clipboard that, like a browser, takes the item at once and waits for each kind before writing. */
+function waitingClipboard() {
+  const started: Array<Record<string, Blob | Promise<Blob>>> = [];
+  const written: Record<string, string>[] = [];
+  const seen: string[] = [];
+  stubClipboard(
+    async (items) => {
+      started.push(items[0].parts);
+      const parts = Object.entries(items[0].parts);
+      const blobs = await Promise.all(parts.map(([, blob]) => blob));
+      written.push(Object.fromEntries(await Promise.all(parts.map(async ([type], i) => [type, await read(blobs[i])]))));
+    },
+    async (text) => void seen.push(text),
+  );
+  return { started, written, seen };
+}
+
+/** A check the test answers by hand. */
+function check() {
+  let answer: (words: string | null) => void = () => undefined;
+  let fail: (error: Error) => void = () => undefined;
+  const words = new Promise<string | null>((resolve, reject) => {
+    answer = resolve;
+    fail = reject;
+  });
+  return { words, answer, fail };
+}
+
+test("a copy that waits for a check starts its clipboard write inside the click, and copies the words the check gives", async () => {
+  vi.stubGlobal("ClipboardItem", FakeItem);
+  const clip = waitingClipboard();
+  const pending = check();
+  const result = copyMessage(pending.words);
+  // The write began before the check answered: it belongs to the click.
+  expect(clip.started).toHaveLength(1);
+  expect(Object.keys(clip.started[0]).sort()).toEqual(["text/html", "text/plain"]);
+  expect(clip.written).toHaveLength(0);
+  pending.answer("Hi <Ana>,\n\nThanks.");
+  expect(await result).toBe("formatted");
+  expect(clip.written).toEqual([{ "text/html": "<p>Hi &lt;Ana&gt;,</p><p>Thanks.</p>", "text/plain": "Hi <Ana>,\n\nThanks." }]);
+  expect(clip.seen).toEqual([]);
+});
+
+test("copy as plain text that waits for a check also starts inside the click, with the plain text alone", async () => {
+  vi.stubGlobal("ClipboardItem", FakeItem);
+  const clip = waitingClipboard();
+  const pending = check();
+  const result = copyPlain(pending.words);
+  expect(clip.started).toHaveLength(1);
+  pending.answer("a\tb");
+  expect(await result).toBe("plain");
+  expect(clip.written).toEqual([{ "text/plain": "a\tb" }]);
+});
+
+test("a check that says no copies nothing at all, and says it was withdrawn rather than refused", async () => {
+  vi.stubGlobal("ClipboardItem", FakeItem);
+  const clip = waitingClipboard();
+  const pending = check();
+  const result = copyMessage(pending.words);
+  pending.answer(null);
+  expect(await result).toBe("withdrawn");
+  expect(clip.written).toEqual([]);
+  expect(clip.seen).toEqual([]);
+});
+
+test("a check that fails copies nothing, and its error reaches the caller", async () => {
+  vi.stubGlobal("ClipboardItem", FakeItem);
+  const clip = waitingClipboard();
+  const pending = check();
+  const result = copyMessage(pending.words);
+  pending.fail(new Error("read failed"));
+  await expect(result).rejects.toThrow("read failed");
+  expect(clip.written).toEqual([]);
+  expect(clip.seen).toEqual([]);
+});
+
+test("a browser with no rich clipboard waits for the check and then copies the plain text, or nothing when it says no", async () => {
+  vi.stubGlobal("ClipboardItem", undefined);
+  const seen: string[] = [];
+  stubClipboard(undefined, async (text) => void seen.push(text));
+  expect(await copyMessage(Promise.resolve("Hi"))).toBe("plain");
+  expect(await copyMessage(Promise.resolve(null))).toBe("withdrawn");
+  expect(seen).toEqual(["Hi"]);
 });

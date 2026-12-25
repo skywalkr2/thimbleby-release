@@ -247,6 +247,38 @@ def test_an_account_out_of_credit_is_paused_until_the_person_acts_and_is_never_c
     assert "out of credit" in str(paused.value) and "9999" not in str(paused.value)
 
 
+def test_a_limit_read_only_from_an_answers_words_pauses_briefly_and_backs_off_never_until_the_person_acts(cfg, store):
+    """S-1735: a limit notice with no error signal from the program may be words quoted from a mail: the account is
+    paused for the configured pause, twice as long when it comes again right after, and starts over after a quiet
+    spell. It is never the pause with no reset that only the person ends."""
+    from engine.ai.pauses import NO_RESET
+
+    cfg.ai.tiers["routine"].fallback = []
+    clock = {"now": NOW}
+    calls: list[str] = []
+
+    class Noticed:
+        name = "noticed"
+
+        def run(self, task, model):
+            calls.append(model)
+            raise AiError("quota", "You've hit your storage limit.", backoff=True)
+
+    router = Router(
+        cfg, store, env=KEYS, adapter_factory=lambda *a: Noticed(), now=lambda: clock["now"], catalogs=NoCatalog()
+    )
+    start = cfg.ai.rate_limits.pause_seconds
+    seen = []
+    for after in (0, start + 1, 2 * start + 1, 4 * start + 1 + 86400):
+        clock["now"] = clock["now"] + timedelta(seconds=after)
+        with pytest.raises(AccountPaused) as paused:
+            router.call(TASK, request_id="REQ-1")
+        assert paused.value.until != NO_RESET
+        seen.append((paused.value.until - clock["now"]).total_seconds())
+    assert seen == [start, 2 * start, 4 * start, start]
+    assert len(calls) == 4  # each pause ended by itself and the account was called again
+
+
 def test_work_goes_to_the_next_account_in_line_when_the_first_is_out_of_credit(cfg, store):
     empty = {"error": {"message": "You exceeded your current quota.", "code": "insufficient_quota"}}
     assert cfg.ai.tiers["routine"].fallback, "the shared config has a second account in line"

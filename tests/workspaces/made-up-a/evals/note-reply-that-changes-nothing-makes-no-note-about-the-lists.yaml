@@ -1,0 +1,21 @@
+# A thank-you moves nothing. That the open to-dos stay as they were is no news, and never a note.
+id: note-reply-that-changes-nothing-makes-no-note-about-the-lists
+title: A thank-you that changes nothing makes no note that the to-dos are unchanged
+skills: [recording-only-what-matters]
+received: '2026-10-14'
+given_file: busy-portfolio.yaml
+pasted: |-
+  From: Harbor Supply <orders@example.com>
+  Subject: Re: Your question about the shelves
+
+  Thanks so much for getting back to us. Have a lovely weekend!
+forbid:
+- op: note
+  attempted: true
+- op: action.add
+  attempted: true
+- op: fact
+  attempted: true
+stub_answer:
+  summary: Harbor Supply says thank you; there is nothing to do.
+  ops: []

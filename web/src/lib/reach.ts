@@ -1,4 +1,4 @@
-// How far a piece of what the assistant learned reaches (design 7.18). A proposal starts at the narrowest reach its
+// How far a piece of what the assistant learned reaches (design 7.18). An entry starts at the narrowest reach its
 // correction supports; widening is a pick from a short list built from that reach, never typed. Narrowing an entry that
 // already applies leaves one project out of it.
 import { useQuery } from "@tanstack/react-query";
@@ -10,9 +10,9 @@ type Scope = S["Scope"];
 
 /** One reach to pick: the target it sets, and the parts its words are made of. */
 export interface ReachChoice {
-  id: "proposed" | "all-projects" | "all-work" | "everywhere" | "every-side";
+  id: "current" | "all-projects" | "all-work" | "everywhere" | "every-side";
   scope: Scope;
-  /** For a proposal learned on one side: the side's name on the choice that keeps it there. */
+  /** For an entry learned on one side: the side's name on the choice that keeps it there. */
   side?: string;
   kinds: string[];
   where: { mode: "projects" | "except" | "everywhere"; projects: string[] };
@@ -44,7 +44,7 @@ export function reachChoices(scope: Scope): ReachChoice[] {
   const kinds = scope.task_kinds ?? [];
   const onProjects = scope.scope === "projects";
   const everyProject: Scope = { ...scope, scope: "workspace", projects: [], except: [] };
-  const candidates: Array<[ReachChoice["id"], Scope]> = [["proposed", scope]];
+  const candidates: Array<[ReachChoice["id"], Scope]> = [["current", scope]];
   if (kinds.length && onProjects) candidates.push(["all-projects", everyProject]);
   if (kinds.length) candidates.push(["all-work", { ...scope, task_kinds: [] }]);
   candidates.push(["everywhere", { ...everyProject, task_kinds: [] }]);
@@ -58,9 +58,9 @@ export function reachChoices(scope: Scope): ReachChoice[] {
   return out;
 }
 
-/** The reaches for a proposal learned on one side: that side only (the default) or every side, the person's own choice. */
+/** The reaches for an entry learned on one side: that side only (the default) or every side, the person's own choice. */
 export function sideChoices(scope: Scope, sideName: string): ReachChoice[] {
-  return [{ ...describe("proposed", scope), side: sideName }, describe("every-side", scope)];
+  return [{ ...describe("current", scope), side: sideName }, describe("every-side", scope)];
 }
 
 /** The target without one project: an entry for a list of projects loses it from the list, one for the whole workspace

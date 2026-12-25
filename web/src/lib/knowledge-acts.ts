@@ -1,8 +1,14 @@
 // What the person can do to an entry or a rule (design 7.18): each acts at once, says what happened in a toast and can be
 // undone from it. The server records the signal for each; Undo goes through the change the act made.
+import { useQueryClient } from "@tanstack/react-query";
 import { api, type S } from "./api";
 import { useAct } from "./act";
+import { changedSince, staleWords } from "./opened-version";
 import { useWords } from "./wording";
+import { refreshKinds } from "./write";
+
+/** The kinds whose screens are every screen that shows what was learned. */
+const KNOWN = ["lesson", "rule"] as const;
 
 /** What an act needs of an entry or rule: its id and the version that was read. */
 export interface Target {
@@ -10,74 +16,52 @@ export interface Target {
   version: number;
 }
 
-/** Discarding an entry: it acts at once with Undo, and when the entry still has guesses on open to-dos (counted after the
- * discard, so one made meanwhile counts), the toast also offers one step that takes them all back, with its own Undo. */
-export function useDiscardAct() {
-  const { tn } = useWords();
-  const act = useAct();
-  return (item: Target, message: string, reason?: string) =>
-    act(
-      async () => {
-        const done = await api.discardKnowledge(item.id, item.version, reason);
-        const guesses = await api.knowledgeGuesses(item.id).then((g) => g.count, () => 0);
-        return { done, guesses };
-      },
-      ({ done, guesses }) => ({
-        message,
-        undo: () => api.undo(done.changeset),
-        action:
-          guesses > 0
-            ? {
-                label: tn("knowledge.take_back_guesses", guesses),
-                run: () =>
-                  act(
-                    () => api.takeBackGuesses(item.id),
-                    (back) => ({ message: tn("toast.guesses_taken_back", guesses), undo: () => api.undo(back.changeset) }),
-                  ),
-              }
-            : undefined,
-      }),
-      undefined,
-      { once: `knowledge:${item.id}` },
-    );
-}
-
 export function useKnowledgeActs() {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const act = useAct();
-  const discard = useDiscardAct();
+  const client = useQueryClient();
+  // Refused because it changed since the person looked: it is read again and said so, with no Try again that would be refused too.
+  const changed = (err: unknown) => {
+    if (!changedSince(err)) return undefined;
+    void refreshKinds(client, KNOWN).catch(() => undefined);
+    return t(staleWords(err, "in_place.changed"));
+  };
   const undo = (done: S["Applied"]) => () => api.undo(done.changeset);
   return {
-    /** Keep a proposal; `body` carries wording or reach the person changed first. */
-    keep: (item: Target, body: { text?: string } = {}) =>
-      act(
-        () => api.keepKnowledge(item.id, { read_version: item.version, ...body }),
-        (done) => ({ message: t("knowledge.toast.kept"), undo: undo(done) }),
-        undefined,
-        { once: `knowledge:${item.id}` },
-      ),
-    discard: (item: Target) => discard(item, t("knowledge.toast.discarded")),
-    justThisTime: (item: Target) =>
-      act(
-        () => api.justThisTime(item.id, item.version),
-        (done) => ({ message: t("knowledge.toast.just_this_time"), undo: undo(done) }),
-        undefined,
-        { once: `knowledge:${item.id}` },
-      ),
     retire: (item: Target) =>
       act(
         () => api.retireKnowledge(item.id, item.version),
         (done) => ({ message: t("knowledge.toast.retired"), undo: undo(done) }),
         undefined,
-        { once: `knowledge:${item.id}` },
+        { once: `knowledge:${item.id}:retire`, key: `knowledge:${item.id}`, changed },
       ),
-    /** "That's wrong" on something in use: it stops at once and is recorded as a correction. */
+    /** "That's wrong" on something in use: it stops at once everywhere it is shown and is recorded as a correction, with Undo.
+     * When it still has guesses on open to-dos (counted after it stopped, so one made meanwhile counts), the toast also offers
+     * one step that takes them all back, with its own Undo. */
     wrong: (item: Target) =>
       act(
-        () => api.wrongKnowledge(item.id, item.version),
-        (done) => ({ message: t("knowledge.toast.wrong"), undo: undo(done) }),
+        async () => {
+          const done = await api.wrongKnowledge(item.id, item.version);
+          const guesses = await api.knowledgeGuesses(item.id).then((g) => g.count, () => 0);
+          return { done, guesses };
+        },
+        ({ done, guesses }) => ({
+          message: t("knowledge.toast.wrong"),
+          undo: undo(done),
+          action:
+            guesses > 0
+              ? {
+                  label: tn("knowledge.take_back_guesses", guesses),
+                  run: () =>
+                    act(
+                      () => api.takeBackGuesses(item.id),
+                      (back) => ({ message: tn("toast.guesses_taken_back", guesses), undo: undo(back) }),
+                    ),
+                }
+              : undefined,
+        }),
         undefined,
-        { once: `knowledge:${item.id}` },
+        { once: `knowledge:${item.id}:wrong`, key: `knowledge:${item.id}`, changed },
       ),
     /** Bring a retired or set-aside entry back into use. */
     reuse: (item: Target) =>
@@ -85,14 +69,16 @@ export function useKnowledgeActs() {
         () => api.reuseKnowledge(item.id, item.version),
         (done) => ({ message: t("knowledge.toast.reused"), undo: undo(done) }),
         undefined,
-        { once: `knowledge:${item.id}` },
+        { once: `knowledge:${item.id}:reuse`, key: `knowledge:${item.id}`, changed },
       ),
-    narrow: (item: Target, applies_to: S["Scope"]) =>
+    /** Change where it applies; `everySide` is the person's choice that what was learned on one side reaches them all. A form that stays open on
+     * what was picked takes a failure itself (`onError`). */
+    narrow: (item: Target, applies_to: S["Scope"], everySide = false, onError?: (err: unknown) => void) =>
       act(
-        () => api.narrowKnowledge(item.id, { read_version: item.version, applies_to }),
+        () => api.narrowKnowledge(item.id, { read_version: item.version, applies_to, ...(everySide ? { every_side: true } : {}) }),
         (done) => ({ message: t("knowledge.toast.narrowed"), undo: undo(done) }),
-        undefined,
-        { once: `knowledge:${item.id}` },
+        onError,
+        { once: `knowledge:${item.id}:narrow:${item.version}:${JSON.stringify(applies_to)}`, key: `knowledge:${item.id}`, changed },
       ),
     /** Add a word of the person's own with what it means: active at once, in their words. */
     addTerm: (term: string, meaning: string) =>
@@ -100,15 +86,7 @@ export function useKnowledgeActs() {
         () => api.addTerm(term, meaning),
         (done) => ({ message: t("knowledge.words.added", { word: term }), undo: undo(done) }),
         undefined,
-        { once: "knowledge:add-term" },
-      ),
-    /** Keep a standing rule as it is in the review: its next review starts now. */
-    keepRule: (item: Target) =>
-      act(
-        () => api.keepRule(item.id, item.version),
-        (done) => ({ message: t("rules_review.kept"), undo: undo(done) }),
-        undefined,
-        { once: `knowledge:${item.id}` },
+        { once: `knowledge:add-term:${JSON.stringify([term, meaning])}`, key: "knowledge:add-term" },
       ),
   };
 }

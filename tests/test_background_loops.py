@@ -296,3 +296,60 @@ def test_a_stuck_loop_is_logged_once_with_what_it_was_doing(env, caplog):
     finally:
         alive.set()
         holder.join(timeout=5)
+
+
+def test_a_night_asleep_is_no_stuck_work_and_starts_no_loop_again(env):
+    """Some systems' monotonic clock goes on while the computer sleeps: on waking every loop, and the watchdog, last
+    checked in hours ago, and nothing is stuck."""
+    worker = worker_of(env)
+    clock = [5000.0]
+    worker.monotonic = lambda: clock[0]
+    started = []
+    worker._loop_fns = {name: lambda name=name: started.append(name) for name in worker._loop_fns}
+    alive = threading.Event()
+    holder = threading.Thread(target=alive.wait, daemon=True)
+    holder.start()
+    worker._watchdog = holder
+    worker._watchdog_beat = worker.awake()
+    for name in ("requests", "jobs", "sync"):
+        worker._loop_threads[name] = holder
+        worker._beats[name] = worker.awake()
+        worker._pass_started[name] = worker.awake()
+    try:
+        clock[0] += 9 * 3600
+        assert set(worker.loop_health().values()) == {"ok"}
+        assert worker.stuck_since() is None and worker.passes_over_deadline() == []
+        worker.watchdog_check()
+        assert started == [] and worker.loop_restarts == 0 and not worker._stuck_logged
+    finally:
+        alive.set()
+        holder.join(timeout=5)
+
+
+def test_a_loop_stuck_before_the_computer_slept_is_still_stuck_after(env):
+    worker = worker_of(env)
+    clock = [5000.0]
+    worker.monotonic = lambda: clock[0]
+    worker.awake()
+    alive = threading.Event()
+    holder = threading.Thread(target=alive.wait, daemon=True)
+    holder.start()
+    worker._loop_threads["jobs"] = holder
+    worker._beats["jobs"] = worker.awake()
+    limit = env[1].steward.background_stuck_after_minutes * 60
+
+    def awake_for(seconds):  # the watchdog looks at the clock all the while
+        ends = clock[0] + seconds
+        while clock[0] < ends:
+            clock[0] = min(ends, clock[0] + worker.WATCHDOG_CHECK_SECONDS)
+            worker.awake()
+
+    try:
+        awake_for(limit / 2)
+        clock[0] += 9 * 3600
+        assert worker.loop_health()["jobs"] == "ok"  # half the limit, and a night that doesn't count
+        awake_for(limit / 2 + 60)
+        assert worker.loop_health()["jobs"] == "stuck"
+    finally:
+        alive.set()
+        holder.join(timeout=5)

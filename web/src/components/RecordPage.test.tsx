@@ -268,7 +268,7 @@ test("Back goes back", async () => {
   const back = vi.fn();
   fakeApi(routes());
   renderApp(<RecordPage kind={KIND} id={ID} onBack={back} />);
-  await user.click(await screen.findByRole("button", { name: "Back" }));
+  await user.click(await screen.findByRole("link", { name: /^Back to / }));
   expect(back).toHaveBeenCalled();
 });
 
@@ -729,4 +729,15 @@ test("a disclosure that fails keeps Start off, says so, and Try again brings the
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Start" })).toBeEnabled());
   await user.click(within(dialog).getByRole("button", { name: "Start" }));
   await waitFor(() => expect(starts(calls)).toBe(1));
+});
+
+test("a page opened directly goes back to its own list, and one opened from a screen is named for it (S-1391)", async () => {
+  fakeApi(routes());
+  const first = renderApp(<RecordPage kind={KIND} id={ID} onBack={() => {}} />);
+  // A kind with no list of its own (a plugin's) goes to Today; a person's, an organization's and the others go to theirs.
+  expect(await screen.findByRole("link", { name: "Back to Today" })).toHaveAttribute("href", expect.stringMatching(/#today$/));
+  first.unmount();
+  fakeApi(routes());
+  renderApp(<RecordPage kind={KIND} id={ID} onBack={() => {}} backView="records/people" backLabel="People" />);
+  expect(await screen.findByRole("link", { name: "Back to People" })).toHaveAttribute("href", expect.stringMatching(/#records\/people$/));
 });

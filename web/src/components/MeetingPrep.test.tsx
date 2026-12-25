@@ -9,6 +9,7 @@ import { forgetLine } from "../lib/today";
 import { RestartProvider } from "../lib/restart";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { MeetingPrep } from "./MeetingPrep";
+import { RecordPage } from "./RecordPage";
 import { Today } from "./Today";
 
 // Prep before a calendar entry and capture after it (design 6.32, 7.14): the three lines on
@@ -459,4 +460,94 @@ test("the guide's outline is marked as a suggestion, not a fact about the meetin
   );
   const mark = await screen.findByText("Suggestion");
   expect(mark.closest("[data-suggestion]")).toHaveTextContent("It isn't a fact about this meeting.");
+});
+
+// ---- one date of a meeting that repeats (S-2243) ----------------------------------------------------------------------
+
+const DATE = "2026-10-28T14:00:00+00:00";
+
+test("a line for one date of a repeating meeting opens its page on that date, and what happened is kept for that date", async () => {
+  const user = userEvent.setup();
+  const { onOpenRecord, calls } = today(
+    [
+      line("meeting_prep", { key: "meeting_prep:EVT-1", text: "Design review", event: "EVT-1", occurrence: DATE, names: [ANA], at: "2026-10-28T10:00:00-04:00" }),
+      line("meeting_capture", { key: `meeting_capture:EVT-2:${DATE}`, text: "Print sync", event: "EVT-2", occurrence: DATE, names: [ANA], at: "2026-10-28T11:00:00-04:00" }),
+    ],
+    { "POST meetings/EVT-2/capture": () => ({ request: "REQ-1", captured_at: "2026-10-28T16:00:00Z" }) },
+  );
+  await user.click(within(await rowOf("Prepare for Design review")).getByRole("button", { name: "Open prep" }));
+  expect(onOpenRecord).toHaveBeenCalledWith("event", `EVT-1@${DATE}`);
+  const row = await rowOf("Capture what happened at Print sync");
+  await user.click(within(row).getByRole("button", { name: "Capture" }));
+  await user.type(await within(row).findByRole("textbox"), "Ana sends the proof.{Enter}");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST meetings/EVT-2/capture")?.body).toEqual({ text: "Ana sends the proof.", occurrence: DATE }));
+});
+
+test("the page of one date says which date it is for, and asks for that date's note", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    [`GET meetings/EVT-1/prep?occurrence=${encodeURIComponent(DATE)}`]: () => prep({ occurrence: DATE, start: "2026-10-28T10:00:00-04:00" }),
+    "POST meetings/EVT-1/prep-note": () => ({ request: "REQ-1" }),
+  });
+  renderApp(<MeetingPrep entry="EVT-1" occurrence={DATE} title="Design review" />);
+  expect(await screen.findByText(/For the one on Wed, Oct 28/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Draft a prep note" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST meetings/EVT-1/prep-note")?.body).toEqual({ note: null, occurrence: DATE }));
+});
+
+test("a note typed on an entry's page is sent with the date that page is on, and with none where the prep names none", async () => {
+  const user = userEvent.setup();
+  const date = "2030-03-12T09:00:00+00:00";
+  for (const occurrence of [date, null]) {
+    const calls = fakeApi({
+      "GET record?kind=event&id=EVT-1": () => ({ kind: "event", id: "EVT-1", version: 3, fields: { id: "EVT-1", title: "Print sync", start: date, end: date }, long_text: ["prep"] }),
+      "GET kinds/event": () => ({ kind: "event", fields: [] }),
+      "GET people": () => [],
+      "GET projects": () => [],
+      "GET texts?kind=event&id=EVT-1&field=prep": () => ({ text: "", authorship: [], versions: [] }),
+      [`GET texts?kind=event&id=EVT-1&field=prep&occurrence=${encodeURIComponent(date)}`]: () => ({ text: "", authorship: [], versions: [] }),
+      "GET meetings/EVT-1/prep": () => prep({ event: "EVT-1", start: date, occurrence }),
+      "POST texts/edit": () => ({ changeset: "CS-1" }),
+    });
+    renderApp(<RecordPage kind="event" id="EVT-1" onBack={() => undefined} />);
+    if (occurrence) await waitFor(() => expect(document.querySelector("[data-prep-date]")).not.toBeNull());
+    await user.click(await screen.findByRole("button", { name: "Write it" }));
+    await user.keyboard("Raise the budget.");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.filter((c) => c.route === "POST texts/edit")).toHaveLength(1));
+    const note = { kind: "event", id: "EVT-1", field: "prep", text: "Raise the budget." };
+    expect(calls.find((c) => c.route === "POST texts/edit")?.body).toEqual(occurrence ? { ...note, occurrence } : note);
+    cleanup();
+  }
+});
+
+test("each date's page shows its own note, starts the edit from it and says which date each version is for", async () => {
+  const user = userEvent.setup();
+  const [monday, tuesday, wednesday] = ["11", "12", "13"].map((d) => `2030-03-${d}T09:00:00+00:00`);
+  const words: Record<string, string> = { [monday]: "Raise the budget.", [tuesday]: "Ask about the ink." };
+  const version = (number: number, on: string) => ({ id: `TXT-${number}`, number, version: 1, status: "accepted", source: "edit", words: 3, base: null, note: null, day: on, created_at: "2030-03-10T08:00:00Z" });
+  const of = (date: string) => ({ text: words[date] ?? "", current: date === monday ? 1 : date === tuesday ? 2 : null, authorship: [], versions: [version(1, "2030-03-11"), version(2, "2030-03-12")] });
+  for (const date of [monday, tuesday, wednesday]) {
+    const calls = fakeApi({
+      "GET record?kind=event&id=EVT-1": () => ({ kind: "event", id: "EVT-1", version: 3, fields: { id: "EVT-1", title: "Print sync", start: monday, end: monday }, long_text: ["prep"] }),
+      "GET kinds/event": () => ({ kind: "event", fields: [] }),
+      "GET people": () => [],
+      "GET projects": () => [],
+      [`GET texts?kind=event&id=EVT-1&field=prep&occurrence=${encodeURIComponent(date)}`]: () => of(date),
+      [`GET meetings/EVT-1/prep?occurrence=${encodeURIComponent(date)}`]: () => prep({ event: "EVT-1", start: date, occurrence: date }),
+      "POST texts/edit": () => ({ changeset: "CS-1" }),
+    });
+    renderApp(<RecordPage kind="event" id="EVT-1" occurrence={date} onBack={() => undefined} />);
+    expect(await screen.findByText(/For Mon, Mar 11/)).toBeInTheDocument();
+    expect(screen.getByText(/For Tue, Mar 12/)).toBeInTheDocument();
+    for (const [other, text] of Object.entries(words)) expect(screen.queryAllByText(text)).toHaveLength(other === date ? 1 : 0);
+    expect(screen.queryAllByText(/Shown now/)).toHaveLength(date === wednesday ? 0 : 1);
+    await user.click(document.querySelector<HTMLElement>(".text-section .heading button")!);
+    const field = screen.getByRole("textbox", { name: /prep/i });
+    expect(field).toHaveValue(words[date] ?? "");
+    await user.type(field, " More.");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.route === "POST texts/edit")?.body).toEqual({ kind: "event", id: "EVT-1", field: "prep", text: `${words[date] ?? ""} More.`, occurrence: date }));
+    cleanup();
+  }
 });

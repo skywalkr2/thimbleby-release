@@ -23,7 +23,6 @@ first:
   correction:
     kind: not_a_project
   # The button's own entry is the person's words, so it is active at once and nothing waits for Keep.
-  allow_active: true
   expect_proposal:
   - op: glossary.add
     term: Depot Scanner Pilot

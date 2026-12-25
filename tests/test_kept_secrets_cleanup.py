@@ -3,6 +3,8 @@ source or an account removes the secrets kept for it, once no Undo points at the
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from engine import kept_secrets
 from engine.config import load_config
 from engine.config.yaml_edit import set_key
@@ -14,6 +16,12 @@ from tests.test_typed_secrets import TYPED, _added_with_password, mailbox_kind, 
 # The settings saves in these tests are stamped with the real clock, so the sweep's clock starts an hour after them,
 # past the Undo grace, whatever day the tests run on.
 NOW = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=1)
+
+
+@pytest.fixture(autouse=True)
+def named_places(monkeypatch):
+    """The variables these tests name as the place a password is kept: a name nothing is set under is refused."""
+    monkeypatch.setenv("MAIL_PASSWORD", "made-up-value")
 
 
 def set_in_file(ws, name, path, value):
@@ -59,6 +67,7 @@ def test_the_settings_for_keeping_old_secrets_have_defaults_and_descriptions(tmp
         assert type(kept).model_fields[name].description
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_an_old_kept_secret_nothing_refers_to_is_removed_after_the_configured_days(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -77,6 +86,7 @@ def test_an_old_kept_secret_nothing_refers_to_is_removed_after_the_configured_da
     assert sweep(ws, cfg, NOW + timedelta(days=90)) == []
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_the_days_are_a_setting(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -89,6 +99,7 @@ def test_the_days_are_a_setting(tmp_path):
     assert sweep(ws, cfg, NOW + timedelta(days=3)) == [first]
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_a_secret_the_settings_still_name_is_never_removed_however_old(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -100,6 +111,7 @@ def test_a_secret_the_settings_still_name_is_never_removed_however_old(tmp_path)
     assert keys_of(ws) == [name]
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_undo_restoring_an_old_secret_finds_it_while_it_still_points_there(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -147,6 +159,7 @@ def test_the_backup_key_is_never_swept_because_older_backups_need_it(tmp_path):
     assert len(keys_of(ws)) == 2
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_removing_a_source_removes_its_kept_secrets_once_no_undo_points_at_them_and_says_so(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -164,6 +177,7 @@ def test_removing_a_source_removes_its_kept_secrets_once_no_undo_points_at_them_
     assert keys_of(ws) == []
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_undoing_the_removal_of_a_source_cancels_the_removal_of_its_secrets(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -182,6 +196,7 @@ def test_undoing_the_removal_of_a_source_cancels_the_removal_of_its_secrets(tmp_
     assert keys_of(ws) == [name]
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_with_no_grace_a_removed_sources_secrets_go_at_once(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -194,6 +209,7 @@ def test_with_no_grace_a_removed_sources_secrets_go_at_once(tmp_path):
     assert removed["kept_secrets_going"] == 1 and keys_of(ws) == []
 
 
+@pytest.mark.usefixtures("services_answer")
 def test_removing_an_ai_account_removes_every_key_kept_for_it_after_the_grace(tmp_path):
     from engine.setup import known_endpoints
 
@@ -224,6 +240,7 @@ def test_removing_an_ai_account_removes_every_key_kept_for_it_after_the_grace(tm
     assert keys_of(ws) == []
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_removing_something_with_nothing_kept_says_nothing_about_secrets(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -261,6 +278,7 @@ def _listed(c, api):
     return [s["id"] for s in c.get(f"{api}/watch").json()]
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_removing_a_source_with_no_grace_and_a_kept_secret_without_a_yes_is_refused_and_changes_nothing(tmp_path):
     ws, c, api, fp = _source_with_password_and_grace(tmp_path, 0)
     refused = c.post(f"{api}/watch/sources/work-mail/remove", json={"fingerprint": fp})
@@ -270,6 +288,7 @@ def test_removing_a_source_with_no_grace_and_a_kept_secret_without_a_yes_is_refu
     assert c.get(f"{api}/settings").json()["fingerprint"] == fp
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_removing_a_source_with_no_grace_and_the_yes_removes_it_and_deletes_the_secret(tmp_path):
     ws, c, api, fp = _source_with_password_and_grace(tmp_path, 0)
     done = c.post(f"{api}/watch/sources/work-mail/remove", json={"fingerprint": fp, "delete_sign_in": True})
@@ -277,6 +296,7 @@ def test_removing_a_source_with_no_grace_and_the_yes_removes_it_and_deletes_the_
     assert "work-mail" not in _listed(c, api) and keys_of(ws) == []
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_removing_a_source_with_no_grace_and_nothing_kept_needs_no_yes(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -290,6 +310,7 @@ def test_removing_a_source_with_no_grace_and_nothing_kept_needs_no_yes(tmp_path)
     assert c.post(f"{api}/watch/sources/other/remove", json={"fingerprint": fp}).status_code == 200
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_removing_a_source_with_a_grace_period_needs_no_yes_and_keeps_the_secret_for_undo(tmp_path):
     ws, c, api, fp = _source_with_password_and_grace(tmp_path, 10)
     done = c.post(f"{api}/watch/sources/work-mail/remove", json={"fingerprint": fp})
@@ -382,6 +403,7 @@ def _watch_the_index(ws, monkeypatch):
     return seen
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_removing_a_source_holds_the_kept_secrets_from_the_check_to_letting_them_go(tmp_path, monkeypatch):
     ws, c, api, fp = _source_with_password_and_grace(tmp_path, 10)
     seen = _watch_the_index(ws, monkeypatch)
@@ -396,6 +418,7 @@ def test_removing_an_account_holds_the_kept_secrets_from_the_check_to_letting_th
     assert seen == {"check": True, "save": True, "let go": True}
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_the_kept_secrets_lock_is_never_asked_for_while_a_settings_save_holds_its_own(tmp_path, monkeypatch):
     """One lock order everywhere: the index of kept secrets first, then the settings save's lock. A path that held the
     save's lock and then waited for the index could deadlock with a removal, which holds the index around its save."""
@@ -450,3 +473,19 @@ def test_would_go_is_zero_while_undo_has_a_grace_period(tmp_path):
 def test_would_go_is_zero_for_a_secret_kept_forever(tmp_path):
     ws, cfg = _would_go_setup(tmp_path, 0, forever=True)
     assert kept_secrets.would_go(ws, cfg, owner="source:x") == 0
+
+
+def test_a_secret_only_the_running_settings_name_is_never_removed(tmp_path):
+    ws, cfg, store = make(tmp_path)
+    store.close()
+    name = secret_name("backup", "key", "kept")
+    reference = keep_secret(ws, name, TYPED)
+    assert name in keys_of(ws) and keys_of(ws) == [name]
+    # Nothing in any settings file names it; the running settings do, by an environment variable.
+    running = load_config(ws.config_dir, env={"THIMBLEBY__STORAGE__BACKUPS__ENCRYPT": reference})
+    assert name in kept_secrets.referenced(ws, running)
+    assert sweep(ws, running, NOW) == [] and sweep(ws, running, NOW + timedelta(days=400)) == []
+    assert keys_of(ws) == [name]
+    # With nothing naming it, the same secret does go after the days.
+    idle = live(ws)
+    assert name not in kept_secrets.referenced(ws, idle)

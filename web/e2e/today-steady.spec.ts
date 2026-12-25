@@ -82,10 +82,10 @@ const snapshot = (page: Page, key: string) =>
       rowTop: row ? Math.round(row.getBoundingClientRect().top) : null,
       inspector: inspector ? (inspector.querySelector("h2,h3")?.textContent ?? "") + "|" + (inspector.textContent?.match(/\d+ of \d+/)?.[0] ?? "") : null,
       rows: document.querySelectorAll("[data-queue-line]").length,
-      // The count line's words, without the week's line that a narrow window puts under it in the same subtitle.
+      // The count line's words, without the lines a narrow window puts under it in the same subtitle.
       countText: (() => {
         const line = document.querySelector("[data-new-slot]")?.parentElement?.cloneNode(true) as HTMLElement | undefined;
-        line?.querySelectorAll("[data-week-line]").forEach((el) => el.remove());
+        line?.querySelectorAll("[data-week-line], [data-what-was-done]").forEach((el) => el.remove());
         return line?.textContent ?? "";
       })(),
       // The count line's height without the room "N new" holds: shorter than with it when adding "· 1 new" is what wraps the line.
@@ -119,7 +119,7 @@ async function arrives(page: Page, size: { width: number; height: number; wide: 
     // Select the line and open its answer box: beside the queue it is the inspector's, else the row's own.
     await row.getByText("Cover finish 12").first().click();
     const box = size.wide ? page.locator("[data-queue-inspector]").getByRole("textbox", { name: "Your answer" }) : row.getByRole("textbox", { name: "Your answer" });
-    if (!size.wide && (await box.count()) === 0) await row.getByRole("button", { name: "Answer" }).click();
+    // Choosing the line opens its answer: the box is waited for, never pressed for a second time while the line is opening.
     await expect(box).toBeVisible();
     await box.click();
     await box.fill("Soft-touch, because of the fingerprints");

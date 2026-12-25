@@ -39,7 +39,7 @@ test("the Timeline's key names each calendar drawn on it, and its days-off line 
   await waitFor(() => expect(within(key).getByText("Work calendar")).toBeInTheDocument());
   expect(within(key).getByText("Home calendar")).toBeInTheDocument();
   expect(within(key).queryByText("Calendar entry")).toBeNull();
-  expect(within(key).getByText("Days people don't work")).toBeInTheDocument();
+  expect(within(key).getByText("Weekends and days off")).toBeInTheDocument();
   expect(key.textContent).not.toMatch(/hatched|named in the details/);
 });
 
@@ -49,8 +49,15 @@ describe("the Add form", () => {
     fakeApi(scheduleRoutes());
     renderApp(<Schedule />);
     await user.click(await screen.findByRole("button", { name: "Add to schedule" }));
-    const drawer = await screen.findByRole("dialog", { name: "Add a meeting" });
+    const drawer = await screen.findByRole("dialog", { name: "Add entry" });
+    await timed(user, drawer);
     return { user, drawer };
+  }
+
+  // A new entry starts timed (the next round hour, or 9:00 on another day); late in the day there is no round hour left and it is all day.
+  async function timed(user: ReturnType<typeof userEvent.setup>, drawer: HTMLElement) {
+    const box = within(drawer).getByRole("checkbox", { name: "All day" });
+    if ((box as HTMLInputElement).checked) await user.click(box);
   }
 
   // One Enter makes at most one meeting, from any field and while a save is still answering.
@@ -69,8 +76,9 @@ describe("the Add form", () => {
     );
     renderApp(<Schedule />);
     await user.click(await screen.findByRole("button", { name: "Add to schedule" }));
-    const drawer = await screen.findByRole("dialog", { name: "Add a meeting" });
+    const drawer = await screen.findByRole("dialog", { name: "Add entry" });
     await user.type(within(drawer).getByRole("textbox", { name: "What" }), "Standup");
+    await timed(user, drawer);
     const made = () => calls.filter((c) => c.route === "POST calendar/meetings").length;
     const body = () => calls.find((c) => c.route === "POST calendar/meetings")?.body as { time: string | null; until: string | null } | undefined;
     return { user, drawer, made, body, release };
@@ -78,20 +86,25 @@ describe("the Add form", () => {
 
   test.each(["Starts at", "Ends at", "Place", "What"])("Enter in %s with the form filled makes one meeting", async (label) => {
     const { user, drawer, made, body } = await filled();
-    // Ends at waits for a start.
+    // The end follows the start the entry opened with: a start is typed first.
     if (label === "Ends at") {
-      await user.type(within(drawer).getByLabelText("Starts at"), "10:00");
+      const start = within(drawer).getByLabelText("Starts at");
+      await user.clear(start);
+      await user.type(start, "10:00");
       await user.tab();
     }
     const field = label === "What" || label === "Place" ? within(drawer).getByRole("textbox", { name: label }) : within(drawer).getByLabelText(label);
     await user.click(field);
     if (label === "Ends at") await user.clear(field);
     // A time is typed and Enter is pressed in the same box, without leaving it.
-    if (label === "Starts at") await user.type(field, "10:00{Enter}");
+    if (label === "Starts at") {
+      await user.clear(field);
+      await user.type(field, "10:00{Enter}");
+    }
     else if (label === "Ends at") await user.type(field, "11:00{Enter}");
     else await user.keyboard("{Enter}");
     await waitFor(() => expect(made()).toBeGreaterThanOrEqual(1));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add a meeting" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add entry" })).toBeNull());
     expect(made()).toBe(1);
     if (label === "Starts at") expect(body()?.time).toBe("10:00");
   });
@@ -105,7 +118,7 @@ describe("the Add form", () => {
     await user.keyboard("{Enter}");
     expect(made()).toBe(1);
     release();
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add a meeting" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add entry" })).toBeNull());
     expect(made()).toBe(1);
   });
 
@@ -119,7 +132,9 @@ describe("the Add form", () => {
   test("an end before the start is held, and Enter puts the cursor on Ends at", async () => {
     const { user, drawer } = await form();
     await user.type(within(drawer).getByRole("textbox", { name: "What" }), "Standup");
-    await user.type(within(drawer).getByLabelText("Starts at"), "10:00");
+    const start = within(drawer).getByLabelText("Starts at");
+    await user.clear(start);
+    await user.type(start, "10:00");
     await user.tab();
     const end = within(drawer).getByLabelText("Ends at");
     await user.clear(end);
@@ -180,10 +195,10 @@ test("a lane's name is shown whole: it wraps, and no rule cuts it to a number of
   expect(name).not.toMatch(/line-clamp|text-overflow|nowrap/);
 });
 
-test("a to-do or promise on the Timeline and in its key is the round mark with a faint check, never a square", () => {
+test("a to-do or promise on the Timeline and in its key is an open round ring, never a square and never a check", () => {
   const rules = readFileSync(join(__dirname, "ScheduleTimeline.module.css"), "utf8");
   const square = rules.split("\n").filter((line) => /data-shape="square"\]/.test(line)).join("\n");
   expect(square).toMatch(/border-radius: var\(--radius-full\)/);
-  expect(square).toMatch(/::after/);
-  expect(square).toMatch(/opacity: 0\.35/);
+  // An open ring reads as a thing to do, not as already ticked (S-1650).
+  expect(square).not.toMatch(/::after/);
 });

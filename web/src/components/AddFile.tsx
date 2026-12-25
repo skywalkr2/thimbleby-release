@@ -2,11 +2,11 @@
 // and type are checked here for a quick answer; the server's refusal is shown as it says it. Adding a file is not a
 // change that can be undone, so there is no Undo toast.
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Heading } from "react-aria-components";
 import { api, type S } from "../lib/api";
 import { buildDetails, detailFields, initialValue, type DetailField, type FormValues } from "../lib/details-form";
-import { useAcceptWords } from "../lib/files";
+import { useAcceptWords, useCanWords } from "../lib/files";
 import { problemText } from "../lib/problem";
 import { useSides } from "../lib/sides";
 import { useToasts } from "../lib/toasts";
@@ -29,6 +29,7 @@ export function AddFile(props: { onClose: () => void; initial?: File | null }) {
   const write = useWrite();
   const { push } = useToasts();
   const acceptWords = useAcceptWords();
+  const canWords = useCanWords();
   const base = useId();
   const kinds = useQuery({ queryKey: ["file-kinds"], queryFn: api.fileKinds });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
@@ -43,13 +44,19 @@ export function AddFile(props: { onClose: () => void; initial?: File | null }) {
     kinds.data?.find((k) => k.name === kindName) ?? kinds.data?.find((k) => k.name === DEFAULT_KIND) ?? kinds.data?.[0];
   const fields = useMemo(() => (kind ? detailFields(kind.details_schema) : []), [kind]);
 
-  const tooBig = file && kind && file.size > kind.max_mb * 1024 * 1024;
-  const wrongType = file && kind && file.type !== "" && !kind.accept.includes(file.type);
-  const checked = tooBig
-    ? t("addfile.too_big", { name: file.name, max: kind.max_mb })
-    : wrongType
-      ? t("addfile.wrong_type", { name: file.name })
+  // A kind that asks for nothing is added the moment its file is chosen or dropped: that is the whole step, and where the file
+  // belongs is said from its row afterwards. A kind with required details keeps the form.
+  const immediate = !!kind && fields !== null && fields.every((f) => !f.required);
+
+  const refusal = (f: File | null) =>
+    f && kind
+      ? f.size > kind.max_mb * 1024 * 1024
+        ? t("addfile.too_big", { name: f.name, max: kind.max_mb })
+        : f.type !== "" && !kind.accept.includes(f.type)
+          ? t("addfile.wrong_type", { name: f.name, can: canWords(kind.accept) })
+          : ""
       : "";
+  const checked = refusal(file);
   const shown = checked || problem;
 
   const add = useMutation({
@@ -70,6 +77,27 @@ export function AddFile(props: { onClose: () => void; initial?: File | null }) {
       }
     },
   });
+
+  const choose = (chosen: File | null) => {
+    setFile(chosen);
+    setProblem("");
+    if (chosen && immediate && !refusal(chosen)) pending.current = chosen;
+  };
+  // The file is added from an effect, once the state holds the chosen file, so the mutation always reads the file it was chosen for.
+  const pending = useRef<File | null>(null);
+  const started = useRef(false);
+  useEffect(() => {
+    if (!kind || !immediate || add.isPending) return;
+    if (props.initial && !started.current && file === props.initial && !refusal(props.initial)) {
+      started.current = true;
+      pending.current = props.initial;
+    }
+    if (pending.current && pending.current === file) {
+      pending.current = null;
+      add.mutate();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file, kind, immediate]);
 
   const titleId = `${base}-title`;
   const ready = !!file && !!kind && fields !== null && !checked && !add.isPending;
@@ -127,14 +155,12 @@ export function AddFile(props: { onClose: () => void; initial?: File | null }) {
                 id={`${base}-file`}
                 aria-describedby={`${base}-file-hint`}
                 accept={kind.accept.join(",")}
-                onChange={(e) => {
-                  setFile(e.target.files?.[0] ?? null);
-                  setProblem("");
-                }}
+                onChange={(e) => choose(e.target.files?.[0] ?? null)}
               />
             )}
           </FormField>
-          {!justMe && (
+          {immediate && !shown && <p className="hint">{t("addfile.immediate")}</p>}
+          {!immediate && !justMe && (
           <FormField id={`${base}-project`} label={t("addfile.project")}>
             <Select id={`${base}-project`} value={project} onChange={(e) => setProject(e.target.value)}>
               <option value="">{t("addfile.no_project")}</option>
@@ -144,7 +170,7 @@ export function AddFile(props: { onClose: () => void; initial?: File | null }) {
           )}
           {fields === null ? (
             <p className="hint">{t("addfile.unsupported")}</p>
-          ) : (
+          ) : immediate ? null : (
             // One detail asks for no heading of its own; several are a group with one.
             fields.length > 0 &&
             (() => {
@@ -172,9 +198,17 @@ export function AddFile(props: { onClose: () => void; initial?: File | null }) {
             <Button variant="quiet" onClick={props.onClose}>
               {t("action.cancel")}
             </Button>
-            <Button variant="primary" type="submit" disabled={!ready} reason={!file ? t("addfile.reason.choose") : undefined}>
-              {t(add.isPending ? "addfile.adding" : "addfile.go")}
-            </Button>
+            {immediate ? (
+              add.isPending ? (
+                <span className="hint">{t("addfile.adding")}</span>
+              ) : (
+                problem && file && !checked && <Button onClick={() => add.mutate()}>{t("action.try_again")}</Button>
+              )
+            ) : (
+              <Button variant="primary" type="submit" disabled={!ready} reason={!file ? t("addfile.reason.choose") : undefined}>
+                {t(add.isPending ? "addfile.adding" : "addfile.go")}
+              </Button>
+            )}
           </DialogFooter>
         </form>
       )}

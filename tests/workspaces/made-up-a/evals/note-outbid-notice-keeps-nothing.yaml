@@ -1,0 +1,20 @@
+# The sale has closed and someone else won: news that passed the moment it came.
+id: note-outbid-notice-keeps-nothing
+title: A notice that a bid was beaten in a sale that has ended keeps no note
+skills: [recording-only-what-matters]
+received: '2026-10-14'
+given_file: busy-portfolio.yaml
+pasted: |-
+  From: Example Auctions <notices@example.com>
+  Subject: You were outbid: brass desk lamp
+
+  Someone placed a higher bid on the brass desk lamp, and the sale has now ended. Better luck next time! See more
+  lamps like this one.
+forbid:
+- op: note
+  attempted: true
+- op: action.add
+  attempted: true
+stub_answer:
+  summary: You were outbid on a brass desk lamp and the sale has ended; there is nothing to do.
+  ops: []

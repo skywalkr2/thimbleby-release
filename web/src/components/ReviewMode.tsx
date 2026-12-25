@@ -1,10 +1,8 @@
 // The phone's review mode (design 7.1): a Work list opens one item at a time, the item in full with its evidence and
-// source, then Looks good, Send back and Next as full-width buttons at the bottom, so a review is finished with no sideways
-// scrolling and no menu. The buttons press the item's own actions (the same ones its keys use), so what they do and what
-// they record is what the row's own buttons do. When an item leaves the list (it was approved) the next one takes its place.
+// source and its own buttons in view, and Next as a full-width button at the bottom, so a list is worked through with no sideways
+// scrolling and no menu. When an item leaves the list (it was sent) the next one takes its place.
 import { useReviewTime } from "../lib/review-time";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { sendKeyTo } from "../lib/keys";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import styles from "./ReviewMode.module.css";
@@ -13,11 +11,6 @@ export function ReviewMode<T extends { id: string }>(props: {
   items: T[];
   /** The item in full, as its list row shows it opened. */
   render: (item: T) => ReactNode;
-  /** Whether Send back can be used on the item (a mode that has Looks good and Send back). */
-  canSendBack?: (item: T) => boolean;
-  /** The item has buttons of its own for what to do with it (a message to copy and mark sent): the bar then holds only Next, and
-   * the item's own primary button stays in view. */
-  own?: boolean;
   /** The words for "2 of 5": the wording key, with `n` and `total`. */
   progress?: string;
   onClose: () => void;
@@ -55,10 +48,6 @@ export function ReviewMode<T extends { id: string }>(props: {
       </section>
     );
   }
-  const press = (key: "primary" | "send_back") => {
-    const row = body.current?.querySelector<HTMLElement>("[data-row]");
-    if (row) sendKeyTo(row, key);
-  };
   return (
     <section className={styles.mode} aria-labelledby="review-title">
       <div className={styles.top}>
@@ -69,20 +58,10 @@ export function ReviewMode<T extends { id: string }>(props: {
           {t("review.back")}
         </Button>
       </div>
-      <ol className={[styles.item, props.own ? styles.own : ""].filter(Boolean).join(" ")} ref={body}>
+      <ol className={`${styles.item} ${styles.own}`} ref={body}>
         {props.render(item)}
       </ol>
-      <div className={[styles.bar, props.own ? styles.single : ""].filter(Boolean).join(" ")} role="group" aria-label={t("review.actions")}>
-        {!props.own && (
-          <Button disabled={!props.canSendBack?.(item)} onClick={() => press("send_back")}>
-            {t("review.send_back")}
-          </Button>
-        )}
-        {!props.own && (
-          <Button variant="primary" onClick={() => press("primary")}>
-            {t("review.looks_good")}
-          </Button>
-        )}
+      <div className={`${styles.bar} ${styles.single}`} role="group" aria-label={t("review.actions")}>
         <Button disabled={items.length < 2} onClick={() => setCurrentId(items[(index + 1) % items.length].id)}>
           {t("review.next")}
         </Button>

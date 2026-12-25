@@ -94,7 +94,7 @@ test("on another screen nothing waits for anything", async () => {
 });
 
 test("the first screen's reads are the ten the server lists", () => {
-  expect(FIRST_SCREEN_PATHS.size).toBe(10);
+  expect(FIRST_SCREEN_PATHS.size).toBe(11);
 });
 
 test("the small reads the first screen's lines are drawn with are not held behind it", async () => {

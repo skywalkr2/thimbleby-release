@@ -9,14 +9,24 @@ A plain function only reads the words: a word of the language settings' `answer_
 the date reader (`engine/due_phrases.py`) reads after it, ahead of today on the person's own clock: a weekday or date,
 a span ("in 2 days") or the day of the meeting named after "after". Words with no such day change nothing and are
 handled as any answer is.
+
+The question is put off only when that is the whole answer. What is left once those words are taken out may only be the
+words such a sentence is made of (`answer_later_fill_words`); anything else, a yes, a name, a second day, is something
+the person said, so the answer is an ordinary one and the run reads all of it, the later day included. "Not yet" says
+nothing either beside a day: it may stand by any put-off, and with a bare day it is one ("Not yet, Friday"). With no day
+it is the answer. The words that put a question off are kept with the hold.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+import unicodedata
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any
 
+from engine.clock import is_clock_12
 from engine.due_phrases import after_marker, date_phrases, load_holidays, named_entry, resolve
 from engine.language_words import language_words
 from engine.local_day import day_of, zone_of
@@ -25,16 +35,18 @@ from engine.storage import Store, StoreError
 from engine.today import zone
 
 #: Questions whose answer is itself the change, or that are answered where the item waits: never put off by words.
-NOT_PUT_OFF = ("owner", "held-op", "away", "routing", "watch")
+NOT_PUT_OFF = ("owner", "held-op", "away", "routing", "watch", "document_author")
 _EDGE = ',.;:!?"“”()'
 
 
 @dataclass(frozen=True)
 class Hold:
-    """What the answer put the question off to: the hold as the question keeps it, and the day it comes back."""
+    """What the answer put the question off to: the hold as the question keeps it, the day it comes back, and what it
+    was held for before when that day is still ahead (what Undo puts back)."""
 
     held_for: dict[str, str]
     day: date
+    before: dict[str, Any] | None = field(default=None)
 
 
 def _reader(cfg: Any, today: date) -> Any:
@@ -58,21 +70,61 @@ def _reader(cfg: Any, today: date) -> Any:
             time_zones=language_words(settings, "time_zone_abbreviations"),
             sender_zone=where,
             holidays=load_holidays(settings.holiday_calendar or language),
+            clock_12=is_clock_12(cfg),
         )
-        return found.end or found.start
+        return None if found.time_unread else found.end or found.start
 
     return read
 
 
-def _day_in(words: str, read: Any) -> date | None:
-    """The first day the words name, reading windows of up to four words from the start of the words on."""
+def _day_in(words: str, read: Any) -> tuple[date, str] | None:
+    """The first day the words name and the words that name it, reading windows of up to four words from the start of
+    the words on."""
     tokens = words.split()
     for i in range(len(tokens)):
         for size in range(4, 0, -1):
             phrase = " ".join(tokens[i : i + size]).strip(_EDGE)
             if phrase and (day := read(phrase)) is not None:
-                return day
+                return day, phrase
     return None
+
+
+#: What the words that say when are replaced with, so the sentence they stood in is known once they are gone.
+_TAKEN = "\N{OBJECT REPLACEMENT CHARACTER}"
+_WORD = re.compile(r"[^\W_](?:[\w']*[^\W_])?")
+#: Where one part of an answer ends and the next begins.
+_PART = re.compile(r"[,;:.!?\n()\N{EN DASH}\N{EM DASH}]+|\s-+\s")
+
+
+def _words(text: str) -> list[str]:
+    return [w.removesuffix("'s") for w in _WORD.findall(text)]
+
+
+def _without(text: str, phrase: str) -> str:
+    """The text with the first standing of a phrase, matched word for word whatever stands between, taken out."""
+    inside = r"[\W_]+".join(re.escape(w) for w in _WORD.findall(phrase))
+    return re.sub(rf"(?<![\w'])(?:{inside})(?![^\W_])", _TAKEN, text, count=1) if inside else text
+
+
+def _says_only_when(text: str, said: Sequence[str], after: str | None, fill: dict[str, list[str]], bare: bool) -> bool:
+    """Whether an answer says nothing but when to come back: with the words in `said` (the marker, the day or the
+    meeting) taken out, the part of the answer they stood in may hold only the words such a sentence is made of, and any
+    other part only a courtesy. `after` is the word that led a meeting, when one did. A `bare` one has no word that asks
+    to come back, only "not yet" and a day, so nothing but a courtesy may stand beside them: "not yet, I'll have it by
+    Friday" says when it will be there."""
+    rest = text
+    for phrase in [*said, *([after] if after else [])]:
+        rest = _without(rest, phrase)
+    if any(unicodedata.category(c).startswith("S") for c in rest if c != _TAKEN):
+        return False  # a thumbs up is an answer too
+    polite = _folded(fill.get("polite", ()))
+    sentence = polite | (frozenset() if bare else _folded(fill.get("sentence", ())))
+    sentence |= _folded(fill.get("meeting", ())) if after else frozenset()
+    return all(set(_words(part)) <= (sentence if _TAKEN in part else polite) for part in _PART.split(rest))
+
+
+def _folded(words: Iterable[str]) -> frozenset[str]:
+    return frozenset(w for word in words for w in _words(word.casefold()))
 
 
 def read(view: Any, cfg: Any, text: str, today: date, sides: frozenset[str] | None = None) -> Hold | None:
@@ -82,28 +134,47 @@ def read(view: Any, cfg: Any, text: str, today: date, sides: frozenset[str] | No
     if not language.lower().startswith("en"):
         return None
     settings = cfg.language
-    tail = after_marker(text, language_words(settings, "answer_later_words"))
+    plain = text.casefold().replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
+    fill = language_words(settings, "answer_later_fill_words")
+    not_yet = [w.casefold() for w in fill.get("not_yet", ())]
+    markers = language_words(settings, "answer_later_words")
+    tail = after_marker(plain, markers)
+    bare = tail is None
+    if tail is None:
+        markers = not_yet
+        tail = after_marker(plain, markers)
     if tail is None:
         return None
+    one_line = " ".join(plain.split())
+    head = one_line[: len(one_line) - len(tail)].rstrip()
+    marker = max((m.casefold() for m in markers if m.strip() and head.endswith(m.casefold())), key=len, default="")
     reader = _reader(cfg, today)
+
+    def whole(*said: str, after: str | None = None) -> bool:
+        return _says_only_when(plain, [marker, *said, *(w for w in not_yet if w != marker)], after, fill, bare)
+
     # "after Thursday's meeting": the day of that meeting, as the entry itself when the words name one.
-    meeting = after_marker(tail, language_words(settings, "due_hold_words"))
+    holds = language_words(settings, "due_hold_words")
+    meeting = after_marker(tail, holds)
     if meeting:
         from engine.provenance import kept_to
 
+        led = tail[: len(tail) - len(meeting)].rstrip()
+        after = max((h.casefold() for h in holds if h.strip() and led.endswith(h.casefold())), key=len, default="")
         entry = named_entry(
             view.list("event"), meeting, today.isoformat(), zone(cfg), kept_to(view, cfg, sides, "event")
         )
         if entry is not None and (day := day_of(entry.data["start"], zone_of(cfg))) > today:
-            return Hold({"event": entry.id}, day)
+            title = str(entry.data["title"]).casefold()
+            return Hold({"event": entry.id}, day) if whole(title, after=after) else None
         for phrase in date_phrases(meeting):
             if (day := reader(phrase)) is not None and day > today:
-                return Hold({"on": day.isoformat()}, day)
+                return Hold({"on": day.isoformat()}, day) if whole(phrase, after=after) else None
         return None
-    day = _day_in(tail, reader)
-    if day is None or day <= today:
+    found = _day_in(tail, reader)
+    if found is None or found[0] <= today or not whole(found[1]):
         return None
-    return Hold({"on": day.isoformat()}, day)
+    return Hold({"on": found[0].isoformat()}, found[0])
 
 
 def asks_for_hold(store: Store, cfg: Any, question_id: str, text: str | None, today: date) -> Hold | None:
@@ -123,7 +194,11 @@ def asks_for_hold(store: Store, cfg: Any, question_id: str, text: str | None, to
     from engine.provenance import sides_of_data
 
     # "After Thursday's meeting" is the meeting on the question's own side, never a same-titled one of another side.
-    return read(view, cfg, " ".join(text.split()), today, sides_of_data(view, cfg, d))
+    found = read(view, cfg, text, today, sides_of_data(view, cfg, d))
+    if found is None:
+        return None
+    earlier = d.get("held_for") if is_put_off(view, d, today, zone(cfg)) else None
+    return replace(found, held_for={**found.held_for, "words": text.strip()}, before=earlier)
 
 
 def hold(store: Store, cfg: Any, question_id: str, text: str | None, today: date | None = None) -> Hold | None:

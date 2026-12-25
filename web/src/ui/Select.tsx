@@ -1,7 +1,10 @@
 // The one list to pick from (design 7.12): a button that shows the choice and opens a listbox, drawn in the app's look (the
 // WAI-ARIA select-only combobox pattern). Arrows, Home, End and Page Up and Down move through the list, typing a few letters
-// jumps to the choice that starts with them, Enter picks, Escape closes and the cursor goes back to the button. A long list
-// (more than `LONG_LIST` choices) has no box to type in either: typing letters jumps to the choice that starts with them. A list
+// (a space among them while typing goes on) jumps to the choice that starts with them, or has a word that does, Enter picks,
+// Escape closes and the cursor goes back to the button. Letters typed on the closed button open the list and count from the
+// first. An option's `data-search` holds more names it is found by (an old name, a place it stands for), separated by a bar;
+// they are never shown. When the letters match nothing the cursor goes back to the choice the list has, the list says so, and
+// Enter changes nothing. A long list (more than `LONG_LIST` choices) has no box to type in either. A list
 // gets a filter box only when a caller asks for one with `filter`. A field with a known set of values is always a Select,
 // never a box to type in.
 // It keeps the props of the browser's select, so a caller writes the same thing: `<option>` and `<optgroup>` children,
@@ -37,6 +40,8 @@ export interface SelectProps {
   /** Give a filter box to a list only when asked (`true`). A list to pick from is never a box to type in, so the default is none. */
   filter?: boolean;
   children?: ReactNode;
+  /** What the open list says when the letters typed match none of its choices; the list's own words when not given. */
+  noMatch?: (typed: string) => string;
   onChange?: (event: SelectChange) => void;
   /** Called when the cursor leaves the control, but not while it is in the list the control opened. */
   onBlur?: () => void;
@@ -54,6 +59,8 @@ interface Choice {
   label: string;
   disabled: boolean;
   group: string | null;
+  /** More names it is found by, folded; never shown. */
+  search: string[];
 }
 
 /** The words of a node, for the text of a choice. */
@@ -69,12 +76,12 @@ function textOf(node: ReactNode): string {
 function choicesOf(children: ReactNode, group: string | null = null, out: Choice[] = []): Choice[] {
   Children.forEach(children, (child) => {
     if (!isValidElement(child)) return;
-    const el = child as ReactElement<{ children?: ReactNode; value?: string | number; label?: string; disabled?: boolean }>;
+    const el = child as ReactElement<{ children?: ReactNode; value?: string | number; label?: string; disabled?: boolean; "data-search"?: string }>;
     if (el.type === Fragment) choicesOf(el.props.children, group, out);
     else if (el.type === "optgroup") choicesOf(el.props.children, el.props.label ?? "", out);
     else if (el.type === "option") {
       const label = textOf(el.props.children);
-      out.push({ value: el.props.value === undefined ? label : String(el.props.value), label, disabled: !!el.props.disabled, group });
+      out.push({ value: el.props.value === undefined ? label : String(el.props.value), label, disabled: !!el.props.disabled, group, search: (el.props["data-search"] ?? "").split("|").map((name) => fold(name.trim())).filter(Boolean) });
     }
   });
   return out;
@@ -83,6 +90,18 @@ function choicesOf(children: ReactNode, group: string | null = null, out: Choice
 const keepInView = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });
 
 const fold = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** How long a pause in typing ends what is being typed (milliseconds): the next letter then starts afresh. */
+const TYPING_PAUSE = 700;
+
+/** A word of the choice (after a space, a bracket or other mark) starts with what is typed. */
+function wordStarts(choice: Choice, wanted: string): boolean {
+  const hay = fold(choice.label);
+  for (let at = hay.indexOf(wanted); at >= 0; at = hay.indexOf(wanted, at + 1)) {
+    if (at === 0 || !/[\p{L}\p{N}]/u.test(hay[at - 1])) return true;
+  }
+  return false;
+}
 
 /** Every word typed is somewhere in the choice's words. */
 function matches(choice: Choice, typed: string): boolean {
@@ -101,6 +120,8 @@ export function Select(props: SelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<string | null>(null);
+  // The letters typed that match nothing in the list, until something else is typed or pointed at.
+  const [missed, setMissed] = useState<string | null>(null);
   const button = useRef<HTMLButtonElement | null>(null);
   const listOpen = useRef(false);
   const giveBack = useRef(false);
@@ -128,7 +149,7 @@ export function Select(props: SelectProps) {
     if (typeof ref === "function") ref(el);
     else if (ref) (ref as { current: HTMLButtonElement | null }).current = el;
   };
-  const openList = (start?: string | null) => {
+  const openList = (start?: string | null, keepTyped = false) => {
     if (disabled) return;
     setQuery("");
     // The list is named as its control is: by its own name, or by the label that points at it.
@@ -136,12 +157,17 @@ export function Select(props: SelectProps) {
     const from = start === undefined ? picked?.value : start;
     setActive(from !== null && from !== undefined && choices.some((c) => c.value === from && !c.disabled) ? from : (choices.find((c) => !c.disabled)?.value ?? null));
     listOpen.current = true;
-    typed.current = { text: "", at: 0 };
+    // A list opened by a letter typed on its button keeps that letter, so the next ones add to it.
+    if (!keepTyped) {
+      typed.current = { text: "", at: 0 };
+      setMissed(null);
+    }
     setOpen(true);
   };
   const close = () => {
     listOpen.current = false;
     typed.current = { text: "", at: 0 };
+    setMissed(null);
     setOpen(false);
     setQuery("");
     // The cursor goes back to the button once the list is gone: the open list holds the cursor in itself until then.
@@ -167,27 +193,56 @@ export function Select(props: SelectProps) {
     if (choice.value !== held) onChange?.({ target: who, currentTarget: who });
     close();
   };
+  /** The cursor goes to a choice by an arrow key or the mouse: what was typed before no longer counts. */
+  const point = (to: string) => {
+    setActive(to);
+    setMissed(null);
+  };
   const move = (to: Choice | undefined) => {
-    if (to) setActive(to.value);
+    if (to) point(to.value);
   };
   const step = (by: number) => {
     if (enabled.length === 0) return;
     const at = enabled.findIndex((c) => c.value === activeChoice?.value);
     move(enabled[Math.min(enabled.length - 1, Math.max(0, at < 0 ? (by > 0 ? 0 : enabled.length - 1) : at + by))]);
   };
-  /** Typing letters on a list with no filter box jumps to the next choice that starts with them. */
+  /** Typing letters on a list with no filter box jumps to the choice one of whose other names is just that, else to the first that
+   * starts with them, else to the first with another name that does, else to the first with a word that does, else to the first
+   * where every typed word starts a word. Letters inside a word never match: they would jump to a choice that has nothing to do
+   * with what was typed. One letter pressed again and again goes through the choices that start with it. */
   const jump = (key: string, from: string | null): string | null => {
     const now = Date.now();
-    const text = now - typed.current.at > 700 ? key : typed.current.text + key;
+    const text = now - typed.current.at > TYPING_PAUSE ? key : typed.current.text + key;
     typed.current = { text, at: now };
     const wanted = fold(text);
+    if (!wanted.trim()) return null;
     const same = [...wanted].every((c) => c === wanted[0]);
-    const pool = enabled.filter((c) => fold(c.label).startsWith(same ? wanted[0] : wanted));
-    if (pool.length === 0) return null;
-    if (!same) return pool[0].value;
-    const after = pool.findIndex((c) => c.value === from);
-    return pool[(after + 1) % pool.length].value;
+    const starts = enabled.filter((c) => fold(c.label).startsWith(same ? wanted[0] : wanted));
+    if (same && starts.length > 0) {
+      const after = starts.findIndex((c) => c.value === from);
+      return starts[(after + 1) % starts.length].value;
+    }
+    const words = wanted.split(/\s+/).filter(Boolean);
+    const found =
+      enabled.find((c) => c.search.includes(wanted.trim())) ??
+      starts[0] ??
+      enabled.find((c) => c.search.some((name) => name.startsWith(wanted))) ??
+      enabled.find((c) => wordStarts(c, wanted)) ??
+      enabled.find((c) => words.every((word) => wordStarts(c, word)));
+    return found?.value ?? null;
   };
+  /** A letter typed: the cursor goes to the choice it leads to, or back to the choice the list has, and the list says that
+   * nothing starts so. Returns where the cursor is now. */
+  const type = (key: string, from: string | null): string | null => {
+    const found = jump(key, from);
+    const typedNow = typed.current.text.trim();
+    setMissed(found || !typedNow ? null : typedNow);
+    const to = found ?? (typedNow ? (picked?.value ?? null) : from);
+    setActive(to);
+    return to;
+  };
+  /** Letters are being typed: one came within the pause, so a space is part of what is typed (a city of two words), not a pick. */
+  const typing = () => typed.current.text !== "" && Date.now() - typed.current.at <= TYPING_PAUSE;
   const onListKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -211,6 +266,14 @@ export function Select(props: SelectProps) {
     } else if (e.key === "End" && !withFilter) {
       e.preventDefault();
       move(enabled[enabled.length - 1]);
+    } else if (e.key === " " && !withFilter && typing()) {
+      e.preventDefault();
+      type(e.key, activeChoice?.value ?? null);
+    } else if ((e.key === "Enter" || e.key === " ") && !withFilter && missed !== null && typed.current.text !== "") {
+      // What was typed is no choice here: the list stays open, saying so, and nothing is picked. The letters are let go, so the
+      // next ones start afresh and Enter pressed again keeps the choice the list has.
+      e.preventDefault();
+      typed.current = { text: "", at: 0 };
     } else if (e.key === "Enter" || (e.key === " " && !withFilter)) {
       e.preventDefault();
       const target = activeChoice ?? (withFilter ? enabled[0] : undefined);
@@ -220,20 +283,23 @@ export function Select(props: SelectProps) {
       e.preventDefault();
       close();
     } else if (!withFilter && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const found = jump(e.key, activeChoice?.value ?? null);
-      if (found) setActive(found);
+      type(e.key, activeChoice?.value ?? null);
     }
   };
   const onButtonKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     props.onKeyDown?.(e);
     if (disabled || e.defaultPrevented) return;
+    // A key that comes before the cursor has moved into the list the button just opened is the list's.
+    if (open) {
+      onListKey(e);
+      return;
+    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       openList();
-    } else if (e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    } else if (e.key.length === 1 && (e.key !== " " || typing()) && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
-      const found = jump(e.key, picked?.value ?? null);
-      openList(found ?? undefined);
+      openList(type(e.key, picked?.value ?? null) ?? undefined, true);
     }
   };
   const optionId = (c: Choice) => `${listId}-${choices.indexOf(c)}`;
@@ -306,6 +372,11 @@ export function Select(props: SelectProps) {
               onKeyDown={onListKey}
             />
           )}
+          {/* Always there while the list is open, so what it says is read out when it comes. */}
+          <div role="status" className={styles.said}>
+            {missed !== null && <p className={styles.none} data-no-match="">{props.noMatch?.(missed) ?? t("select.no_start", { typed: missed })}</p>}
+            {shown.length === 0 && <p className={styles.none}>{t("select.none")}</p>}
+          </div>
           <ul
             ref={listBox}
             id={listId}
@@ -330,7 +401,7 @@ export function Select(props: SelectProps) {
                   ref={c.value === activeChoice?.value ? keepInView : undefined}
                   // The press lands before the box loses the cursor, so the list is still there to be clicked.
                   onMouseDown={(e) => e.preventDefault()}
-                  onMouseMove={() => !c.disabled && c.value !== active && setActive(c.value)}
+                  onMouseMove={() => !c.disabled && c.value !== active && point(c.value)}
                   onClick={() => choose(c)}
                 >
                   <span className={styles.check}>{c.value === picked?.value && <Icon name="check" size={16} />}</span>
@@ -352,11 +423,6 @@ export function Select(props: SelectProps) {
               );
             })}
           </ul>
-          {shown.length === 0 && (
-            <p className={styles.none} role="status">
-              {t("select.none")}
-            </p>
-          )}
         </div>
       </AriaPopover>
     </>

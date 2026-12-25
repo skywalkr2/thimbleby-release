@@ -136,7 +136,8 @@ export function SourceSides(props: { sources: Source[]; group?: boolean; what?: 
           <p>
             {t("walkthrough.mail.sides.failed", {
               sides: list([...new Set(failed.map((x) => nameOf(x.side)))]),
-              label: props.group ? (props.what ?? "") : label,
+              // Several sources are named by what they are of: the service, or the account whose card this is.
+              label: props.group ? (props.what ?? props.account ?? label) : label,
             })}
             {failed[0].detail ? ` ${failed[0].detail}` : ""}
           </p>

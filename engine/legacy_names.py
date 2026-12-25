@@ -50,6 +50,22 @@ def private_dir(root: Path) -> Path:
     return old if old.is_dir() and not new.exists() else new
 
 
+#: The files the installed app holds in the private folder from before the workspace is made or opened: its one-copy
+#: lock, where that copy listens, and the token a second open asks it with. They are nobody's work.
+HELD_FILES = frozenset({"launcher.lock", "launcher.json", "token"})
+
+
+def holds_work(root: Path) -> bool:
+    """Whether a folder holds anything besides what an app that is opening it holds there (`HELD_FILES`)."""
+    private = private_dir(root)
+    for child in Path(root).iterdir():
+        if child != private or not child.is_dir():
+            return True
+        if any(inner.name not in HELD_FILES for inner in child.iterdir()):
+            return True
+    return False
+
+
 def db_file(root: Path) -> Path:
     """The workspace's database: the one it already has, else the current name. Never two copies."""
     old = Path(root) / OLD_DB_NAME

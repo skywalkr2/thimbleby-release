@@ -108,7 +108,7 @@ class Watch:
         finally:
             store.close()
 
-    def price(self, cfg, ws, ref, env=None, ai_config=None):
+    def price(self, cfg, ws, ref, env=None, ai_config=None, quick=False):
         self.estimated.append((ref, ai_config.read_text() if ai_config else None))
         return self.estimate
 
@@ -382,6 +382,8 @@ def test_switch_goes_through_the_settings_own_switch_with_its_check_and_nothing_
     (line,) = today(client, ws)
     assert used(ws)["routine"] == "acct/default"
     calls = []
+    # What the check costs is worked out before the go is taken; here it is a number, so no service is read.
+    monkeypatch.setattr(switch_check, "estimate", lambda *a, **k: (0.5, 15))
     monkeypatch.setattr(
         switch_check,
         "evaluate_on",
@@ -390,7 +392,7 @@ def test_switch_goes_through_the_settings_own_switch_with_its_check_and_nothing_
         ),
     )
     models = {**load_config(ws.config_dir, env={}).ai.providers["acct"].models, NEWER: NEWER}
-    body = {"fingerprint": fp(client, ws), "models": models, "use": {"routine": NEWER}}
+    body = {"fingerprint": fp(client, ws), "models": models, "use": {"routine": NEWER}, "confirmed": True}
     done = client.post(f"{api(client, ws)}/ai/accounts/acct/switch-check", json=body)
     assert done.status_code == 200, done.text
     assert done.json()["checking"] is True

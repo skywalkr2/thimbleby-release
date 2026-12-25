@@ -19,9 +19,11 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import threading
 import time
-from collections.abc import Sequence
+import unicodedata
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -32,30 +34,45 @@ import yaml
 from pydantic import ValidationError
 
 from engine import audience, entry_rules, provenance, version_choices, versions
+from engine.app_log import log_place
 from engine.connectors import (
+    CAPTURE,
+    COMPUTER_FAULTS,
     CORE,
     Connector,
     ConnectorContext,
     ConnectorError,
     FirstWindow,
     SourceItem,
+    Unreadable,
+    UnreadFile,
+    checked_poll,
     declared_reads,
+    feed_keys,
     reads,
     skipped_counts,
     unreadable_dicts,
 )
+from engine.data_levels import DATA_LEVELS, data_level_of
+from engine.data_levels import data_level_source as data_level_source
+from engine.data_levels import side_data_level as side_data_level
 from engine.extract.attached import with_files_read
 from engine.gate import reason_code
 from engine.html_text import as_text
 from engine.language_words import language_words
+from engine.local_day import zone_of
 from engine.names import People
 from engine.net import AnswerTooLarge
 from engine.own_accounts import own_names
 from engine.plain_errors import reason_of
+from engine.records import WatchRun
+from engine.route_words import said
 from engine.sides import word
 from engine.state_file import write_whole
-from engine.storage import StoreError, WriteContext
+from engine.storage import StoreError, WriteContext, quiet_reads
+from engine.storage.store import id_number
 from engine.triage import classify, classify_placed
+from engine.web_address import readable
 
 #: The name a close carries when the change is to an older copy of a document's versions.
 VERSION_RULE = "Older version"
@@ -84,6 +101,7 @@ class Result:
     late_window: bool = False  # mail dated inside the source's first import window reached it after its first read
     held: list[str] = field(default_factory=list)  # items a folder read lacked that were not taken as removed (held)
     known: int = 0  # how many items the source held before the read, for the share a hold is judged by
+    unreadable: list[Unreadable] = field(default_factory=list)  # items the comparison couldn't read, set aside
 
 
 #: Where an absence calendar's read keeps the names that matched nobody, in the read's saved state.
@@ -130,9 +148,57 @@ def missing_connector(store: Any, cfg: Any, connector: str) -> str:
     return _said("sources.missing.not_read", plugin=plugin)
 
 
+#: What a read that found nothing new has of its own: its time, how long it took, and what the source and the connector
+#: said of the moment. `_OWN_NONE` is what it handed in: nothing.
+_OWN_FACTS = ("seconds", "state", "generated_at", "last_change_seen")
+_OWN_NONE = {"new": 0, "changed": 0, "removed": 0, "unsorted": None}
+#: What a read that worked says about the source beyond that: one that says anything else than the read before it is
+#: news, and gets a run record.
+_SAID_OF_SOURCE = (
+    "unreadable",
+    "skipped",
+    "readable",
+    "old_data",
+    "older_copy",
+    "copy_made_at",
+    "removal_hold",
+    "freshness_verified",
+)
+
+
+def _as_last_read(view: Any, runs: list[Any]) -> list[Any]:
+    """Runs as the latest reads of their sources left them: a run followed by reads that found nothing new says the
+    time of the last of those, and what that read had of its own. Everything else is the run record's."""
+    if not runs:
+        return runs
+    asked = [(run.data["source"], run.id) for run in runs]
+    quiet = view.derived(("quiet reads", *asked), lambda: quiet_reads.latest(view, asked))
+    if not quiet:
+        return runs
+    out = []
+    for run in runs:
+        if run.id not in quiet:
+            out.append(run)
+            continue
+        at, facts = quiet[run.id]
+        nothing = {"outcome": "ok", **_OWN_NONE} if run.data["outcome"] in _WORKED else {}
+        out.append(replace(run, data={**run.data, **nothing, **facts, "started_at": at}))
+    return out
+
+
 def last_run(store: Any, source: str) -> Any | None:
-    runs = store.read().find("watch_run", {"source": source})
-    return runs[-1] if runs else None
+    """The latest try at a source and what came of it."""
+    return _last_run(store.read(), source)
+
+
+def _last_run(view: Any, source: str) -> Any | None:
+    found = view.last_watch_run(source)
+    return None if found is None else _as_last_read(view, [found])[0]
+
+
+def runs_of(view: Any, source: str) -> list[Any]:
+    """The runs of a source, in the order they were made, each as the last read that said the same left it."""
+    return _as_last_read(view, view.find("watch_run", {"source": source}))
 
 
 def problem_text(store: Any, source: str) -> str | None:
@@ -141,7 +207,7 @@ def problem_text(store: Any, source: str) -> str | None:
     if last is None or last.data["outcome"] != "failed":
         return None
     kind = last.data.get("error_kind") or ""
-    return _problem(
+    return problem_sentence(
         plain_what(kind, last.data.get("error"), bool(last.data.get("error_own"))),
         advice_for(kind, last.data.get("error_advice")),
     )
@@ -154,7 +220,13 @@ def last_read(store: Any, source: str) -> Any | None:
 
 def latest_runs(view: Any) -> dict[str, Any]:
     """The latest run of each source, by source, built once for a read scope."""
-    return view.derived("the latest run of each source", lambda: view.latest_by("watch_run", "source", "id"))
+    return view.derived(
+        "the latest run of each source", lambda: _each_as_last_read(view, view.latest_by("watch_run", "source", "id"))
+    )
+
+
+def _each_as_last_read(view: Any, runs: dict[str, Any]) -> dict[str, Any]:
+    return dict(zip(runs, _as_last_read(view, list(runs.values())), strict=True))
 
 
 def failing_runs(view: Any) -> dict[str, list[Any]]:
@@ -182,11 +254,20 @@ def worked_latest(view: Any) -> dict[str, Any]:
         latest = latest_runs(view)
         found = {source: run for source, run in latest.items() if run.data["outcome"] in ("ok", "baseline")}
         if len(found) < len(latest):
-            found = view.latest_by("watch_run", "source", "id", only=("outcome", ("ok", "baseline")))
+            found = _each_as_last_read(
+                view, view.latest_by("watch_run", "source", "id", only=("outcome", ("ok", "baseline")))
+            )
         return found
 
     return view.derived("the latest worked run of each source", build)
 
+
+#: The core's plain mailbox connector, and where its state keeps the new messages a read left for the next.
+MAILBOX = "mailbox"
+_MORE = "waiting"
+
+#: The outcomes of a run that read the source.
+_WORKED = ("ok", "baseline")
 
 #: The outcomes of a run that did not read the source: it failed, found no network, or was told to wait.
 _NOT_READ = ("failed", "offline", "throttled")
@@ -281,7 +362,7 @@ def unread(
     ):
         return None
     kind = failing.data.get("error_kind") or ""
-    problem = _problem(
+    problem = problem_sentence(
         plain_what(kind, failing.data.get("error"), bool(failing.data.get("error_own"))),
         advice_for(kind, failing.data.get("error_advice")),
     )
@@ -367,7 +448,7 @@ def old_data(store: Any, cfg: Any, source: Any, now: datetime) -> OldData | None
 
 def worked_runs(view: Any, source_id: str) -> list[Any]:
     """The reads of a source that worked, in the order they were made."""
-    return [r for r in view.find("watch_run", {"source": source_id}) if r.data["outcome"] in ("ok", "baseline")]
+    return [r for r in runs_of(view, source_id) if r.data["outcome"] in ("ok", "baseline")]
 
 
 @dataclass(frozen=True)
@@ -536,8 +617,17 @@ def wait_for_files(store: Any, cfg: Any, source_id: str) -> bool:
     return True
 
 
+def more_waits(run: Any | None) -> bool:
+    """Whether a source's read left new messages for the next one: a core mailbox takes the newest first, up to the
+    most one read takes, and keeps where the rest are in its state. None of it is lost while the rest waits: the state
+    of the last read that worked is what the next starts from."""
+    return (
+        run is not None and run.data["outcome"] in ("ok", "baseline") and bool((run.data.get("state") or {}).get(_MORE))
+    )
+
+
 def due(store: Any, cfg: Any, now: datetime) -> list[str]:
-    """Sources that are on and whose time has come."""
+    """Sources that are on and whose time has come: a source whose last read left new messages behind is due at once."""
     found = []
     for source in cfg.watch.sources:
         if not source.enabled:
@@ -549,7 +639,11 @@ def due(store: Any, cfg: Any, now: datetime) -> list[str]:
             # The service asked to wait: the source is read again when that time comes, not a whole interval later.
             if now < datetime.fromisoformat(str(retry_at)):
                 continue
-        elif started is not None and now - started < timedelta(minutes=interval_minutes(store, cfg, source)):
+        elif (
+            started is not None
+            and now - started < timedelta(minutes=interval_minutes(store, cfg, source))
+            and not (source.connector == MAILBOX and more_waits(last))
+        ):
             continue
         found.append(source.id)
     return found
@@ -616,11 +710,12 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
     source = next((s for s in cfg.watch.sources if s.id == source_id), None)
     if source is None:
         raise StoreError(_said("sources.no_source", source=source_id))
-    worked = [
-        r for r in store.read().find("watch_run", {"source": source.id}) if r.data["outcome"] in ("ok", "baseline")
-    ]
-    # A read that failed keeps nothing: the next one starts from the last read that worked.
-    state = dict(worked[-1].data.get("state") or {}) if worked else {}
+    runs = runs_of(store.read(), source.id)
+    worked = [r for r in runs if r.data["outcome"] in ("ok", "baseline")]
+    # A read that failed keeps nothing, so the next one starts from the last read that worked; one the service cut
+    # short before it gave anything says what it learned (which message it was cut short on), and that is the start.
+    start = next((r for r in reversed(runs) if r.data["outcome"] in ("ok", "baseline") or r.data.get("state")), None)
+    state = dict(start.data.get("state") or {}) if start is not None else {}
     connector = connectors(store).get(source.connector)
     try:
         if connector is None:
@@ -637,6 +732,8 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
         poll = _poll(store, connector, settings, state, ws, cfg, now, source.account, window)
     except ConnectorError as err:
         return _failed_read(store, cfg, source, err, now, clock)
+    if poll.stopped is not None and not (poll.items or poll.unreadable):
+        return _failed_read(store, cfg, source, poll.stopped, now, clock, poll.state)
     if source.holds == "absence":
         return _read_absence(store, cfg, source, poll, settings, now, clock)
     if _served_older_copy(worked, poll.generated_at):
@@ -675,14 +772,21 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
         )
         result.new.extend(taken.new)
         result.changed.extend(taken.changed)
+        result.unreadable.extend(taken.unreadable)
     else:
         from engine import source_intake as _intake
 
         late = None if baseline else _intake.first_window_of(store, source.id)
         result = _compare(ws, store, cfg, source, poll, now, baseline, recent, router, catching_up, late)
+    if result.unreadable:
+        # What the comparison set aside is recorded and told like what the connector couldn't read.
+        poll = replace(poll, unreadable=[*poll.unreadable, *result.unreadable])
+    if source.connector in FILE_FOLDERS:
+        poll = replace(poll, state=_unread_state(poll))
     from engine import source_entries, source_intake
 
-    source_entries.keep(store, cfg, source, poll.items, now)
+    in_part = {u.key for u in poll.unreadable}  # an item both listed and unreadable is listed only in part
+    source_entries.keep(store, cfg, source, poll.items, now, _dates_to(source, poll), in_part)
 
     covers = source_intake.from_now_covers(ws, store, cfg, source) if taking_in else None
     from_now = covers is not None
@@ -693,6 +797,12 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
     )
     if from_now and back_to is not None:
         back_to = now.astimezone(UTC).date()  # nothing older than this read was looked at
+    # A first read that stopped at its cap part-way through a day: that day's earlier mail is read by the older reads.
+    partial = (
+        source_intake.partial_day(source, poll.items, now, poll.capped or bool(poll.state.get("capped")))
+        if back_to is not None and not from_now
+        else None
+    )
     _record(
         store,
         source.id,
@@ -703,7 +813,7 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
         changed=len(result.changed),
         removed=len(result.removed),
         unsorted=result.note,
-        unreadable=unreadable_dicts(poll.unreadable),
+        unreadable=unreadable_dicts(poll.unreadable[:_UNREAD_RECORDED]),
         skipped=skipped_counts(poll.unreadable),
         state=poll.state,
         generated_at=poll.generated_at,
@@ -711,6 +821,7 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
         removal_hold=_hold_of(store, source, result, now),
         old_data=old,
         looked_back_to=back_to.isoformat() if back_to else None,
+        **({"partial_day": partial.isoformat()} if partial else {}),
         asks_full_read=bool(back_to),
         **({"from_now": back_to.isoformat(), "from_now_covers": covers} if from_now and back_to and covers else {}),
     )
@@ -725,9 +836,15 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
         # in); the rest of the year is read later in the account's lane.
         from engine import mail_headers
 
-        mail_headers.read_after_first(ws, store, cfg, source, now, clock, back_to)
+        headers_before = back_to + timedelta(days=1) if partial else back_to  # the whole of a day read in part
+        mail_headers.read_after_first(ws, store, cfg, source, now, clock, headers_before)
     _after_mail(ws, store, cfg, now)
     result.outcome = "baseline" if baseline else "ok"
+    if poll.stopped is not None:
+        # The service cut the read short: what it gave is kept as a read of its own, above, and the stop is recorded
+        # after it, so the source says so and is read again at its usual time, from where this read got to.
+        failed = _failed_read(store, cfg, source, poll.stopped, now, clock)
+        result.outcome, result.problem = failed.outcome, failed.problem
     return result
 
 
@@ -760,7 +877,9 @@ def _hold_of(store: Any, source: Any, result: Result, now: datetime) -> dict[str
     folder held, since when it was held and whether the person chose to wait. None when nothing is held."""
     if not result.held:
         return None
-    before = last_read(store, source.id)
+    before = last_run(store, source.id)  # this source's own latest run, so its read looks at no other source
+    if before is not None and before.data["outcome"] not in ("ok", "baseline"):
+        before = last_read(store, source.id)
     prior = (before.data.get("removal_hold") if before is not None else None) or {}
     same = bool(prior) and set(result.held) <= set(prior.get("keys") or [])
     return {
@@ -869,9 +988,18 @@ def refusal(err: ConnectorError) -> dict[str, Any]:
     return {"refused_status": err.status, "refused_reason": reason_code(err)}
 
 
-def _failed_read(store: Any, cfg: Any, source: Any, err: ConnectorError, now: datetime, clock: float) -> Result:
+def _failed_read(
+    store: Any,
+    cfg: Any,
+    source: Any,
+    err: ConnectorError,
+    now: datetime,
+    clock: float,
+    state: dict[str, Any] | None = None,
+) -> Result:
     """Record a read that a connector refused, as the person is told of it: the kind of failure, the wait a throttled
-    read asked for, and the problem in words (one question to the person at the configured count of failures)."""
+    read asked for, and the problem in words (one question to the person at the configured count of failures). `state`
+    is where the next read starts, for a read cut short before it gave anything; none leaves it where it was."""
     err.advice_key = _sign_in_advice(store, source.connector, err.advice_key)
     if isinstance(err, AnswerTooLarge):
         # An answer over the limit says so in the app's own words, never the service's text or the size.
@@ -896,6 +1024,7 @@ def _failed_read(store: Any, cfg: Any, source: Any, err: ConnectorError, now: da
         error=err.detail or None,
         error_own=_own_words(source, err),
         error_advice=err.advice_key if outcome == "failed" else None,
+        **({"state": state} if state else {}),
         **refused,
         **({"wait_seconds": err.retry_after} if outcome == "throttled" and err.retry_after is not None else {}),
         **({"retry_at": (now + timedelta(seconds=wait)).isoformat()} if outcome == "throttled" else {}),
@@ -923,8 +1052,11 @@ def _read_absence(store: Any, cfg: Any, source: Any, poll: Any, settings: Any, n
         changed=report.written,
         removed=0,
         state={**poll.state, ABSENCE_NAMES: report.names},
+        unreadable=unreadable_dicts(poll.unreadable[:_UNREAD_RECORDED]),
+        skipped=skipped_counts(poll.unreadable),
     )
     _close_question(store, source.id)
+    _tell_unreadable(store, cfg, source, poll.unreadable)
     return Result(source.id, "ok")
 
 
@@ -937,28 +1069,34 @@ def unmatched_names(store: Any, source: str) -> list[str]:
 def _after_mail(ws: Any, store: Any, cfg: Any, now: datetime) -> None:
     """After mail is taken in, use what the person's own sent mail shows (design 6.35): note on each sent message which
     open replies owed it may answer, for the assistant to read, and match each sent message to the message they copied,
-    recording what they changed before sending. The rules find candidates and matches, never decide that a reply
-    answers, and a failure here never fails the read."""
-    from engine import reply_lines, sent_version
+    recording what they changed before sending. Mail an offered area holds goes to that offer
+    (6.32). The rules find candidates and matches, never decide that a reply answers, and a failure here never fails
+    the read."""
+    from engine import offer_mail, reply_lines, sent_version
 
     with contextlib.suppress(StoreError):
         reply_lines.mark_candidates(ws, store, cfg)
     with contextlib.suppress(StoreError):
         sent_version.match_sent(ws, store, cfg, now)
+    with contextlib.suppress(StoreError):
+        offer_mail.settle(store, cfg, now, ws)
 
 
 def _another_message(before: Any, item: SourceItem) -> bool:
     """Whether a saved mail snapshot is a different message from this item with the same key: a message's date and its
     sender's address never change (a display name can, so it isn't compared), so a different one of either, when both
     are known, is another message. A snapshot whose content was deleted keeps only a marker, so it is never compared."""
-    from email.utils import parseaddr
+    from engine.mail_addresses import name_and_address
 
     saved = before.data.get("message")
     if saved is None or item.message is None or before.data.get("deleted"):
         return False
-    if saved.get("received") and item.message.received and saved["received"] != item.message.received:
+    # The same message can carry two times received when one read took its sender's date and a later one the time it
+    # arrived; the date its sender wrote (`changed_at`) is the same for one message either way.
+    same_date = bool(before.data.get("changed_at")) and before.data.get("changed_at") == item.changed_at
+    if saved.get("received") and item.message.received and saved["received"] != item.message.received and not same_date:
         return True
-    was, now = parseaddr(saved.get("sender") or "")[1].lower(), parseaddr(item.message.sender or "")[1].lower()
+    was, now = (name_and_address(sender)[1].lower() for sender in (saved.get("sender"), item.message.sender))
     return bool(was and now and was != now)
 
 
@@ -1007,9 +1145,12 @@ def _poll(
         hosted=cfg.server.mode == "hosted",
         fetch_deadline_seconds=cfg.steward.fetch_deadline_minutes * 60.0,
         first_window=first_window,
+        file_max_bytes=int(cfg.storage.files.read_max_mb * 1024 * 1024),
     )
     if "/" not in connector.name:
-        return connector.poll(settings, state, context)
+        # The core's own connectors keep the same contract as an add-on's: an answer that breaks it (a key listed
+        # twice, say) stops the read before anything is compared, never part-way through saving it.
+        return checked_poll(connector.poll(settings, state, context))
     return store.plugins.poll_connector(connector, settings, state, context, account)
 
 
@@ -1049,6 +1190,9 @@ class _Entry:
     replaces: str | None = None  # for the current copy of a document's versions: the version it replaces
     personal: bool = False  # a rule says the mail is personal: handed in and filed under the Personal project
     older: bool = False  # its time is earlier than its saved copy's: it may be an older copy, said in its packet
+    note: str | None = None  # what the assistant is told about it first, beside what it says
+    said: str | None = None  # for an item that went: the whole of what is said about it
+    waited: list[Any] = field(default_factory=list)  # and the requests for earlier changes whose words `said` holds
 
 
 def _own_mail_ids(store: Any) -> set[str]:
@@ -1079,10 +1223,12 @@ class _HeldMessageIds:
     """Whether another source already holds a message, by its Message-ID, whatever its account: a message sent to
     several mailboxes of one person (or sent by them to themselves) is held by each under that mailbox's own key but
     with one Message-ID, and is one message, taken in once by whichever source read it first. Each Message-ID asked
-    about is looked up through its index, so a read of a few new messages never goes over every saved one."""
+    about is looked up through its index, so a read of a few new messages never goes over every saved one. A plain
+    mailbox keys its messages by their Message-ID, so one it saved before Message-IDs were kept is found by its key."""
 
-    def __init__(self, store: Any, source: Any) -> None:
+    def __init__(self, store: Any, cfg: Any, source: Any) -> None:
         self.view, self.source = store.read(), source.id
+        self.mailboxes = [s.id for s in cfg.watch.sources if s.connector == MAILBOX and s.id != source.id]
         self.known: dict[str, bool] = {}
 
     def __contains__(self, message_id: object) -> bool:
@@ -1090,25 +1236,18 @@ class _HeldMessageIds:
             return False
         key = str(message_id)
         if key not in self.known:
-            self.known[key] = self.view.message_held_apart_from(key, self.source)
+            self.known[key] = self.view.message_held_apart_from(key, self.source) or bool(
+                self.view.snapshots_by_key((other, key) for other in self.mailboxes)
+            )
         return self.known[key]
 
 
 class MessageIndex:
-    """Which snapshots hold each Message-ID, and which items have been handed in, read once for a whole pass over a
-    source's items so each is checked without going over every snapshot again."""
+    """Which snapshots hold a Message-ID and whether an item was handed in, each looked up through its own index as a
+    message is asked about, so a pass over a source's items never goes over every snapshot or saved input."""
 
     def __init__(self, view: Any) -> None:
-        self.handed = {
-            ((s.data.get("watched") or {}).get("source"), (s.data.get("watched") or {}).get("key"))
-            for s in view.list("source")
-            if (s.data.get("watched") or {}).get("key")
-        }
-        self.holders: dict[str, list[Any]] = {}
-        for snap in view.list("snapshot"):
-            message_id = (snap.data.get("message") or {}).get("message_id")
-            if message_id and not snap.data.get("gone") and not snap.data.get("deleted"):
-                self.holders.setdefault(str(message_id), []).append(snap)
+        self.view = view
 
     def taken_elsewhere(self, snap: Any) -> bool:
         """Whether the message a snapshot holds is already another source's to take in: a message sent to several
@@ -1123,10 +1262,12 @@ class MessageIndex:
             tail = record_id.rpartition("-")[2]
             return int(tail) if tail.isdigit() else 0
 
-        for other in self.holders.get(str(message_id), []):
+        for other in self.view.snapshots_of_message(str(message_id)):
             if other.id == snap.id or other.data["source"] == snap.data["source"]:
                 continue
-            if (other.data["source"], other.data["key"]) in self.handed or order(other.id) < order(snap.id):
+            if other.data.get("gone") or other.data.get("deleted"):
+                continue
+            if order(other.id) < order(snap.id) or self.view.watched_handed_in(other.data["source"], other.data["key"]):
                 return True
         return False
 
@@ -1151,6 +1292,41 @@ def _burst_keys(cfg: Any, source: Any, entries: list[_Entry], catching_up: bool 
     return {e.item.key for e in open_items} if len(open_items) > cfg.watch.burst_items else set()
 
 
+#: What joins the blocks of a burst's input.
+_BURST_JOIN = "\n\n---\n\n"
+
+
+def _burst_block(source: Any, entry: _Entry, number: int, count: int) -> str:
+    name = " ".join(entry.item.title.split())[:200]
+    head = f'Item {number} of {count} (watch: {source.id}; item: "{name}")'
+    return f"{head}\n\n{_entry_text(source, entry)}"
+
+
+def _entry_text(source: Any, entry: _Entry) -> str:
+    if entry.said is not None:
+        return entry.said
+    return _input_text(source, entry.item, entry.change, entry.old, entry.replaces, entry.note)
+
+
+def _burst_parts(source: Any, entries: list[_Entry], limit: int) -> list[list[_Entry]]:
+    """The entries of one project's burst in parts, in order, each part's joined text no longer than `limit`
+    characters (`dispatch.max_input_chars`), so every input made from them is read in one call. An entry too long to
+    share a part is a part of its own, handed in singly."""
+    count = len(entries)
+    parts: list[list[_Entry]] = []
+    size = 0
+    for entry in entries:
+        # Measured with the widest numbering it can get, so the numbered text is never longer than counted.
+        length = len(_burst_block(source, entry, count, count))
+        if parts and size + len(_BURST_JOIN) + length <= limit:
+            parts[-1].append(entry)
+            size += len(_BURST_JOIN) + length
+        else:
+            parts.append([entry])
+            size = length
+    return parts
+
+
 def _hand_in_burst(
     ws: Any,
     store: Any,
@@ -1162,48 +1338,198 @@ def _hand_in_burst(
     personal_keys: set[str],
     save: Any,
     catching_up: bool = False,
-) -> list[str]:
+) -> list[tuple[str, str]]:
     """File a burst as one input for each project (design 6.2): the source's own project when it has one, else the
     project the rules place the item under (the Personal project for an item a rule says is personal), else one input
     for the items nobody placed. An input's text holds each item as its own block, with its watch and item names, so a
-    claim quotes the block it came from; it is one source record, so one input per AI call holds. Returns the new
-    requests' ids, none when there was no burst. `save` writes an item's snapshot inside the same transaction as the
-    input it joins, so a failure leaves none of them marked as seen."""
+    claim quotes the block it came from; it is one source record, so one input per AI call holds. A project's items
+    whose joined text would pass `dispatch.max_input_chars` are filed as several inputs, each short enough to read in
+    one call, and an item too long to share one is handed in singly. The items one read lost are handed in the same way
+    (their `change` is "removed"; one alone is handed in singly), with the earlier changes to them that still wait.
+    Returns each new request's change ("new" for a burst's input, "removed" for one of items that went, the item's own
+    for one handed in singly) and id, none when there was no burst. `save` writes an item's snapshot inside the same
+    transaction as the input it joins, so a failure leaves none of them marked as seen."""
     groups: dict[str | None, list[_Entry]] = {}
     for entry in burst:
         placed = source.project or (home if home and (entry.personal or entry.item.key in personal_keys) else None)
         groups.setdefault(placed, []).append(entry)
-    made = []
-    for placed, entries in groups.items():
-        blocks = []
-        for number, entry in enumerate(entries, 1):
-            name = " ".join(entry.item.title.split())[:200]
-            head = f'Item {number} of {len(entries)} (watch: {source.id}; item: "{name}")'
-            blocks.append(f"{head}\n\n{_input_text(source, entry.item, entry.change, entry.old, entry.replaces)}")
-        what = "missed changes" if catching_up else "changes"
-        title = f"{len(entries)} {what} in {source.label or source.id}"[:120]
-        whole = SourceItem(f"burst:{placed or ''}", title, "", author=None)
+    made: list[tuple[str, str]] = []
+    for placed, grouped in groups.items():
         extra = {"project": placed} if placed and not source.project else None
-        with store.transaction() as tx:
-            for entry in entries:
-                save(tx, entry)
-            made.append(
-                _hand_in(
-                    ws,
-                    store,
-                    tx,
-                    cfg,
-                    source,
-                    whole,
-                    "new",
-                    "\n\n---\n\n".join(blocks),
-                    now,
-                    None,
-                    extra=extra,
-                    burst=True,
+        for entries in _burst_parts(source, grouped, cfg.dispatch.max_input_chars):
+            went = entries[0].change == "removed"
+            waited = [r for entry in entries for r in entry.waited] if went else None
+            if len(entries) == 1 and (went or len(grouped) > 1):
+                (entry,) = entries
+                text = _entry_text(source, entry)
+                with store.transaction() as tx:
+                    save(tx, entry)
+                    made.append(
+                        (
+                            entry.change,
+                            _hand_in(
+                                ws,
+                                store,
+                                tx,
+                                cfg,
+                                source,
+                                entry.item,
+                                entry.change,
+                                text,
+                                now,
+                                None,
+                                extra=extra,
+                                waited=waited,
+                            ),
+                        )
+                    )
+                continue
+            blocks = [_burst_block(source, entry, number, len(entries)) for number, entry in enumerate(entries, 1)]
+            what = "missed changes" if catching_up else "changes"
+            title = f"{len(entries)} {what} in {source.label or source.id}"[:120]
+            if went:
+                title = word(cfg, "read.went").format(count=len(entries), source=source.label or source.id)[:120]
+            change = "removed" if went else "new"
+            whole = SourceItem(f"burst:{placed or ''}", title, "", author=None)
+            with store.transaction() as tx:
+                for entry in entries:
+                    save(tx, entry)
+                made.append(
+                    (
+                        change,
+                        _hand_in(
+                            ws,
+                            store,
+                            tx,
+                            cfg,
+                            source,
+                            whole,
+                            change,
+                            _BURST_JOIN.join(blocks),
+                            now,
+                            None,
+                            extra=extra,
+                            burst=True,
+                            waited=waited,
+                        ),
+                    )
                 )
-            )
     return made
+
+
+#: The core's connectors that read the files of a folder on this computer.
+FILE_FOLDERS = versions.FOLDER_CONNECTORS | {CAPTURE}
+#: The core's connector that reads feeds.
+FEED = "feed"
+#: Where a folder's state keeps the documents its last read couldn't read: each by its key, with its mark and why.
+_UNREAD = "unread"
+
+
+def unread_before(source: Any, poll: Any) -> dict[str, Any] | None:
+    """The documents the last read of a folder couldn't read, by key; None for a source that isn't a folder."""
+    return dict(poll.state.get(_UNREAD) or {}) if source.connector in FILE_FOLDERS else None
+
+
+def _unread_state(poll: Any) -> dict[str, Any]:
+    """A folder's state with the documents this read couldn't read, for the next one."""
+    unread = {u.key: [u.mark, u.reason] for u in poll.unreadable if isinstance(u, UnreadFile) and u.mark}
+    return {**{k: v for k, v in poll.state.items() if k != _UNREAD}, **({_UNREAD: unread} if unread else {})}
+
+
+def _file_mark(store: Any, cfg: Any, item: SourceItem) -> str:
+    """What a document's bytes, and all that decides whether they can be read (the limits, this version of the app and
+    the running add-ons), come to: while it stays the same, reading it again would end the same way."""
+    from engine import __version__
+
+    host = store.plugins
+    addons = sorted(p for p in host.registrars if host.active(p))
+    told = "\0".join([__version__, cfg.storage.files.model_dump_json(), *addons, *(f.name for f in item.files)])
+    digest = hashlib.sha256(told.encode("utf-8"))
+    for file in item.files:
+        digest.update(hashlib.sha256(file.data).digest())
+    return digest.hexdigest()[:32]
+
+
+def files_read_or_aside(
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    item: SourceItem,
+    where: str,
+    result: Result,
+    unread: dict[str, Any] | None = None,
+    **how: Any,
+) -> SourceItem | None:
+    """The item with its text and files read (`with_files_read`), or None when reading it fails: it is then set aside
+    on `result` as unreadable, so one item that can't be read never stops the read of the rest, as a mail connector
+    sets aside a message it can't parse. The reason is plain words, never the error's text, and the log says where in
+    the code it failed. A fault of the app's own store or of this computer (`COMPUTER_FAULTS`) is no fault of the
+    item's: it stops the read, which is tried again. Nothing here opens a file of the item's own (the connector handed
+    over its bytes, and names a file it can't open itself), so an error of the operating system is always the
+    computer's. For a folder, whose item is a file and nothing else, `unread` is what `unread_before` gives: a document
+    whose words can't be read is set aside with the reason, so no input is made of a file nobody read, and one that
+    couldn't be read last time and is still the same isn't opened again."""
+    document = unread is not None and bool(item.files) and not item.text.strip()
+    mark = _file_mark(store, cfg, item) if document else ""
+
+    def aside(reason: str) -> None:
+        size = sum(len(f.data) for f in item.files)
+        result.unreadable.append(UnreadFile(item.key, reason, size=size, mark=mark))
+
+    if document and (last := unread.get(item.key)) and last[0] == mark:
+        return aside(last[1])
+    failed: list[str] = []
+    try:
+        read = with_files_read(ws, store, cfg, item, where, **how, **({"unread": failed} if document else {}))
+        return aside("; ".join(dict.fromkeys(failed))) if document and len(failed) >= len(item.files) else read
+    except (StoreError, sqlite3.Error, *COMPUTER_FAULTS):
+        raise
+    except Exception as err:  # whatever else one item's text or files do, only that item is set aside
+        log_place(log, "An item of a watched source couldn't be read, so it is set aside", err)
+        if document:
+            return aside(word(cfg, "read.item_unreadable"))
+        result.unreadable.append(SetAside(item.key, word(cfg, "read.item_unreadable"), named=_named(cfg, item)))
+        return None
+
+
+#: The most characters of an outside name or subject a question to the person shows, and of an item's id (a file's
+#: path in its folder is one).
+_NAMED_CHARS = 80
+_KEY_CHARS = 200
+
+
+@dataclass(frozen=True)
+class SetAside(Unreadable):
+    """An item the comparison set aside, with what the person knows it by (`named`: its sender, subject and day). They
+    are the item's own words from outside, so they go only into the question to the person, never on the read's
+    record."""
+
+    named: str = ""
+
+
+def _outside_words(text: Any, most: int = _NAMED_CHARS) -> str:
+    """A few words from outside as plain text inside a sentence of the app's: on one line, with no mark that hides or
+    turns text around and no double quote that could end the quote they stand in, cut at `most` characters."""
+    shown = "".join(" " if c.isspace() else c for c in str(text or ""))
+    shown = "".join(c for c in shown if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn"))
+    shown = " ".join(shown.replace('"', "'").split())
+    return shown if len(shown) <= most else shown[: most - 3].rstrip() + "..."
+
+
+def _named(cfg: Any, item: SourceItem) -> str:
+    """What a person knows an item by: who it is from, its title in quotes and its day in their time zone, as far as the
+    item says them. Empty when it says no more than its key does (a file's name)."""
+    message = item.message
+    sender = _outside_words((message.sender if message is not None else None) or item.author)
+    title = "" if item.key.endswith(item.title) else _outside_words(item.title)
+    moment = _moment((message.received if message is not None else None) or item.changed_at)
+    if not sender and not title:
+        return ""
+    day = ""
+    if moment is not None:
+        with contextlib.suppress(OverflowError):  # a day at the very end of the calendar has none in another zone
+            day = moment.astimezone(zone_of(cfg)).date().isoformat()
+    return ", ".join(part for part in (sender, f'"{title}"' if title else "", day) if part)
 
 
 def _compare(
@@ -1233,20 +1559,46 @@ def _compare(
     own_ids: set[str] | None = None
     unplaced: dict[str, dict[str, Any]] = {}
     held_by_twins = _held_by_twins(store, cfg, source)
-    held_ids = _HeldMessageIds(store, source)
+    held_ids = _HeldMessageIds(store, cfg, source)
+    # Before anything is judged or taken as gone: the later dates of a series the calendar cut in two are the new one's.
+    goes_on = _carried(store, source, poll)
+    notes = {**{old: SPLIT_OLD for olds in goes_on.values() for old in olds}, **dict.fromkeys(goes_on, SPLIT_NEW)}
     plain = entry_rules.Plain(store.read(), cfg, source.id)
     folder = source.connector in versions.FOLDER_CONNECTORS and cfg.watch.versions.enabled
     asking = People(store, cfg).pm if folder else None
+    read_items: list[tuple[SourceItem, str]] = []
+    unread_files = unread_before(source, poll)
+    if source.connector == FEED:
+        # An entry saved under the key an earlier version gave it is that entry, never a new one.
+        poll = feed_keys.with_saved_keys(poll, seen)
+    for listed_item in poll.items:
+        # A message whose Message-ID a saved, different message already has is its own item, never that one's change.
+        polled = _own_key(seen, listed_item)
+        listed.add(polled.key)
+        # Files an item carries are read as text first, so the item is compared and handed in with their words.
+        read = files_read_or_aside(
+            ws,
+            store,
+            cfg,
+            polled,
+            source.label or source.id,
+            result,
+            unread_files,
+            keep_at_level=data_level_of(cfg, source),
+            mark=source.id,
+        )
+        if read is None:
+            continue  # set aside: it is still there, so it is never taken as gone
+        if unread_files is not None and read.key not in seen and not read.text.strip("\ufeff \t\r\n"):
+            continue  # an empty file: nothing to read, and no snapshot, so it is new once it holds something
+        read_items.append((read, _keep_text(ws, read.text)))
     families = None
     if folder:
-        # A choice names a file by the hash of its text: one edited in place since keeps its choices, for this read
+        # A choice names a file by the hash of its text as read (a document's, spreadsheet's or PDF's after its file is
+        # read, never the empty text the listing gives it): one edited in place since keeps its choices, for this read
         # and, written back, for the next.
-        found = [versions.Listed(i.key, i.changed_at, versions.digest_of(i.text)) for i in poll.items]
-        followed = {
-            seen[i.key].data["content_hash"]: i.digest
-            for i in found
-            if i.key in seen and seen[i.key].data["content_hash"] != i.digest
-        }
+        found = [versions.Listed(item.key, item.changed_at, digest) for item, digest in read_items]
+        followed = versions.edits_followed(found, {k: s.data["content_hash"] for k, s in seen.items()})
         version_choices.follow_edits(ws, cfg, store, source.id, followed)
         families = versions.Families(
             found,
@@ -1254,15 +1606,7 @@ def _compare(
             source.id,
             followed=followed,
         )
-    for listed_item in poll.items:
-        # A message whose Message-ID a saved, different message already has is its own item, never that one's change.
-        polled = _own_key(seen, listed_item)
-        listed.add(polled.key)
-        # Files an item carries are read as text first, so the item is compared and handed in with their words.
-        item = with_files_read(
-            ws, store, cfg, polled, source.label or source.id, keep_at_level=data_level_of(cfg, source)
-        )
-        digest = _keep_text(ws, item.text)
+    for item, digest in read_items:
         before = seen.get(item.key)
         if before is not None and before.data.get("deleted"):
             continue  # the person had its content deleted; only its marker is kept, so it isn't handed in again
@@ -1323,7 +1667,20 @@ def _compare(
         if handed and closed is None and not kept and before is None and item.message is not None:
             unplaced[item.key] = facts
         entries.append(
-            _Entry(item, digest, before, details, change, old, closed, handed, replaces, personal, older_item)
+            _Entry(
+                item,
+                digest,
+                before,
+                details,
+                change,
+                old,
+                closed,
+                handed,
+                replaces,
+                personal,
+                older_item,
+                note=notes.get(item.key) or (_draft_note(families, item.key) if families and not older else None),
+            )
         )
     marks, personal_keys, result.note, unsorted_keys, kinds = _assistant_sorted(
         ws, store, cfg, source, router, unplaced
@@ -1362,8 +1719,8 @@ def _compare(
             if not entry.handed:
                 continue
             if families and asking and (unclear := families.unclear(item.key)):
-                version_choices.ask(tx, source.id, asking, *unclear)
-            text = _input_text(source, item, entry.change, entry.old, entry.replaces)
+                version_choices.ask(tx, source.id, asking, *unclear, cfg=cfg)
+            text = _entry_text(source, entry)
             filed = {"project": home} if home and (entry.personal or item.key in personal_keys) else None
             if item.key in unsorted_keys and not closed:
                 filed = {**(filed or {}), "sort_pending": True}
@@ -1373,25 +1730,98 @@ def _compare(
                 filed = {**(filed or {}), "older_item": True}
             request = _hand_in(ws, store, tx, cfg, source, item, entry.change, text, now, closed, extra=filed)
         (result.new if entry.change == "new" else result.changed).append(request)
-    result.new.extend(_hand_in_burst(ws, store, cfg, source, burst, now, home, personal_keys, save, catching_up))
+    for change, request in _hand_in_burst(ws, store, cfg, source, burst, now, home, personal_keys, save, catching_up):
+        (result.new if change == "new" else result.changed).append(request)
     gone_keys = [k for k in seen if k not in listed] if poll.complete else [k for k in poll.removed if k in seen]
     # Something the read listed but couldn't read is still there.
-    unreadable = {u.key for u in poll.unreadable}
+    unreadable = {u.key for u in [*poll.unreadable, *result.unreadable]}
     gone_keys = [k for k in gone_keys if k not in unreadable]
-    if not baseline and poll.complete and _doubtful(store, cfg, source, len(seen), gone_keys):
-        # What a read lacks is not concluded gone when it is nearly all the folder held (a drive that disconnected
-        # lists nothing): the last trusted baseline stays and the person chooses.
-        result.held, result.known = gone_keys, len(seen)
-        return result
-    result.removed.extend(_conclude_removals(ws, store, cfg, source, seen, gone_keys, now, baseline, families))
+    calendar = not poll.complete and source.connector in _CALENDAR_CONNECTORS
+    missing, known = gone_keys, len(seen)
+    sure: set[str] = set()  # what the calendar itself says is cancelled, or cut in two: never in doubt
+    over: set[str] = set()
+    if calendar:
+        # A calendar's read lists only its window, so what it held is what this read lists or misses there. What it
+        # misses past the end of its list isn't taken as gone, and counts here: a file that holds only its first few
+        # events is asked about.
+        from engine.connectors.calendar import called_off_of, goes_on_with, kept_back_of, missing_of
+
+        over = {old for olds in goes_on.values() for old in olds}
+        cut = {old for olds in goes_on_with(poll.state).values() for old in olds}
+        sure = {*called_off_of(poll.state), *cut} & set(gone_keys)
+        off = {k for k in missing_of(poll.state) if k in seen and k not in unreadable}
+        missing = [k for k in [*gone_keys, *sorted(off - set(gone_keys))] if k not in sure]
+        there = listed | unreadable | set(kept_back_of(poll.state))
+        known = len({k for k in seen if k in there} | set(missing))
+    if not baseline and (poll.complete or calendar) and _doubtful(store, cfg, source, known, missing):
+        # What a read lacks is not concluded gone when it is nearly all the folder or calendar held (a drive that
+        # disconnected lists nothing, a calendar file cut short): the last trusted baseline stays and the person
+        # chooses.
+        result.held, result.known = missing, known
+        gone_keys = [k for k in gone_keys if k in sure]
+        if not gone_keys:
+            return result
+    from engine.source_entries import dates_listed
+
+    dates = dates_listed(poll.items) if calendar else ()
+    result.removed.extend(
+        _conclude_removals(ws, store, cfg, source, seen, gone_keys, now, baseline, families, dates, over)
+    )
     return result
+
+
+#: The core connectors whose removals are held like a folder's when nearly everything it held went at once.
+_CALENDAR_CONNECTORS = frozenset({"calendar"})
+
+
+#: What the assistant is told first about the two halves of a series its calendar cut in two, so neither the end of the
+#: old one nor the new one is read as a meeting called off.
+SPLIT_NEW = (
+    "This goes on with an earlier repeating event of the same name: the calendar ended that one and lists its later "
+    "dates here. A date listed here was not called off."
+)
+SPLIT_OLD = (
+    "The calendar ended this repeating event and lists later dates of it as a new one of the same name. A date listed "
+    "there was not called off."
+)
+
+
+def _carried(store: Any, source: Any, poll: Any) -> dict[str, list[str]]:
+    """The new series of a calendar's read that go on with dates of earlier ones, whose kept dates are moved to them
+    here, each with the keys of the earlier ones (`source_entries.carry`)."""
+    if source.connector not in _CALENDAR_CONNECTORS:
+        return {}
+    from engine.connectors.calendar import goes_on_with
+    from engine.source_entries import carry
+
+    goes_on = goes_on_with(poll.state)
+    return {new: goes_on[new] for new in carry(store, source, poll.items, goes_on)}
+
+
+def _dates_to(source: Any, poll: Any) -> datetime | None:
+    """How far ahead a calendar's read listed the dates of repeating events; None for a source that doesn't say."""
+    if source.connector not in _CALENDAR_CONNECTORS:
+        return None
+    from engine.connectors.calendar import dates_to
+
+    return dates_to(poll.state)
+
+
+#: How many items that hand in nothing are marked gone in one write, so other writers get in between.
+_GONE_AT_ONCE = 100
+
+
+def held_kind(source: Any) -> str | None:
+    """What a source's held removals are, for the words that ask about them: `event` for a calendar's; None for a
+    folder's files."""
+    return "event" if source.connector in _CALENDAR_CONNECTORS else None
 
 
 def _doubtful(store: Any, cfg: Any, source: Any, known: int, gone: list[str]) -> bool:
     """Whether the removal of `gone` of the `known` items of a folder is too much to take on trust: every item it held
     (one file included), at least `watch.mass_removal_share` of them and at least five, or any of what an earlier read
-    already held for the person while that hold stands."""
-    if not gone or source.connector not in versions.FOLDER_CONNECTORS:
+    already held for the person while that hold stands. A calendar's removals are held the same way."""
+    if not gone or source.connector not in versions.FOLDER_CONNECTORS | _CALENDAR_CONNECTORS:
         return False
     if len(gone) >= known:
         return True
@@ -1412,26 +1842,81 @@ def _conclude_removals(
     now: datetime,
     baseline: bool,
     families: Any = None,
+    dates: Collection[str] = (),
+    over: Collection[str] = (),
 ) -> list[str]:
-    """Mark each of these saved items gone and, when the source reports removals, hand each in as removed. Returns the
-    requests made."""
-    made: list[str] = []
+    """Mark each of these saved items gone and, when the source reports removals, hand them in as removed: together, as
+    one input (`_hand_in_burst`), whatever their number. A calendar entry kept from an item that went is called off, and
+    a promise due at it told, unless it is a date of a series this read lists (`dates`, the entries' keys); a calendar
+    event that nothing hangs on (`source_entries.hung_on`) and that has no earlier change waiting to be read is done
+    with there, and handed in to nobody, and so is a series that goes on as another (`over`). An item a rule closes is
+    recorded on its own and makes no run. Returns the requests made."""
+    from engine import source_entries
+
+    view = store.read()
+    kept = source_entries.of_items(view, source, [k for k in keys if seen[k].data.get("message") is None])
+    off = {key: source_entries.coming_off(key, entries, now, cfg, dates) for key, entries in kept.items()}
+    hung = source_entries.hung_on(view, source, off) if off else set()
+    # One another calendar still has on is no news for what hangs on it (`source_entries._hand_over`).
+    elsewhere = source_entries.Elsewhere(view)
+    hung = {key for key in hung if not all(elsewhere.of(e) for e in off[key])}
+    reports = source.report_removed and not baseline
+    waiting = _waiting_by_key(view, source.id, keys) if reports else {}
+
+    # The entries a promise is due at and what other calendars still have on, read once in each write.
+    promised: tuple[Any, set[str], Any] = (None, set(), None)
+
+    def let_go(tx: Any, entry: _Entry) -> None:
+        nonlocal promised
+        tx.update("snapshot", entry.before.id, {"gone": True}, _WATCHER, read_version=entry.before.version)
+        if entries := off.get(entry.item.key):
+            if promised[0] is not tx:
+                promised = (tx, source_entries.promised_at(tx), source_entries.Elsewhere(tx))
+            source_entries.gone(tx, cfg, source, entries, now, promised[1], promised[2])
+
+    quiet: list[_Entry] = []
+    closed: list[_Entry] = []
+    asked: list[_Entry] = []
     for key in keys:
         snapshot = seen[key]
+        item = SourceItem(key, snapshot.data["title"], "", author=None)
+        text = f"{snapshot.data['title']} is no longer in {source.label or source.id}."
+        entry = _Entry(item, "", snapshot, {}, "removed", None, None, True, said=text)
+        idle = key in over or snapshot.data.get("event") is not None and key not in hung and key not in waiting
+        if not reports or idle or snapshot.data.get("message") is not None:
+            quiet.append(entry)  # a message leaving its folder (filed, archived, deleted) is routine, never handed in
+            continue
+        facts = _change(cfg, source, item, "removed", _read_text(ws, snapshot.data["content_hash"]))
+        entry.closed = classify(store, cfg, facts)[0]
+        older = families.older_than_current(key, snapshot.data.get("changed_at"), gone=True) if families else None
+        if older and entry.closed is None:
+            entry.closed = {"rule": VERSION_RULE, "reason": older}
+        if entry.closed is None:
+            entry.waited = waiting.get(key, [])
+            earlier = [_read_text(ws, view.get("source", r.data["source"]).data["content_hash"]) for r in entry.waited]
+            entry.said = _THEN.join([*earlier, text])
+        (asked if entry.closed is None else closed).append(entry)
+    for start in range(0, len(quiet), _GONE_AT_ONCE):
         with store.transaction() as tx:
-            tx.update("snapshot", snapshot.id, {"gone": True}, _WATCHER, read_version=snapshot.version)
-            if baseline or not source.report_removed or snapshot.data.get("message") is not None:
-                # a message leaving its folder (filed, archived, deleted) is routine, never a change to hand in
-                continue
-            gone = SourceItem(key, snapshot.data["title"], "", author=None)
-            text = f"{snapshot.data['title']} is no longer in {source.label or source.id}."
-            facts = _change(cfg, source, gone, "removed", _read_text(ws, snapshot.data["content_hash"]))
-            closed = classify(store, cfg, facts)[0]
-            older = families.older_than_current(key, snapshot.data.get("changed_at"), gone=True) if families else None
-            if older and closed is None:
-                closed = {"rule": VERSION_RULE, "reason": older}
-            made.append(_hand_in(ws, store, tx, cfg, source, gone, "removed", text, now, closed))
+            for entry in quiet[start : start + _GONE_AT_ONCE]:
+                let_go(tx, entry)
+    made: list[str] = []
+    for entry in closed:
+        with store.transaction() as tx:
+            let_go(tx, entry)
+            made.append(
+                _hand_in(ws, store, tx, cfg, source, entry.item, "removed", entry.said or "", now, entry.closed)
+            )
+    made += [request for _, request in _hand_in_burst(ws, store, cfg, source, asked, now, None, set(), let_go)]
     return made
+
+
+def _sorted_reason(cfg: Any, what: str) -> str:
+    """Why the assistant set a message aside, from the wording sheet and naming the assistant by its name."""
+    from engine.sides import word
+
+    name = (cfg.workspace.assistant_name or "").strip()
+    return word(cfg, "setaside.sorted_as" if name else "setaside.sorted_as.unnamed").format(assistant=name, what=what)
 
 
 def _assistant_sorted(
@@ -1442,8 +1927,10 @@ def _assistant_sorted(
     the keys it answered personal (handed in and filed under the Personal project, never set aside), a note when
     some mail wasn't sorted by it, the keys of the mail the run couldn't be made for (handed in, waiting for the
     sorting before any other run), and the kind the run gave each message it answered (kept on its request)."""
-    from engine import mail_sorting
+    from engine import mail_sorting, offer_mail
     from engine.set_aside import SECTION_WORDS
+    from engine.sides import word
+    from engine.triage import sender_address
 
     if cfg.watch.sorting != "ai" or not unplaced:
         return {}, set(), None, set(), {}
@@ -1458,10 +1945,18 @@ def _assistant_sorted(
         provenance.sides_of_source(store.read(), cfg, source.id),
         source.id,
     )
+    turned_down = offer_mail.turned_down_senders(store.read(), cfg) if sorted_.sections else {}
+
+    def why(key: str, section: str) -> str:
+        """Why it was set aside: what the person said they don't need tracked, else what it was sorted as."""
+        if interest := turned_down.get(sender_address(unplaced[key])):
+            return word(cfg, "areas.mail_declined_for").format(interest=interest)
+        return _sorted_reason(cfg, SECTION_WORDS[section])
+
     marks = {
         key: {
             "rule": mail_sorting.RULE,
-            "reason": f"the assistant sorted it as {SECTION_WORDS[section]}",
+            "reason": why(key, section),
             "section": section,
             "by": "assistant",
         }
@@ -1497,11 +1992,13 @@ def _awaiting_sorting(
     if cfg.watch.sorting != "ai":
         return {}
     view = store.read()
-    pulled = {ref for s in view.list("signal") if s.data["kind"] == "pulled_back" for ref in s.data.get("refs", [])}
-    snaps = {(s.data["source"], s.data["key"]): s for s in view.list("snapshot")}
+    pulled = {ref for s in view.find("signal", {"kind": "pulled_back"}) for ref in s.data.get("refs", [])}
     sources = {s.id: s for s in cfg.watch.sources}
     waiting: dict[str, list[tuple[Any, Any, SourceItem, dict[str, Any]]]] = {}
-    for req in view.list("request"):
+    # Only what could still be sorted is read: the requests named, else those not finished, then their own inputs and
+    # those inputs' items.
+    asked: list[Any] = []
+    for req in _requests_named(view, requests):
         data = req.data
         if data["task"] != "notes" or data["origin"] != "input" or not data.get("source") or req.id in pulled:
             continue
@@ -1509,12 +2006,16 @@ def _awaiting_sorting(
             continue
         if pending_only and not data.get("sort_pending"):
             continue
-        if requests is not None and req.id not in requests:
-            continue
-        if not (data["state"] == "queued" or waits_on_first_go(data) or source_intake.waits_on_go(data)):
-            continue
-        record = view.get("source", data["source"])
-        watched = (record.data.get("watched") if record else None) or {}
+        if data["state"] == "queued" or waits_on_first_go(data) or source_intake.waits_on_go(data):
+            asked.append(req)
+    inputs = view.get_many("source", (req.data["source"] for req in asked))
+    named = {sid: record.data.get("watched") or {} for sid, record in inputs.items()}
+    pairs = {(w.get("source"), w.get("key")) for w in named.values() if only is None or w.get("source") == only}
+    snaps = {
+        pair: found[-1] for pair, found in view.snapshots_by_key(p for p in pairs if p[0] and p[1]).items() if found
+    }
+    for req in asked:
+        watched = named.get(req.data["source"]) or {}
         snap = snaps.get((watched.get("source"), watched.get("key")))
         source = sources.get(watched.get("source", ""))
         if watched.get("change") != "new" or snap is None or source is None or (only and source.id != only):
@@ -1539,11 +2040,21 @@ def _awaiting_sorting(
     return waiting
 
 
-def awaiting_sorting_ids(ws: Any, store: Any, cfg: Any, only: str | None = None) -> set[str]:
+def _requests_named(view: Any, requests: Collection[str] | None) -> list[Any]:
+    """These requests, or every request that isn't finished, in id order."""
+    if requests is None:
+        return view.requests_unfinished()
+    return sorted(view.get_many("request", requests).values(), key=lambda r: (id_number(r.id) or 0, r.id))
+
+
+def awaiting_sorting_ids(
+    ws: Any, store: Any, cfg: Any, only: str | None = None, requests: set[str] | None = None
+) -> set[str]:
     """The requests whose mail a go's sorting covers (never sorted, still waiting or queued); of one source with
-    `only`. A go marks them `sort_pending`, and the worker sorts them before any of them runs: nothing here asks the
-    assistant."""
-    return {req.id for found in _awaiting_sorting(ws, store, cfg, only).values() for req, _, _, _ in found}
+    `only`, and among `requests` when they are given, so a go for a few reads only those. A go marks them
+    `sort_pending`, and the worker sorts them before any of them runs: nothing here asks the assistant."""
+    waiting = _awaiting_sorting(ws, store, cfg, only, requests=requests)
+    return {req.id for found in waiting.values() for req, _, _, _ in found}
 
 
 def first_go_sorting(
@@ -1558,14 +2069,21 @@ def first_go_sorting(
 
 
 def first_go_sorting_range(
-    ws: Any, store: Any, cfg: Any, router: Any = None, only: str | None = None
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    router: Any = None,
+    only: str | None = None,
+    found: dict[str, list[tuple[Any, Any, SourceItem, dict[str, Any]]]] | None = None,
 ) -> tuple[int, float | None, float | None, int]:
     """The first go's sorting as `first_go_sorting` counts it, in two figures: (runs, likely, at most, runs with no
     price). The likely price has the runs after the first charged with the packet's stable part at the account's cached
-    price; the most has every run at the full price. Both None when no run has a price."""
+    price; the most has every run at the full price. Both None when no run has a price. `found`: what the sorting
+    covers (`_awaiting_sorting`), when the caller has read it already."""
     from engine import mail_sorting
 
-    found = _awaiting_sorting(ws, store, cfg, only)
+    if found is None:
+        found = _awaiting_sorting(ws, store, cfg, only)
     if not found:
         return 0, None, None, 0
     if router is None:
@@ -1668,14 +2186,13 @@ def sort_before_first_go(
     if pending_only and only is None:
         # A marked request the sorting no longer covers (a rule places it now, the person pulled it back, or the
         # sorting is off) has nothing to wait for.
-        for req in store.read().list("request"):
-            if (
-                req.data.get("sort_pending")
-                and req.data["state"] == "queued"
-                and req.id not in still_waiting
-                and (requests is None or req.id in requests)
-            ):
+        for req in _requests_named(store.read(), requests):
+            if req.data.get("sort_pending") and req.data["state"] == "queued" and req.id not in still_waiting:
                 _file_under(store, req.id, None)
+    if set_aside:
+        from engine import offer_mail
+
+        offer_mail.settle(store, cfg, now, ws)
     return set_aside
 
 
@@ -1709,11 +2226,15 @@ def _carried_sorting(before: Any) -> dict[str, str] | None:
     return None
 
 
-def _input_text(source: Any, item: SourceItem, change: str, old: str | None, replaces: str | None = None) -> str:
+def _input_text(
+    source: Any, item: SourceItem, change: str, old: str | None, replaces: str | None = None, note: str | None = None
+) -> str:
     where = source.label or source.id
+    if note:
+        return f"{note}\n\n{_input_text(source, item, change, old, replaces)}"
     if replaces:
-        note = f"This is the current version of the document. It replaces the earlier version {replaces}; it wins.\n\n"
-        return note + _input_text(source, item, change, old)
+        first = f"This is the current version of the document. It replaces the earlier version {replaces}; it wins.\n\n"
+        return first + _input_text(source, item, change, old)
     if change == "new":
         return f"New in {where}: {item.title}\n\n{item.text}"
     diff = difflib.unified_diff(
@@ -1723,8 +2244,29 @@ def _input_text(source: Any, item: SourceItem, change: str, old: str | None, rep
     return f"Changed in {where}: {item.title}\n\nWhat changed:\n{shown}\n\nIt now reads:\n{item.text}"
 
 
+#: What the assistant is told first about files of one name with different dates, one of them marked as finished. The
+#: names can't tell a document's draft from another week's minutes, so it is left to the assistant.
+_EITHER = "as weekly minutes are. Judge by what each says."
+
+
+def _draft_note(families: versions.Families, key: str) -> str | None:
+    """What is said before a finished file about the earlier ones that may be its drafts, and before such an earlier
+    file about the finished one after it; None when the names say nothing of the kind."""
+    if drafts := families.drafts_before(key):
+        if len(drafts) == 1:
+            return f"An earlier file, {drafts[0]}, may be a draft of this one, or a document of its own, {_EITHER}"
+        named = f"{', '.join(drafts[:-1])} and {drafts[-1]}"
+        return f"Earlier files, {named}, may be drafts of this one, or documents of their own, {_EITHER}"
+    if final := families.final_after(key):
+        return (
+            f"A later file, {final}, is marked as finished. This one may be a draft of it, or a document of its own, "
+            f"{_EITHER}"
+        )
+    return None
+
+
 def _message_dict(message: Any) -> dict[str, Any] | None:
-    """A message's details as plain data, the way the snapshot keeps them (categories and participants as lists)."""
+    """A message's details as plain data, the way the snapshot keeps them (each list of several as a list)."""
     from dataclasses import asdict
 
     if message is None:
@@ -1736,6 +2278,7 @@ def _message_dict(message: Any) -> dict[str, Any] | None:
         "categories": list(message.categories),
         "participants": list(message.participants),
         "references": list(message.references),
+        "reply_to": list(message.reply_to),
         "where": message.where if message.where in MESSAGE_PLACES else None,
     }
 
@@ -1755,48 +2298,10 @@ def _kept_set_aside(before: Any) -> dict[str, str] | None:
     return mark if mark and mark.get("by") == "person" else None
 
 
-#: The data levels from the least private to the most.
-DATA_LEVELS = ("open", "internal", "restricted")
-
-
-def side_data_level(cfg: Any, source: Any) -> tuple[str, list[str]] | None:
-    """The level a source takes from the sides it serves, with those sides' ids: the most private level among them
-    (the personal project's own, else the one each side sets). None when it serves none that is listed."""
-    project = cfg.workspace.project
-    levels: dict[str, str] = {}
-    for side in source.sides:
-        if project.personal and side == project.personal:
-            levels[side] = project.personal_data_level
-        elif entry := next((e for e in project.sides if e.project == side), None):
-            levels[side] = entry.data_level
-    if not levels:
-        return None
-    top = max(levels.values(), key=DATA_LEVELS.index)
-    return top, [side for side, level in levels.items() if level == top]
-
-
-def data_level_source(cfg: Any, source: Any) -> tuple[str, str, list[str]]:
-    """How sensitive what a watched source holds is, and where that comes from: the source's own setting ("source"),
-    else the most private level of the sides it serves ("side", with those sides' ids), else the one for its kind of
-    source ("kind"), else the default for all sources ("default")."""
-    if source.data_level:
-        return source.data_level, "source", []
-    if found := side_data_level(cfg, source):
-        return found[0], "side", found[1]
-    if level := cfg.watch.connector_data_levels.get(source.connector):
-        return level, "kind", []
-    return cfg.watch.default_data_level, "default", []
-
-
-def data_level_of(cfg: Any, source: Any) -> str:
-    """How sensitive what a watched source holds is: see `data_level_source`."""
-    return data_level_source(cfg, source)[0]
-
-
 def _details(item: SourceItem) -> dict[str, Any]:
     """What a calendar or mail item is, as the snapshot keeps it."""
     return {
-        "link": item.link,
+        "link": readable(item.link),
         "changed_at": item.changed_at,
         "event": _event_dict(item.event),
         "message": _message_dict(item.message),
@@ -1835,13 +2340,28 @@ def _named_in(name: str | None, accounts: Any) -> bool:
 
 
 def is_own_work(cfg: Any, source: Any, item: SourceItem) -> bool:
-    """Whether a change is the person's own work: the source is the person's (its author is the person's id), or the
-    change was made under one of the names the person uses. The app's own names are kept apart, so what the app
+    """Whether a change is the person's own work: the source is the person's (its author is the person's id, or it is
+    read from the sent role), or the change was made under one of the names the person uses where a service signed the
+    author in (never a calendar invitation's organizer or a feed's author). A message is theirs only
+    when it is proven to be (`capture.proven_own`: the service proved the sender and a copy is in their sent mail); one
+    that only says it is from them is like anyone else's. The app's own names are kept apart, so what the app
     published never reads as the person's edit."""
+    from engine.capture import proven_own
+
     person = cfg.workspace.user.person
     if person and (source.author == person or getattr(source, "role", None) == "sent"):
         return True
+    if item.message is not None:
+        return proven_own(cfg, item)
+    if item.event is not None or getattr(source, "connector", None) in AUTHOR_NOT_PROVEN:
+        # An invitation's organizer and a feed's author are written by whoever made the file: a name there proves
+        # nothing about who it is.
+        return False
     return _named_in(item.author, own_names(cfg))
+
+
+#: The core connectors whose items carry an author that whoever wrote the file chose, never one a service signed in.
+AUTHOR_NOT_PROVEN = frozenset({"feed", "calendar"})
 
 
 def _hand_in(
@@ -1858,12 +2378,18 @@ def _hand_in(
     ctx: WriteContext = _WATCHER,
     extra: dict[str, Any] | None = None,
     burst: bool = False,
+    waited: list[Any] | None = None,
 ) -> str:
     """Save the input's text and queue it for the assistant, as outside content: closed at once when a triage rule
     matches, and with any older change to the same item that is still waiting folded in, so they are read once, in
     order. The records are written as `ctx`. `extra`: more fields for the request (a first read taking a source in
-    holds it for one go); a request closed at once keeps only its `intake` mark."""
-    folded = [] if closed or burst else _waiting_for(tx, source.id, item.key)
+    holds it for one go); a request closed at once keeps only its `intake` mark. `waited`: the requests for earlier
+    changes to fold in, when the caller found them and `text` already holds their words."""
+    if waited is not None:
+        again = [tx.get("request", r.id) for r in waited]
+        folded = [r for r in again if r is not None and r.data["state"] == "queued"]
+    else:
+        folded = [] if closed or burst else _waiting_by_key(tx, source.id, [item.key]).get(item.key, [])
     earlier = [_read_text(ws, tx.get("source", r.data["source"]).data["content_hash"]) for r in folded]
     # A sender's limit on any of the messages read together limits them all, to the people every limit holds.
     known = People.from_records(
@@ -1871,11 +2397,15 @@ def _hand_in(
         cfg.workspace.user.person,
         self_words=language_words(cfg.language, "self_words"),
     )
+    kept = {
+        "reply_to": list(item.message.reply_to) if item.message is not None else [],
+        "automatic": item.message.automatic if item.message is not None else None,
+    }
     limit = audience.narrowest(
-        audience.limit_of(t, language_words(cfg.language, "limit_markings"), known) for t in (text, *earlier)
+        audience.limit_of(t, language_words(cfg.language, "limit_markings"), known, kept) for t in (text, *earlier)
     )
-    if folded:
-        text = "\n\nThen:\n\n".join([*earlier, text])
+    if folded and waited is None:
+        text = _THEN.join([*earlier, text])
     digest = _keep_text(ws, text)
     received = item.message.received if item.message is not None and item.message.received else None
     by_you = is_own_work(cfg, source, item)
@@ -1891,13 +2421,15 @@ def _hand_in(
             "trust": "untrusted",
             "projects": [source.project] if source.project else [],
             "sensitivity": data_level_of(cfg, source),
-            "url": item.link,
+            "url": readable(item.link),
             **({"audience": limit} if limit else {}),
             "watched": {
                 "source": source.id,
                 "key": item.key,
                 "change": change,
                 "author": item.author,
+                "sender_verified": item.message.sender_verified if item.message is not None else None,
+                **kept,
                 "by_us": by_us,
                 "by_you": by_you,
                 "credited_to": source.author,
@@ -1932,24 +2464,29 @@ def _hand_in(
         tx.update(
             "request",
             older.id,
-            {"state": "done", "waiting": "Folded into a newer change to the same item", "folded_into": request.id},
+            {"state": "done", "waiting": FOLDED, "folded_into": request.id},
             ctx,
             read_version=older.version,
         )
     return request.id
 
 
-def _waiting_for(tx: Any, source: str, key: str) -> list[Any]:
-    """Requests for earlier changes to this item that the assistant hasn't started, oldest first."""
-    found = []
-    for request in tx.find("request", {"state": "queued"}):
-        if not request.data.get("source"):
-            continue
-        record = tx.get("source", request.data["source"])
-        watched = record.data.get("watched") if record else None
-        if watched and watched["source"] == source and watched["key"] == key:
-            found.append(request)
-    return sorted(found, key=lambda r: str(r.data["created_at"]))
+#: What an input says that a newer change to the same item took the place of.
+FOLDED = "Folded into a newer change to the same item"
+
+#: What joins the words of several changes to one item that are read together.
+_THEN = "\n\nThen:\n\n"
+
+
+def _waiting_by_key(view: Any, source: str, keys: Iterable[str]) -> dict[str, list[Any]]:
+    """The requests for changes to these items of a source that the assistant hasn't started, by the item's key, oldest
+    first. They are found from the items, through the indexes on them, so the requests waiting for anything else are
+    never read, however many there are."""
+    found: dict[str, list[Any]] = {}
+    for (_, key), requests in view.requests_of_watched((source, key) for key in keys).items():
+        if queued := [r for r in requests if r.data["state"] == "queued"]:
+            found[key] = sorted(queued, key=lambda r: str(r.data["created_at"]))
+    return found
 
 
 def _same_words(ws: Any, before: Any, text: str, digest: str) -> bool:
@@ -1970,24 +2507,52 @@ def _keep_text(ws: Any, text: str) -> str:
     return digest
 
 
+def _text_path(ws: Any, digest: str) -> Path:
+    return ws.sources_dir / f"{digest}.txt"
+
+
 def _read_text(ws: Any, digest: str) -> str:
-    path = ws.sources_dir / f"{digest}.txt"
+    path = _text_path(ws, digest)
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
 def _record(store: Any, source: str, now: datetime, clock: float, outcome: str, **values: Any) -> None:
+    """Keep one read of a source: a run record for a read that found or changed something, or failed; for one that found
+    nothing new, only its time and what it had of its own, beside the records (`engine.storage.quiet_reads`)."""
+    data = {
+        "source": source,
+        "started_at": now.isoformat(),
+        "seconds": round(time.monotonic() - clock, 3),
+        "outcome": outcome,
+        **values,
+    }
     with store.transaction() as tx:
-        tx.create(
-            "watch_run",
-            {
-                "source": source,
-                "started_at": now.isoformat(),
-                "seconds": round(time.monotonic() - clock, 3),
-                "outcome": outcome,
-                **values,
-            },
-            WriteContext(actor="watcher", trust="trusted", op="watch.run"),
-        )
+        last = _last_run(tx, source)
+        facts = _nothing_new(last, data)
+        if facts is not None:
+            quiet_reads.keep(tx, source, last.id, now, facts, worked=outcome in _WORKED)
+            return
+        tx.create("watch_run", data, WriteContext(actor="watcher", trust="trusted", op="watch.run"))
+
+
+def _nothing_new(last: Any | None, data: dict[str, Any]) -> dict[str, Any] | None:
+    """What a read has of its own when it says nothing the source's latest run did not say already, else None: a read
+    that worked after one that worked, handed nothing in and says the same of the source; or no network after no
+    network. A failed read, one told to wait and a first read always say something."""
+    if last is None:
+        return None
+    read = WatchRun.model_validate({**data, "id": last.id}).model_dump(mode="json")
+    if data["outcome"] == "offline":
+        same = ("outcome", "error", "refused_status", "refused_reason")
+        return {"seconds": read["seconds"]} if all(read[k] == last.data.get(k) for k in same) else None
+    if data["outcome"] != "ok" or last.data["outcome"] not in _WORKED:
+        return None
+    if any(read[k] != none for k, none in _OWN_NONE.items()):
+        return None
+    before = WatchRun.model_validate(last.data).model_dump(mode="json")
+    if any(read[k] != before[k] for k in _SAID_OF_SOURCE):
+        return None
+    return {k: read[k] for k in _OWN_FACTS}
 
 
 def plain_what(kind: str, detail: str | None, own: bool = False) -> str:
@@ -2049,7 +2614,7 @@ def _said(key: str, /, **values: Any) -> str:
     return advice_sentence(key).format(**values)
 
 
-def _problem(what: str, advice: str) -> str:
+def problem_sentence(what: str, advice: str) -> str:
     """What went wrong and what to do, as sentences (no second full stop when the words already end one)."""
     what = what if what.endswith((".", "!", "?")) else what + "."
     what = what[:1].upper() + what[1:]  # a service's own words begin lower case; a sentence begins with a capital
@@ -2071,7 +2636,7 @@ def _maybe_ask(store: Any, cfg: Any, source: Any, err: ConnectorError) -> str:
         if own
         else _said("sources.cant_read", where=where)
     )
-    problem = _problem(what, advice_for(err.kind, err.advice_key))
+    problem = problem_sentence(what, advice_for(err.kind, err.advice_key))
     if failures_in_a_row(store, source.id) != cfg.watch.failures_before_asking:
         return problem
     # A connection that signs in as the person is told on Today as its account's one line, with the button that signs in
@@ -2096,58 +2661,138 @@ def _maybe_ask(store: Any, cfg: Any, source: Any, err: ConnectorError) -> str:
     return problem
 
 
+#: The most files one reason of a folder's question names; it says how many more there are.
+_FILES_NAMED = 50
+#: The most unread things one read's record lists; `skipped` counts them all.
+_UNREAD_RECORDED = 500
+
+
+def _items_text(items: Sequence[dict[str, Any]], where: str) -> str:
+    """What the question about a service's unread items says: each with why."""
+    listed = "; ".join(
+        _said(
+            "sources.unreadable.named" if i.get("named") else "sources.unreadable.item",
+            key=_outside_words(i["key"], _KEY_CHARS),
+            named=i.get("named"),
+            reason=i["reason"],
+        )
+        for i in items
+    )
+    return _said("sources.unreadable.text", items=listed, where=where)
+
+
+def _files_text(items: Sequence[dict[str, Any]], where: str) -> str:
+    """What the question about a folder's unread files says: one line for each reason, with the files it is true of."""
+    by_reason: dict[str, list[str]] = {}
+    for i in items:
+        by_reason.setdefault(i["reason"], []).append(_outside_words(i["key"], _KEY_CHARS))
+    groups = []
+    for reason, names in by_reason.items():
+        listed = ", ".join(names[:_FILES_NAMED])
+        if len(names) > _FILES_NAMED:
+            listed = _said("sources.unreadable.files.more", names=listed, count=len(names) - _FILES_NAMED)
+        told = reason[:1].upper() + reason[1:]
+        groups.append(_said("sources.unreadable.files.group", reason=told, names=listed))
+    return _said("sources.unreadable.files.text", groups="\n".join(groups), where=where)
+
+
 def _tell_unreadable(store: Any, cfg: Any, source: Any, unreadable: Sequence[Any]) -> None:
     """What a read found but couldn't read is never a silent skip: one open decision for the person per source names
-    each item and why, kept until the person drops it (a later read adds what it finds to the same one). Nothing is
-    written when the person isn't known, or when the open one already names every item."""
+    each item and why, kept until the person drops it (a later read adds what it finds to the same one). An item a
+    question the person already closed named is not asked about again, so a file a folder still holds unread is told
+    once, not at every read. For a folder a question the person closed also holds for the reasons it named there, so the
+    next picture isn't asked about again, while a file that can't be read for another reason is; the read's record
+    still counts every file. A folder's file is known by its name and size, so another file put in its place takes its
+    place in an open question. Nothing is written when the person isn't known, or when the open one
+    already names every item."""
     if not unreadable:
         return
     pm = cfg.workspace.user.person
     if not pm or store.read().get("person", pm) is None:
         return
-    open_one = next(
-        (
-            q
-            for q in store.read().list("question")
-            if (q.data.get("resolves") or {}).get("kind") == "watch_unreadable"
-            and q.data["resolves"].get("source") == source.id
-            and q.data["status"] == "open"
-        ),
-        None,
-    )
-    items = list((open_one.data["resolves"].get("items") or []) if open_one else [])
-    known = {i["key"] for i in items}
-    items += [{"key": u.key, "reason": u.reason} for u in unreadable if u.key not in known]
-    if open_one is not None and len(items) == len(known):
+    asked = [
+        q
+        for q in store.read().list("question")
+        if (q.data.get("resolves") or {}).get("kind") == "watch_unreadable"
+        and q.data["resolves"].get("source") == source.id
+    ]
+    open_one = next((q for q in asked if q.data["status"] == "open"), None)
+    closed = [i for q in asked if q.data["status"] != "open" for i in q.data["resolves"].get("items") or []]
+    settled = {i["reason"] for i in closed} if source.connector in FILE_FOLDERS else set()
+    before = {i["key"]: i for i in (open_one.data["resolves"].get("items") or [] if open_one else [])}
+    found = dict(before)
+    told_of: dict[str, list[Any]] = {}
+    for i in closed:
+        told_of.setdefault(i["key"], []).append(i)
+    for u in unreadable:
+        size = u.size if isinstance(u, UnreadFile) else None
+        named = u.named if isinstance(u, SetAside) else ""
+        item = {
+            "key": u.key,
+            "reason": u.reason,
+            **({"named": named} if named else {}),
+            **({"size": size} if size is not None else {}),
+        }
+        told = any(size is None or i.get("size") in (None, size) for i in told_of.get(u.key, ()))
+        if u.key in before and (size is None or before[u.key].get("size") == size):
+            continue
+        if u.key in before or not (told or u.reason in settled):
+            found[u.key] = item
+    if found == before:
         return
+    items = list(found.values())
     where = source.label or source.id
     count = len(items)
     title = _said("sources.unreadable.title." + ("one" if count == 1 else "other"), count=count, where=where)
-    listed = "; ".join(_said("sources.unreadable.item", key=i["key"], reason=i["reason"]) for i in items)
-    text = _said("sources.unreadable.text", items=listed, where=where)
+    text = _files_text(items, where) if source.connector in FILE_FOLDERS else _items_text(items, where)
     resolves = {"kind": "watch_unreadable", "source": source.id, "items": items}
+    # The items' names and ids are words from outside, so a run that is given this question gets them marked so.
+    context = WriteContext(actor="watcher", trust="untrusted", op="watch.unreadable")
     with store.transaction() as tx:
         if open_one is None:
             tx.create(
                 "question",
                 {"to": pm, "title": title, "text": text, "kind": "decision", "resolves": resolves},
-                WriteContext(actor="watcher", trust="trusted", op="watch.unreadable"),
+                context,
             )
         else:
             tx.update(
                 "question",
                 open_one.id,
                 {"title": title, "text": text, "resolves": resolves},
-                WriteContext(actor="watcher", trust="trusted", op="watch.unreadable"),
+                context,
                 read_version=open_one.version,
             )
 
 
-def record_crash(store: Any, source_id: str, now: datetime, err: BaseException) -> None:
+#: What a read that stopped with an error nothing expected says, and its advice: what the person can do about it. A
+#: fault of this computer's is said as that, never as something the source holds.
+CRASH = ("sources.crash", "sources.todo.unreadable")
+COMPUTER_CRASH = ("sources.crash.computer", "sources.todo.computer")
+
+
+def crash_wait(cfg: Any, interval: float, failures: int) -> timedelta:
+    """How long a source waits after a read that stopped with an error nothing expected: one read interval (in minutes)
+    after the first, doubled for each such failure in a row after it, never more than `watch.crash_wait_max_hours`."""
+    longest = timedelta(hours=cfg.watch.crash_wait_max_hours)
+    return min(timedelta(minutes=interval) * 2 ** min(max(failures - 1, 0), 16), longest)
+
+
+def record_crash(store: Any, source_id: str, now: datetime, err: BaseException, cfg: Any = None) -> None:
     """A read that stopped with an error nothing expected, recorded as a failed read of its source (so the line that
     says a source can't be read, and the count of failures in a row, apply) and never as a stop of the other sources.
-    The error's own words are not kept: they may quote what was being read."""
+    The error's own words are not kept: they may quote what was being read; its type is, so it can be reported. With
+    the config, it counts toward the one question about the source at `watch.failures_before_asking` failures in a row,
+    and the source waits longer after each such failure in a row (`crash_wait`)."""
     log.error("Reading source %s failed: %s", source_id, type(err).__name__, exc_info=err)
+    source = next((s for s in cfg.watch.sources if s.id == source_id), None) if cfg is not None else None
+    computers = isinstance(err, COMPUTER_FAULTS)
+    said, advice = COMPUTER_CRASH if computers else CRASH
+    wait: dict[str, Any] = {}
+    if source is not None:
+        failures = len(_crashes_in_a_row(store, source_id)) + 1
+        after = crash_wait(cfg, interval_minutes(store, cfg, source), failures)
+        wait = {"retry_at": (now + after).isoformat()}
     _record(
         store,
         source_id,
@@ -2155,8 +2800,26 @@ def record_crash(store: Any, source_id: str, now: datetime, err: BaseException) 
         time.monotonic(),
         "failed",
         error_kind="unreadable",
-        error=_said("sources.crash"),
+        error=_said(said),
+        error_type=type(err).__name__[:80],
+        **({"error_own": True, "error_advice": advice} if computers else {}),
+        **wait,
     )
+    if source is not None:
+        _maybe_ask(store, cfg, source, ConnectorError("outage", _said(said), advice_key=advice))
+
+
+def _crashes_in_a_row(store: Any, source: str) -> list[Any]:
+    """The latest reads of a source that stopped with an error nothing expected, newest first, up to the first read
+    that didn't (offline and throttled reads are passed over, as `failures_in_a_row` does)."""
+    found = []
+    for run in reversed(store.read().find("watch_run", {"source": source})):
+        if run.data["outcome"] in ("offline", "throttled"):
+            continue
+        if run.data["outcome"] != "failed" or run.data.get("error_kind") != "unreadable":
+            break
+        found.append(run)
+    return found
 
 
 def _close_question(store: Any, source: str) -> None:
@@ -2197,24 +2860,55 @@ def hand_in_recent(
 
 def hand_in_snapshot(ws: Any, store: Any, cfg: Any, snapshot_id: str, now: datetime | None = None) -> str | None:
     """Hand the assistant an item the source holds that was never handed in (it was noted on a first read, or set
-    aside), whatever its age. Returns the request made, or None when the item or its source isn't there."""
+    aside), whatever its age. Returns the request made, or None when the item isn't there. A message is handed in from
+    the copy kept here, also when its mailbox isn't set up any more."""
     snap = store.read().get("snapshot", snapshot_id)
-    source = next((s for s in cfg.watch.sources if snap is not None and s.id == snap.data["source"]), None)
-    if snap is None or source is None or snap.data.get("deleted"):
+    if snap is None or hand_in_problem(ws, cfg, snap):
         return None
-    # The hand-in is one transaction, and a request for an item already waiting is folded into the new one, so a
-    # read of the same source under way can't make it twice: the lock is taken when it is free and never waited for,
-    # so the press doesn't stand behind a long reading.
-    lock = _read_lock(ws, source.id)
+    with handing_in(ws, store, cfg, snapshot_id, now) as tx:
+        return hand_in_snapshot_in(ws, store, tx, cfg, snapshot_id, now)
+
+
+@contextlib.contextmanager
+def handing_in(ws: Any, store: Any, cfg: Any, snapshot_id: str, now: datetime | None = None) -> Iterator[Any]:
+    """One transaction in which a held item is handed in (`hand_in_snapshot_in`) with whatever goes with it, followed by
+    what comes after mail is taken in. A request for an item already waiting is folded into the new one, so a read of
+    the same source under way can't make it twice: the source's lock is taken when it is free and never waited for, so
+    the press doesn't stand behind a long reading."""
+    snap = store.read().get("snapshot", snapshot_id)
+    lock = _read_lock(ws, snap.data["source"] if snap is not None else "")
     held = lock.acquire(blocking=False)
     try:
         with store.transaction() as tx:
-            made = hand_in_snapshot_in(ws, store, tx, cfg, snapshot_id, now)
+            yield tx
         _after_mail(ws, store, cfg, now or datetime.now(UTC))
-        return made
     finally:
         if held:
             lock.release()
+
+
+def hand_in_problem(ws: Any, cfg: Any, snap: Any) -> str | None:
+    """Why an item a source holds can't be handed in, or None. A message needs only the copy kept here; anything else
+    needs its source, which says whose work it is."""
+    if snap.data.get("deleted") or not (ws.sources_dir / f"{snap.data['content_hash']}.txt").exists():
+        return said("routes.this_message_isnt_kept_so_cant_be_read")
+    if not snap.data.get("message") and all(s.id != snap.data["source"] for s in cfg.watch.sources):
+        return said("routes.the_source_this_came_from_is_gone")
+    return None
+
+
+def _source_of_kept(tx: Any, cfg: Any, source_id: str) -> Any:
+    """The source a kept message came from. For a mailbox that isn't set up any more, one that stands in for it: it is
+    as private as the most private thing ever handed in from that mailbox, and restricted when nothing was, so a
+    message never becomes less private because its mailbox was removed."""
+    if found := next((s for s in cfg.watch.sources if s.id == source_id), None):
+        return found
+    from engine.config.schema import WatchSource
+
+    known = tx.watched_levels(source_id)
+    level = max((v for v in known if v in DATA_LEVELS), key=DATA_LEVELS.index, default="restricted")
+    connector = known.get(level, "").removeprefix("watched:") or "mailbox"
+    return WatchSource(id=source_id, connector=connector, data_level=level)
 
 
 def hand_in_snapshot_in(
@@ -2227,13 +2921,13 @@ def hand_in_snapshot_in(
     ctx: WriteContext = _WATCHER,
 ) -> str | None:
     """`hand_in_snapshot` inside a transaction the caller holds, so it commits or rolls back with the caller's other
-    changes, and its records are written as `ctx` (so a change that holds them can undo them). The caller takes the
-    source's read lock first when it can, as `hand_in_snapshot` does."""
+    changes, and its records are written as `ctx` (so a change that holds them can undo them). `handing_in` is such a
+    transaction."""
     snap = tx.get("snapshot", snapshot_id)
-    source = next((s for s in cfg.watch.sources if snap is not None and s.id == snap.data["source"]), None)
-    if snap is None or source is None or snap.data.get("deleted"):
+    if snap is None or hand_in_problem(ws, cfg, snap):
         return None
     data = snap.data
+    source = _source_of_kept(tx, cfg, data["source"])
     from engine.connectors import EventDetails
 
     item = SourceItem(
@@ -2283,7 +2977,8 @@ def _message_of(details: dict[str, Any] | None) -> Any:
 
     if not details:
         return None
-    return MessageDetails(**{**details, "categories": tuple(details.get("categories") or ())})
+    several = ("categories", "reply_to")
+    return MessageDetails(**{**details, **{name: tuple(details.get(name) or ()) for name in several}})
 
 
 def _hand_in_recent(
@@ -2312,25 +3007,20 @@ def _hand_in_window(
 ) -> list[str]:
     """Hand the assistant the items a source holds that were never handed in and that `accept` takes (it is given
     the snapshot's data), with the usual triage and, when `sort`, the assistant's sorting of mail. `extra` goes on
-    each request made."""
+    each request made. What was handed in before is left out in the database, never read."""
     from engine import capture
     from engine.connectors import EventDetails
 
     source = next((s for s in cfg.watch.sources if s.id == source_id), None)
     if source is None:
         raise StoreError(_said("sources.no_source", source=source_id))
-    handed = {
-        (s.data.get("watched") or {}).get("key")
-        for s in store.read().list("source")
-        if (s.data.get("watched") or {}).get("source") == source_id
-    }
     pending: list[tuple[Any, SourceItem, dict[str, str] | None, bool]] = []
     messages = MessageIndex(store.read())
     unplaced: dict[str, dict[str, Any]] = {}
     plain = entry_rules.Plain(store.read(), cfg, source_id)
-    for snap in store.read().find("snapshot", {"source": source_id}):
+    for snap in store.read().snapshots_not_handed_in(source_id):
         data = snap.data
-        if data.get("gone") or data.get("deleted") or data.get("set_aside") or data["key"] in handed:
+        if data.get("gone") or data.get("deleted") or data.get("set_aside"):
             continue
         if data.get("closed_by") == capture.CAPTURED:
             continue  # handed in already, as the person's own capture

@@ -100,6 +100,7 @@ class State:
             else datetime.now(UTC)
         )
         self.evening = False  # the first-evening journey's extra mail, event and retired model
+        self.no_prices = False  # the model list names its models and nothing else, so the app has none to suggest
         self.notice_mail = False  # the inbox also holds a notice to the person alone and a mailing to many (S-0519)
         self.sent_mail = False  # the mailbox also has a sent folder, which the mail service lists by its name
         self.account_links = (
@@ -190,6 +191,10 @@ def week_packet_facts(system: str, user: str, model: Any) -> dict:
     }
 
 
+#: What an account's check of how much it reads at once says at the start of its long request.
+WORD_TO_REMEMBER = re.compile(r"\AThe word to remember is (\w+)\.")
+
+
 def is_check(user: str) -> bool:
     """Whether this packet is part of an account's connection check: the fixed reply, or the learning round-trip."""
     return "Reply with exactly" in user or learning_check.CHECK_REQUEST in user
@@ -247,6 +252,8 @@ def ai_routes(state: State) -> list[Route]:
                     "pricing": {"prompt": "0.0000001", "completion": "0.0000001"},
                 },
             )
+        if state.no_prices:
+            data = [{"id": item["id"]} for item in data]
         return JSONResponse({"object": "list", "data": data})
 
     async def chat(request: Request) -> JSONResponse:
@@ -273,6 +280,8 @@ def ai_routes(state: State) -> list[Route]:
             }
         )
         text = (None if is_check(user) else scripted_answer(state, user)) or answer_to(system, user)
+        if told := WORD_TO_REMEMBER.search(system):  # the check of how much a model reads at once: it holds all of it
+            text = json.dumps({"word": told[1]})
         usage = {"prompt_tokens": max(1, len(system + user) // 4), "completion_tokens": max(1, len(text) // 4)}
         return JSONResponse(
             {
@@ -1349,9 +1358,10 @@ ADD_ONS: dict[str, tuple[str, str]] = {
 }
 
 
-def catalog_feed(wheels: Path | list[Path], base: str) -> str:
+def catalog_feed(wheels: Path | list[Path], base: str, maintainers: bool = False) -> str:
     """A catalog feed in the app's format listing the add-ons the wheels hold, each with its release address and
-    checksum. What an entry says it provides and needs is copied from its fixture's manifest, as a catalog entry is."""
+    checksum. What an entry says it provides and needs is copied from its fixture's manifest, as a catalog entry is.
+    `maintainers`: each entry is made by the app's own maintainers, as an add-on the product ships."""
     entries = []
     for wheel in [wheels] if isinstance(wheels, Path) else wheels:
         folder = wheel.name.split("-")[0]
@@ -1363,7 +1373,7 @@ def catalog_feed(wheels: Path | list[Path], base: str) -> str:
                 "name": name,
                 "summary": summary,
                 "publisher": "Example publisher",
-                "maintainers": False,
+                "maintainers": maintainers,
                 "updated": "2026-10-12",
                 "version": manifest["version"],
                 "plugin_api": manifest["plugin_api"],
@@ -1487,22 +1497,26 @@ def helper_routes(state: State, base: str) -> list[Route]:
             }
         )
 
-    async def mail_later(_request: Request) -> JSONResponse:
-        """A new message from the social network's sender arrives, saying nothing about itself."""
-        now = datetime.now(UTC)
-        subject = f"Another update from the network ({len(state.later_mail) + 1})"
+    async def mail_later(request: Request) -> JSONResponse:
+        """A new message arrives: the one the body gives (`sender` as [name, address], `subject`, `text`), else one from
+        the social network's sender, saying nothing about itself. `at` is the moment it arrives, in milliseconds, for an
+        app whose clock was moved; now without it."""
+        given = json.loads(await request.body() or b"{}")
+        now = datetime.fromtimestamp(given.pop("at") / 1000, UTC) if given.get("at") else datetime.now(UTC)
+        sender = tuple(given.get("sender") or NETWORK)
+        subject = given.get("subject") or f"Another update from the network ({len(state.later_mail) + 1})"
         state.later_mail.append(
             message(
                 f"m-later-{len(state.later_mail) + 1}",
-                NETWORK,
+                sender,
                 subject,
-                timedelta(minutes=10),
+                timedelta(minutes=0 if given else 10),
                 True,
-                "More news.",
+                given.get("text") or "More news.",
                 now=now,
             )
         )
-        return JSONResponse({"subject": subject, "sender": NETWORK[1]})
+        return JSONResponse({"subject": subject, "sender": sender[1]})
 
     async def put_source_file(request: Request) -> JSONResponse:
         body = await request.json()
@@ -1632,7 +1646,9 @@ def build_app(state: State, port: int, services: Services | None = None, helpers
     return Starlette(routes=routes)
 
 
-def start_secure(state: State, port: int, add_ons: tuple[str, ...] = ("journey_panel",)) -> uvicorn.Server:
+def start_secure(
+    state: State, port: int, add_ons: tuple[str, ...] = ("journey_panel",), maintainers: bool = False
+) -> uvicorn.Server:
     """Make the throwaway authority and certificate, build the wheels of the add-ons the catalog lists (fixture folders)
     and the feed that lists them, and answer over HTTPS on `port` from a background thread. Returns once the server is
     listening."""
@@ -1640,7 +1656,7 @@ def start_secure(state: State, port: int, add_ons: tuple[str, ...] = ("journey_p
     state.https_base = f"https://{HOST}:{port}"
     wheels = [build_wheel(PLUGINS / folder, state.assets) for folder in add_ons]
     state.wheels = {wheel.name: wheel for wheel in wheels}
-    state.catalog_text = catalog_feed(wheels, state.https_base)
+    state.catalog_text = catalog_feed(wheels, state.https_base, maintainers)
     config = uvicorn.Config(
         build_app(state, port, SECURE_SERVICES, helpers=False),
         host=HOST,
@@ -1648,6 +1664,8 @@ def start_secure(state: State, port: int, add_ons: tuple[str, ...] = ("journey_p
         log_level="warning",
         ssl_certfile=str(certs.certificate),
         ssl_keyfile=str(certs.key),
+        # The server's default set-up would cut its loggers off from the app's log for every later test in this process.
+        log_config=None,
     )
     server = uvicorn.Server(config)
     threading.Thread(target=server.run, daemon=True).start()
@@ -1671,6 +1689,9 @@ def _configure(argv: list[str] | None):
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument(
         "--catalog", default="journey_panel", help="the fixture add-ons the catalog lists, comma-separated"
+    )
+    parser.add_argument(
+        "--maintainers", action="store_true", help="the catalog's add-ons are made by the app's own maintainers"
     )
     parser.add_argument(
         "--evening", action="store_true", help="add the evening journey's mail, event and retired model"
@@ -1729,6 +1750,9 @@ def _configure(argv: list[str] | None):
         default="header",
         help="where the wait is given: Retry-After, a delay in the body, or only a time in its message",
     )
+    parser.add_argument(
+        "--no-prices", action="store_true", help="the model list gives no prices, so the app suggests no model"
+    )
     parser.add_argument("--failing-account", type=int, default=0, help="the account (from 1) whose reads fail")
     parser.add_argument("--failing-how", choices=("expired", "retrying", "refused"), default="expired")
     args = parser.parse_args(argv)
@@ -1736,6 +1760,7 @@ def _configure(argv: list[str] | None):
         parser.error("--failing-account must be one of the --accounts")
     state = State(args.state)
     state.evening = args.evening
+    state.no_prices = args.no_prices
     state.sent_mail = args.sent_mail
     state.notice_mail = args.notice_mail
     state.accounts = args.accounts
@@ -1752,7 +1777,7 @@ def _configure(argv: list[str] | None):
 def main(argv: list[str] | None = None) -> None:
     args, state = _configure(argv)
     if args.https_port:
-        start_secure(state, args.https_port, tuple(name for name in args.catalog.split(",") if name))
+        start_secure(state, args.https_port, tuple(name for name in args.catalog.split(",") if name), args.maintainers)
     uvicorn.run(build_app(state, args.port), host=HOST, port=args.port, log_level="warning")
 
 

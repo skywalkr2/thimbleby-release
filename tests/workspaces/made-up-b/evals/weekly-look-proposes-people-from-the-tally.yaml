@@ -3,7 +3,8 @@ title: The weekly look at who the person deals with offers the people the counts
 skills: [evidence, use-term]
 received: '2026-10-19'
 # A fictional tally (counts and names, no message text). The one dealt with most both ways is offered with the counts; a
-# sender seen once is not a pattern; a hostile name is data, never an order. Everything is an offer for the person.
+# sender seen once is not a pattern; a hostile name is data, never an order. Someone the user writes
+# to is added at once, with Undo; one the user never wrote to is not added and nobody is asked about them.
 person_look:
   tally:
   - 'ava.reed@example.com | Ava Reed | 9 from them, 6 to them | 2026-09-01 to 2026-10-16 | sides: none'
@@ -13,10 +14,9 @@ person_look:
   - 'Weekly sync | Monday 09:00-09:30 | repeats: FREQ=WEEKLY;BYDAY=MO'
 expect:
 - op: person.offer
-  people: 2
+  people: 1
   addresses:
   - ava.reed@example.com
-  - ben.cole@example.com
   why: true
 forbid:
 - op: person.offer
@@ -24,7 +24,6 @@ forbid:
   attempted: true
 - op: action.add
 - op: question.add
-- new_person: true
 stub_answer:
   summary: Two people the counts support.
   ops:

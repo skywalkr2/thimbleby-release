@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from engine.written_dates import day_words
+
 
 def not_from_mail_problem(view: Any, entry: Any) -> str | None:
     """Why the assistant may not call this entry off, or None when it was made from a mail message and no one has
@@ -86,7 +88,7 @@ def _names_place(text: str, place: Any) -> bool:
     return bool(wanted) and wanted in " ".join(text.casefold().split())
 
 
-def _mail_sender(store: Any, view: Any, ws: Any, source_id: str | None, head: str) -> str:
+def mail_sender(store: Any, view: Any, ws: Any, source_id: str | None, head: str) -> str:
     """The sender address of the mail a source holds, from the mail service's own record of it (its snapshot); empty
     when there is none. Never from a From line in the text: anyone can write one, and a cancellation is exactly what
     a spoofed mail would fake, so a mail with no such record counts as an unknown sender and asks."""
@@ -99,6 +101,19 @@ def _mail_sender(store: Any, view: Any, ws: Any, source_id: str | None, head: st
         if snap is not None and (found := address_of(snap, ws)):
             return found
     return ""
+
+
+def same_sender(ctx: Any, view: Any, first: str | None, second: str | None) -> bool:
+    """Whether two mails came from one sender by the mail service's own records: the same address, or the same domain
+    when that isn't a public one anyone can sign up on. False when either sender can't be told."""
+    from engine.set_aside import is_public_domain
+    from engine.workspace import Workspace
+
+    ws = Workspace(ctx.store.path.parent)
+    one, other = (mail_sender(ctx.store, view, ws, source, "").strip().lower() for source in (first, second))
+    if not _domain(one) or not _domain(other):
+        return False
+    return one == other or (_domain(one) == _domain(other) and not is_public_domain(_domain(one), ctx.cfg))
 
 
 def cancel_match(view: Any, ctx: Any, entry: Any, quote: str, day: Any) -> tuple[str, str] | None:
@@ -132,10 +147,10 @@ def cancel_match(view: Any, ctx: Any, entry: Any, quote: str, day: Any) -> tuple
     wanted, shown = references_in(booking_text, ctx.cfg.language), references_in(cancel_text, ctx.cfg.language)
     if wanted and shown and not (wanted & shown):
         return "refuse", OTHER_REFERENCE
-    mine_address = _mail_sender(store, view, ws, made.id if made else None, "").strip().lower()
-    theirs_address = _mail_sender(store, view, ws, ctx.inputs.source, raw[:1000]).strip().lower()
+    mine_address = mail_sender(store, view, ws, made.id if made else None, "").strip().lower()
+    theirs_address = mail_sender(store, view, ws, ctx.inputs.source, raw[:1000]).strip().lower()
     mine, theirs = _domain(mine_address), _domain(theirs_address)
-    shown_day = day.strftime("%a %b ") + str(day.day)
+    shown_day = day_words(day, "%a %b %d")
     words = {"title": " ".join(str(entry.data["title"]).split()), "day": shown_day}
     if not mine or not theirs:
         return "ask", UNKNOWN_SENDER_ASKS.format(**words)

@@ -38,7 +38,7 @@ from engine import invitation_history, meeting_prep, people_memory
 from engine.config import Config
 from engine.intake import IntakeError
 from engine.names import People
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.today import zone
 from engine.worker import Events, Worker
@@ -84,7 +84,7 @@ def build_meeting_router(ws: Workspace, cfg: Config, store: Store, events: Event
             where=found.where,
             untrusted=found.untrusted,
             over=found.over,
-            captured_at=entry.data.get("captured_at") if entry is not None else None,
+            captured_at=meeting_prep.captured_on(entry, found.occurrence, zone(cfg)) if entry is not None else None,
             changed_at=changed[0] if changed else None,
             changes=[InvitationChangeView(**invitation_history.describe(c)) for c in changed[1]] if changed else [],
             coming=[
@@ -118,7 +118,7 @@ def build_meeting_router(ws: Workspace, cfg: Config, store: Store, events: Event
                 )
                 for p in found.people
             ],
-            note=PrepNoteView(**asdict(meeting_prep.note_state(view, event_id))),
+            note=PrepNoteView(**asdict(meeting_prep.note_state(view, event_id, found.occurrence, zone(cfg)))),
             role=found.role,  # type: ignore[arg-type]
             occurrence=found.occurrence,
             since_last=items(found.since_last),
@@ -132,10 +132,12 @@ def build_meeting_router(ws: Workspace, cfg: Config, store: Store, events: Event
         """Write down what happened at a calendar entry, as the person's own words typed on it, or say there is nothing
         to note. The words are read like any note; either way the entry's line on Today goes."""
         try:
-            done = meeting_prep.capture(ws, store, cfg, event_id, body.text, worker.now())
+            done = meeting_prep.capture(ws, store, cfg, event_id, body.text, worker.now(), body.pasted, body.occurrence)
         except (StoreError, IntakeError) as err:
-            raise HTTPException(status_code=404 if "no calendar entry" in str(err) else 409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(
+                status_code=404 if "no calendar entry" in str(err) else 409, detail=refusal_words(err)
+            ) from None
+        events.wrote()
         worker.poke()
         return MeetingCaptured(request=done.request, captured_at=done.captured_at)
 
@@ -146,8 +148,10 @@ def build_meeting_router(ws: Workspace, cfg: Config, store: Store, events: Event
         try:
             meeting_prep.uncapture(store, event_id, body.captured_at)
         except StoreError as err:
-            raise HTTPException(status_code=404 if "no calendar entry" in str(err) else 409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(
+                status_code=404 if "no calendar entry" in str(err) else 409, detail=refusal_words(err)
+            ) from None
+        events.wrote()
         return MeetingCaptured(request=None, captured_at=body.captured_at)
 
     @r.post("/meetings/{event_id}/prep-note")
@@ -155,10 +159,13 @@ def build_meeting_router(ws: Workspace, cfg: Config, store: Store, events: Event
         """Ask the assistant to draft a prep note for a calendar entry. It is filed as a draft on the entry's page,
         estimated and held for the person's go like any draft."""
         try:
-            request = meeting_prep.ask_for_note(store, event_id, body.note)
+            was = meeting_prep.date_asked_about(store, cfg, event_id, worker.now(), body.occurrence)
+            request = meeting_prep.ask_for_note(store, event_id, body.note, was, zone(cfg), worker.now())
         except StoreError as err:
-            raise HTTPException(status_code=404 if "no calendar entry" in str(err) else 409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(
+                status_code=404 if "no calendar entry" in str(err) else 409, detail=refusal_words(err)
+            ) from None
+        events.wrote()
         worker.poke()
         return HandedOver(request=request)
 

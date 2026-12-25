@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { fakeApi, renderApp } from "../test-utils";
+import { fakeApi, renderApp, statusFixture } from "../test-utils";
 import { setSideChoice } from "../lib/sides";
 import { Ask } from "./Ask";
 import { onPasteIt, type PasteIt } from "../lib/paste-it";
@@ -155,14 +155,16 @@ test("a suggested setting shows its label, value and why, and Apply sends the cu
   });
   const user = userEvent.setup();
   const row = await item("Question a");
-  await waitFor(() => expect(row).toHaveTextContent("How many things: 8"));
+  await waitFor(() => expect(row).toHaveTextContent("Change 'How many things' from 5 to 8?"));
   expect(row).toHaveTextContent("You asked for more.");
-  await user.click(await within(row).findByRole("button", { name: "Make this change: How many things" }));
+  expect(row).toHaveTextContent("Nothing changes until then.");
+  expect(within(row).getByRole("button", { name: "Leave it at 5" })).toBeInTheDocument();
+  await user.click(await within(row).findByRole("button", { name: "Change it to 8" }));
   await waitFor(() =>
     expect(sent(calls, "POST setting-proposals/sp1/apply")).toEqual({ fingerprint: "fp-1", read_version: 3 }),
   );
   // The read-back with Undo, as after any saved setting.
-  expect(await screen.findByText("Saved. How many things: 8")).toBeInTheDocument();
+  expect(await screen.findByText("Saved. How many things changed from 5 to 8")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
   // The dialog closes, so the Undo can be reached from the keyboard.
   expect(onClose).toHaveBeenCalled();
@@ -181,7 +183,7 @@ test("a setting with a name on the wording sheet uses it", async () => {
     "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
   });
   const row = await item("Question a");
-  await waitFor(() => expect(row).toHaveTextContent("Hours between backups: 6"));
+  await waitFor(() => expect(row).toHaveTextContent("Change 'Hours between backups' to 6?"));
 });
 
 test("a suggestion that changed since it was read is refused in words", async () => {
@@ -191,7 +193,7 @@ test("a suggestion that changed since it was read is refused in words", async ()
     "POST setting-proposals/sp1/apply": () => new Refuse(409, "That suggestion changed since you saw it."),
   });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /^Make this change/ }));
+  await user.click(await screen.findByRole("button", { name: "Change it to 8" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("That suggestion changed since you saw it.");
 });
 
@@ -201,7 +203,7 @@ test("Not now sets the suggestion aside with the version read", async () => {
     "POST setting-proposals/sp1/dismiss": () => ({ id: "sp1" }),
   });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /^Not now/ }));
+  await user.click(await screen.findByRole("button", { name: /^Leave it at/ }));
   await waitFor(() => expect(sent(calls, "POST setting-proposals/sp1/dismiss")).toEqual({ read_version: 3 }));
   expect(await screen.findByText("Left as it is.")).toBeInTheDocument();
 });
@@ -211,7 +213,7 @@ test("a suggestion already dealt with says so and offers nothing", async () => {
   open([ask("a", { state: "done", answer: { text: "Done.", cites: [] }, proposals: [proposal] })]);
   const row = await item("Question a");
   expect(row).toHaveTextContent("Changed");
-  expect(within(row).queryByRole("button", { name: /^Make this change/ })).toBeNull();
+  expect(within(row).queryByRole("button", { name: /^Change it to/ })).toBeNull();
 });
 
 test("Copy puts the draft report on the clipboard; Mark sent then records it", async () => {
@@ -419,6 +421,20 @@ test("asking while Today waits for Start says it waits for Start, with a way to 
   expect(await screen.findByText(/waits until you choose Start/)).toBeInTheDocument();
   expect(screen.queryByText(/is on it/)).toBeNull();
   expect(screen.getByRole("button", { name: "Go to Today" })).toBeInTheDocument();
+});
+
+test("asking with only the practice assistant never says an account answers: the line and the toast say it waits for an AI account, with a way to add one (S-1680)", async () => {
+  const firstGo = { key: "first_go", group: "decide", kind: "first_go", count: 1, untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {} };
+  open([], { "POST ask": () => ({ id: "r1" }), "GET today/queue": () => [firstGo], "GET status": () => statusFixture({}, { ai: { state: "stand_in", detail: null } }) });
+  const user = userEvent.setup();
+  expect(await screen.findByText("No AI account is set up yet, so this waits until you add one.")).toBeInTheDocument();
+  expect(screen.queryByText(/Answered by|main/)).toBeNull();
+  await user.type(screen.getByLabelText("Your question"), "What is due?");
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+  expect(await screen.findByText("Asked. It waits until you add an AI account.")).toBeInTheDocument();
+  expect(screen.queryByText(/Start on Today|choose Start|is on it/)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Add an AI account" }));
+  expect(window.location.hash).toBe("#settings/ai");
 });
 
 test("the toast that says the assistant is on it goes once the answer to that question is on the screen (X26)", async () => {
@@ -827,4 +843,68 @@ test("Ask sends nothing while the line before it is still being worked out, or w
   await waitFor(() => expect(screen.getByRole("button", { name: "Ask" })).toBeEnabled());
   await user.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST ask")).toHaveLength(1));
+});
+
+// S-1325: one plain line under the box (who answers and what it costs); the four rows are behind "What is sent".
+test("the line before Ask is one plain line, and Covers, Sends, Answered by and Cost are behind What is sent", async () => {
+  fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () => disclosure({ price_state: "flat", confirm_above_usd: 0.1 }),
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  const line = await screen.findByRole("region", { name: "Before you send" });
+  expect(within(line).getByText(/^Answered by .*\. No extra charge\.$/)).toBeInTheDocument();
+  const details = line.querySelector("details") as HTMLDetailsElement;
+  expect(details.open).toBe(false);
+  expect(within(details).getByText("What is sent")).toBeInTheDocument();
+  expect(within(details).getByText("Covers")).toBeInTheDocument();
+  // A priced account says the amount it asks above, not "flat".
+  expect(within(line).queryByText(/Priced per use; you are asked first above/)).toBeNull();
+});
+
+test("a priced account's line says the amount it asks above", async () => {
+  fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () => disclosure({ price_state: "priced", confirm_above_usd: 0.5 }),
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  const line = await screen.findByRole("region", { name: "Before you send" });
+  expect(within(line).getByText(/Priced per use; you are asked first above \$0\.50\.$/)).toBeInTheDocument();
+});
+
+// S-1321: no AI account says so, with the button, and the question is not taken.
+test("with no AI account Ask says so with an Add an AI account button, and does not take the question", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () => disclosure({ account: null, data_path: null, price_state: null }),
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  expect(await screen.findByText("An answer needs an AI account, and none is set up yet.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add an AI account" })).toBeInTheDocument();
+  await user.type(screen.getByLabelText("Your question"), "What is due?");
+  expect(screen.getByRole("button", { name: "Ask" })).toBeDisabled();
+  await user.keyboard("{Enter}");
+  expect(calls.some((c) => c.route === "POST ask")).toBe(false);
+});
+
+test("an account that may not see the material is not called missing: no Add an AI account button", async () => {
+  fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () => disclosure({ account: null, data_path: null, price_state: null, level: "restricted", blocked_accounts: ["main"] }),
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  await screen.findByRole("region", { name: "Before you send" });
+  expect(screen.queryByRole("button", { name: "Add an AI account" })).toBeNull();
+});
+
+test("an answer in Ask names the change that still waits under it, in a first answer and in a later one of its thread", async () => {
+  const held = { index: 0, op: "action.close", status: "held", reason: null, group: "g", title: "Close 'Book the hall'", meta: { owners: [] } } as unknown as S["OpView"];
+  const answer = { text: "Closed it.", cites: [] };
+  open([ask("REQ-1", { state: "done", waiting: null, answer, ops: [held], thread: "REQ-1", follow_ups: [ask("REQ-2", { state: "done", waiting: null, answer, ops: [{ ...held, title: "Add the rule: halls are booked by phone" }] })] })]);
+  await screen.findAllByText("Closed it.");
+  expect([...document.querySelectorAll("[data-still-waiting]")].map((x) => x.textContent)).toEqual([
+    "Not done yet, waiting for your answer: Close 'Book the hall'.",
+    "Not done yet, waiting for your answer: Add the rule: halls are booked by phone.",
+  ]);
 });

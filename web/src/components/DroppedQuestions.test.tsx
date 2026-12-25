@@ -64,6 +64,6 @@ test("a dropped question is listed under Dropped with who, when and why, and Ask
 test("the Dropped tab is not offered while nothing was dropped", async () => {
   fakeApi({ "GET followups": () => [], "GET acts/waiting": () => [], "GET people": () => [], "GET questions/dropped": () => [] });
   renderApp(<FollowUps />);
-  await screen.findByText(/No follow-ups yet/);
+  await screen.findByText(/A follow-up starts when/);
   expect(screen.queryByRole("button", { name: "Dropped" })).toBeNull();
 });

@@ -1,10 +1,11 @@
 // Today's queue (design 7.7): one ranked list of lines, each starting with a verb and showing the one thing to do for it.
 // The engine ranks and groups (6.15); this draws them, with the plugins' own lines placed in the groups they name. A line
-// is a row (pill, words, its one button, a menu), or one of the held lines (a restart, a paused account) or a learned
+// is a row (pill, words, its one button, a menu), or one of the held lines (a restart, a paused account) or a people
 // line, which have their own cards. A line that has items opens them in the inspector from 1680px, which shows the line
 // that has the cursor, and under itself below that. The list holds still while the person is working in it: new lines
 // wait behind "N new · Show", and a line settled somewhere else stays in place until the person moves on.
 import { useReadiness } from "../lib/ai-ready";
+import { newPress, stillWithTheLine } from "../lib/asked-focus";
 import { useAim } from "../lib/aim";
 import { narrowCameIn } from "../lib/came-in-window";
 import { levelBecause } from "../lib/level-because";
@@ -14,14 +15,15 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { createPortal } from "react-dom";
 import { api, ApiError, type S } from "../lib/api";
 import { LoadFailed } from "../ui/LoadFailed";
-import { ActScope, useAct } from "../lib/act";
-import { clockDay, clockTime, day, sinceDay, time, todayOn, wallTime, weekday } from "../lib/dates";
+import { NotShown } from "./NotShown";
+import { ActScope, STAGE_WRITES, useAct } from "../lib/act";
+import { clockDay, clockTime, day, sinceDay, time, todayOn, wallTime, weekday, weekdayLong } from "../lib/dates";
 import { backupAge, backupWord } from "../lib/backup";
 import { useCoverage } from "../lib/coverage";
 import { useFirstGoText } from "../lib/first-go";
 import { durationWords } from "../lib/duration";
 import { useRowKeys } from "../lib/keys";
-import { SUGGESTION_KINDS, useNotNow } from "../lib/not-now";
+import { isQuestion, SUGGESTION_KINDS, useNotNow } from "../lib/not-now";
 import { useGuests, useSame, useTie } from "../lib/tie";
 import { useAttention } from "../lib/attention";
 import { useChoices } from "../lib/suggestion-choices";
@@ -29,22 +31,25 @@ import { chooseFilters } from "../lib/open-items";
 import { onShowNewLines, onUndoEnded, onUndoStarted } from "../lib/queue-hold";
 import { useToasts } from "../lib/toasts";
 import { useHeldAnswers } from "../lib/held-answers";
-import { afterMove, awaiting, heldEffect, heldMeta, heldTitle, moveTitle, neededBy, titleWords } from "../lib/queue-words";
+import { afterMove, awaiting, factDay, heldEffect, heldItem, heldMeta, heldTitle, moveTitle, neededBy, titleWho, titleWords } from "../lib/queue-words";
 import { revealOrKeep, showRow, useShownLineCursor } from "../lib/reveal";
 import { useDraftOffer } from "../lib/draft-offer";
-import { EVENT_PAGE, settingsView, type View } from "../lib/views";
-import { useActToday } from "../lib/acts";
-import { mixesAreas } from "../lib/area-filter";
+import { useDraftState } from "../lib/draft";
+import { EVENT_PAGE, entryOnDate, settingsView, type View } from "../lib/views";
+import { mixesAreas, useStoredArea } from "../lib/area-filter";
+import { heldList, keptAfter, newMemory, remember, scopeOf, successorsOf, type Hold } from "../lib/held-list";
 import { PartBoundary } from "../ui/PartBoundary";
 import { useIsNarrow } from "../lib/media";
-import { GROUPS, inGroup, mixesProjects, recallLine, rememberLine, tuckedLines, useHeavyDay, useQueue, useSideBare, useTodayCount, useTodayReadFailures, type QueueLine } from "../lib/today";
-import { useAccountToday } from "../lib/account-today";
+import { asksAboutPeople, GROUPS, inGroup, mixesProjects, QUESTIONS_FOLD_FROM, recallLine, rememberLine, tuckedLines, useHeavyDay, useQueue, useSideBare, useTodayCount, useTodayReadFailures, useTodayRows, type QueueLine } from "../lib/today";
+import type { TodayRow } from "../lib/today-rows";
 import { useWaiting } from "../lib/waiting";
 import { AccountTodayRows } from "./AccountToday";
 import { SetupGroup } from "../shell/SetupLine";
 import { useSideFilter, useSides } from "../lib/sides";
 import { useCalendarColor, useSideSlot } from "../lib/marks";
 import { clashEach } from "../lib/calendar";
+import { requestAsk } from "../lib/ask-request";
+import { clashLateRequest } from "./ClashPanel";
 import { useWords } from "../lib/wording";
 import { HeldLine, isHeld } from "../shell/HeldLines";
 import { isRestoreLine, RestoreLine } from "./RestoreLine";
@@ -61,6 +66,7 @@ import { withStatus } from "../ui/StateMark";
 import { GroupLabel } from "../ui/GroupLabel";
 import { Panel } from "../ui/Panel";
 import { Row } from "../ui/Row";
+import { RowFold } from "../ui/RowFold";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
 import { ListState } from "../ui/ListState";
 import { Parts } from "./Coverage";
@@ -70,8 +76,9 @@ import { ReminderItems, dateAndTime, digestTitle, reminderTitle, useReminderChoi
 import { CaptureForm } from "./CaptureForm";
 import { DropForm, NewDateForm } from "./CalledOff";
 import { ReplyDraft, replyTitle, useReplyChoices } from "./ReplyLine";
+import { useTextReview } from "./TextReview";
 import { sentCheckTitle, useSentCheckChoices } from "./SentCheckLine";
-import { LearnedLine, isLearned } from "./LearnedToday";
+import { PeopleOffersLine, isPeopleOffer } from "./LearnedToday";
 import { PluginRows, usePluginToday } from "./PluginToday";
 import { QueueGroup } from "./QueueGroup";
 import { useKeyboardInput } from "../lib/input-mode";
@@ -79,9 +86,8 @@ import { RowMenu, type MenuAction } from "./RowMenu";
 import type { MenuGroup } from "../ui/MenuButton";
 import { ActTodayRows } from "./ActToday";
 import { ReminderWhereRow } from "./ReminderWhereRow";
-import { ReadingOffRows, useReadingOff } from "./ReadingOffRow";
-import { staleLine, useReminderWhere } from "../lib/reminder-where";
-import { StageTodayRows, useStageToday } from "./StageToday";
+import { ReadingOffRows } from "./ReadingOffRow";
+import { StageTodayRows } from "./StageToday";
 import { NoteBox } from "./NoteBox";
 import { ProjectTag } from "./ProjectTag";
 import { ViewTags } from "./ViewTags";
@@ -91,6 +97,7 @@ import { MadeBy } from "./MadeBy";
 import styles from "./Today.module.css";
 import { RowType } from "./RowType";
 import { answerTitle, shortTitle } from "../lib/title-dates";
+import { undoInOrder, undone } from "../lib/undo-outcome";
 
 export interface QueueHandlers {
   onOpenAiAccounts: () => void;
@@ -109,10 +116,18 @@ export interface QueueHandlers {
   onOpenView?: (view: View) => void;
 }
 
+/** Keys that do nothing by themselves: held down to switch windows, they are no move in the list. */
+const MODIFIERS = ["Shift", "Control", "Alt", "Meta"];
+
+/** The lines that never stay as a ghost once they are gone: what is held back, what an Undo put back and an offer about people. */
+const neverGhost = (line: QueueLine): boolean => isHeld(line) || isRestoreLine(line) || isPeopleOffer(line);
+
 /** What a line is selected as: the line, and whether its card opens on the note to send it back with. */
 export interface Selection {
   key: string;
   sendBack: boolean;
+  /** The person's own press that opened it (`lib/asked-focus.ts`); none when the line is only shown (the cursor passed its row, a link, new data). */
+  asked?: number;
 }
 
 export function TodayQueue(props: {
@@ -138,7 +153,6 @@ export function TodayQueue(props: {
   const paned = !!props.detailSlot && !props.beside;
   const filter = useSideFilter();
   const queue = useQueue(filter.picked);
-  const accountsToday = useAccountToday(filter.picked);
   const heavy = useHeavyDay();
   const narrow = useIsNarrow();
   const waiting_ = useWaiting();
@@ -148,119 +162,84 @@ export function TodayQueue(props: {
   const count = useTodayCount(filter.picked);
   const total = useTodayCount();
   const readFailures = useTodayReadFailures();
-  const stage = useStageToday();
-  const outgoing = useActToday();
-  const staleReminders = staleLine(useReminderWhere().data, t) !== null;
-  const readingOff = useReadingOff().length > 0;
+  // Every row besides the queue's own lines, from the one list the count is made from too.
+  const { rows: others } = useTodayRows(filter.picked);
+  const accountsUnread = others.flatMap((row) => (row.kind === "account" ? [row.account] : []));
   const plugins = usePluginToday(props.handlers.onOpenRecord);
   const pane = useRef<HTMLDivElement>(null);
   const lines = queue.data ?? [];
   useReminderNotices(everything.data);
 
-  // The list holds still while the person is working in it: keyboard focus or the pointer in the queue or the inspector, or
+  // The list holds still while the person is working in it: a cursor they moved or the pointer in the queue or the inspector, or
   // a line open under itself. New lines wait behind "N new · Show". A line settled somewhere else stays in place, struck
-  // through, until the person moves on; a line the person settled here leaves at once. `frozen` is the keys on screen
-  // while held, in order, and null while nothing holds the list, when it simply follows the data.
+  // through, until the person moves on; a line the person settled here leaves at once. What is held is worked out in
+  // `lib/held-list.ts`; `frozen` is the keys on screen while held, in order, for the side and the area picked, and null while nothing
+  // holds the list, when it simply follows the data. Choosing another side or area starts the list again, all of it: the hold and
+  // everything remembered belong to the choice they were made under.
   const pointer = useRef(false);
-  const touched = useRef(new Set<string>());
-  const known = useRef(new Map<string, QueueLine>());
-  for (const line of lines) known.current.set(line.key, line);
-  const [frozen, setFrozen] = useState<string[] | null>(null);
+  // The line this page put the cursor on itself, for as long as the person has not pressed a key or a button there: a cursor nobody
+  // moved holds nothing, so a Today left standing shows a due reminder at its time.
+  const placed = useRef<HTMLElement | null>(null);
+  const moved = () => {
+    placed.current = null;
+  };
+  const scope = scopeOf(filter.picked, useStoredArea());
+  const remembered = useRef(newMemory(scope));
+  remembered.current = remember(remembered.current, scope, lines);
+  const [frozen, setFrozen] = useState<Hold | null>(null);
   // Several clashes at risk are one row and a fold: the rest open when the person asks (folding one would save no room).
   const [clashesOpen, setClashesOpen] = useState(false);
+  // Several questions about people are one row that opens them in place; it stays as the person left it for as long as the tab is
+  // open and any of them stands.
+  const [questionsOpen, setQuestionsOpen] = useDraftState("today", "questions-open", false);
+  const noQuestions = !!everything.data && !everything.data.some(asksAboutPeople);
+  useEffect(() => {
+    if (noQuestions) setQuestionsOpen(false);
+  }, [noQuestions, setQuestionsOpen]);
   const heldNow = () => {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const here = !!pane.current?.contains(active) || !!active?.closest("[data-queue-inspector]");
-    return here || pointer.current || (props.selected !== null && !props.beside);
+    const here = !!active && active !== placed.current && (!!pane.current?.contains(active) || !!active.closest("[data-queue-inspector]"));
+    // A line's open menu is drawn outside the list and has the cursor, and the person who opened it is working in the list.
+    const menu = !!pane.current?.querySelector('[aria-haspopup][aria-expanded="true"]');
+    return here || menu || pointer.current || (props.selected !== null && !props.beside);
   };
   // Where the cursor is, read as the data changes and before the page does.
-  const working = useRef<{ held: boolean; row: number; keys: string[] }>({ held: false, row: -1, keys: [] });
+  const working = useRef<{ held: boolean; placed: boolean; row: number; keys: string[] }>({ held: false, placed: false, row: -1, keys: [] });
   const rows = pane.current ? Array.from(pane.current.querySelectorAll<HTMLElement>("[data-row]")) : [];
   // The cursor in the inspector is on the line the inspector shows, so settling that line moves the cursor on like any other.
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const shownByInspector = active?.closest("[data-queue-inspector]") ? props.selected?.key : undefined;
   const focused = active?.closest<HTMLElement>("[data-row]") ?? (shownByInspector ? (rows.find((row) => row.dataset.lineKey === shownByInspector) ?? null) : null);
-  working.current = { held: heldNow(), row: focused ? rows.indexOf(focused) : -1, keys: rows.map((row) => row.dataset.lineKey ?? "") };
+  working.current = { held: heldNow(), placed: active !== null && active === placed.current, row: focused ? rows.indexOf(focused) : -1, keys: rows.map((row) => row.dataset.lineKey ?? "") };
   const focusKey = useRef<{ key: string; tries: number } | null>(null);
 
   const live = new Map(lines.map((line) => [line.key, line]));
-  const ghostable = (key: string) => {
-    const old = known.current.get(key);
-    return !!old && !touched.current.has(key) && !isHeld(old) && !isRestoreLine(old) && !isLearned(old);
-  };
-  // The keys on screen as of the last commit, which is what a hold keeps when the data changes under it.
-  const shownKeys = useRef<string[]>([]);
-  const onScreen = useRef(false); // the lines have been drawn once; before that there is nothing to hold still
+  const regroup = useRef(false); // the person asked for the waiting lines: how the list is grouped is settled again
   // While the person is working in the list it keeps what is on screen even in the render that brings the new data, so a row
   // under the cursor is never replaced; the effect below keeps that as the state once the data has changed.
   // An empty list has nothing to hold still: new lines then come straight in.
-  // Choosing another side starts the list again: nothing kept on screen or remembered from the other side's answer is drawn under this one.
-  const sideNow = filter.picked;
-  const lastSide = useRef(sideNow);
-  const sideChanged = lastSide.current !== sideNow;
-  if (sideChanged) {
-    lastSide.current = sideNow;
-    known.current = new Map(lines.map((line) => [line.key, line]));
-    touched.current.clear();
-    shownKeys.current = [];
-    onScreen.current = false;
-  }
-  const holding = (sideChanged ? null : frozen) ?? (working.current.held && onScreen.current && shownKeys.current.length > 0 ? shownKeys.current : null);
-  type Shown = { line: QueueLine; ghost: boolean };
-  const display: Shown[] =
-    holding === null
-      ? lines.map((line): Shown => ({ line, ghost: false }))
-      : holding.flatMap((key): Shown[] => {
-          const now = live.get(key);
-          if (now) return [{ line: now, ghost: false }];
-          return ghostable(key) ? [{ line: known.current.get(key)!, ghost: true }] : [];
-        });
-  const waiting = holding === null ? 0 : lines.filter((line) => !holding.includes(line.key)).length;
-
-  // The questions left of a move's group, once the group is down to one, stand in the group's place: answering one row of
-  // two doesn't send the other behind "1 new · Show", and the line that was open stays open.
-  // A line the engine redraws as the lines of the same change (an Undo brings back what a review line counted as refused, and
-  // the held items stand on their own lines) stands in the same way: the person is aiming at that change, so it keeps the place
-  // and the cursor, and what they press is a live button, not a struck-through line.
-  const successorOf = (key: string, taken: string[]): string | null => {
-    // A review whose correction settled is drawn as the line that names it in `replaces`: it stands in the same place.
-    const redone = lines.find((line) => line.replaces?.includes(key) && line.key !== key && !taken.includes(line.key));
-    if (redone) return redone.key;
-    const old = known.current.get(key);
-    const request = old?.after_move?.request;
-    if (request) return lines.find((line) => line.after_move?.request === request && line.key !== key && !taken.includes(line.key))?.key ?? null;
-    if (!old?.request || !old.changeset) return null;
-    return lines.find((line) => line.request === old.request && line.changeset === old.changeset && line.key !== key && !taken.includes(line.key))?.key ?? null;
-  };
-
+  const { keys: holding, shown: held, waiting } = heldList({ lines, scope, hold: frozen, working: working.current.held, memory: remembered.current, leaves: neverGhost });
+  // Whether the questions about people stand under one row is settled when nothing holds the list, and kept while it is held: a row
+  // under the person's cursor never turns into another kind of row, and the group they work through stays to its last question.
+  const questionsLeft = held.filter((d) => !d.ghost && asksAboutPeople(d.line)).length;
+  const grouped = useRef(false);
+  if (holding === null || regroup.current) grouped.current = questionsLeft >= QUESTIONS_FOLD_FROM;
+  regroup.current = false;
+  const questionsGrouped = grouped.current && questionsLeft > 0;
+  // They stand together, where the first of them is, in the order they came.
+  const display = questionsGrouped ? together(held, (d) => asksAboutPeople(d.line)) : held;
   // Before the screen is painted, so a line that should hold is never seen to move.
   useLayoutEffect(() => {
     if (!queue.data) return;
-    const keys = new Set(queue.data.map((line) => line.key));
-    let after = [...keys];
-    if (!working.current.held || (frozen ?? shownKeys.current).length === 0) {
-      setFrozen(null);
-      touched.current.clear();
-    } else {
-      const base = frozen ?? shownKeys.current;
-      after = base.flatMap((key) => {
-        if (keys.has(key)) return [key];
-        const next = successorOf(key, base);
-        return next ? [next] : ghostable(key) ? [key] : [];
-      });
-      // A line the person settled here and then took back (Undo) redraws in its place: it is theirs, not a new line to wait behind "Show".
-      for (const [at, { key }] of queue.data.entries()) {
-        if (after.includes(key) || !touched.current.has(key)) continue;
-        const before = queue.data.slice(0, at).map((line) => line.key).filter((k) => after.includes(k));
-        const place = before.length === 0 ? 0 : after.indexOf(before[before.length - 1]) + 1;
-        after = [...after.slice(0, place), key, ...after.slice(place)];
-      }
-      setFrozen(after.length === base.length && frozen && after.every((key, i) => key === frozen[i]) ? frozen : after);
+    const kept = keptAfter({ lines: queue.data, scope, hold: frozen, working: working.current.held, memory: remembered.current, leaves: neverGhost });
+    setFrozen(kept);
+    if (kept === null) remembered.current.touched.clear();
+    if (kept !== null || working.current.placed) {
       // The line that had the cursor is gone: the cursor goes to the line now in its place, not to the top of the page.
       const active = document.activeElement;
       if (working.current.row >= 0 && (!active || active === document.body)) {
         const { keys: before, row } = working.current;
-        const next = [...before.slice(row + 1), ...before.slice(0, Math.max(0, row)).reverse()].find((key) => key && after.includes(key));
+        const next = [...before.slice(row + 1), ...before.slice(0, Math.max(0, row)).reverse()].find((key) => key && (kept?.keys ?? queue.data.map((line) => line.key)).includes(key));
         focusKey.current = { key: next ?? "", tries: 2 };
       }
     }
@@ -278,21 +257,25 @@ export function TodayQueue(props: {
         : want.key
           ? pane.current?.querySelector<HTMLElement>(`[data-line-key="${CSS.escape(want.key)}"]`)
           : pane.current?.querySelector<HTMLElement>("[data-row]");
+    if (target && placed.current && !placed.current.isConnected) placed.current = target; // still a cursor nobody moved
     if (target) target.focus({ preventScroll: true });
     focusKey.current = target || (active && active !== document.body) || want.tries <= 1 ? null : { ...want, tries: want.tries - 1 };
   });
   useLayoutEffect(() => {
-    shownKeys.current = display.map((d) => d.line.key);
-    if (queue.data) onScreen.current = true;
+    remembered.current.shown = display.map((d) => d.line.key);
+    if (queue.data) remembered.current.drawn = true;
   });
 
   // What the person acted on here while the list was held is theirs, however many lines in a row: when it leaves the list it goes at once, not as a ghost.
+  // A line's menu is drawn outside its row, so the line says itself that something in it was chosen.
+  const acted = (key: string) => void remembered.current.touched.add(key);
   useEffect(() => {
     const onClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
+      if (target && pane.current?.contains(target)) moved();
       const row = target?.closest<HTMLElement>("[data-line-key]");
       const key = row && pane.current?.contains(row) ? row.dataset.lineKey : target?.closest("[data-queue-inspector]") ? props.selected?.key : undefined;
-      if (key) touched.current.add(key);
+      if (key) remembered.current.touched.add(key);
     };
     document.addEventListener("click", onClick, true);
     return () => document.removeEventListener("click", onClick, true);
@@ -326,9 +309,12 @@ export function TodayQueue(props: {
   // Letting go: the waiting lines come in and the ghosts leave. The button, Shift+N and the end of every hold do it.
   // Showing makes what is in the data now the list to hold from here (the cursor may still be in it); when nothing holds the
   // list any more it just follows the data.
-  const latestKeys = useRef<string[]>([]);
-  latestKeys.current = lines.map((line) => line.key);
-  const show = () => setFrozen(latestKeys.current);
+  const latest = useRef<Hold>({ scope, keys: [] });
+  latest.current = { scope, keys: lines.map((line) => line.key) };
+  const show = () => {
+    regroup.current = true;
+    setFrozen(latest.current);
+  };
   useEffect(() => onShowNewLines(show), []);
   // Taking an action back closes the line the person had open below the inspector width, so a line that comes back is drawn
   // closed. While the Undo runs the list may be read in the state before it lands, which lacks the line: a line the person
@@ -373,6 +359,7 @@ export function TodayQueue(props: {
     const all = Array.from(pane.current?.querySelectorAll<HTMLElement>("[data-row]") ?? []);
     const back = props.beside ? recallLine() : null;
     const target = (back && all.find((el) => el.dataset.lineKey === back.key)) || all[0];
+    placed.current = target ?? null;
     target?.focus({ preventScroll: true });
   }, [queue.data, props.beside]);
 
@@ -385,18 +372,23 @@ export function TodayQueue(props: {
   const heavyKept = useRef(heavyNow);
   if (holding === null) heavyKept.current = heavyNow;
   const heavyDay = heavyKept.current;
-  const tucked = heavyDay ? tuckedLines(display.map((d) => d.line), heavy.rows, opened) : new Set<string>();
-  const away = new Set([...folded, ...tucked]);
+  // The questions under one row are tucked by that row alone.
+  const questions = questionsGrouped ? display.map((d) => d.line).filter(asksAboutPeople) : [];
+  const asked = new Set(questions.map((line) => line.key));
+  const tucked = heavyDay ? tuckedLines(display.map((d) => d.line).filter((line) => !asked.has(line.key)), heavy.rows, opened) : new Set<string>();
+  const shut = questionsOpen ? new Set<string>() : asked;
+  const away = new Set([...folded, ...tucked, ...shut]);
   // The queue's rows in the order they are drawn (the engine's order); what setup has not finished is its own card after them.
-  const ordered = [...display.map((d) => d.line).filter((line) => line.group !== "setup"), ...inGroup(display.map((d) => d.line), "setup")].filter((line) => !isHeld(line) && !isRestoreLine(line) && !isLearned(line) && !away.has(line.key));
+  const ordered = [...display.map((d) => d.line).filter((line) => line.group !== "setup"), ...inGroup(display.map((d) => d.line), "setup")].filter((line) => !isHeld(line) && !isRestoreLine(line) && !isPeopleOffer(line) && !away.has(line.key));
   const selectedAt = props.selected ? ordered.findIndex((line) => line.key === props.selected!.key) : -1;
-  // A line asked for by a link that the screen holds back (folded clashes, a type tucked on a heavy day) opens its fold, so the line
+  // A line asked for by a link that the screen holds back (folded clashes, questions under one row, a type tucked on a heavy day) opens its fold, so the line
   // is drawn and takes the cursor.
   const wanted = props.selected?.key;
   const heldBack = wanted !== undefined && away.has(wanted);
   useEffect(() => {
     if (!wanted || !heldBack) return;
     if (folded.has(wanted)) setClashesOpen(true);
+    if (shut.has(wanted)) setQuestionsOpen(true);
     if (tucked.has(wanted)) setOpened(new Set(GROUPS));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wanted, heldBack]);
@@ -421,7 +413,7 @@ export function TodayQueue(props: {
   useEffect(() => {
     if (props.beside || undoing.current) return;
     if (props.selected && queue.data && !queue.data.some((line) => line.key === props.selected!.key)) {
-      const next = successorOf(props.selected.key, []);
+      const next = successorsOf(props.selected.key, [], queue.data, remembered.current)[0];
       props.onSelect(next ? { key: next, sendBack: false } : null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -431,9 +423,32 @@ export function TodayQueue(props: {
   const onFocus = (event: React.FocusEvent) => {
     const key = (event.target as HTMLElement).closest<HTMLElement>("[data-line-key]")?.dataset.lineKey;
     if (!key) return;
-    if (frozen?.some((k) => !live.has(k) && k !== key)) setFrozen((prev) => prev && prev.filter((k) => live.has(k) || k === key));
+    if (frozen?.keys.some((k) => !live.has(k) && k !== key)) setFrozen((prev) => prev && { ...prev, keys: prev.keys.filter((k) => live.has(k) || k === key) });
     if (props.beside && props.selected?.key !== key && ordered.some((line) => line.key === key)) props.onSelect({ key, sendBack: false });
   };
+
+  // One of the other rows, by its kind. Every kind is named, so a kind that counts is a kind that is drawn; the accounts are drawn
+  // together (`accountRows`), since the first of them can carry the screen's filled button.
+  const otherRow = (row: TodayRow): ReactNode => {
+    const onView = props.handlers.onOpenView;
+    switch (row.kind) {
+      case "account":
+        return accountRows([row.account]);
+      case "go":
+        return <StageTodayRows key={row.key} today={{ waiting: [row.waiting], moves: [] }} />;
+      case "move":
+        return <StageTodayRows key={row.key} today={{ waiting: [], moves: [row.move] }} />;
+      case "act":
+        return <ActTodayRows key={row.key} lines={[row.act]} onView={onView} />;
+      case "reminders":
+        return <ReminderWhereRow key={row.key} view={row.view} onView={onView} />;
+      case "reading_off":
+        return <ReadingOffRows key={row.key} off={[row.off]} onView={onView} />;
+      case "plugin":
+        return <PluginRows key={row.key} lines={[row.line]} plugins={plugins} />;
+    }
+  };
+  const apart = others.filter((row) => row.place === "apart");
 
   const lineTitle = useLineTitle();
   const mixed = mixesProjects(lines);
@@ -444,48 +459,77 @@ export function TodayQueue(props: {
   // A side with nothing of its own says so even while the app's own lines (they belong to no side) stay under every choice.
   const sideBare = useSideBare();
   const selectedLine = selectedAt >= 0 ? ordered[selectedAt] : undefined;
-  // A review that is open has the screen's one filled button ("Keep all"), so the first Decide line is drawn as the others are.
-  const firstDecision = inGroup(shown, "decide").find((line) => !isHeld(line) && !isRestoreLine(line) && !isLearned(line))?.key;
-  // A line that is open has the screen's one filled button inside it (a review's "Keep all", a decision's answer), so the first Decide
+  const firstDecision = inGroup(shown, "decide").find((line) => !isHeld(line) && !isRestoreLine(line) && !isPeopleOffer(line))?.key;
+  // A line that is open has the screen's one filled button inside it (a decision's answer), so the first Decide
   // line is drawn as the others are.
-  const reviewOpen = !!selectedLine && OPEN_REVIEW_KINDS.has(selectedLine.kind);
-  const detailOpen = !props.beside && !!props.selected && !!(live.get(props.selected.key) ?? known.current.get(props.selected.key)) && opensItems(live.get(props.selected.key) ?? known.current.get(props.selected.key)!);
+  const detailOpen = !props.beside && !!props.selected && !!(live.get(props.selected.key) ?? remembered.current.known.get(props.selected.key)) && opensItems(live.get(props.selected.key) ?? remembered.current.known.get(props.selected.key)!);
   // With no decision of the usual kind (only a stop or a check of the assistant's own work, or only something at risk), the first
   // line that can be acted on carries the screen's one filled button instead.
-  const actable = (line: QueueLine) => !ghosts.has(line.key) && (isHeld(line) || (!isRestoreLine(line) && !isLearned(line)));
+  const actable = (line: QueueLine) => !ghosts.has(line.key) && (isHeld(line) || (!isRestoreLine(line) && !isPeopleOffer(line)));
   const decideActable = inGroup(shown, "decide").find(actable)?.key;
   // An account that is not being read is the first row of At risk and, with no decision above it, carries the one filled button.
-  const accountPrimary = !reviewOpen && !firstDecision && !decideActable && accountsToday.accounts.length > 0;
+  const accountPrimary = !firstDecision && !decideActable && accountsUnread.length > 0;
   // A side with nothing of its own has the empty card's quiet button above these lines, so none of them takes the filled one.
-  const onlyPrimary = reviewOpen || firstDecision || accountPrimary || sideBare ? undefined : (decideActable ?? inGroup(shown, "risk").find(actable)?.key);
+  const accountRows = (accounts: typeof accountsUnread) => (
+    <AccountTodayRows key="accounts-unread" accounts={accounts} filled={accountPrimary} everySide={filter.choice !== "all" && !sideBare} onOpenConnections={() => props.handlers.onOpenSources?.()} />
+  );
+  const onlyPrimary = firstDecision || accountPrimary || sideBare ? undefined : (decideActable ?? inGroup(shown, "risk").find(actable)?.key);
   // Only the most urgent row of At risk is tinted: the account that is not read, else the first line.
-  const riskFirst = accountsToday.accounts.length > 0 ? null : (inGroup(shown, "risk")[0]?.key ?? null);
-  const lineItem = (line: QueueLine) => (
+  const riskFirst = accountsUnread.length > 0 ? null : (inGroup(shown, "risk")[0]?.key ?? null);
+  const lineItem = (line: QueueLine, emphasis = false) => (
     <LineItem
       key={line.key}
       line={line}
-      emphasis={false}
+      emphasis={emphasis}
       screenPrimary={line.key === onlyPrimary}
       tinted={line.key === riskFirst}
-      demote={reviewOpen || detailOpen}
+      demote={detailOpen}
       ghost={ghosts.has(line.key)}
       selection={props.selected?.key === line.key ? props.selected : null}
       beside={props.beside}
       paned={paned}
       mixed={mixed}
       everySideTag={!sideBare}
+      onActed={acted}
       areasMixed={areasMixed}
       onSelect={props.onSelect}
       handlers={props.handlers}
     />
   );
+  const needItem = (line: QueueLine) => lineItem(line, line.group === "decide" && line.key === firstDecision);
+  // Closed, the questions' row stands for the first of them: it carries the screen's one filled button when that line would.
+  const questionsFirst = !questionsOpen && !!firstDecision && asked.has(firstDecision);
+  // Closing the row closes the question that was open under it.
+  const toggleQuestions = () => {
+    if (questionsOpen && props.selected && asked.has(props.selected.key)) props.onSelect(null);
+    setQuestionsOpen(!questionsOpen);
+  };
+  const questionsRow = () => (
+    <RowFold
+      key="questions"
+      name="questions"
+      title={tn("queue.questions", questionsLeft)}
+      before={<RowType group="decide" />}
+      after={filter.choice !== "all" && !sideBare && questions.every(onNoSide) ? <span className={styles.tag} data-every-side="">{t("queue.every_side")}</span> : null}
+      lead={<Icon name="users" />}
+      meta={t("queue.questions.meta")}
+      open={questionsOpen}
+      onToggle={toggleQuestions}
+      show={t("queue.questions.show")}
+      hide={t("queue.questions.hide")}
+      filled={questionsFirst && !detailOpen}
+      tint={questionsFirst ? "decide" : undefined}
+    >
+      {questions.map(needItem)}
+    </RowFold>
+  );
   const setupCard = (
     <SetupGroup card workspace={props.workspace ?? ""} onOpenGuide={(step) => props.handlers.onOpenGuide?.(step)} gaps={inGroup(shown, "setup").length}>
-      {inGroup(shown, "setup").map(lineItem)}
+      {inGroup(shown, "setup").map((line) => lineItem(line))}
     </SetupGroup>
   );
   // The line that is open, wherever it sits in the list (the rail shows it as the inspector does).
-  const openLine = props.selected ? (live.get(props.selected.key) ?? known.current.get(props.selected.key)) : undefined;
+  const openLine = props.selected ? (live.get(props.selected.key) ?? remembered.current.known.get(props.selected.key)) : undefined;
   // Esc closes the line that is open, from anywhere in the queue or in its pane, and puts the cursor back on its row. A key a menu or
   // a field has already used is theirs, and a field with words in it keeps them.
   const closeOpened = () => {
@@ -509,12 +553,21 @@ export function TodayQueue(props: {
         data-region=""
         data-menu-slot=""
         onKeyDown={onEscape}
+        onKeyDownCapture={(event) => {
+          if (!MODIFIERS.includes(event.key)) moved();
+        }}
+        onPointerDownCapture={() => {
+          // A finger's press comes with no move before it, and holds the list as a mouse over it does.
+          moved();
+          pointer.current = true;
+        }}
         onFocus={onFocus}
         onBlur={(event) => {
           if (!pane.current?.contains(event.relatedTarget as Node | null)) releaseIfFree();
         }}
-        onMouseEnter={() => {
-          pointer.current = true;
+        onMouseMove={(event) => {
+          // A page that opens or changes under a still pointer tells of it with a move of nothing.
+          if (event.nativeEvent.movementX !== 0 || event.nativeEvent.movementY !== 0) pointer.current = true;
         }}
         onMouseLeave={() => {
           pointer.current = false;
@@ -560,6 +613,7 @@ export function TodayQueue(props: {
               ),
               props.newSlot,
             )}
+          <NotShown list="today/queue" read={queue.dataUpdatedAt} />
           <ListState query={queue} failed={t("queue.load_failed")} rows={5} >
             {() => (
             <>
@@ -573,43 +627,25 @@ export function TodayQueue(props: {
               ))}
               {sideBare && <FilteredEmpty data-queue-empty="side" text={t("sides.empty.today", { side: filter.named })} others={(total ?? 0) - (count ?? 0) > 0 ? tn("sides.empty.today_others", (total ?? 0) - (count ?? 0)) : undefined} label={t("sides.empty.show_all")} onClear={() => filter.set("all")} />}
               {/* With a side picked and nothing on it, what still needs the person is not on any side, and says so under its own label. */}
-              {sideBare && (shown.some((l) => l.group !== "setup") || accountsToday.accounts.length > 0) && <GroupLabel data-not-on-side="">{t("queue.not_on_any_side")}</GroupLabel>}
+              {sideBare && (shown.some((l) => l.group !== "setup") || others.length > 0) && <GroupLabel data-not-on-side="">{t("queue.not_on_any_side")}</GroupLabel>}
               {(() => {
                 // One list in the engine's order (by when each line needs the person); every row keeps its type as a label.
                 // What setup has not finished is its own card under this one: it is not among what needs the person.
                 const these = shown.filter((line) => line.group !== "setup");
-                const extra = stage.count > 0;
-                const added = GROUPS.flatMap((group) => (group === "setup" ? [] : plugins.in(group)));
-                const sending = [...outgoing.in("decide"), ...outgoing.in("risk")];
-                const unread = accountsToday.accounts;
+                const inList = others.filter((row) => row.place === "list");
                 const tuckedHere = these.filter((line) => tucked.has(line.key)).length;
                 const everyOpen = GROUPS.every((group) => opened.has(group));
-                if (these.length === 0 && !extra && added.length === 0 && sending.length === 0 && unread.length === 0 && !staleReminders && !readingOff) return null;
-                const accountRows = <AccountTodayRows key="accounts-unread" accounts={unread} filled={accountPrimary} everySide={filter.choice !== "all" && !sideBare} onOpenConnections={() => props.handlers.onOpenSources?.()} />;
+                if (these.length === 0 && accountsUnread.length === 0 && inList.length === 0) return null;
+                // Each row the list draws, the questions under one row being one of them, where the first of them stands.
+                const drawn = these.filter((line) => (asked.has(line.key) ? line.key === questions[0].key : !away.has(line.key)));
                 return (
                   <ul className={styles.list} data-queue-list="needs">
-                    {these.filter((line) => !away.has(line.key)).flatMap((line, at, shown) => [
+                    {drawn.flatMap((line, at) => [
                       // Accounts that aren't being read are undated At-risk rows: they sit right after the lines that rank ahead of one.
-                      ...(line.ahead_of_undated_risk !== true && (at === 0 || shown[at - 1].ahead_of_undated_risk === true) ? [accountRows] : []),
-                      <LineItem
-                        key={line.key}
-                        line={line}
-                        emphasis={line.group === "decide" && line.key === firstDecision}
-                        screenPrimary={line.key === onlyPrimary}
-                        tinted={line.key === riskFirst}
-                        demote={reviewOpen || detailOpen}
-                        ghost={ghosts.has(line.key)}
-                        selection={props.selected?.key === line.key ? props.selected : null}
-                        beside={props.beside}
-                        paned={paned}
-                        mixed={mixed}
-                        everySideTag={!sideBare}
-                        areasMixed={areasMixed}
-                        onSelect={props.onSelect}
-                        handlers={props.handlers}
-                      />,
+                      ...(line.ahead_of_undated_risk !== true && (at === 0 || drawn[at - 1].ahead_of_undated_risk === true) ? [accountRows(accountsUnread)] : []),
+                      asked.has(line.key) ? questionsRow() : needItem(line),
                     ])}
-                    {these.filter((line) => !away.has(line.key)).every((line) => line.ahead_of_undated_risk === true) && accountRows}
+                    {drawn.every((line) => line.ahead_of_undated_risk === true) && accountRows(accountsUnread)}
                     {heavyDay && (tuckedHere > 0 || opened.size > 0) && (
                       <li className={styles.item}>
                         <Button variant="quiet" aria-expanded={everyOpen} data-group-more="all" onClick={() => setOpened(everyOpen ? new Set() : new Set(GROUPS))}>
@@ -624,17 +660,13 @@ export function TodayQueue(props: {
                         </Button>
                       </li>
                     )}
-                    {extra && <StageTodayRows today={stage} />}
-                    <ActTodayRows lines={sending} onView={props.handlers.onOpenView} />
-                    <ReminderWhereRow onView={props.handlers.onOpenView} />
-                    <ReadingOffRows onView={props.handlers.onOpenView} />
-                    <PluginRows lines={added} plugins={plugins} />
+                    {inList.map(otherRow)}
                   </ul>
                 );
               })()}
-              {plugins.in(null).length > 0 && (
+              {apart.length > 0 && (
                 <QueueGroup id="plugin-today-title" title={t("today.plugins.title")}>
-                  <PluginRows lines={plugins.in(null)} plugins={plugins} />
+                  {apart.map(otherRow)}
                 </QueueGroup>
               )}
               {plugins.review}
@@ -646,16 +678,17 @@ export function TodayQueue(props: {
                   </Button>
                 </p>
               )}
-              {count === 0 && filter.choice !== "all" && (total ?? 0) > 0 && (
+              {/* A side with nothing says so, by its name, whether or not the other sides have anything or setup is unfinished. */}
+              {count === 0 && filter.choice !== "all" && (
                 <FilteredEmpty
                   data-queue-empty="side"
                   text={t("sides.empty.today", { side: filter.named })}
-                  others={tn("sides.empty.today_others", total ?? 0)}
+                  others={(total ?? 0) > 0 ? tn("sides.empty.today_others", total ?? 0) : undefined}
                   label={t("sides.empty.show_all")}
                   onClear={() => filter.set("all")}
                 />
               )}
-              {count === 0 && (filter.choice === "all" || !((total ?? 0) > 0)) && (
+              {count === 0 && filter.choice === "all" && (
                 <TodayEmpty
                   onContinueSetup={props.handlers.onOpenGuide ? (step) => props.handlers.onOpenGuide?.(step) : undefined}
                   onHandIn={props.handlers.onHandIn}
@@ -676,6 +709,7 @@ export function TodayQueue(props: {
           title={lineTitle(openLine)}
           position={null}
           sendBack={props.selected?.sendBack}
+          asked={props.selected?.asked}
           shortcuts={props.shortcuts}
           empty={false}
           onOpenGuide={props.handlers.onOpenGuide}
@@ -689,6 +723,7 @@ export function TodayQueue(props: {
           title={selectedLine ? lineTitle(selectedLine) : ""}
           position={selectedAt >= 0 ? { at: selectedAt + 1, of: ordered.length } : null}
           sendBack={props.selected?.sendBack}
+          asked={props.selected?.asked}
           shortcuts={props.shortcuts}
           empty={empty}
           onOpenGuide={props.handlers.onOpenGuide}
@@ -703,6 +738,15 @@ export function TodayQueue(props: {
   );
 }
 
+/** The list with the items that match standing together, where the first of them is, in the order they came. */
+function together<T>(list: T[], match: (item: T) => boolean): T[] {
+  const at = list.findIndex(match);
+  return at < 0 ? list : [...list.slice(0, at), ...list.filter(match), ...list.slice(at).filter((item) => !match(item))];
+}
+
+/** Whether a line is on no side: the app's own, or about all of them. */
+const onNoSide = (line: QueueLine): boolean => line.side == null && !(line.sides ?? []).length;
+
 /** From this many clashes at risk, the first stays a row of its own and the others fold under it. */
 const CLASH_FOLD_FROM = 3;
 
@@ -712,9 +756,6 @@ function foldedClashes(lines: QueueLine[]): Set<string> {
   return clashes.length >= CLASH_FOLD_FROM ? new Set(clashes.slice(1).map((line) => line.key)) : new Set();
 }
 
-/** The kinds of line whose opened list ends in "Keep all": while one is open it has the screen's one filled button. */
-const OPEN_REVIEW_KINDS: ReadonlySet<QueueLine["kind"]> = new Set(["review", "intake_review", "batches"]);
-
 /** The pane beside the queue (from 1680px): the line that has the cursor, headed by its subject and where it is in the list.
  * With nothing to do it says so and what comes next; it is never blank. */
 function QueueInspector(props: {
@@ -722,6 +763,7 @@ function QueueInspector(props: {
   title: string;
   position: { at: number; of: number } | null;
   sendBack?: boolean;
+  asked?: number;
   shortcuts?: Record<string, string>;
   empty: boolean;
   onOpenGuide?: (step: string) => void;
@@ -772,7 +814,7 @@ function QueueInspector(props: {
       >
         {line ? (
           <div className={styles.detail}>
-            {opensItems(line) ? <LineDetail line={line} sendBack={props.sendBack} onOpenGuide={props.onOpenGuide} /> : <><MadeBy line={line} /><p className="hint">{t("queue.inspector.nothing_more")}</p></>}
+            {opensItems(line) ? <LineDetail key={line.key} line={line} sendBack={props.sendBack} asked={props.asked} onOpenGuide={props.onOpenGuide} /> : <><MadeBy line={line} /><p className="hint">{t("queue.inspector.nothing_more")}</p></>}
           </div>
         ) : (
           <>
@@ -830,6 +872,8 @@ type LineItemProps = {
   mixed: boolean;
   /** A line on no side says "Every side" under a side's filter, when the list also holds lines of that side to tell it from. */
   everySideTag: boolean;
+  /** The person chose something in the line's menu, so the line is theirs when it leaves the list. */
+  onActed: (key: string) => void;
   /** Today's lines are in more than one place (two areas of life, or an area and none), so a line names its area. */
   areasMixed: boolean;
   onSelect: (selection: Selection | null) => void;
@@ -865,10 +909,10 @@ function LineItemBody(props: LineItemProps) {
       </li>
     );
   }
-  if (isLearned(line)) {
+  if (isPeopleOffer(line)) {
     return (
       <li className={styles.item}>
-        <PartBoundary><LearnedLine line={line} /></PartBoundary>
+        <PartBoundary><PeopleOffersLine line={line} /></PartBoundary>
       </li>
     );
   }
@@ -902,9 +946,10 @@ const KIND_ICONS: Record<QueueLine["kind"], IconName> = {
   source_older_copy: "refresh",
   source_gone: "folder",
   side_needed: "flag",
+  whose: "users",
+  same_person: "users",
   draft_offer: "send",
   person_side: "flag",
-  catch_up: "refresh",
   restart: "refresh",
   intake_review: "inbox",
   batches: "layers",
@@ -913,6 +958,7 @@ const KIND_ICONS: Record<QueueLine["kind"], IconName> = {
   unfiled: "inbox",
   refused: "alert",
   stuck: "alert",
+  ended: "alert",
   handover: "alert",
   failed: "alert",
   paused: "alert",
@@ -922,6 +968,9 @@ const KIND_ICONS: Record<QueueLine["kind"], IconName> = {
   source_unread: "alert",
   extractor: "alert",
   slow_work: "alert",
+  failing_step: "alert",
+  addon_off: "alert",
+  forget_unfinished: "alert",
   switch_failed: "alert",
   account_check: "gear",
   account_move: "gear",
@@ -955,8 +1004,8 @@ const KIND_ICONS: Record<QueueLine["kind"], IconName> = {
   send: "send",
   sends: "send",
   sent_check: "send",
+  work_draft: "note",
   rule_review: "book",
-  learned: "book",
   people_offers: "users",
   pattern: "book",
   terms: "book",
@@ -1033,16 +1082,19 @@ function reviewParts(line: QueueLine) {
   return { kinds, done, refusedOnly };
 }
 
-/** What an intake's results were, in the order a person thinks of them: "3 actions, 2 questions, 4 waiting for you". */
-const INTAKE_KINDS = [...REVIEW_KINDS, "other", "held", "refused"] as const;
+/** How many of an area offer's items its line names; the rest are one click away. */
+const AREA_NAMES_SHOWN = 3;
 
-/** How many things the look-over lists: every row it opens, which is what its own words count (the to-dos, questions and
- * notes found, and those waiting for the person), so the title's number and the words under it are the same count.
- * Failing that, what couldn't be recorded, or the count of inputs the line was made from. */
+/** What an intake's results were, in the order a person thinks of them: "3 actions, 2 questions, 4 to answer". A row that couldn't be recorded is counted in the title and listed in the panel, never said on Today. */
+const INTAKE_KINDS = [...REVIEW_KINDS, "other", "held"] as const;
+
+/** How many things the look-over lists: every row its panel opens, so the line's number and the panel's are the same count
+ * (a row that couldn't be recorded is one of them). Before the rows are known, the kinds its own words count. */
 function intakeTotal(line: QueueLine): number {
+  if ((line.items ?? []).length > 0) return line.items!.length;
   const found = (line.outcome ?? {}) as Record<string, number>;
-  const listed = [...REVIEW_KINDS, "other", "held"].reduce((n, k) => n + (found[k] ?? 0), 0);
-  return listed || (found.refused ?? 0) || line.count;
+  const listed = [...REVIEW_KINDS, "other", "held", "refused"].reduce((n, k) => n + (found[k] ?? 0), 0);
+  return listed || line.count;
 }
 
 /** A name written into the middle of a sentence: "Your inbox" reads "your inbox" there. */
@@ -1089,13 +1141,25 @@ export function useLineTitle(): (line: QueueLine) => string {
       case "who_is":
         return t("queue.who_is", { name: line.text ?? "" });
       case "owner":
-        return t("queue.owner", { text: shortTitle(line.text ?? "", line.due) });
+        return t("queue.owner", { text: answerTitle(line.text ?? "", line.due) });
       case "held":
-        return line.held ? heldTitle(line.held, t) : t("queue.held");
+        return line.held ? heldTitle(line.held, t) : answerTitle(line.text ?? "", line.due);
       case "draft_offer": {
         const vars = { about: line.text ?? "", name };
         return t(line.state === "offered" ? "queue.offer.title" : line.state === "drafted" ? "queue.offer.drafted.title" : "queue.offer.drafting.title", vars);
       }
+      case "same_person":
+        return line.sender_address ? t("queue.same_person.sender", { name: line.subject ?? "", address: line.sender_address }) : t(line.subject === line.other ? "queue.same_person.alike" : "queue.same_person", { name: line.subject ?? "", other: line.other ?? "" });
+      case "whose":
+        // Who it is from comes first, then which side they are on; the item itself is asked about last. Someone new whom the
+        // message names is asked about by their side at once.
+        return line.state === "item"
+          ? line.count === 1
+            ? t("queue.whose.item", { text: answerTitle(line.text ?? "").replace(/[.!?\s]+$/, "") })
+            : tn("queue.whose.items", line.count)
+          : line.state === "who" && !line.subject
+            ? t("queue.whose.who_from")
+            : t(`queue.whose.${line.state === "new" ? "side" : (line.state ?? "who")}`, { name: name || (line.subject ?? "") });
       case "unfiled":
         // Asking which side: the one other side by name, or, with several, which of them.
         return line.state === "which_side"
@@ -1116,11 +1180,12 @@ export function useLineTitle(): (line: QueueLine) => string {
       case "go":
         return t("queue.go", { what });
       case "first_go":
-        return noAccount ? tn("first_go.no_account", line.count) : firstGoText({ count: line.count, estimate: line.estimate_usd ?? null, estimate_max: line.estimate_max_usd, unpriced: line.unpriced });
+        // Without an AI account of the person's own the line asks for one, with how many things wait for it underneath.
+        return noAccount ? t("queue.no_account") : firstGoText({ count: line.count, estimate: line.estimate_usd ?? null, estimate_max: line.estimate_max_usd, unpriced: line.unpriced });
       case "refused":
         if (line.count > 1) return line.state === "no_person" ? tn("queue.refused.no_person", line.count) : tn("queue.refused.group", line.count);
         return line.title?.kind === "email"
-          ? t("queue.refused.email", { who: line.title.person_name ?? line.title.sender ?? t("queue.title.someone") }) + (line.title.topic ? ` · ${line.title.topic}` : "")
+          ? t("queue.refused.email", { who: titleWho(line.title, t) }) + (line.title.topic ? ` · ${line.title.topic}` : "")
           : t("queue.refused", { what });
       case "no_effect":
         return t("queue.no_effect", { title: line.subject ?? "" });
@@ -1171,7 +1236,7 @@ export function useLineTitle(): (line: QueueLine) => string {
         // says so, with how short it is.
         return clashEach(t, tn, Math.max(2, line.count), `${line.due ? `${weekday(line.due)} ` : ""}${line.starts ? wallTime(line.starts) : ""}`.trim(), line.state === "travel" ? Math.max(1, line.minutes ?? 0) : 0);
       case "tie":
-        return t("queue.tie", { text: shortTitle(line.text ?? "").replace(/[.!?\s]+$/, ""), other: line.other ?? "", when: day(line.due) });
+        return t("queue.tie", { text: answerTitle(line.text ?? "").replace(/[.!?\s]+$/, ""), other: line.other ?? "", when: day(line.due) });
       case "same":
         return t("queue.same", { title: line.text ?? "", other: line.other ?? "", when: day(line.due) });
       case "guests":
@@ -1196,7 +1261,7 @@ export function useLineTitle(): (line: QueueLine) => string {
         return digestTitle(line, t);
       case "date_reminder": {
         const key = `queue.date_reminder.${line.state ?? ""}`;
-        return t(has(key) ? key : "queue.date_reminder", { text: line.text ?? "", date: day(line.due) });
+        return t(has(key) ? key : "queue.date_reminder", { text: line.text ?? "", date: factDay(line.state, line.due) });
       }
       case "area":
         return t("queue.area", { name: line.text ?? "" });
@@ -1204,6 +1269,8 @@ export function useLineTitle(): (line: QueueLine) => string {
         return replyTitle(line, t);
       case "sent_check":
         return sentCheckTitle(line, t);
+      case "work_draft":
+        return t("queue.work_draft", { text: shortTitle(line.subject ?? "") });
       case "since_yesterday":
         return t("queue.since.title");
       case "invitation":
@@ -1240,6 +1307,8 @@ function QueueRow(props: {
   mixed: boolean;
   areasMixed: boolean;
   everySideTag: boolean;
+  /** The person chose something in the line's menu, so the line is theirs when it leaves the list. */
+  onActed: (key: string) => void;
   onSelect: (selection: Selection | null) => void;
   handlers: QueueHandlers;
 }) {
@@ -1271,11 +1340,12 @@ function QueueRow(props: {
   const opens = opensItems(line);
   const inPlace = open && !props.beside && !props.paned;
   const detailId = `detail-${line.key.replace(/[^A-Za-z0-9_-]/g, "-")}`;
-  const select = (next: boolean, sendBack = false) => props.onSelect(next ? { key: line.key, sendBack } : null);
+  const select = (next: boolean, sendBack = false) => props.onSelect(next ? { key: line.key, sendBack, asked: newPress() } : null);
   // Beside the queue the inspector always shows a line, so choosing one never closes it; the cursor goes to its first field.
   const intoPane = () => {
     let tries = 0;
     const look = () => {
+      if (tries > 0 && !stillWithTheLine()) return; // the person has gone on to another field meanwhile
       const inner = document.querySelector<HTMLElement>("[data-queue-inspector] textarea, [data-queue-inspector] input, [data-queue-inspector] [data-ui=select]");
       const pane = document.querySelector<HTMLElement>("[data-queue-inspector]");
       if (inner) inner.focus();
@@ -1295,6 +1365,7 @@ function QueueRow(props: {
   const promiseRow = usePromiseChoices(line, () => ref.current?.focus());
   const replyRow = useReplyChoices(line, () => ref.current?.focus());
   const sentRow = useSentCheckChoices(line);
+  const draftReview = useTextReview();
   const heldWords = useHeldAnswers(line.changeset ?? "", line.op ?? 0, line.kind === "held" && line.changeset != null && line.op != null ? line.held : null, () => ref.current?.focus());
   const notNow = useNotNow();
   const offerAnswers = useDraftOffer(line);
@@ -1313,10 +1384,7 @@ function QueueRow(props: {
       () => api.keepArea(line.subject ?? "", areaName.trim()),
       (kept) => ({
         message: tn("queue.area.kept", line.count, { name: areaName.trim() || (line.text ?? "") }),
-        undo: async () => {
-          await api.undo(kept.filed);
-          await api.undo(kept.started);
-        },
+        undo: () => undoInOrder([() => api.undo(kept.filed), () => api.undo(kept.started)]),
       }),
       undefined,
       { key: line.key, kinds: ["project", "action", "note", "question", "fact", "changeset"] },
@@ -1325,10 +1393,8 @@ function QueueRow(props: {
     void act(
       () => api.dismissArea(line.subject ?? ""),
       (done) => ({
-        message: t("queue.area.dismissed", { name: line.text ?? "" }),
-        undo: async () => {
-          await api.undo(done.changeset);
-        },
+        message: done.mail ? tn("queue.area.dismissed_mail", done.mail, { name: line.text ?? "" }) : t("queue.area.dismissed", { name: line.text ?? "" }),
+        undo: () => api.undo(done.changeset),
       }),
       undefined,
       { key: line.key, kinds: ["area_offer"] },
@@ -1338,12 +1404,19 @@ function QueueRow(props: {
   // The question of what happened at a meeting opens its box under the row; the cursor goes back to the row when it closes.
   const [capturing, setCapturing] = useState(false);
   const [calledOff, setCalledOff] = useState<false | "date" | "drop">(false);
+  const [allAreaItems, setAllAreaItems] = useState(false);
+  const [allAreaMail, setAllAreaMail] = useState(false);
 
   const what = titleWords(line.title);
   const title = line.kind === "area" ? t("queue.area", { name: areaName.trim() || (line.text ?? "") }) : lineTitle(line);
   // The line's words, on one line (it is cut with an ellipsis, and the inspector has the rest). What came from outside is
   // said once in the inspector, never on a line.
   const meta = (...parts: Array<string | null | undefined | false>): ReactNode => parts.filter(Boolean).join(" · ");
+  // A line open in the rail's column stands over Came in, so it is closed first; from 1680px the pane is beside both and stays.
+  const lookOver = () => {
+    if (!props.beside) props.onSelect(null);
+    narrowCameIn({ from: line.at ?? "", to: line.since ?? "" });
+  };
   const d: Described = (() => {
     switch (line.kind) {
       case "decision":
@@ -1351,26 +1424,28 @@ function QueueRow(props: {
       case "question":
         return { pill: t("queue.pill.question"), tone: "need", meta: meta(what, afterMove(line, t), neededBy(line, t), ...awaiting(line, t)), primary: { label: t("queue.act.answer") }, menu: [] };
       case "who_is":
-        return { pill: t("queue.pill.waiting"), tone: "warn", meta: meta(what), primary: { label: t("queue.act.pick") }, menu: [] };
+        return { pill: t("queue.pill.waiting"), tone: "warn", meta: meta(what, line.count > 1 && tn("queue.who_is.more", line.count - 1)), primary: { label: t("queue.act.pick") }, menu: [] };
       case "owner":
         return { pill: t("queue.pill.waiting"), tone: "warn", meta: meta(line.due && t("op.meta.due", { date: day(line.due) })), primary: { label: t("queue.act.pick_owner") }, menu: [] };
       case "held": {
         const ask = line.held;
         if (!ask || !heldWords) {
-          return { pill: t("queue.pill.waiting"), tone: "warn", meta: meta(line.text, line.waiting, what), primary: { label: t("queue.act.decide") }, menu: [] };
+          return { pill: t("queue.pill.waiting"), tone: "warn", meta: meta(line.waiting, what), primary: { label: t("queue.act.decide") }, menu: [] };
         }
         // The item as a question with two answers that name the result, the same two in the inspector. The line keeps the
         // words it rests on and who said them; the rest (who was told, why it waits, where it came from) is in the inspector.
-        const record = ask.record ?? "";
+        const about = heldItem(ask);
         return {
           pill: t("queue.pill.waiting"),
           tone: "warn",
-          meta: [heldEffect(ask, t), heldMeta(ask, t)].filter(Boolean).join(" · "),
+          meta: [heldEffect(ask, t), heldMeta(ask, t), what].filter(Boolean).join(" · "),
           primary: { ...heldWords.primary, messages: ask.ask === "drop" && (ask.told ?? []).length > 0 },
           other: heldWords.other,
           menu: [
             ...heldWords.menu,
-            ...(record && ask.ask !== "contradiction" && props.handlers.onOpenRecord ? [{ id: "change", label: t("queue.held.e.change"), run: () => props.handlers.onOpenRecord?.("action", record) }] : []),
+            // A rule to write over needs its form, which the inspector has.
+            ...(heldWords.reword ? [{ id: "reword", label: heldWords.reword.label, run: choose }] : []),
+            ...(about && props.handlers.onOpenRecord ? [{ id: "change", label: t("queue.held.a.open"), run: () => props.handlers.onOpenRecord?.(about.kind, about.id) }] : []),
           ],
         };
       }
@@ -1388,6 +1463,24 @@ function QueueRow(props: {
           primary: offered ? { label: t("queue.offer.create"), run: offerAnswers.create } : line.state === "drafted" ? { label: t("queue.offer.open_draft"), run: toSend } : null,
           other: offered ? { label: t("queue.offer.not_now"), run: offerAnswers.notNow } : undefined,
           menu: offered ? [{ id: "view-request", label: t("queue.offer.view"), run: choose }] : [],
+        };
+      }
+      case "same_person":
+        return {
+          pill: t("queue.pill.question"),
+          tone: "need",
+          meta: t(`queue.same_person.meta.${line.sender_address ? "sender" : (line.state ?? "name")}`, { shared: line.text ?? "" }),
+          primary: { label: t("queue.act.answer") },
+          menu: [],
+        };
+      case "whose": {
+        const text = shortTitle(line.text ?? "");
+        return {
+          pill: t("queue.pill.question"),
+          tone: "need",
+          meta: line.state === "item" ? t("queue.whose.meta.item") : line.count === 1 ? t("queue.whose.meta.one", { text }) : tn("queue.whose.meta", line.count, { text }),
+          primary: { label: t("queue.act.answer") },
+          menu: [],
         };
       }
       case "unfiled":
@@ -1427,9 +1520,7 @@ function QueueRow(props: {
                   },
                   (indexes) => ({
                     message: t("project_ending.kept_project", { project }),
-                    undo: async () => {
-                      for (const i of indexes) await api.undeclineOp(cs, i);
-                    },
+                    undo: () => undoInOrder(indexes.map((i) => () => undone(api.undeclineOp(cs, i)))),
                   }),
                   undefined,
                   { key: line.key, kinds: ["changeset", "request", "project", "action"] },
@@ -1465,7 +1556,7 @@ function QueueRow(props: {
           tone: "warn",
           meta: meta(line.waiting),
           primary: item
-            ? { label: t("changes.go"), run: () => void act(() => api.stageGo(item.id, item.version), () => ({ message: t("toast.go") }), undefined, { key: line.key, kinds: ["request"] }) }
+            ? { label: t("changes.go"), run: () => void act(() => api.stageGo(item.id, item.version), () => ({ message: t("toast.go") }), undefined, { ...STAGE_WRITES, key: line.key, kinds: ["request"] }) }
             : { label: t("queue.act.open") },
           menu: [],
         };
@@ -1474,10 +1565,10 @@ function QueueRow(props: {
         // Without an AI account Start would start nothing: the one action is to add the account.
         if (noAccount) {
           return {
-            pill: t("queue.pill.go"),
+            pill: t("queue.no_account.label"),
             tone: "warn",
-            meta: t("first_go.no_account_sub"),
-            primary: { label: t("queue.act.add_account"), run: () => props.handlers.onAddAccount?.() },
+            meta: tn("first_go.no_account", line.count),
+            primary: { label: t("queue.no_account.open"), run: () => props.handlers.onAddAccount?.() },
             menu: [],
           };
         }
@@ -1501,7 +1592,7 @@ function QueueRow(props: {
             item &&
             void act(
               () => api.dismiss(item.id, item.version),
-              (result) => ({ message: t("toast.skipped_stopped"), undo: () => api.undismiss(item.id, result.version) }),
+              (result) => ({ message: t("toast.skipped_stopped"), undo: () => undone(api.undismiss(item.id, result.version)) }),
               undefined,
               { key: line.key, kinds: ["request"] },
             );
@@ -1509,7 +1600,7 @@ function QueueRow(props: {
           const menu: MenuAction[] = [
             ...(link ? [{ id: "read", label: t("queue.refused.read"), run: () => void window.open(link, "_blank", "noopener,noreferrer") }] : []),
             ...(item ? [{ id: "skip", label: t("queue.refused.skip"), run: () => void skip() }] : []),
-            { id: "choose", label: t("changes.send_other"), run: () => props.onSelect({ key: line.key, sendBack: false }) },
+            { id: "choose", label: t("changes.send_other"), run: () => select(true) },
           ];
           // A stop for want of access to the material's level says which account and level, and its one action lets that account see it.
           const cause = item?.cause?.kind === "data_level" && item.cause.account && item.cause.level ? { account: item.cause.account, level: item.cause.level, because: item.cause.because, side: item.cause.side_name } : null;
@@ -1553,7 +1644,7 @@ function QueueRow(props: {
           item &&
           void act(
             () => api.dismiss(item.id, item.version),
-            (result) => ({ message: t("toast.dismissed"), undo: () => api.undismiss(item.id, result.version) }),
+            (result) => ({ message: t("toast.dismissed"), undo: () => undone(api.undismiss(item.id, result.version)) }),
             undefined,
             { key: line.key, kinds: ["request"] },
           );
@@ -1604,31 +1695,34 @@ function QueueRow(props: {
             : [];
         // A line that holds one item is titled by it, so the counted sentence moves to the words under the title.
         const single = title !== reviewCount(line);
-        // Look over opens the batch in the details pane, where each item has "Not right" and "All looks good" is at the end:
-        // nothing leaves Today until the person says so there.
-        // A batch in which every item was refused has nothing to look over: its way on is Correct (ask again with a note), and
-        // Dismiss lets it go (it stays in What changed as "Not done").
+        // Look over opens the batch in the details pane, where each item has "Correct". A batch is a line only while something in it
+        // couldn't be recorded; Dismiss lets that go and what was done stays. One that asks the person something names nothing to
+        // dismiss: that is answered.
+        const changesets = line.changesets ?? [];
+        const dismiss: MenuAction[] =
+          changesets.length > 0
+            ? [
+                {
+                  id: "dismiss",
+                  label: t("queue.review.dismiss"),
+                  run: () =>
+                    void act(
+                      () => api.dismissBatch(changesets),
+                      (done) => ({ message: t("toast.review_dismissed"), undo: () => undone(api.bringBackBatch(done)) }),
+                      undefined,
+                      { key: line.key, kinds: ["changeset", "request"] },
+                    ),
+                },
+              ]
+            : [];
+        // A batch in which every item was refused has nothing to look over: its way on is Correct (ask again with a note).
         if (reviewParts(line).refusedOnly && line.changeset) {
-          const changeset = line.changeset;
           return {
             pill: t("queue.pill.review"),
             tone: "neutral",
             meta: meta(single && reviewCount(line), what),
             primary: { label: t("changes.send_back"), run: () => select(true, true) },
-            menu: [
-              ...goToDeciding,
-              {
-                id: "dismiss",
-                label: t("queue.review.dismiss"),
-                run: () =>
-                  void act(
-                    () => api.dismissBatch([changeset]),
-                    (done) => ({ message: t("toast.review_dismissed"), undo: () => api.unconfirmBatch(done) }),
-                    undefined,
-                    { key: line.key, kinds: ["changeset", "request"] },
-                  ),
-              },
-            ],
+            menu: [...goToDeciding, ...dismiss],
           };
         }
         return {
@@ -1636,7 +1730,7 @@ function QueueRow(props: {
           tone: "neutral",
           meta: meta(single && reviewCount(line), what, held > 0 && tn("queue.review.waits", held), deciding.length > 0 && tn("queue.review.waits_decide", deciding.length)),
           primary: { label: t("queue.act.look_over") },
-          menu: [...goToDeciding, { id: "send-back", label: t("changes.send_back"), run: () => select(true, true) }],
+          menu: [...goToDeciding, { id: "send-back", label: t("changes.send_back"), run: () => select(true, true) }, ...dismiss],
         };
       }
       case "intake_review":
@@ -1714,11 +1808,11 @@ function QueueRow(props: {
         const at = (key: string, values: Record<string, string> = {}) => t(place ? `${key}_at` : key, { place, ...values });
         const age = backupAge({ age_hours: line.age_hours ?? null }, t) ?? "";
         const words =
-          state === "unset" ? t("queue.backup.unset") : state === "unlocked" ? t("queue.backup.unlocked") : state === "key_pending" ? t("queue.backup.key_pending") : state === "place_asked" ? t("queue.backup.place_asked") : state === "folder_missing" ? (line.since ? t("queue.backup.missing", { time: clockTime(line.since) }) : t("queue.backup.missing_unknown")) : state === "failed" ? (line.text ? t("queue.backup.settings_unreadable", { reason: line.text }) : at("queue.backup.failed")) : state === "overdue" ? at("queue.backup.overdue", { age }) : state === "smaller" ? at("queue.backup.smaller") : at("queue.backup.never");
+          state === "unset" ? t("queue.backup.unset") : state === "unlocked" ? t("queue.backup.unlocked") : state === "key_pending" ? t("queue.backup.key_pending") : state === "place_asked" ? t("queue.backup.place_asked") : state === "folder_missing" ? (line.since ? t("queue.backup.missing", { time: clockTime(line.since) }) : t("queue.backup.missing_unknown")) : state === "failed" ? (line.text ? t("queue.backup.settings_unreadable", { reason: line.text }) : at("queue.backup.failed")) : state === "overdue" ? at("queue.backup.overdue", { age }) : state === "smaller" ? at("queue.backup.smaller") : state === "settings" ? t("queue.backup.settings", { reason: line.text ?? "" }) : at("queue.backup.never");
         const run = () => void act(() => api.backup(), () => ({ message: t("toast.backup_ran") }), undefined, { key: line.key, touches: ["today", "status", "backups", "setup", "sync"] });
         // Opened at a new place: the one question, answered at once, and taken back until the next copy is made.
         const say = (answer: "moved" | "copy") =>
-          void act(() => api.backupPlace(answer), () => ({ message: t(answer === "moved" ? "toast.backup_place_moved" : "toast.backup_place_copy"), undo: () => api.backupPlaceUndo() }), undefined, { key: line.key, touches: ["today", "status", "backups", "setup", "sync"] });
+          void act(() => api.backupPlace(answer), () => ({ message: t(answer === "moved" ? "toast.backup_place_moved" : "toast.backup_place_copy"), undo: () => undone(api.backupPlaceUndo()) }), undefined, { key: line.key, touches: ["today", "status", "backups", "setup", "sync"] });
         if (state === "place_asked") {
           return {
             pill: t("queue.pill.backup.place_asked"),
@@ -1733,7 +1827,7 @@ function QueueRow(props: {
           pill: t(state === "unset" ? "queue.pill.backup.unset" : state === "unlocked" ? "queue.pill.backup.unlocked" : state === "key_pending" ? "queue.pill.backup.key_pending" : state === "never" ? "queue.pill.backup.never" : "queue.pill.backup"),
           tone: state === "failed" || state === "overdue" ? "danger" : "warn",
           // The title is what the person does; the state keeps its one word, then what happened.
-          meta: state === "unset" || state === "unlocked" || state === "key_pending" ? words : `${backupWord(state ?? "failed", t)} · ${words}`,
+          meta: state === "unset" || state === "unlocked" || state === "key_pending" || state === "never" ? words : `${backupWord(state ?? "failed", t)} · ${words}`,
           // No folder, or a folder that isn't there: the one action mends the folder (reconnect or pick another); Back up now,
           // which only keeps a copy on this computer meanwhile, is in the menu.
           primary:
@@ -1771,12 +1865,11 @@ function QueueRow(props: {
         const open = props.handlers.onOpenRecord;
         const ways: MenuAction[] = [];
         // An event the app keeps no entry for opens the page of what its calendar says.
-        const firstPage = line.entry ? ["event", line.entry] : line.event_page ? [EVENT_PAGE, line.event_page] : null;
-        const secondPage = line.other_entry ? ["event", line.other_entry] : line.other_event_page ? [EVENT_PAGE, line.other_event_page] : null;
+        const firstPage = line.entry ? ["event", entryOnDate(line.entry, line.occurrence)] : line.event_page ? [EVENT_PAGE, line.event_page] : null;
+        const secondPage = line.other_entry ? ["event", entryOnDate(line.other_entry, line.other_occurrence)] : line.other_event_page ? [EVENT_PAGE, line.other_event_page] : null;
         if (firstPage && open) ways.push({ id: "open-first", label: t("queue.clash.open_named", { name: line.text ?? "" }), run: () => open(firstPage[0], firstPage[1]) });
         if (secondPage && open) ways.push({ id: "open-second", label: t("queue.clash.open_named", { name: line.other ?? "" }), run: () => open(secondPage[0], secondPage[1]) });
         ways.push({ id: "fine", label: t("queue.clash.fine"), run: () => notNow(line.key, t("queue.clash.fine_done")) });
-        const [first, ...rest] = ways;
         // The time between the meetings is what the travel time asked for less what falls short.
         const needed = line.travel_minutes ?? 0;
         const between = Math.max(0, needed - (line.minutes ?? 0));
@@ -1836,8 +1929,9 @@ function QueueRow(props: {
               </span>
             </>
           ),
-          primary: { label: first.label, run: first.run },
-          menu: [show, ...rest],
+          // The fix is the first thing offered: a note that the person will be late, written into Ask for them to send or change.
+          primary: { label: t("clash.panel.late"), run: () => requestAsk(clashLateRequest(t, line.state === "travel" ? "travel" : "overlap", [{ title: line.text ?? "", starts: line.starts }, { title: line.other ?? "", starts: line.other_starts }], line.due ? weekdayLong(line.due) : "")) },
+          menu: [show, ...ways],
         };
       }
       case "tie": {
@@ -2002,6 +2096,14 @@ function QueueRow(props: {
         };
       case "reply":
         return { pill: t("queue.pill.reply"), tone: "warn", meta: meta(), primary: replyRow.primary, menu: replyRow.menu };
+      case "work_draft":
+        return {
+          pill: t("queue.pill.work_draft"),
+          tone: "warn",
+          meta: meta(t("queue.work_draft.meta")),
+          primary: { label: t("work.hand.review"), run: () => line.draft && draftReview.open(line.draft, () => ref.current) },
+          menu: [{ id: "todo", label: t("queue.act.open"), run: () => props.handlers.onOpenRecord?.("action", line.actions?.[0] ?? "") }],
+        };
       case "sent_check":
         return { pill: t("queue.pill.sent_check"), tone: "warn", meta: meta(), primary: sentRow.primary, menu: sentRow.menu };
       case "since_yesterday":
@@ -2029,7 +2131,7 @@ function QueueRow(props: {
           pill: t("queue.pill.meeting_prep"),
           tone: "neutral",
           meta: meta(line.at && dateAndTime(line.at), who, (line.open_items ?? 0) > 0 && tn("queue.meeting_prep.open", line.open_items ?? 0), line.state === "no_agenda" && t("queue.meeting_prep.no_agenda")),
-          primary: { label: t("queue.act.prep"), run: () => props.handlers.onOpenRecord?.("event", line.event ?? "") },
+          primary: { label: t("queue.act.prep"), run: () => props.handlers.onOpenRecord?.("event", entryOnDate(line.event ?? "", line.occurrence)) },
           menu: [],
         };
       }
@@ -2083,7 +2185,7 @@ function QueueRow(props: {
           pill: t("queue.pill.away"),
           tone: "neutral",
           meta: undefined,
-          primary: line.at && line.since ? { label: t("queue.away.open"), run: () => narrowCameIn({ from: line.at ?? "", to: line.since ?? "" }) } : null,
+          primary: line.at && line.since ? { label: t("queue.away.open"), run: lookOver } : null,
           menu: [],
         };
       default:
@@ -2094,23 +2196,35 @@ function QueueRow(props: {
 
   // A suggestion can be put off until something about it changes; what is due cannot.
   // The backup line is put off only as the nudge to pick a folder; a failed or old copy stays until it is mended.
-  const offerable = SUGGESTION_KINDS.has(line.kind) || (line.kind === "backup" && (line.state === "unset" || line.state === "unlocked"));
-  // Not now on the backup nudge says the day it comes back (the line's `until`).
-  const notNowMessage = line.kind === "backup" ? (put: { until?: string | null }) => (put.until ? t("queue.backup.not_now_back", { day: day(put.until) }) : t("queue.notnow.done")) : undefined;
+  const offerable = SUGGESTION_KINDS.has(line.kind) || isQuestion(line) || (line.kind === "backup" && (line.state === "unset" || line.state === "unlocked"));
+  // Not now on a question or the backup nudge says the day it comes back (the line's `until`).
+  const comesBack = line.kind === "backup" || isQuestion(line);
+  const notNowMessage = comesBack ? (put: { until?: string | null }) => (put.until ? t("queue.backup.not_now_back", { day: day(put.until) }) : t("queue.notnow.done")) : undefined;
   const menu: MenuAction[] = offerable ? [...d.menu, { id: "not-now", label: t("queue.notnow"), run: () => notNow(line.key, notNowMessage) }] : d.menu;
   useRowKeys(ref, { toggle: props.beside ? choose : opens ? () => (props.paned && !open ? choose() : select(!open)) : undefined });
   // Under one side's filter, a line that is on no side (the app's own, or about all of them) says so, so it is never read as that side's.
-  const everySide = props.everySideTag && sideFilter.choice !== "all" && line.side == null && !(line.sides ?? []).length ? <span className={styles.tag} data-every-side="">{t("queue.every_side")}</span> : null;
+  const everySide = props.everySideTag && sideFilter.choice !== "all" && onNoSide(line) ? <span className={styles.tag} data-every-side="">{t("queue.every_side")}</span> : null;
   const area = props.areasMixed && line.area_name ? <span className={styles.tag} data-area={line.area}>{t("queue.area_tag", { area: line.area_name })}</span> : null;
   // A line on one of the person's sides names it in its meta line, after a mark in the side's color; the title keeps only the
   // project's own tag. With no sides to tell apart, the tag stays as it was.
   const slot = slotOf(line.side);
-  // A clash line names its sides itself, with the meetings.
-  const sideMark = slot !== null && line.side_name && line.kind !== "clash" ? (
-    <span data-side={line.side ?? undefined}>
-      <SideMark side={line.side} />
-    </span>
-  ) : null;
+  // A question that is asked once for messages of more than one side names each of them, as it stands under each. A clash line names its
+  // sides itself, with the meetings.
+  const shared = line.kind === "who_is" ? (line.sides ?? []).filter((side) => slotOf(side) !== null) : [];
+  const sideMark =
+    shared.length > 0 ? (
+      <span data-sides={shared.join(" ")}>
+        {shared.map((side) => (
+          <span key={side} className={styles.mp}>
+            <SideMark side={side} />
+          </span>
+        ))}
+      </span>
+    ) : slot !== null && line.side_name && line.kind !== "clash" ? (
+      <span data-side={line.side ?? undefined}>
+        <SideMark side={line.side} />
+      </span>
+    ) : null;
   const project = props.mixed && (line.project_name || (line.side_name && !sideMark)) ? <ProjectTag name={line.project_name} parent={line.parent_name} side={sideMark ? null : line.side_name} className={styles.tag} /> : null;
   const metaNode: ReactNode = !d.meta && !sideMark ? undefined : sideMark ? (typeof d.meta === "string" || !d.meta ? <>{d.meta ? <span className={styles.mp}>{d.meta}</span> : null}<span className={styles.mp}>{sideMark}</span></> : <>{d.meta}<span className={styles.mp}>{sideMark}</span></>) : d.meta;
   // What marks the line in its 24px slot: the kind of line as an icon, or, for a line with none, the color of its side.
@@ -2125,7 +2239,7 @@ function QueueRow(props: {
   const state = line.group === "risk" && line.kind !== "refused" ? (props.tinted ? "danger" : undefined) : props.emphasis ? "decide" : undefined;
   const onClick = (event: React.MouseEvent) => {
     if ((event.target as HTMLElement).closest("button, a, input, textarea, select, [role='menuitem']")) return;
-    if (props.beside) select(true);
+    if (props.beside) props.onSelect({ key: line.key, sendBack: false }); // the pane shows the line; the cursor stays on its row
     else if (opens) {
       select(!open);
       if (props.paned && !open) intoPane();
@@ -2161,10 +2275,10 @@ function QueueRow(props: {
         data-queue-line={line.kind}
         data-line-key={line.key}
         data-ghost=""
-        aria-label={t("queue.settled_named", { title })}
+        aria-label={line.assistant_settles ? t("queue.worked_out_named", { title }) : t("queue.settled_named", { title })}
         role="group"
         title={<s id={`${detailId}-title`}>{title}</s>}
-        meta={withStatus(d.pill ? { word: d.pill } : null, t("queue.settled"))}
+        meta={withStatus(d.pill ? { word: d.pill } : null, t(line.assistant_settles ? "queue.worked_out" : "queue.settled"))}
       />
     );
   return (
@@ -2186,11 +2300,12 @@ function QueueRow(props: {
       aria-label={title}
       aria-describedby={line.notes ? `${detailId}-notes` : undefined}
       role="group"
-      // A decision's or a question's words are what the person answers, so they wrap whole; other lines keep two lines and a tip.
-      clamp={line.kind === "decision" || line.kind === "question" ? undefined : title}
+      // What the person is asked to decide wraps whole; other lines keep two lines and a tip.
+      clamp={line.group === "decide" || line.kind === "decision" || line.kind === "question" || d.other ? undefined : title}
       title={
         <>
-          <RowType group={line.group} />
+          {/* Asking for an AI account is setting up, whatever group the waiting work came under: no "Decide" before it. */}
+          <RowType group={noAccount && line.kind === "first_go" ? "setup" : line.group} kind={line.kind} />
           <span id={`${detailId}-title`} title={line.notes ?? undefined}>
             {title}
             {area}
@@ -2208,7 +2323,7 @@ function QueueRow(props: {
       meta={withStatus(d.pill && !repeatsHeader(d.pill) ? { tone: d.tone, word: d.pill } : null, metaNode)}
       // A line's detail is one short clause that wraps at a word; it is never cut with an ellipsis.
       primary={primary}
-      menu={menu.length > 0 || (d.groups?.length ?? 0) > 0 ? <RowMenu label={title} actions={menu} groups={d.groups} /> : undefined}
+      menu={menu.length > 0 || (d.groups?.length ?? 0) > 0 ? <RowMenu label={title} actions={menu} groups={d.groups} onChosen={() => props.onActed(line.key)} /> : undefined}
       onClick={onClick}
     >
       {line.kind === "reminder_digest" && <ReminderItems line={line} />}
@@ -2218,12 +2333,34 @@ function QueueRow(props: {
       )}
       {line.kind === "area" && (
         <ItemList aria-label={t("queue.area.items")} data-area-items="">
-          {(line.names ?? []).map((words, n) => (
+          {(line.names ?? []).slice(0, allAreaItems ? undefined : AREA_NAMES_SHOWN).map((words, n) => (
             <Item key={n} single data-area-item="">
-              {words}
+              {shortTitle(words)}
             </Item>
           ))}
         </ItemList>
+      )}
+      {line.kind === "area" && (line.names ?? []).length > AREA_NAMES_SHOWN && (
+        <Button size="sm" variant="quiet" aria-expanded={allAreaItems} onClick={() => setAllAreaItems(!allAreaItems)}>
+          {allAreaItems ? t("queue.area.fewer") : t("queue.area.more", { n: (line.names ?? []).length - AREA_NAMES_SHOWN })}
+        </Button>
+      )}
+      {line.kind === "area" && (line.mail ?? []).length > 0 && (
+        <>
+          <p className="hint">{tn("queue.area.mail", (line.mail ?? []).length)}</p>
+          <ItemList aria-label={t("queue.area.mail_list")} data-area-mail="">
+            {(line.mail ?? []).slice(0, allAreaMail ? undefined : AREA_NAMES_SHOWN).map((subject, n) => (
+              <Item key={n} single data-area-message="">
+                {shortTitle(subject)}
+              </Item>
+            ))}
+          </ItemList>
+          {(line.mail ?? []).length > AREA_NAMES_SHOWN && (
+            <Button size="sm" variant="quiet" aria-expanded={allAreaMail} onClick={() => setAllAreaMail(!allAreaMail)}>
+              {allAreaMail ? t("queue.area.fewer") : tn("queue.area.mail_more", (line.mail ?? []).length - AREA_NAMES_SHOWN)}
+            </Button>
+          )}
+        </>
       )}
       {line.kind === "area" && renaming && (
         <div className="answer-form">
@@ -2236,6 +2373,7 @@ function QueueRow(props: {
       {line.kind === "meeting_capture" && capturing && line.event && (
         <CaptureForm
           event={line.event}
+          occurrence={line.occurrence}
           title={line.text ?? ""}
           onClose={() => {
             setCapturing(false);
@@ -2249,6 +2387,7 @@ function QueueRow(props: {
       {line.kind === "called_off" && calledOff === "drop" && line.event && (
         <DropForm event={line.event} title={line.text ?? ""} onClose={() => { setCalledOff(false); ref.current?.focus(); }} />
       )}
+      {draftReview.dialog}
       {line.kind === "reply" && (
         <>
           <ReplyDraft line={line} />
@@ -2259,7 +2398,7 @@ function QueueRow(props: {
         <>
           {inPlace && (
             <div id={detailId} className={styles.detail} data-inset="">
-              <LineDetail line={line} sendBack={props.selection?.sendBack} onOpenGuide={props.handlers.onOpenGuide} />
+              <LineDetail line={line} sendBack={props.selection?.sendBack} asked={props.selection?.asked} onOpenGuide={props.handlers.onOpenGuide} />
               <div className={styles.detailEnd}>
                 <Button size="sm" variant="quiet" onClick={() => select(false)}>
                   {t("action.close")}

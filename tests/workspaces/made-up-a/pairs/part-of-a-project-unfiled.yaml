@@ -27,7 +27,6 @@ first:
     kind: part_of
     into: PRJ-1
   # The button's own entry is the person's words, so it is active at once and nothing waits for Keep.
-  allow_active: true
   expect_proposal:
   - op: glossary.add
     term: Route Optimizer Pilot

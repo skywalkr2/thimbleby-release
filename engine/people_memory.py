@@ -27,6 +27,7 @@ from engine import action_reads, deferral, entry_rules, person_facts, promises
 from engine.blocked import standing_hold
 from engine.contacts import all_values, reach_lists
 from engine.date_names import DateNames, date_names
+from engine.entry_state import stands
 from engine.firm_due import firm_due
 from engine.meeting_guests import guests, window
 from engine.names import entry_parts
@@ -180,6 +181,52 @@ def _order(items: list[Item]) -> list[Item]:
     return sorted(items, key=lambda i: (i.due is None, i.due or date.max, i.text.casefold(), i.id))
 
 
+KINDS = ("promised_to", "promised_by", "asked_of", "asked_by")
+
+#: The open records between the person and each other person: by that person's id, then by kind.
+OpenIndex = dict[str, dict[str, list[Any]]]
+
+
+def open_index(view: Any, pm: str | None) -> OpenIndex:
+    """Every open to-do and question between the person and somebody else, by who that is and then by kind
+    (promised_to, promised_by, asked_of, asked_by): the records are read once for a whole read, however many meetings
+    and people ask what is open with someone. A promise someone else made to a third person is not between them."""
+
+    def read() -> OpenIndex:
+        found: OpenIndex = {}
+
+        def add(person: str | None, kind: str, record: Any) -> None:
+            if person:
+                found.setdefault(person, {k: [] for k in KINDS})[kind].append(record)
+
+        for record in action_reads.open_only(view):
+            d = record.data
+            if d.get("status") != "open":
+                continue
+            owners = {o.get("person") for o in d.get("owners") or []}
+            promised = dict.fromkeys(d.get("promised_to") or [])
+            if d.get("reply_owed"):
+                if pm in owners:
+                    add(d.get("asker"), "asked_by", record)
+            elif pm in owners:
+                for person in promised:
+                    add(person, "promised_to", record)
+            elif pm in promised or (not promised and promises.is_promise(d)):
+                # Theirs because they promised it. A to-do the person handed them is open with them, on their page, but
+                # they didn't promise it, so it isn't listed as a promise.
+                for person in sorted(o for o in owners if o):
+                    add(person, "promised_by", record)
+        for record in view.shared_list("question"):
+            d = record.data
+            if d.get("to") == pm and d.get("status") == "open":
+                add(d.get("asker"), "asked_by", record)
+            if d.get("status") in ("open", "sent"):
+                add(d.get("to"), "asked_of", record)
+        return found
+
+    return view.derived(("open with each person", pm), read)
+
+
 def open_with(
     view: Any,
     pm: str | None,
@@ -187,60 +234,27 @@ def open_with(
     today: date,
     here: ZoneInfo,
     hide: Callable[[Mapping[str, Any]], bool] | None = None,
+    index: OpenIndex | None = None,
 ) -> dict[str, list[Item]]:
     """What is open between the person and one other, by `kind` (promised_to, promised_by, asked_of, asked_by): earliest
-    day first, an item with none last. A promise someone else made to a third person is not between them. `hide` is a
-    test for the records a draft must not draw on (those outside the area it is about, `areas.outside`); the screens
-    pass none."""
-    found: dict[str, list[Item]] = {"promised_to": [], "promised_by": [], "asked_of": [], "asked_by": []}
-    for record in action_reads.open_only(view):
-        d = record.data
-        if d.get("status") != "open" or (hide is not None and hide(d)):
-            continue
-        owners = {o.get("person") for o in d.get("owners") or []}
-        promised = list(d.get("promised_to") or [])
-        if d.get("reply_owed"):
-            if d.get("asker") == person and pm in owners:
-                found["asked_by"].append(action_item(view, "asked_by", record, today, here))
-        elif pm in owners and person in promised:
-            found["promised_to"].append(action_item(view, "promised_to", record, today, here))
-        elif person in owners and pm not in owners and (pm in promised or (not promised and promises.is_promise(d))):
-            # Theirs because they promised it. A to-do the person handed them is open with them, on their page, but
-            # they didn't promise it, so it isn't listed as a promise.
-            found["promised_by"].append(action_item(view, "promised_by", record, today, here))
-    for record in view.list("question"):
-        d = record.data
-        if hide is not None and hide(d):
-            continue
-        if d.get("asker") == person and d.get("to") == pm and d.get("status") == "open":
-            found["asked_by"].append(
-                Item(
-                    "asked_by",
-                    "question",
-                    record.id,
-                    str(d["title"]),
-                    None,
-                    None,
-                    d.get("source"),
-                    0,
-                    _made_on(view, "question", record.id, here),
-                )
-            )
-        if d.get("to") == person and d.get("status") in ("open", "sent"):
-            found["asked_of"].append(
-                Item(
-                    "asked_of",
-                    "question",
-                    record.id,
-                    str(d["title"]),
-                    None,
-                    None,
-                    d.get("source"),
-                    0,
-                    _made_on(view, "question", record.id, here),
-                )
-            )
-    return {kind: _order(items) for kind, items in found.items()}
+    day first, an item with none last. `hide` is a test for the records a draft must not draw on (those outside the
+    area it is about, `areas.outside`); the screens pass none. `index`: the open records by person, when the caller
+    asks about several people in one read."""
+    held = (index if index is not None else open_index(view, pm)).get(person) or {}
+    found: dict[str, list[Item]] = {}
+    for kind in KINDS:
+        items = []
+        for record in held.get(kind, ()):
+            d = record.data
+            if hide is not None and hide(d):
+                continue
+            if record.kind == "action":
+                items.append(action_item(view, kind, record, today, here))
+                continue
+            made = _made_on(view, "question", record.id, here)
+            items.append(Item(kind, "question", record.id, str(d["title"]), None, None, d.get("source"), 0, made))
+        found[kind] = _order(items)
+    return found
 
 
 # ---- last in touch ----------------------------------------
@@ -354,7 +368,7 @@ def last_in_touch(view: Any, cfg: Any, people: Any, person: str, now: datetime) 
     mine = entry_rules.identity(view, cfg)
     for entry in view.list("event"):
         spans = window(entry.data, here)
-        if spans is None or spans[1] > now or entry.data.get("cancelled"):
+        if spans is None or spans[1] > now or not stands(entry.data):
             continue
         if any(g.person == person for g in guests(view, cfg, entry.data, mine=mine)):
             touches.append(
@@ -551,7 +565,6 @@ def quiet_promises(
     today: date,
     *,
     skip: set[str] | frozenset[str] = frozenset(),
-    hidden: frozenset[str] | set[str] = frozenset(),
 ) -> list[Quiet]:
     """The open promises to or from someone that have had no news for `steward.people.quiet_promise_days`, longest quiet
     first. The days count from when it was made or from its latest news, chase or notice. Left out: an action in `skip`
@@ -570,7 +583,7 @@ def quiet_promises(
     view = store.read()
     here = zone(cfg)
     people = People(store, cfg)
-    pending = promises.pending_endings(view, hidden)
+    pending = promises.pending_endings(view)
     off_the_chase = deferral.put_off(view, today)
     found: list[Quiet] = []
     for record in action_reads.open_only(view):

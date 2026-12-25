@@ -40,14 +40,17 @@ from api.correction_routes import build_correction_router
 from api.data_form_routes import build_data_form_router
 from api.day_routes import build_day_router
 from api.desktop_routes import build_desktop_router
+from api.document_routes import build_document_router
 from api.erase_routes import build_erase_router
 from api.feedback_routes import build_feedback_router
 from api.first_promises_routes import build_first_promises_router
+from api.handin_routes import build_handin_router
 from api.knowledge_routes import build_knowledge_router
 from api.meeting_routes import build_meeting_router
 from api.notification_routes import build_notification_router
 from api.open_items_routes import build_open_items_router
 from api.pack_routes import build_pack_router
+from api.password_routes import build_password_router
 from api.promise_routes import build_promise_router
 from api.quality_routes import build_quality_router
 from api.records_routes import build_records_router
@@ -55,9 +58,9 @@ from api.reminder_routes import build_reminder_router
 from api.repeat_routes import build_repeat_router
 from api.reply_routes import build_reply_router
 from api.routes import build_router
-from api.schemas import RuntimeConfig, SessionOpened
+from api.schemas import NoticesView, RuntimeConfig, SessionOpened
 from api.screen_text import refusal
-from api.search_routes import build_search_router
+from api.search_routes import build_guide_router, build_search_router
 from api.secret_routes import build_secret_router
 from api.sent_routes import build_sent_router
 from api.setup_routes import build_setup_router
@@ -71,12 +74,13 @@ from api.view_routes import build_view_router
 from api.waiting_routes import build_waiting_router
 from api.watch_routes import build_watch_router
 from api.week_ahead_routes import build_week_ahead_router
-from engine import __version__, build_info, problems, report_send, slow_screens
+from engine import __version__, build_info, outside_ledger, problems, report_send, slow_screens
 from engine.ai.router import Router
 from engine.brand import LOGO_TYPES, logo_path
 from engine.config import Config
 from engine.local_guards import allowed_hosts, allowed_origins
 from engine.sessions import Sessions
+from engine.setup import walkthrough_may_open
 from engine.shipped import product, shipped
 from engine.storage import Store, StoreError
 from engine.storage.lease import LeaseLost
@@ -153,29 +157,45 @@ def create_app(
     start_worker: bool = False,
     router_factory: Callable[[], Router] | None = None,
     ui_dist: Path | None = None,
+    store: Store | None = None,
     on_restart: Callable[[], None] | None = None,
     sync_held: bool = False,
-    on_erased: Callable[[], None] | None = None,
+    folder_unreadable: str | None = None,
+    on_erased: Callable[[list[str]], None] | None = None,
     on_update: Callable[[str], None] | None = None,
 ) -> ASGIApp:
     """Build the app for a workspace. The returned app serves the base path from the config.
 
+    `store` is the workspace's database already opened, with the hold on the workspace guarding its writes: every write
+    of the app goes through it, and whoever opened it closes it, in `on_shutdown`. Without it the app opens one of its
+    own, which nothing guards (tests), and closes it.
     `on_shutdown` runs while the server shuts down, before the process exits on a stop signal, so cleanup such as
     releasing the instance lease always happens. With `start_worker`, queued requests are processed in the background;
     otherwise they wait until `app.state.worker.run_pending()` is called (tests). `on_restart` is called when saved
     settings or new code need the process to start again; without it, waiting work says a restart is needed.
     `sync_held`: the app started while this computer and the synced folder had diverged, so it writes nothing to the
-    folder until the person chooses which copy to keep. `on_erased` is called once the person has deleted the workspace
-    and the answer is sent, to stop the server. `on_update` starts the update to a version the person chose (the
-    installed app's own window runs its steps); without it the app can't update itself."""
+    folder until the person chooses which copy to keep. `folder_unreadable`: with `sync_held`, the start was held
+    because the folder's history can't be read; these are the refusal's words, shown until a start reads the folder
+    cleanly. `on_erased` is called once the person has deleted the workspace and the answer is sent, to stop the
+    server, with the paths that were to go (`engine.erase.sweep` looks them over once the app has stopped). `on_update`
+    starts the update to a version the person chose (the installed app's own window runs its steps); without it the app
+    can't update itself."""
     from engine.sync import placement_problem
 
     base_path = cfg.server.base_path
     placed = placement_problem(ws, cfg)
     if placed:
         raise RuntimeError(f"Can't start: {placed} (storage.sync.folder).")
-    store = Store(ws.db_path, cfg=cfg)
-    events = Events()
+    own_store = store is None
+    store = Store(ws.db_path, cfg=cfg) if store is None else store
+    events = Events(lambda: outside_ledger.look(ws, store))
+    try:
+        # Each file an earlier version filled with every default keeps only what was chosen, once.
+        from engine.config import only_chosen
+
+        only_chosen.run(ws, cfg, store, dict(os.environ))
+    except Exception as err:  # never stops the app from starting
+        log.warning("Couldn't take the defaults out of the settings files; they are as they were: %s", err)
     if cfg.moved:
         from engine.migrate import move_identity
 
@@ -192,6 +212,11 @@ def create_app(
 
     move_memberships(store)  # a person's per-side values move onto their side memberships, once
     link_sides(store, cfg)  # a side from before the link gets its organization, once
+    from engine.intake import place_stored
+    from engine.sender_rules import move_stored as move_sender_rules
+
+    place_stored(store)  # what was handed in for a project before its saved input said so is on that side, once
+    move_sender_rules(store, cfg)  # a rule about a sender from before the fields gets its address and side, once
     ensure_lists(store)
     seed_rules(store)
     try:
@@ -216,6 +241,14 @@ def create_app(
     except Exception as err:  # never stops the app from starting
         log.warning("Couldn't re-title stored notes: %s", err)
     try:
+        # Choices an earlier version stored under the hash of no text (it named every document of the folder) are
+        # dropped, and the person is asked again; later starts find none.
+        from engine.version_choices import drop_empty_hashes
+
+        drop_empty_hashes(ws, cfg, store, dict(os.environ))
+    except Exception as err:  # never stops the app from starting
+        log.warning("Couldn't drop file choices that named no file: %s", err)
+    try:
         # Hand-made file links an earlier version wrote as paths name their file by its content instead, once.
         from engine.version_choices import migrate_to_hashes
 
@@ -230,13 +263,19 @@ def create_app(
     except Exception as err:  # never stops the app from starting
         log.warning("Couldn't join names to ids: %s", err)
     try:
-        # Corrections recorded before the assistant could learn from them, and rule decisions held for the person,
-        # are gathered once into the catch-up list.
+        # Corrections recorded before the assistant could learn from them are gathered once into the catch-up list.
         from engine.catch_up import start as start_catch_up
 
         start_catch_up(store, cfg)
     except Exception as err:  # never stops the app from starting
         log.warning("Couldn't make the catch-up list: %s", err)
+    try:
+        # What an earlier version left waiting for an OK is in use or closed, and nothing learned waits in a list.
+        from engine.settle_learned import settle
+
+        settle(store, cfg)
+    except Exception as err:  # never stops the app from starting
+        log.warning("Couldn't settle what the assistant had learned: %s", err)
     try:
         # Kinds of suggestion already quieted by counting are kept as the person's own choice, once.
         from engine import attention_learning
@@ -244,9 +283,19 @@ def create_app(
         attention_learning.keep_earlier_choices(ws, store.read(), cfg, datetime.now(UTC))
     except Exception as err:  # never stops the app from starting
         log.warning("Couldn't keep what the dismissals had quieted: %s", err)
+    try:
+        # Accounts that read an area only because an earlier version let any account with no list in are closed, once.
+        from engine import area_readers
+        from engine.config.current import load_config_now
+
+        area_readers.settle_earlier(
+            ws, store, lambda: load_config_now(ws.config_dir, env=os.environ), env=dict(os.environ)
+        )
+    except Exception as err:  # never stops the app from starting
+        log.warning("Couldn't settle which accounts read an area: %s", err)
     worker = Worker(ws, store, cfg, events, router_factory, on_restart)
     if sync_held:
-        worker.hold_sync()
+        worker.hold_sync(unreadable=folder_unreadable)
     from engine.sign_in_sources import start_signed_in
 
     try:
@@ -254,20 +303,38 @@ def create_app(
         start_signed_in(ws, cfg, store)
     except Exception as err:  # never stops the app from starting
         log.warning("Couldn't start the sources of sign-ins made earlier: %s", err)
+    from engine import forget_cleanup, kept_files
+
+    try:
+        # A forget a crash or a locked file cut short is finished before anything else reads the workspace; what is
+        # still left stays on Today.
+        forget_cleanup.finish(ws, store)
+    except Exception as err:  # never stops the app from starting
+        log.warning("Couldn't finish forgetting: %s", err)
+    try:
+        # The copies of kept files opened earlier that the person never changed; their own edited ones stay.
+        kept_files.clear_same(ws.private_dir, store.read())
+    except Exception as err:  # never stops the app from starting
+        log.warning("Couldn't clear the copies opened earlier: %s", err)
     instance = uuid.uuid4().hex
     dist = ui_dist if ui_dist is not None else UI_DIST
 
+    def let_go() -> None:
+        """Give back what the app holds open in the workspace; doing it again does nothing."""
+        if own_store:
+            store.close()
+        if on_shutdown is not None:
+            on_shutdown()
+
     @asynccontextmanager
     async def lifespan(_app: Any) -> AsyncIterator[None]:
-        if start_worker:
-            worker.start()
         try:
+            if start_worker:
+                worker.start()
             yield
         finally:
-            worker.stop()
-            store.close()
-            if on_shutdown is not None:
-                on_shutdown()
+            worker.stop(leaving=True)
+            let_go()
 
     inner = FastAPI(
         title="Thimbleby",
@@ -357,7 +424,7 @@ def create_app(
                 offered is not None
                 and request.method == "GET"
                 and path == "/"
-                and hmac.compare_digest(offered, token)
+                and _same_token(offered, token)
                 and index.exists()
             ):
                 # The app's own link: the page opens, and gives the token once to get its session.
@@ -365,6 +432,10 @@ def create_app(
                     _with_base(index.read_text(encoding="utf-8"), base_path), headers={"Cache-Control": "no-store"}
                 )
             return signed_out(request, path)
+        lease = getattr(store, "lease", None)
+        if request.method not in SAFE_METHODS and lease is not None and lease.lost:
+            # Another copy holds the workspace: no change is made here, to a settings file or a folder either.
+            return await say_it_was_taken(request, LeaseLost())
         return await call_next(request)
 
     hosts = allowed_hosts(cfg.server)
@@ -448,9 +519,16 @@ def create_app(
         """Give the install token, as a bearer header, and get a session to send on every later call. The token opens
         nothing else."""
         offered = _bearer(request)
-        if offered is None or not hmac.compare_digest(offered, token):
+        if offered is None or not _same_token(offered, token):
             return _unauthorized()
         return SessionOpened(session=sessions.open())
+
+    @inner.get("/api/notices")
+    def third_party_notices() -> NoticesView:
+        """The third-party notices: every library the app holds, with its licence and the licence text."""
+        from engine import notices
+
+        return NoticesView(text=notices.current())
 
     @inner.get("/api/runtime-config")
     def runtime_config() -> RuntimeConfig:
@@ -491,8 +569,11 @@ def create_app(
             logo=logo_path(ws.config_dir, cfg.ui.brand.logo) is not None,
             theme=cfg.ui.theme,
             density=cfg.ui.density,
+            text_size=cfg.ui.text_size,
+            browser_notices=cfg.ui.notifications.enabled and cfg.ui.notifications.browser,
             language=cfg.workspace.language,
             timezone=cfg.workspace.user.timezone or "UTC",
+            walkthrough_may_open=walkthrough_may_open(ws, cfg),
         )
 
     @inner.get("/api/brand/logo", include_in_schema=False)
@@ -511,6 +592,7 @@ def create_app(
     inner.include_router(build_setup_router(ws, cfg, store, events, worker))
     inner.include_router(build_secret_router(ws, cfg, store, events, worker))
     inner.include_router(build_search_router(cfg, store, worker))
+    inner.include_router(build_guide_router())
     inner.include_router(build_notification_router(ws, cfg, store, events, worker))
     inner.include_router(build_first_promises_router(ws, cfg, store, events, worker))
     inner.include_router(build_ask_router(ws, cfg, store, events, worker))
@@ -523,6 +605,8 @@ def create_app(
     inner.include_router(build_tie_router(cfg, store, events, worker))
     inner.include_router(build_attention_router(ws, cfg, store, events, worker))
     inner.include_router(build_todo_router(cfg, store, events, worker))
+    inner.include_router(build_document_router(ws, cfg, store, events, worker))
+    inner.include_router(build_handin_router(ws, cfg, store, events, worker))
     inner.include_router(build_day_router(ws, cfg, store, events, worker))
     inner.include_router(build_since_router(ws, cfg, store, events, worker))
     inner.include_router(build_reply_router(ws, cfg, store, events, worker))
@@ -536,6 +620,7 @@ def create_app(
     inner.include_router(build_watch_router(ws, cfg, store, events, worker))
     inner.include_router(build_waiting_router(ws, cfg, store, events, worker))
     inner.include_router(build_view_router(ws, cfg, store, events, worker))
+    inner.include_router(build_password_router(cfg, store, events))
     inner.include_router(build_sign_in_router(ws, cfg, store, worker))
     inner.include_router(build_pack_router(ws, cfg, store, worker))
     inner.include_router(build_data_form_router(store, cfg))
@@ -543,11 +628,12 @@ def create_app(
     inner.include_router(build_quality_router(ws, cfg, store, events, worker))
     inner.include_router(build_feedback_router(ws, cfg, store, worker))
     inner.include_router(build_records_router(ws, cfg, store, events, worker))
-    inner.include_router(build_erase_router(ws, cfg, store, worker, on_erased))
+    inner.include_router(build_erase_router(ws, cfg, store, worker, on_erased, let_go))
     inner.include_router(build_desktop_router(ws, cfg))
     inner.include_router(build_update_router(ws, events, cfg, on_update))
     inner.state.worker = worker
     inner.state.store = store
+    events.opened()
     inner.state.events = events
     inner.state.sessions = sessions
 
@@ -580,6 +666,11 @@ def _with_base(html: str, base_path: str) -> str:
     """Point the page's relative paths (assets, API calls) at the configured base path."""
     href = base_path if base_path.endswith("/") else base_path + "/"
     return html.replace("<head>", f'<head>\n    <base href="{escape(href, quote=True)}" />', 1)
+
+
+def _same_token(offered: str, token: str) -> bool:
+    """Whether the offered text is the install token, compared as bytes so any text (not only ASCII) is an answer."""
+    return hmac.compare_digest(offered.encode("utf-8", "replace"), token.encode("utf-8", "replace"))
 
 
 def _bearer(request: Request) -> str | None:

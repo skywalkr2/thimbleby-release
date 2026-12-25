@@ -9,6 +9,7 @@ import { useFocusAfterRender } from "../lib/focus-after-render";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 import { FormField } from "../ui/FormField";
+import { undone } from "../lib/undo-outcome";
 /** The choice that opens the add field; no organization id can look like it. */
 const ADD = "\u0001add";
 
@@ -59,7 +60,7 @@ export function OrgSelect(props: {
     setBusy(true);
     const created = await act(
       () => api.addOrganization({ name: wanted }),
-      (made) => ({ message: t("toast.added", { name: wanted }), undo: () => api.removeOrganization(made.id) }),
+      (made) => ({ message: t("toast.added", { name: wanted }), undo: () => undone(api.removeOrganization(made.id)) }),
     );
     setBusy(false);
     if (!created) return;

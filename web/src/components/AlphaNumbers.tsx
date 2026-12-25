@@ -1,6 +1,6 @@
 // Your alpha numbers (design 7, Help; 6.32): the five numbers of the first week, worked out on this computer from the person's own
-// work. They are only shown here and kept nowhere else. "Share these with the makers" hands the same lines to Report a problem,
-// where the person sees exactly what would go and presses Send; nothing is sent from here.
+// work. They are only shown here and kept nowhere else. "Share these with the makers" hands the same lines to the form
+// to the makers, where the person sees exactly what would go and presses Send; nothing is sent from here.
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import { Heading } from "react-aria-components";

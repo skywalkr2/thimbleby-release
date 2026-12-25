@@ -14,7 +14,7 @@ import { MenuButton } from "../ui/MenuButton";
 import { Button } from "../ui/Button";
 import { useActionReview } from "./ActionReview";
 import { SafeText } from "./SafeText";
-import { History, WaitingLine } from "./StageParts";
+import { BlockingReason, History, WaitingLine } from "./StageParts";
 import styles from "./StagesBoard.module.css";
 
 import { EmptyState } from "../ui/EmptyState";
@@ -205,7 +205,7 @@ function Card(props: { view: StageView; waiting: StageRequest[]; onDrag: (starte
         <ul className={styles.reasons} aria-label={t("stages.why_not", { stage: next.label })}>
           {failed.map((c) => (
             <li key={c.id}>
-              <SafeText text={c.reason} />
+              <BlockingReason reason={c.reason} view={view} />
             </li>
           ))}
         </ul>

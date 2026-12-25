@@ -45,9 +45,12 @@ def names_of(data: Mapping[str, Any]) -> list[str]:
 
 def names_for(view: Any, kind: str, ids: list[str]) -> list[str]:
     """The current names of these records (each with its other names); an id that names nothing contributes none."""
+    from engine.person_same import follow
+
     names: list[str] = []
     for record_id in ids:
-        found = view.get(kind, record_id) if isinstance(record_id, str) else None
+        now = follow(view, record_id) if kind == "person" and isinstance(record_id, str) else record_id
+        found = view.get(kind, now) if isinstance(now, str) else None
         if found is not None and not found.deleted:
             names += names_of(found.data)
     return names
@@ -104,35 +107,110 @@ def join_settings(model: type[BaseModel], settings: dict[str, Any], view: Any) -
     return joined
 
 
-def join_triage_rule(view: Any, rule: dict[str, Any], *, soft: bool = False) -> dict[str, Any]:
-    """A triage rule with the projects and people it names held by id."""
-    find = _soft if soft else resolve
+def _shown(view: Any, kind: str, value: Any) -> str:
+    """How a value that names no live record is shown: the name of the removed record an id was, else the words as
+    typed, never a bare id."""
+    if isinstance(value, str):
+        found = view.get(kind, value.strip(), include_deleted=True)
+        if found is not None:
+            names = names_of(found.data)
+            if names:
+                return names[0]
+    return str(value)
+
+
+def _strict(where: str, held: Any = ()) -> Callable[[Any, str, Any], Any]:
+    """`resolve` for a value this save changed; a value the stored entry already held passes through as it was, so a
+    record removed since never blocks saving anything else. A refusal names the source or rule (`where`) and the record
+    by its name."""
+    kept = set(held)
+
+    def find(view: Any, kind: str, value: Any) -> Any:
+        if isinstance(value, str) and value in kept:
+            return value
+        try:
+            return resolve(view, kind, value)
+        except StoreError:
+            from engine.watch import advice_sentence
+
+            word = kind.replace("_", " ")
+            shown = _shown(view, kind, value)
+            raise StoreError(
+                advice_sentence("sources.names_unknown").format(where=where, name=shown, word=word)
+            ) from None
+
+    return find
+
+
+def join_triage_rule(
+    view: Any, rule: dict[str, Any], *, soft: bool = False, stored: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """A triage rule with the projects and people it names held by id. `stored`: the rule as saved before, whose ids
+    pass through unchanged."""
     joined = dict(rule)
     for key, kind in (("projects", "project"), ("people", "person")):
+        find = _soft if soft else _strict(_rule_name(rule), (stored or {}).get(key) or ())
         if joined.get(key):
             joined[key] = [find(view, kind, v) for v in joined[key]]
     return joined
 
 
-def _join_source(view: Any, source: dict[str, Any], *, soft: bool = False) -> dict[str, Any]:
-    find = _soft if soft else resolve
+def _join_source(
+    view: Any, source: dict[str, Any], *, soft: bool = False, stored: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    held = [(stored or {}).get("project")] if (stored or {}).get("project") else []
+    find = _soft if soft else _strict(_source_name(source), held)
     joined = dict(source)
     if joined.get("project"):
         joined["project"] = find(view, "project", joined["project"])
     return joined
 
 
-def join_watch_changes(view: Any, changes: dict[str, Any]) -> dict[str, Any]:
+def _source_name(source: dict[str, Any]) -> str:
+    from engine.watch import advice_sentence
+
+    return advice_sentence("sources.named_source").format(name=source.get("label") or source.get("id") or "")
+
+
+def _rule_name(rule: dict[str, Any]) -> str:
+    from engine.watch import advice_sentence
+
+    return advice_sentence("sources.named_rule").format(name=rule.get("name") or "")
+
+
+def join_watch_changes(
+    view: Any, changes: dict[str, Any], stored: Mapping[str, list[dict[str, Any]]] | None = None
+) -> dict[str, Any]:
     """The settings the person is saving, with the sources' projects and the triage rules' projects and people held by
-    id. Raises StoreError, saying which name, when one can't be matched."""
+    id. Only what this save changed is resolved: a value the same source (by id) or rule (by name) already held in
+    `stored` (key to the list as saved) passes through, so a record removed since never blocks saving. Raises
+    StoreError, naming the source or rule and the record by its name, when a changed value can't be matched."""
+    stored = stored or {}
     joined = dict(changes)
     if isinstance(joined.get("watch.sources"), list):
-        joined["watch.sources"] = [_join_source(view, s) if isinstance(s, dict) else s for s in joined["watch.sources"]]
+        before = {s.get("id"): s for s in stored.get("watch.sources") or [] if isinstance(s, dict)}
+        joined["watch.sources"] = [
+            _join_source(view, s, stored=before.get(s.get("id"))) if isinstance(s, dict) else s
+            for s in joined["watch.sources"]
+        ]
     if isinstance(joined.get("watch.triage"), list):
+        before = {r.get("name"): r for r in stored.get("watch.triage") or [] if isinstance(r, dict)}
         joined["watch.triage"] = [
-            join_triage_rule(view, r) if isinstance(r, dict) else r for r in joined["watch.triage"]
+            join_triage_rule(view, r, stored=before.get(r.get("name"))) if isinstance(r, dict) else r
+            for r in joined["watch.triage"]
         ]
     return joined
+
+
+def named_in_watch(cfg: Any, kind: str, record_id: str) -> list[tuple[str, str]]:
+    """The sources and triage rules of the watch settings that name a project or person, as ("source", its label) and
+    ("rule", its name), so it is never removed from under them."""
+    watch = getattr(cfg, "watch", None)
+    if watch is None or kind not in ("project", "person"):
+        return []
+    field = "projects" if kind == "project" else "people"
+    named = [("source", s.label or s.id) for s in watch.sources if kind == "project" and s.project == record_id]
+    return named + [("rule", r.name) for r in watch.triage if record_id in getattr(r, field)]
 
 
 def join_scope(

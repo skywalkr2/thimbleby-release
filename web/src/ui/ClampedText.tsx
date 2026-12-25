@@ -2,7 +2,7 @@
 // every title: design 7.7, "Titles are short"). The cut is the browser's (a line clamp), so no word is dropped and nothing is
 // decided by counting words; the tip appears only when the text really is cut, and the cut text is reachable with the keyboard.
 // `children` are drawn in place of the text when they carry a link; the link is then the focus stop, and the tip follows it.
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import styles from "./ClampedText.module.css";
 
 /** Whether the element's text is cut: it has more lines than it shows (or runs wider than its box). */
@@ -21,10 +21,30 @@ export function useIsCut(ref: React.RefObject<HTMLElement | null>, watch: unknow
   return cut;
 }
 
-/** The tip with a title's whole text, drawn beside the clamped element it belongs to; the wrapper shows it on hover and focus. */
+/** The least room between a tip and the window's edge, in pixels (`--space-4`). */
+const TIP_EDGE = 16;
+
+/** The tip with a title's whole text, drawn beside the clamped element it belongs to; the wrapper shows it on hover and focus.
+ * It starts at the title's own edge and moves back only as far as keeps it inside the window, so a title near the right edge never
+ * makes the page scroll sideways: the room there is is read as the pointer or the cursor arrives, and the style does the rest. */
 export function FullTextTip(props: { id: string; text: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const tip = ref.current;
+    const title = tip?.parentElement;
+    if (!tip || !title) return;
+    // A row shows its title's tip while the row itself has the cursor.
+    const holder = title.closest<HTMLElement>("[data-row]") ?? title;
+    const place = () => tip.style.setProperty("--tip-room", `${document.documentElement.clientWidth - TIP_EDGE - title.getBoundingClientRect().left}px`);
+    holder.addEventListener("pointerenter", place);
+    holder.addEventListener("focusin", place);
+    return () => {
+      holder.removeEventListener("pointerenter", place);
+      holder.removeEventListener("focusin", place);
+    };
+  }, []);
   return (
-    <span id={props.id} role="tooltip" className={styles.tip} data-full-text="">
+    <span ref={ref} id={props.id} role="tooltip" className={styles.tip} data-full-text="">
       {props.text}
     </span>
   );

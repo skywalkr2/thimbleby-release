@@ -143,7 +143,7 @@ test("Discard this version is in the menu and sends no choices", async () => {
   const { user, dialog } = await open();
   expect(within(dialog).queryByRole("button", { name: "Discard this version" })).toBeNull();
   await user.click(within(dialog).getByRole("button", { name: /^More actions/ }));
-  await user.click(screen.getByRole("menuitem", { name: "Discard this version" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Discard this version" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(calls.find((c) => c.route === "POST text-versions/V-2/discard")?.body).toEqual({ read_version: 7, choices: {} });
   expect(await screen.findByText("That version was discarded.")).toBeInTheDocument();

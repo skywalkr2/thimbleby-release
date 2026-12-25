@@ -321,9 +321,14 @@ def _named(text: str) -> list[str]:
     return [value for value in IDENTIFIERS if value.lower() in low]
 
 
-def _forget(ws, cfg, store, ids):
+def _forget(ws, cfg, store, ids, *, ticked=True):
+    """Forget the seeded person. By default the person ticks what shows only one of their names, so the whole reach is
+    tested: the note and the search that name them only by their first name are not about them by id
+    (`tests/test_forget_namesakes.py` covers what stays without the tick)."""
     version = store.read().get("person", ids["person"]).version
-    return forget_person(ws, store, cfg, ids["person"], read_version=version, summary="Forgot a person")
+    return forget_person(
+        ws, store, cfg, ids["person"], read_version=version, summary="Forgot a person", with_named_mail=ticked
+    )
 
 
 def test_nothing_in_the_workspace_names_the_person_after_the_forget(env):
@@ -389,6 +394,35 @@ def test_r1_their_mail_is_purged_as_a_set_aside_deletion_is(env):
                 "message",
             )
         )
+
+
+def test_an_answer_kept_of_a_stopped_try_goes_with_their_mail_and_loses_their_name_anywhere_else(env):
+    """S-1449: a request that stopped keeps the assistant's last answer. One about their mail quotes it, so the whole
+    answer goes; one about something else only loses their name. Neither is left in the history."""
+    ws, cfg, store = env
+    ids = _seed(ws, cfg, store)
+    theirs = {"stopped_answer": "The tide chart is on shelf three.", "state": "failed", "stopped_rounds": []}
+    with store.transaction() as tx:
+        held = tx.get("request", ids["request"])
+        tx.update("request", held.id, theirs, _W, read_version=held.version)
+        other = tx.create(
+            "request",
+            {
+                "task": "ask",
+                "origin": "pm",
+                "state": "failed",
+                "stopped_answer": f"Ask {NAME} for the rope. The rope is due Friday.",
+                "created_at": _NOW.isoformat(),
+            },
+            _W,
+        )
+    _forget(ws, cfg, store, ids)
+    view = store.read()
+    assert view.get("request", ids["request"]).data["stopped_answer"] is None
+    left = view.get("request", other.id).data["stopped_answer"]
+    assert "due Friday" in left and not _named(left)
+    kept = json.dumps([e for r in (ids["request"], other.id) for e in view.ledger(kind="request", record_id=r)])
+    assert "shelf three" not in kept and not _named(kept)
 
 
 def test_r1_mail_from_someone_else_keeps_its_text_even_when_it_mentions_them(env):
@@ -694,7 +728,7 @@ def test_a_forget_on_one_computer_reaches_r1_r2_and_r3_records_on_the_other_with
     assert _named(repr(_local_ledger(b))) == [] and _named(_everything_stored(b)) == []
     assert not (b.root / "evals" / "private-here.yaml").exists(), "the loading computer removes its own cases (R4)"
     assert (b.root / "evals" / "unrelated.yaml").exists()
-    assert compare(_local_ledger(b), _folder_ledger(folder)) == "same"
+    assert compare(_local_ledger(b), _folder_ledger(folder, cfg_b)) == "same"
     assert compare(_local_ledger(b), _local_ledger(a)) == "same"
     store = Store(b.db_path, cfg=cfg_b)
     try:
@@ -717,14 +751,20 @@ def test_identifiers_replace_each_form_a_person_is_named_in():
             "how_to_reach": {"email": [EMAIL], "phone": [PHONE]},
         }
     )
-    said = ids.say(f"{NAME.upper()} <{EMAIL.upper()}> or {FIRST}, the ropewalker, on 555-010-4477 or (555) 010 4477.")
+    line = f"{NAME.upper()} <{EMAIL.upper()}> or {FIRST}, the ropewalker, on 555-010-4477 or (555) 010 4477."
+    narrow = ids.say(line)
+    assert NAME.upper() not in narrow and EMAIL.upper() not in narrow and "4477" not in narrow
+    assert FIRST in narrow, "a first name someone else may share is kept unless the record is about them"
+    assert FIRST not in ids.say(line, weak=True)
+    ids.widen({FIRST})
+    said = ids.say(line)
     assert NAME.upper() not in said and EMAIL.upper() not in said and "4477" not in said and FIRST not in said
     assert FORGOTTEN_NAME in said and FORGOTTEN_ADDRESS in said
     assert ids.say("Marlyn and marlowe quillfeathers are other people") == (
         "Marlyn and marlowe quillfeathers are other people"
     )
     will = Identifiers({"full_name": "Will Hart", "first_name": "Will"})
-    assert will.say("I will ask Will, will WILL Hart agree? Ask will hart.") == (
+    assert will.say("I will ask Will, will WILL Hart agree? Ask will hart.", weak=True) == (
         f"I will ask {FORGOTTEN_NAME}, will {FORGOTTEN_NAME} agree? Ask {FORGOTTEN_NAME}."
     )
     assert scrub({"quote": "x", "source": "SRC-1"}, ids, sources=frozenset({"SRC-1"})) == {

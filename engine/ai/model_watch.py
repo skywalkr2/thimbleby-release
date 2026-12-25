@@ -34,6 +34,7 @@ from typing import Any
 from engine.ai import native_move, switch_check
 from engine.ai.adapters import make_adapter
 from engine.ai.family import is_newer, newest_of_family, of_family
+from engine.ai.pricing import own_price
 from engine.ai.task import ModelInfo, usable_for_chat
 from engine.config import Config, load_config
 from engine.legacy_names import private_dir
@@ -88,7 +89,7 @@ def quote_of(cfg: Config, account: str, model_id: str, listing: Mapping[str, Mod
     price is unknown."""
     provider = cfg.ai.providers[account]
     shorts = [k for k, v in provider.models.items() if v == model_id] + [model_id]
-    price = next((cfg.ai.prices[f"{account}/{k}"] for k in shorts if f"{account}/{k}" in cfg.ai.prices), None)
+    price = next((p for k in shorts if (p := own_price(cfg, account, k)) is not None), None)
     if price is not None:
         return price.input_per_million, price.output_per_million, price.cached_input_per_million
     info = listing.get(model_id)
@@ -475,7 +476,7 @@ def try_move(
         write_whole(aside, text)
         try:
             after = load_config(ws.config_dir, env=dict(env), flags={f"ai.providers.{account}.models": models})
-            usd, cases = price_estimate(after, ws, ref, env, ai_config=aside)
+            usd, cases = price_estimate(after, ws, ref, env, ai_config=aside, quick=True)
         except Exception:
             usd, cases = None, 0
         _keep_check(store, account, tier, candidate, check_usd=usd, check_cases=cases)
@@ -484,10 +485,13 @@ def try_move(
             return False
         try:
             run_check = evaluator or switch_check.evaluate_on
-            from engine.ai.measure import metered
+            from engine.ai.measure import metered, settings_now, takes
 
             # The check spends the person's own money, so it counts toward their limits like any run.
-            report = metered(run_check, store, after)(ref, after, ws, env, ai_config=aside)
+            how = {"quick": True} if takes(run_check, "quick") else {}
+            report = metered(run_check, store, after, settings=settings_now(ws, env))(
+                ref, after, ws, env, ai_config=aside, **how
+            )
             verdict = switch_check.judge(ws, after, report)
         except Exception:  # a check that can't run is one that didn't finish, never a pass
             verdict = {"state": switch_check.FAILED, "failed": [], "unfinished": True}

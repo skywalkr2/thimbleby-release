@@ -203,7 +203,7 @@ test("on a workspace made by the init command, the defaults written in its files
   });
   open();
   expect(await screen.findByLabelText("Your time zone")).toHaveValue("America/Chicago");
-  expect(screen.queryByLabelText("Workspace name")).toBeNull();
+  expect(screen.queryByLabelText("Name at the top of the menu")).toBeNull();
   vi.restoreAllMocks();
 });
 
@@ -234,6 +234,15 @@ test("the time zone is picked from a list when the setting offers one", async ()
   expect(labels.join(" ")).toMatch(/Chicago \(Central time\)/);
   expect(labels.join(" ")).not.toMatch(/America\/|Europe\//);
   expect(document.querySelectorAll("[data-select-panel] input[type=text]")).toHaveLength(0);
+  // A city the list has no zone for goes to the zone it keeps; one it doesn't know changes nothing and says so (S-1966).
+  await user.keyboard("miami{Enter}");
+  expect(zone).toHaveTextContent(/^New York/);
+  await user.click(zone);
+  await user.keyboard("atlantis");
+  expect(within(document.querySelector("[data-select-panel]") as HTMLElement).getByRole("status")).toHaveTextContent("No city in this list starts with “atlantis”, so nothing changed.");
+  await user.keyboard("{Enter}{Enter}");
+  expect(zone).toHaveTextContent(/^New York/);
+  await user.click(zone);
   await user.click(within(screen.getByRole("listbox")).getByRole("option", { name: /^Paris/ }));
   await user.type(screen.getByLabelText("Your full name"), "Sam Tester");
   await user.click(screen.getByRole("button", { name: "Save" }));
@@ -332,14 +341,14 @@ test("a plugin's step shows the settings it suggests in words, and Apply sends t
   );
   open();
   const suggested = await screen.findByRole("list", { name: "Suggested settings" });
-  expect(within(suggested).getByText("Workspace name: Harbor")).toBeInTheDocument();
+  expect(within(suggested).getByText("Name at the top of the menu: Harbor")).toBeInTheDocument();
   expect(within(suggested).getByText("Back up automatically: Yes")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Apply these settings" }));
   await waitFor(() =>
     expect(calls.find((c) => c.route === "POST setup/plugin/tidy/apply-settings")?.body).toEqual({ fingerprint: "fp-1" }),
   );
   // The read-back with Undo, as after any saved setting.
-  expect(await screen.findByText("Saved. Workspace name: Harbor")).toBeInTheDocument();
+  expect(await screen.findByText("Saved. Name at the top of the menu changed from Workspace to Harbor")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
 });
 
@@ -541,8 +550,9 @@ test("the add-ons step with no catalog set says why nothing is listed and where 
   api([step("addons")], { "GET packs": () => ({ enabled: true, feeds: [], available: [], installed: [] }) });
   open();
   await screen.findByRole("heading", { name: "Turn on your add-ons" });
-  const note = await within(section("addons")).findByText(/no catalog is set for this copy of the app/);
-  expect(note).toHaveTextContent("Add one with its web address");
+  const note = await within(section("addons")).findByText(/There are no add-ons to install yet\./);
+  expect(note).toHaveTextContent("If you were given the address of a list of add-ons, you can add that list.");
+  expect(note).not.toHaveTextContent(/catalog/);
 });
 
 test("Leave the rest off keeps the installed add-ons off, says so, and refreshes the guide", async () => {

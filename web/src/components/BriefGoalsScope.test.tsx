@@ -78,7 +78,7 @@ function Week() {
 function surface(which: Surface, whole: Goals, job: Goals) {
   const calls = fakeApi({
     "GET brief": (_body: unknown, query: URLSearchParams) => (query.get("side") === JOB.project ? monday(job, "job") : monday(whole, "all")),
-    "PUT brief/goals": () => ({ previous: [] }),
+    "PUT brief/goals": (body: unknown) => ({ previous: [], goals: (body as { goals: string[] }).goals }),
     "GET week-ahead": () => WEEK,
     "GET today/queue": () => [],
     "GET setup/business": () => ({ business: true, name: JOB.name, personal: "PRJ-personal", sides: [JOB], chosen: null }),
@@ -142,7 +142,7 @@ describe.each(["card", "week", "page"] as const)("the week's goals on %s", (whic
       await user.click(within(block).getByRole("button", { name: "Confirm goals" }));
     }
     await waitFor(() => expect(puts(calls)).toHaveLength(1));
-    expect((puts(calls)[0] as { body?: unknown }).body).toEqual({ goals: WHOLE_LIST });
+    expect((puts(calls)[0] as { body?: unknown }).body).toEqual({ goals: WHOLE_LIST, seen: SHAPES[shape].whole.goals, week: "2026-10-19" });
   });
 
   test("under one side the goals stay read-only even when the side's brief comes marked editable", async () => {

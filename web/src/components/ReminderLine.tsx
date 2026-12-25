@@ -8,6 +8,7 @@ import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { day, wallTime } from "../lib/dates";
 import { notifyState, showNotification } from "../lib/notify";
+import { type Said } from "../lib/own-words";
 import { useWords } from "../lib/wording";
 import { NoteBox, useNoted } from "./NoteBox";
 import { RowMenu, type MenuAction } from "./RowMenu";
@@ -16,6 +17,7 @@ import { shortTitle } from "../lib/title-dates";
 import { Button } from "../ui/Button";
 import { DateField } from "../ui/DateField";
 import { Actions } from "../ui/Actions";
+import { undone } from "../lib/undo-outcome";
 type Line = S["QueueLineView"];
 type Choice = S["SnoozeChoiceView"];
 type T = (key: string, vars?: Record<string, string | number>) => string;
@@ -73,10 +75,10 @@ export function useReminderChoices(action: string, snoozes: Choice[], onClosed?:
   const noted = useNoted();
   const [picking, setPicking] = useState(false);
   const [noting, setNoting] = useState(false);
-  const doneWith = (note?: string) =>
+  const doneWith = (note?: Said) =>
     act(
       () => api.actionStatus(action, "done", note),
-      (result) => ({ message: noted(t("toast.action_done"), result.request), undo: () => api.actionStatus(action, "open") }),
+      (result) => ({ message: noted(t("toast.action_done"), result.request, result.questions_closed), undo: () => undone(api.actionStatus(action, "open")) }),
     );
   const done = () => void doneWith();
   const snooze = (body: S["ReminderIn"], when: string) =>

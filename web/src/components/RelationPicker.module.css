@@ -1,0 +1,3 @@
+/* A list is as wide as the words it holds, a short box as wide as a short sentence. */
+.list { width: min(100%, 24ch); }
+.box { width: min(100%, 60ch); }

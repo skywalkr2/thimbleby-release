@@ -120,7 +120,7 @@ def test_the_worker_asks_once_and_tells_the_screens_when_it_did(env):
     told = []
 
     class Events:
-        def changed(self):
+        def wrote(self):
             told.append(1)
 
     worker = Worker(ws, store, cfg, Events(), now=lambda: FRIDAY)

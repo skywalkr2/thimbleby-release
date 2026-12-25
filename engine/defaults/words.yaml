@@ -17,11 +17,73 @@ booking.kind.restaurant: Table
 booking.kind.rental_car: Rental car
 booking.kind.train: Train
 
-# What the change that moves unsure items says, and the standing rule proposed after the same sender's items are moved a
+# What the change that moves unsure items says, and the standing rule added after the same sender's items are moved a
 # second time: {side} is the side's name, {sender} the address the mail came from.
 filing.move_summary: "Moved to {side} on screen"
 filing.rule_text: "Mail from {sender} goes to {side}."
+filing.rule_needs_address: "This rule says where one sender's mail goes, so its words must name one address, such as {sender}. Nothing was changed."
+filing.rule_needs_side: "This rule says where a sender's mail goes, so its words must name one place it goes to: {sides}. Nothing was changed."
+filing.wrong_lesson: "Mail from {sender} belongs on {side}."
 filing.rule_source: "You moved this sender's items to the same place twice."
+whose.rule_source: "You said which side this sender's mail is for."
+whose.summary.filed: "You said who {name} is, and what waited went to {side}"
+whose.summary.sender: "You said mail from {name} goes to {side}"
+whose.summary.item: "You said which side something is for: {side}"
+whose.summary.known: "You said who {name} is"
+whose.summary.wrong: "Took back an answer about who something is from, and what was filed by it"
+whose.nobody: "this message"
+
+# Two entries that are one person: the change's own line, then why it can't be made or taken back.
+same.summary: "{other} and {name} are the same person"
+same.themselves: "That's the same entry. Pick someone else"
+same.gone: "One of them isn't on file any more. Look again"
+same.already: "{name} is already part of someone else's entry"
+same.you: "That's your own entry, so it can't become part of someone else's. Keep yours instead"
+same.forgotten: "One of them was forgotten, so their entries can't be joined"
+same.setting: "The setting {setting} names {name}. Change it first, then join them"
+same.changed: "{name}'s entry changed while you were looking. Look again, then join them"
+same.rule: "The sorting rule {rule} names {name} and couldn't be changed, so nothing was joined"
+same.restore: "{name}'s entry was joined with someone else's. Undo that to have both again"
+same.apart: "{name} and {other} are two people"
+same.address: "Added {address} to {name}"
+same.writes_from: "You write to this address"
+same.added_to: "Added what you typed to {name}"
+same.on_file.name: "{name} is saved already. If this is someone else with the same name, add them in People"
+same.on_file.address: "{name} has that address or number already. If this is someone else who shares it, say so in People"
+same.answered: "That question was answered already. Look again"
+same.no_email: "There's no kind of contact for an email in your settings, so the address has nowhere to go"
+same.joined_since: "{name}'s entry has been joined with {into}'s since. Undo that first"
+
+# What the change says that settles what an earlier version left waiting for an OK: {used} things are in use, {closed}
+# are not.
+learned.settled: "Started using what I had learned that was waiting for your OK ({used}), and set the rest aside, not used ({closed})"
+learned.settled_used: "Started using what I had learned that was waiting for your OK ({used})"
+learned.settled_closed: "Set aside what I had learned that was waiting for your OK, not used ({closed})"
+
+# What stands in a record where a password, a code or an account number from a message is not written down, and in the
+# readable export where the workspace holds one.
+secrets.in_message: "[not written down: it is in the message]"
+secrets.in_file: "[left out of this file]"
+secrets.shape.card: "Card number"
+secrets.shape.iban: "Bank account number"
+secrets.shape.key: "Access key"
+secrets.shape.link: "Link with a key in it"
+secrets.fact: "The {name} is {value}"
+secrets.fact_for: "The password or code for {name} is {value}"
+secrets.set_aside_one: "Set aside something learned from a message with a password, a code or an account number in it"
+secrets.set_aside: "Set aside {count} things learned from messages with a password, a code or an account number in them"
+
+# What the change says that closes the questions an earlier version left open about to-dos that had ended.
+questions.ended_with_todo_one: "Closed a question about a to-do that had already ended"
+questions.ended_with_todo: "Closed {count} questions about to-dos that had already ended"
+
+# The learning written when the person turns a suggested area down for good: {interest} is the area's name.
+areas.declined_lesson: "Don't suggest an area of life for {interest}, or for mail from the same senders or conversations."
+areas.declined_lesson.yours: "It counted your own messages as mail from somebody else"
+areas.declined_lesson.mail: "Mail about it from {senders} isn't something you need tracked."
+areas.mail_waits: "Waiting with the offer to start {name}"
+areas.mail_declined: "you said you don't need this tracked"
+areas.mail_declined_for: "you said you don't need {interest} tracked"
 
 # The title of a note made from a mail: its subject, then who sent it; with no subject, the first words of the body.
 note.title_from: "{subject} · from {sender}"
@@ -67,7 +129,7 @@ terms.came_up_in.source: "It came up in {source}: {line}"
 source.label_with_account: "{label}, {account}"
 
 # What a to-do waits for while the calendar entry it is tied to is called off: {title} is the entry's title.
-entry.called_off.waiting: "until {title} has a new date"
+entry.called_off.waiting: "a new date for {title}"
 
 # The report to the maintainers drafted from a slow screen's Today line: the screens' names, then the title and text
 # ({screen} a name below, {seconds} and {limit} in seconds, {held} how many records of each kind the workspace holds).
@@ -107,6 +169,15 @@ desktop.quit: Quit
 desktop.help: Help
 desktop.login.mac: Open at login
 desktop.login.windows: Start when I sign in
+# The window's View menu on the Mac: how big the window draws everything (the text-size setting), with the keys beside them.
+desktop.view.bigger: Bigger
+desktop.view.smaller: Smaller
+desktop.view.actual: Actual size
+# The box the first close of the window ever shows, once: the app still runs, where its icon is and how to quit.
+desktop.closed.title: Thimbleby is still running
+desktop.closed.text.mac: Closing the window doesn't quit it. Its icon is in the menu bar at the top of the screen, or behind the arrow there when the bar is full. Click the icon and choose Open Thimbleby to open the window again, or Quit to stop it. If you can't find the icon, open Thimbleby again from your Applications folder.
+desktop.closed.text.windows: Closing the window doesn't quit it. Its icon is in the tray by the clock, or behind the small arrow there. Right-click the icon and choose Open Thimbleby to open the window again, or Quit to stop it.
+desktop.closed.ok: OK
 # The menu's top line, in the words of the app's header chip.
 desktop.state.starting: Starting
 desktop.state.live: All good
@@ -117,6 +188,7 @@ desktop.state.failed: Restart failed
 # The starting window of the installed app: its heading, its steps and the messages it turns into.
 desktop.starting.title: Starting Thimbleby
 desktop.starting.subtitle: Your window opens by itself in a moment.
+desktop.waiting: "Another copy on this computer stopped without closing. This one opens at {time}."
 desktop.starting.version: "Version {version}"
 desktop.step.workspace: Your workspace is ready
 desktop.step.app: The app is running
@@ -125,6 +197,12 @@ desktop.problem.disk_full.title: Your disk is full
 desktop.problem.disk_full.text: Thimbleby needs about 50 MB free to start.
 desktop.problem.elsewhere.title: Thimbleby is open on another computer
 desktop.problem.elsewhere.text: Your workspace is in a synced folder, and the copy there is using it. Close it there, then try again.
+desktop.problem.in_use.title: Thimbleby is already open on this computer
+desktop.problem.in_use.text: Another copy, such as one started from a command line, is using your workspace. Close it there, then choose Try again.
+desktop.problem.not_answering.title: Thimbleby is already open but isn't answering
+desktop.problem.not_answering.text: Choose Quit on its icon (in the menu bar on a Mac, in the tray by the clock on Windows), then choose Try again. Restarting the computer also closes it.
+desktop.problem.webview.title: Thimbleby needs Microsoft Edge WebView2
+desktop.problem.webview.text: Thimbleby shows its window with the Microsoft Edge WebView2 Runtime, which is missing or doesn't work on this computer. Install it from {address} and open Thimbleby again.
 desktop.problem.older_running.title: An older Thimbleby is still open
 desktop.problem.older_running.text: A newer Thimbleby was opened, and the older one did not close when asked. Choose Quit on the older one's icon (in the menu bar on a Mac, in the tray by the clock on Windows), then choose Try again. Restarting the computer also closes it.
 desktop.problem.held.title: Thimbleby couldn't start
@@ -136,6 +214,8 @@ desktop.problem.config.title: Your settings are from a different version
 desktop.problem.config.text: "This workspace has settings this version of Thimbleby doesn't know: {keys}. Your records, approvals and history are untouched and nothing was changed. Open the workspace with the version that wrote it, or install a newer Thimbleby, then choose Try again."
 desktop.problem.other.title: Thimbleby couldn't start
 desktop.problem.other.text: Try again. If it keeps happening, copy the details and send them to the people who look after Thimbleby.
+desktop.details_to: "Send the copied details to {address}."
+desktop.details_to_site: "Send the copied details through the form on {site}."
 desktop.try_again: Try again
 desktop.earlier.title: Use the work you already have?
 desktop.earlier.found: "Found on this computer, last used {used}."
@@ -161,6 +241,7 @@ desktop.update.menu: "Update to {version} and restart"
 desktop.update.reason.not_installed: This copy of Thimbleby isn't the installed app, so it can't update itself. Download the new version instead.
 desktop.update.reason.copy: Your work couldn't be copied first, so the update was stopped before it changed anything.
 desktop.update.reason.offline: The update couldn't be downloaded because this computer isn't connected to the internet.
+desktop.update.reason.certificate: The update wasn't downloaded because this computer doesn't trust the release site's security certificate. If your company or your antivirus checks secure connections, add its certificate to this computer's trusted certificates, or ask whoever looks after the computer to, then try again.
 desktop.update.reason.download: The download stopped before it finished. Check the connection and try again.
 desktop.update.reason.disk_full: There isn't enough room on this computer to update. Free up some space and try again.
 desktop.update.reason.mismatch: The downloaded file isn't the one that was published, so it wasn't installed.
@@ -183,6 +264,8 @@ full_read.from_now_late: This source has been read already, so it can't start fr
 read.unread_offline: It hasn't been read since then because there was no connection. It is tried again on its schedule.
 read.unread_throttled: It hasn't been read since then because the service asked to wait. It is tried again when it says it is ready.
 read.version_came_back: An older version came back, one seen before, so there is nothing new in it.
+read.went: "{count} items no longer in {source}"
+read.item_unreadable: its text or files couldn't be read here
 read.quiet.hint: Whether the folder is still syncing can't be seen from here. If you expected something new, check that the drive is connected and syncing.
 read.old_data.hint: The copy it reads was made before its normal refresh, so changes made since may be missing. Nothing in it is treated as news until it is refreshed.
 read.failed.too_large: The mail service sent an answer too large to read here, so nothing was read this time. It is tried again on its schedule.
@@ -192,6 +275,7 @@ full_read.failed.no_access: The mail service didn't let Thimbleby read older mai
 full_read.failed.not_found: The mail service couldn't find the mail asked for. Try again.
 full_read.failed.outage: The mail service didn't send the older mail just now. Try again in a few minutes.
 full_read.failed.offline: You're offline, so older mail couldn't be read. Try again once you're connected.
+full_read.failed.certificate: This computer doesn't trust the mail service's security certificate, so older mail wasn't read. On a hotel or cafe network, sign in to the network first. If your company or your antivirus checks secure connections, add its certificate to this computer's trusted certificates, then try again.
 full_read.failed.throttled: The mail service is busy. Try again in a few minutes.
 
 # What work waits on while a pay-per-use account has no credit left and the service gave no time a limit resets. The
@@ -200,8 +284,32 @@ waiting.no_credit: "Waiting for {account}: it is out of credit. Pending work is 
 # The same for a subscription account (a command-line agent, or one marked flat-rate) whose plan allowance is used up
 # with no time given for it to renew.
 waiting.plan_used_up: "Waiting for {account}: its plan's allowance is used up, and the service gave no time it renews. Pending work is saved. It goes on when the account is checked again after the allowance renews, or when another eligible account can take it"
+# What work waits on while an account is held because it refused its key or sign-in, its key wasn't found, or the
+# service no longer lets the program run with this kind of account; {hint} is the account's own sign-in instruction.
+# The hold lifts when the account's check passes or the accounts change.
+waiting.held.auth: "Waiting for {account}: it refused its key. Pending work is saved. Give it a new key under AI accounts, or press Test there once the key is fixed; the waiting work then goes on by itself"
+waiting.held.signed_out: "Waiting for {account}: it isn't signed in. Pending work is saved. {hint}; the waiting work then goes on by itself"
+waiting.held.no_key: "Waiting for {account}: its key wasn't found. Pending work is saved. Give it its key under AI accounts, then press Test there; the waiting work then goes on by itself"
+waiting.held.unsupported: "Waiting for {account}: the service no longer lets this program run with your kind of account. Pending work is saved. Pick another account, or use a key instead"
+# The same while its model holds less than one ordinary read takes; {hint} is what to change (`context.advice`).
+waiting.held.too_long: "Waiting for {account}: its model can't hold a whole message with your instructions, so nothing it says about one can be used. Pending work is saved. {hint}, then press Test under AI accounts; the waiting work then goes on by itself"
+# What a check says of a model that can't hold one ordinary read: {has} is how much it holds now, {needs} how much a
+# read takes, {advice} what to change. The second is for a model whose size isn't known and that read only part.
+context.too_small: "This model holds {has} text units at once, and reading one message with your instructions takes about {needs}, so it would see only part of each message. {advice}, then check it again."
+context.cut: "This model read only part of a message of ordinary size, without saying so, so its answers can't be used. Reading one takes about {needs} text units at once. {advice}, then check it again."
+context.word_missing: "This model couldn't give back a word from the start of a message of ordinary size, so it may see only part of each message. Reading one takes about {needs} text units at once. {advice}, or choose a stronger model, then check it again."
+# {where} is how the model's own program sets it, from the catalog of AI accounts, or the words of `context.where`.
+context.advice: "{where} to {needs} or more and load the model again"
+context.advice_hosted: "Choose a model that holds {needs} text units or more at once"
+context.where: "In the program that runs the model, set its context length"
+# What a request stops on when its AI account was too slow: nothing came for the account's wait, or the step's
+# allowance ran out. {why} is the reason in brackets, or empty.
+stop.too_slow: "The AI account was too slow to answer{why}. It may be busy, or a model on this computer may need longer. Try again later, let another account take this work, or give it longer than that: under AI accounts, open its menu and choose \"Set how long it has to answer\"."
+# The same when the wait that ran out isn't the account's own, so a longer one would change nothing.
+stop.too_slow_connection: "The AI account was too slow to answer{why}. It may be busy, or not running. Try again later, or let another account take this work."
 # Today's line after a switch whose earlier account has no credit left, or no plan allowance left.
 switch.back_waits.no_credit: "{account} is out of credit, so switching back leaves the work waiting."
+switch.back_waits.held: "{account} can't take work until a check of it passes, so switching back leaves the work waiting."
 switch.back_waits.plan_used_up: "{account}'s plan allowance is used up, so switching back leaves the work waiting."
 
 # What a skill check says, by state: the evaluation resources are missing; no case is allowed for the account (it sees only
@@ -228,6 +336,19 @@ followups.copy_changed: "This message has changed since you copied it. Copy the 
 followups.copy_missing: "Copy the message before marking it sent, or say what you actually sent."
 followups.reconcile_empty: "Write what you actually sent before marking it sent."
 act.sides.changed: "The sides this uses are not the ones shown. Look at it again."
+# An outward act that holds a password, a code or an account number (design 6.12): how each is called, and what is said
+# when a yes that didn't tick it is refused. A value is never repeated.
+act.codes.named: "the {name}"
+act.codes.for: "the password or code for {name}"
+act.codes.earlier: "{name}, the old one"
+act.codes.another: "{name} (number {number})"
+act.codes.card: "a card number"
+act.codes.iban: "a bank account number"
+act.codes.key: "an access key"
+act.codes.link: "a link with a key in it"
+act.codes.tick: "This gives away {codes}. Tick that first, or take it out of the draft."
+act.codes.several: "This gives away {codes}, so it needs a yes of its own. Open it and tick that line."
+act.codes.standing: "This gives away {codes}, so your standing yes doesn't cover it. Open it and tick that line."
 
 # What the person does next about one follow-up row (design 7.5), from the same dates and settings as the follow-up rule.
 followups.next.send: "Send it to them."
@@ -238,6 +359,7 @@ followups.next.back_open: "Wait until they are back; no return date has been giv
 followups.next.chase_now: "Follow up now."
 followups.next.chase_on: "Follow up on {date}."
 followups.next.wait: "Wait for their word."
+followups.next.ending: "Something was heard about it: your yes or no is waiting on Today."
 
 # Put off, and the next touch with what it rests on (design 6.10, 7.5).
 followups.next.deferred: "Put off until {date}; then follow up."
@@ -245,3 +367,93 @@ followups.why.question: "No word since {since}; a question is followed up after 
 followups.why.undated: "No word since {since}; a to-do with no date is followed up after {days} days."
 followups.why.dated: "Due {due}; followed up from {window} days before it, once {days} days have passed with no word since {since}."
 followups.why.late: "It is late and nothing has been heard since {since}."
+followups.why.news: "They sent word on {since}; to follow up again on {next} if nothing more is heard."
+followups.why.replies: "They replied {count} times without an answer."
+followups.why.holds_up: "It holds up another to-do that is due, and there has been no word since {since}."
+
+# Why the assistant set a message aside, kept with the message: who sorted it, and as what.
+setaside.sorted_as: "{assistant} sorted it as {what}"
+setaside.sorted_as.unnamed: "your assistant sorted it as {what}"
+
+# Why a change waits when the note that asked for it was typed on an item that holds someone else's words. {item} is what
+# the note is on ("The to-do") and {where} one of the `held.noted.from` lines; the second is for a calendar entry, where
+# a change the note itself asks for is made at once. The `note` line goes before one of the others, for an item made from
+# a note the person typed on something else.
+held.noted: "{item} you wrote this on {where}, so a change to your other items waits for your yes."
+held.noted.named: "{item} you wrote this on {where}, and your note doesn't plainly ask for this change, so it waits for your yes."
+held.noted.from.mail: "came from a mail"
+held.noted.from.calendar: "came from your calendar"
+held.noted.from.file: "came from a file"
+held.noted.from.page: "came from a page you follow"
+held.noted.from.pasted: "came from something you pasted"
+held.noted.from.other: "holds words that came in from outside"
+held.noted.from.note: "was made from a note of yours on something that"
+
+# An input too long for one call (`dispatch.max_input_chars`), worded for what it is: text the person pasted, or anything
+# else handed in. {chars} is its size and {limit} the limit, both in characters.
+input.too_long.pasted: "This pasted text is too long to read in one go: {chars} characters, and one read takes at most {limit}. Paste a shorter part, or raise the largest input in Settings, What comes in."
+input.too_long.other: "This is too long to read in one go: {chars} characters, and one read takes at most {limit}. Hand in a shorter part, or raise the largest input in Settings, What comes in."
+# What came with a hand-in and couldn't be read: {name} is the file's, {reason} one of the reasons under it (a reader's
+# own reason stands there too). `waiting` stands in the input while a picture is still to be read, `more` names an input
+# made of several files, and `alone` is why a hand-in with nothing else to read stops.
+handin.part.waiting: "not read yet"
+handin.part.no_picture_account: "none of your AI accounts can read pictures"
+handin.part.no_voice_account: "none of your AI accounts can turn speech into text"
+handin.part.empty: "nothing could be made out in it"
+handin.part.refused: "the AI account wouldn't read it"
+handin.part.failed: "reading it didn't work"
+handin.part.gone: "the file is gone"
+handin.part.unread: "{name} couldn't be read: {reason}. It is kept in your files, and the rest was read without it."
+handin.part.alone: "{name} couldn't be read: {reason}. It is kept in your files. Type or paste what it says instead."
+handin.part.more: "{name} and {count} more"
+# A watched item past that limit is read in part; its line on Handled for you says so: {read} and {total} in characters.
+# input.read_part is for one read before which part was missed was kept; {missed} is one or more of input.missed.*.
+input.read_part: "Only its first {read} of {total} characters were read. Open it to read the rest yourself."
+input.read_some: "Only {read} of its {total} characters were read. Not read: {missed}. Open it to read the rest yourself."
+input.missed.older: "some of the earlier messages in it"
+input.missed.middle: "the middle of its text"
+input.missed.files.one: "all or part of the attached file {names}"
+input.missed.files.other: "all or part of {count} attached files ({names})"
+input.missed.files.many: "all or part of {count} attached files ({names} and {more} more)"
+# Work whose preparation ran over the helpers' time (`steward.packet_helper_timeout_seconds`), even when built in the app
+# itself: it is stopped, so nothing else waits behind it. {seconds} is that time.
+input.too_slow: "Getting this ready for the assistant took more than {seconds} seconds, so it was stopped and other work went on. Try it again; if it stops again, it is too large to read."
+# The question asked once when the copies of one document in a watched folder can't be told apart by their version
+# marks or dates: {name} is the document's shortest file name, {files} each copy as `versions.ask.file` names it, with
+# the folder it is in ({folder}, inside the watched folder), or `versions.ask.file_at_top` for one at its top.
+versions.ask.title: "Which copy of {name} is the current one?"
+versions.ask.text: "These copies can't be told apart by their version marks or the dates in their names: {files}."
+versions.ask.file: "{name} (in {folder})"
+versions.ask.file_at_top: "{name}"
+# The question about whose words documents hold: {file} is a document's name, {name} the name its own fields give (the
+# `yours` words when that name is the person's), {count} how many documents, {files} up to three of their names,
+# `documents.ask.more` when there are more ({more}).
+documents.ask.title.named.one: "Did you write \"{file}\", saved by \"{name}\"?"
+documents.ask.title.named.other: "Did you write the {count} files saved by \"{name}\"?"
+documents.ask.title.none.one: "Did you write \"{file}\"?"
+documents.ask.title.none.other: "Did you write these {count} files?"
+documents.ask.title.yours.one: "Did you write \"{file}\"? It has your name in it."
+documents.ask.title.yours.other: "Did you write these {count} files? They have your name in them."
+documents.ask.text.yours.one: "The file names you as who wrote it, but anyone who makes a file can set that. Until you answer, what it says is read as someone else's words."
+documents.ask.text.yours.other: "{files}. They name you as who wrote them, but anyone who makes a file can set that. Until you answer, what they say is read as someone else's words."
+documents.ask.text.named.one: "The file names \"{name}\" as who wrote it or saved it last. Until you answer, what it says is read as someone else's words."
+documents.ask.text.named.other: "{files}. They name \"{name}\" as who wrote them or saved them last. Until you answer, what they say is read as someone else's words."
+documents.ask.text.none.one: "The file doesn't say who wrote it. Until you answer, what it says is read as someone else's words."
+documents.ask.text.none.other: "{files}. They don't say who wrote them. Until you answer, what they say is read as someone else's words."
+documents.ask.more: "{files} and {more} more"
+documents.answer.mine.one: "I wrote it"
+documents.answer.mine.other: "I wrote them"
+documents.answer.theirs: "Someone else did"
+
+# The answer kept when the person says that mail from an address isn't from the person they saved with that name:
+# {address} is the address, {name} the name both have. And why a step that names them waits until they say.
+sender.someone_else: "Mail from {address} is from someone else named {name}, not the {name} you saved."
+sender.step_waits: "Waits for you to say whether this message is from {name}."
+
+# The word that stands for the person's own name when a fact they told is said back to them: "your daughter".
+fact.your: "your"
+
+# Why a run was stopped before anything was sent to the AI account: what it was about to read held an item from another
+# of the person's sides.
+disclosure.off_every_side: "Only what is on no side"
+packet.another_side: "This was stopped before the assistant read it: it was about to read something that belongs to another side. Nothing was sent or changed."

@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from pydantic import ValidationError
+
 from engine.storage import StoreError
 
 PREFIX = "$new:"
@@ -110,10 +112,12 @@ class NewRefs:
 
     def resolve(self, op: Any, index: int, store: Any) -> Any:
         """The op with every `$new:` value replaced by the id it names; the op itself when it has none. Raises
-        StoreError, saying why, when one names an op that doesn't come before it or didn't make a record."""
+        StoreError, saying why, when one names an op that doesn't come before it or didn't make a record, or when the op
+        is no longer valid once the ids are filled in. Only the fields the op was given are carried, so a value given as
+        null stays null."""
         if not mentions(op):
             return op
-        data = op.model_dump(mode="json", exclude_none=True)
+        data = op.model_dump(mode="json", exclude_unset=True)
         for n, dropped in referenced(data):
             if dropped:
                 raise StoreError(f"depends on change {n} of the review, which was left out")
@@ -127,4 +131,8 @@ class NewRefs:
         named = {self.ids[n] for n, _ in referenced(data)}
         self.used.update(key for key in self.records if key[1] in named)
         data = replaced(data, lambda n, dropped: self.ids[n])
-        return CHANGESET.validate_python({"ops": [data]}, context={"op_models": store.plugins.ops}).ops[0]
+        try:
+            return CHANGESET.validate_python({"ops": [data]}, context={"op_models": store.plugins.ops}).ops[0]
+        except ValidationError as err:
+            why = "; ".join(str(e.get("msg", "")).removeprefix("Value error, ") for e in err.errors()) or str(err)
+            raise StoreError(f"isn't valid once the records it names are filled in: {why}") from None

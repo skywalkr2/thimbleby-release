@@ -68,7 +68,7 @@ def test_a_question_that_names_nothing_shows_no_keys_and_a_long_detail_is_cut(mo
         def name(self, pid):
             return "Pat"
 
-    monkeypatch.setattr(packet, "_marked_if_outside", lambda view, rec, words: words)
+    monkeypatch.setattr(packet, "_marked_if_outside", lambda view, rec, words, *fields: words)
     line = packet._open_questions(_Store(), _People(), None, 50)
     assert "names" not in line and line.endswith("...") and len(line) < 150
     assert "detail" not in packet._open_questions(_Store(), _People(), None, 0)

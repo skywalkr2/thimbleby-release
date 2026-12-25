@@ -5,9 +5,12 @@ import type { S } from "./api";
 export type Screen = S["WalkthroughView"]["step"];
 type Step = S["SetupStepView"];
 
-/** The screens, in the order a person needs them. Welcome opens a new start and is no step; the last one lists what was set
+/** The screens, in the order a person needs them. The first screen opens with a short welcome; the last one lists what was set
  * up and what was skipped, and what is optional. */
-export const SCREENS: readonly Screen[] = ["welcome", "you", "work", "ai", "mail", "reading", "people", "backup", "done"];
+export const SCREENS: readonly Screen[] = ["you", "work", "ai", "mail", "reading", "people", "backup", "done"];
+
+/** The screen a name from the server opens: the welcome is the top of the first screen, not a screen of its own. */
+export const opening = (screen: Screen | null): Screen | null => (screen === "welcome" ? "you" : screen);
 
 /** The core setup step each screen is about; Welcome and the last screen have none. */
 export const STEP_OF: Record<Screen, string | null> = {
@@ -52,10 +55,10 @@ export function after(screen: Screen, noWait = false): Screen | null {
   return next === WAIT && noWait ? after(next, noWait) : next;
 }
 
-/** The screen before this one, or null at the start. Welcome is shown once, so no screen goes back to it. */
+/** The screen before this one, or null at the start. The first screen has nothing before it. */
 export function before(screen: Screen, noWait = false): Screen | null {
   const i = SCREENS.indexOf(screen);
-  const previous = i > 1 ? SCREENS[i - 1] : null;
+  const previous = i > 0 ? SCREENS[i - 1] : null;
   return previous === WAIT && noWait ? before(previous, noWait) : previous;
 }
 

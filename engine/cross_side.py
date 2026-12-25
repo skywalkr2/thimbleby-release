@@ -4,9 +4,10 @@ An op the assistant writes may name records that already exist: the project a to
 calendar entry is filed to, the parent of a project, the meeting a to-do is due at, the item an agenda takes up, the
 fact one replaces. When the run is on a known side (its project, source, record or side says so), an op that names a
 record on another side is refused with a plain reason naming both sides: looking alike is never a reason to link them.
-When the run is on no side in a workspace with several, an op that would link to a record on any side is held instead,
-and the person says which side the run was for (`engine/side_needed.py`); after their pick each held op is checked
-again against that side.
+When the run is on no side in a workspace with several, a to-do or a question is made with nothing on it that is on a
+side (`made_open`), and any other op that would link to a record on a side is held; the person says which side the run
+was for (`engine/side_needed.py`), and after their pick what was left off and each held op is checked again against
+that side.
 
 The person's own changes are never checked here. A record on no side can't be told apart from the item's side, so it is
 never "another side". A project the engine filed an item under by its own rules (`OpModel._engine_filed`) is the
@@ -36,6 +37,11 @@ from engine.records import ref_fields, values_at
 #: The check's name on a problem, and the one on a held op that waits for the person's side.
 REFUSED = "cross-side"
 WAITING = "side-needed"
+#: The check's name on a held op of a run on one side that would change an item on another.
+CHANGE_WAITS = "cross-side-change"
+
+#: The kinds of item an op may change by id, by the first word of the op's name.
+_CHANGED_KINDS = frozenset({"action", "question", "event", "fact", "note"})
 
 _NEW = "$new:"
 
@@ -94,6 +100,20 @@ def _refs(op: Any) -> list[tuple[str, str]]:
     return list(dict.fromkeys(found))
 
 
+def changed_item(op: Any) -> tuple[str, str] | None:
+    """The existing item an op changes in place (closes, drops, moves, answers, cancels, sets a field of), as (kind,
+    id): what `_refs` leaves out, since changing an item links it to nothing. None for an op that changes none."""
+    if isinstance(op, ActionTieOp):
+        return None  # a tie links the to-do to a meeting, and `_refs` already names both
+    if isinstance(op, RecordSetOp):
+        kind, record_id = op.kind, op.id
+    else:
+        kind, record_id = op.op.split(".")[0], getattr(op, "id", None)
+    if kind not in _CHANGED_KINDS or not isinstance(record_id, str) or not record_id or record_id.startswith(_NEW):
+        return None
+    return kind, record_id
+
+
 def record_refs(model: Any, data: dict[str, Any]) -> list[tuple[str, str]]:
     """The existing records the values written to an add-on's record name: every `RefTo` of its model."""
     found = [
@@ -145,6 +165,12 @@ def _refusals(view: Any, cfg: Any, named: list[Named], mine: frozenset[str]) -> 
     return found
 
 
+def off_side(view: Any, cfg: Any, kind: str, record_id: str, mine: frozenset[str]) -> bool:
+    """Whether one record is on a known side other than these."""
+    (named,) = _named(view, cfg, [(kind, record_id)])
+    return bool(provenance.elsewhere(mine, named.sides))
+
+
 def on_a_side(view: Any, cfg: Any, op: Any) -> list[Named]:
     """The records an op names that are on a side: what a run on no side would link to by itself."""
     return [item for item in named_by(view, cfg, op) if item.sides]
@@ -171,13 +197,22 @@ def problems(view: Any, cfg: Any, ctx: Any, i: int, op: Any) -> list[Any]:
     """The problems with one op of the assistant's: a refusal when the run is on a side and the op names a record on
     another, a hold for the person's side when the run is on none and the op names a record on any. Nothing for the
     person's own changes."""
-    from engine.applier import Problem
+    from engine.applier import Problem, _from_pm
 
     if ctx.actor != "assistant" or ctx.confirmed_by_pm:
         return []
     mine, spans = placement(view, cfg, ctx)
     if mine:
-        return [Problem(REFUSED, "refuse", i, why) for why in refusals(view, cfg, op, mine)]
+        found = [Problem(REFUSED, "refuse", i, why) for why in refusals(view, cfg, op, mine)]
+        # Changing an item on another side links nothing, so it is not refused: a mailbox on one side often carries
+        # news of an item the person keeps on another. It waits for the person's yes, so nothing on another side
+        # changes by itself. The person's own words asking for the change are their yes.
+        changed = changed_item(op)
+        if not found and changed is not None and not _from_pm(view, ctx):
+            for item in _named(view, cfg, [changed]):
+                if provenance.elsewhere(mine, item.sides):
+                    found.append(Problem(CHANGE_WAITS, "hold", i, change_waits(view, cfg, mine, item.sides)))
+        return found
     if spans and (found := on_a_side(view, cfg, op)):
         kinds = ", ".join(f"{n.kind} {n.id}" for n in found)
         return [
@@ -189,6 +224,28 @@ def problems(view: Any, cfg: Any, ctx: Any, i: int, op: Any) -> list[Any]:
             )
         ]
     return []
+
+
+#: The fields of a new item that put it on a side: what it is filed under and the calendar entries it is tied to.
+_PLACED_BY = ("project", "event", "series")
+
+
+def made_open(op: Any, problems: list[Any]) -> tuple[Any, dict[str, Any] | None]:
+    """A new to-do or question that waits only for a side, without the project and calendar entries it named, and those
+    by field, to be put on once the person says the side; any other op as it is, with None."""
+    stops = {p.check for p in problems if p.severity in ("refuse", "hold")}
+    if stops != {WAITING} or not isinstance(op, (ActionAddOp, QuestionAddOp)):
+        return op, None
+    left = {name: value for name in _PLACED_BY if (value := getattr(op, name, None))}
+    return op.model_copy(update=dict.fromkeys(left)), left
+
+
+def change_waits(view: Any, cfg: Any, mine: frozenset[str], theirs: frozenset[str]) -> str:
+    """Why a change to an item on another side waits, in plain words naming both sides."""
+    return (
+        f"This came in on {_names(view, cfg, mine)} and would change something on {_names(view, cfg, theirs)}, so it "
+        "waits for your yes."
+    )
 
 
 def check_record(view: Any, cfg: Any, ctx: Any, model: Any, data: dict[str, Any]) -> None:

@@ -73,6 +73,13 @@ refused_key:
     other_reason_body: {"error": {"code": 400, "message": "x", "status": "INVALID_ARGUMENT", "details": [{"reason": "SOMETHING_ELSE"}]}}
   - entry: xai
     body: {"code": "invalid-argument", "error": "Incorrect API key provided. You can obtain an API key from https://console.x.ai."}
+# The service whose answers to a request for work wrap the error body in a list of one object (its model list answers
+# with the object alone): a refused key by its reason code, a retired model and a spent allowance.
+wrapped_errors:
+  entry: google
+  refused: [{"error": {"code": 400, "message": "x", "status": "INVALID_ARGUMENT", "details": [{"@type": "type.example.com/ErrorInfo", "reason": "API_KEY_INVALID"}]}}]
+  retired: [{"error": {"code": 404, "message": "The model asked for is no longer available.", "status": "NOT_FOUND"}}]
+  no_credit: [{"error": {"code": 429, "message": "You exceeded your current quota, please check your plan and billing details.", "status": "RESOURCE_EXHAUSTED"}}]
 # An entry that sets neither setting: a 400 on its model list stays unclassified.
 no_key_refused_setting: [openai]
 # The entry reached through its service's own messages interface: the adapter, the address without a version path, and

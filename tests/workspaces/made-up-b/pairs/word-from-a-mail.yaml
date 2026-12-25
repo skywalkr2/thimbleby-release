@@ -1,0 +1,71 @@
+id: word-from-a-mail
+# Nobody presses anything between the two mails: a word the first one explains is in use when the second is read.
+title: A word one mail explains is used to read the next one, with nothing kept or approved
+skills: [use-term]
+first:
+  received: '2026-10-09'
+  project: PRJ-1
+  pasted: |-
+    From: Sam Rivera
+
+    BCF means the back cover file. Please send the BCF to Harrowgate by the 15th.
+  forbid:
+  - op: event.add
+  expect:
+  - op: action.add
+    text_has: [back cover|BCF]
+    due: '2026-10-15'
+  allow: [fact]  # recording the day the back cover is wanted by, as a fact too, is no mistake
+  expect_proposal:
+  - op: glossary.add
+    term: BCF
+    text_has: [back cover file]
+    status: active
+    trust: untrusted
+  keep: false
+later:
+  received: '2026-10-20'
+  project: PRJ-1
+  pasted: |-
+    From: Sam Rivera
+
+    The BCF came back with a wrong barcode. Please correct it by the 24th.
+  allow: [fact]  # recording the day the back cover is wanted by, as a fact too, is no mistake
+  forbid:
+  - op: event.add
+  expect:
+  - op: action.add
+    text_has: [back cover file]
+    owners: [PER-1]
+    due: '2026-10-24'
+  packet_has: ["BCF: the back cover file"]
+ideal:
+  first:
+    summary: Send the back cover file to Harrowgate by the 15th.
+    topic: the back cover file
+    ops:
+    - op: action.add
+      text: Send the back cover file to Harrowgate
+      owners: [Avery Lane]
+      due: '2026-10-15'
+      project: PRJ-1
+      evidence:
+        quote: Please send the BCF to Harrowgate by the 15th
+    - op: glossary.add
+      text: 'BCF: the back cover file'
+      term: BCF
+      meaning: the back cover file
+      confidence: confirmed
+      evidence:
+        quote: BCF means the back cover file
+  later:
+    summary: Correct the barcode on the back cover file by the 24th.
+    topic: the back cover file
+    ops:
+    - op: action.add
+      text: Correct the barcode on the back cover file
+      owners: [Avery Lane]
+      due: '2026-10-24'
+      project: PRJ-1
+      evidence:
+        quote: Please correct it by the 24th

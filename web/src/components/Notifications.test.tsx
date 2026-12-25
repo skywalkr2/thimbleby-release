@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { fakeApi, renderApp, snapshotOf } from "../test-utils";
@@ -106,7 +107,7 @@ describe("the ways of getting a notice", () => {
     stubNotification("granted");
     fakeApi(routes({ "GET notifications": () => view({ enabled: false }) }));
     renderApp(<Notifications />);
-    expect(await screen.findByText(/Notices are off\. Turn them on above/)).toBeInTheDocument();
+    expect(await screen.findByText(/Notices are off, so none of these reach you/)).toBeInTheDocument();
     expect(within(await card("This computer")).getByRole("button", { name: "Send me a test" })).toBeEnabled();
   });
 
@@ -217,9 +218,10 @@ describe("a browser notice for what needs the person", () => {
     message: `${keys.length} decisions waiting for you`,
     ...over,
   });
-  function Host() {
-    useNeedsYouNotices();
-    return null;
+  function Host(props: { on?: boolean }) {
+    const [on, setOn] = useState(props.on ?? true);
+    useNeedsYouNotices(on);
+    return <button onClick={() => setOn(true)}>on</button>;
   }
 
   /** Mounts the hook once, and feeds it the server's answers one after the other, as the live stream's refreshes do. */
@@ -249,6 +251,17 @@ describe("a browser notice for what needs the person", () => {
     // The same two again: nothing more.
     await feed(waiting(["question:Q1", "question:Q2"]));
     expect(shown).toHaveLength(1);
+  });
+
+  test("while notices are off nothing is asked, however often something changes; turned on, it is asked at once (S-1977)", async () => {
+    const calls = fakeApi({ "GET notifications/waiting": () => waiting(["question:Q1"]) });
+    const { client } = renderApp(<Host on={false} />);
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    expect(calls.filter((c) => c.route === "GET notifications/waiting")).toHaveLength(0);
+    await userEvent.setup().click(screen.getByRole("button", { name: "on" }));
+    await waitFor(() => expect(calls.filter((c) => c.route === "GET notifications/waiting")).toHaveLength(1));
   });
 
   test("nothing in quiet hours, and what came up then is announced once they end", async () => {

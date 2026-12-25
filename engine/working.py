@@ -198,6 +198,11 @@ def take_back(
             "returned_at": store.clock(),
         }
         tx.update("working_copy", copy_id, changes, _PM, read_version=fresh.version)
+    if outside and not op["unmapped"]:
+        # Found in the person's own folder with everything read back: their own words, taken at once (design 5.0).
+        from engine.outside import take_own_text
+
+        take_own_text(store, cfg, proposal, summary)
     return {"unchanged": False, "version": proposal, "unmapped": op["unmapped"]}
 
 

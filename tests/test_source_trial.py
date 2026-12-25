@@ -26,6 +26,12 @@ MAIL, USER, CALENDAR, NEWS = N["mail_host"], N["mail_user"], N["calendar_host"],
 RAW = ("Errno", "Traceback", "[", "no internet connection")
 
 
+@pytest.fixture(autouse=True)
+def named_places(monkeypatch):
+    """The variables these tests name as the place a password is kept: a name nothing is set under is refused."""
+    monkeypatch.setenv("X", "made-up-value")
+
+
 def add(c, api, connector, settings, **more):
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
     return c.post(
@@ -87,6 +93,7 @@ def test_a_mailbox_that_cant_be_signed_in_to_says_why_by_the_kind_of_the_error(a
     assert saved(ws) == before and not list((ws.private_dir / "keys").glob("*"))
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_a_folder_the_mailbox_doesnt_have_is_refused_beside_the_folder_field(app, monkeypatch):
     ws, c, api, before = app
     monkeypatch.setattr(source_trial, "mailbox_folders", lambda _s: SimpleNamespace(names=("INBOX", "Sent"), sent=None))
@@ -152,6 +159,7 @@ def test_a_file_that_is_no_calendar_is_refused_and_a_real_one_is_added(app, tmp_
     assert add(c, api, "folder", {"path": str(folder)}, label="Docs").status_code == 200
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_a_change_to_a_sources_server_is_tried_too(app):
     ws, c, api, _ = app
     ok = add(c, api, "mailbox", {"host": MAIL, "user": USER, "password": "env:X"})
@@ -179,6 +187,7 @@ def test_a_missing_value_and_a_rule_of_the_kind_are_said_in_plain_words_beside_t
     assert saved(ws) == before
 
 
+@pytest.mark.usefixtures("mail_server_out_of_reach")
 def test_a_source_with_no_name_is_named_after_what_it_reads_never_after_its_kind_or_a_link(app, tmp_path):
     ws, c, api, _ = app
     fingerprint = lambda: c.get(f"{api}/settings").json()["fingerprint"]  # noqa: E731
@@ -206,3 +215,103 @@ def test_a_folder_the_computer_keeps_for_itself_is_refused_as_a_backup_folder_is
     got = add(c, api, "folder", {"path": "/etc"})
     refused(got, "sources.refuse.folder_system", where="etc")
     assert got.headers["X-Cockpit-Field"] == "path" and saved(ws) == before
+
+
+def test_a_feed_address_that_isnt_a_web_address_is_refused_as_such_not_as_a_refused_link(app):
+    ws, c, api, before = app
+    got = add(c, api, "feed", {"url": "not an address"})
+    refused(got, "sources.refuse.not_a_link")
+    assert got.headers["X-Cockpit-Field"] == "url" and saved(ws) == before
+
+
+def test_a_web_pages_address_given_for_a_feed_is_refused_as_a_page_naming_its_feed(app, monkeypatch):
+    from engine.net import Response, WebClient
+
+    ws, c, api, before = app
+    page = (
+        '<!DOCTYPE html><html><head><link rel="alternate" type="application/atom+xml" href="/atom.xml"></head></html>'
+    )
+    monkeypatch.setattr(WebClient, "request", lambda self, method, url, **kw: Response(200, {}, page.encode()))
+    got = add(c, api, "feed", {"url": f"{WEB}{NEWS}/"})
+    assert got.status_code == 400, got.text
+    said = got.json()["detail"]
+    assert said.startswith("That address is a web page, not a feed") and f"{WEB}{NEWS}/atom.xml" in said
+    assert said.endswith(ADVICE["sources.advice.paste_feed_address"]) and saved(ws) == before
+    assert got.headers["X-Cockpit-Field"] == "url"
+
+
+def test_a_calendar_link_larger_than_the_size_rule_is_refused_as_too_large_not_as_refused(app, monkeypatch):
+    from engine.net import Response, WebClient
+
+    ws, c, api, before = app
+    big = "BEGIN:VCALENDAR\nVERSION:2.0\n" + "X-FILLER:" + "x" * 3000 + "\nEND:VCALENDAR\n"
+    monkeypatch.setattr(WebClient, "request", lambda self, method, url, **kw: Response(200, {}, big.encode()))
+    got = add(c, api, "calendar", {"max_kb": 2}, secrets={"address": f"{WEB}{CALENDAR}/private/abc123/basic.ics"})
+    assert got.status_code == 400, got.text
+    said = got.json()["detail"]
+    assert "larger than 2 KB" in said and said.endswith(ADVICE["sources.advice.raise_calendar_size"])
+    assert "abc123" not in said and saved(ws) == before
+
+
+def test_a_second_source_with_no_name_is_told_apart_and_a_typed_name_stays(app):
+    """S-2432: two links of one calendar service would both be "Calendar at <host>"; the second says so."""
+    ws, c, api, _ = app
+
+    def added(path, **more):
+        body = {
+            "connector": "calendar",
+            "secrets": {"address": f"{WEB}{CALENDAR}/private/{path}/basic.ics"},
+            "fingerprint": c.get(f"{api}/settings").json()["fingerprint"],
+            **more,
+        }
+        got = c.post(f"{api}/watch/sources", json=body)
+        assert got.status_code == 200, got.text
+        return got.json()["changes"][0]["after"][-1]["label"]
+
+    name = ADVICE["sources.name.calendar_at"].format(host=CALENDAR)
+    numbered = ADVICE["sources.name.numbered"]
+    assert [added("a"), added("b"), added("c")] == [
+        name,
+        numbered.format(name=name, n=2),
+        numbered.format(name=name, n=3),
+    ]
+    # A name the person typed is kept as it is, even when another source has it.
+    assert added("d", label="Races") == "Races" and added("e", label="Races") == "Races"
+
+
+@pytest.mark.parametrize("connector", ["feed", "calendar"])
+def test_an_address_typed_without_its_www_is_added_and_one_that_moved_away_names_the_new_one(
+    app, monkeypatch, connector
+):
+    import httpx
+
+    from engine import net
+
+    ws, c, api, before = app
+    site, www, moved = N["site_host"], N["site_www"], N["site_moved_host"]
+    holds = {
+        "feed": "<rss><channel><item><guid>1</guid><title>Term dates</title></item></channel></rss>",
+        "calendar": "BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR\n",
+    }[connector]
+
+    def handler(request):
+        if request.url.host == www:
+            return httpx.Response(200, content=holds.encode())
+        to = www if request.url.path == "/term" else moved
+        return httpx.Response(301, headers={"location": f"{WEB}{to}/kept-key"})
+
+    monkeypatch.setattr(net, "TRANSPORT", httpx.MockTransport(handler))
+
+    def adding(path):
+        if connector == "feed":
+            return add(c, api, "feed", {"url": f"{WEB}{site}{path}"})
+        return add(c, api, "calendar", {}, secrets={"address": f"{WEB}{site}{path}"})
+
+    away = adding("/gone")
+    assert away.status_code == 400 and saved(ws) == before
+    said = away.json()["detail"]
+    assert said == f"This address now points to {moved}. " + ADVICE["sources.advice.address_moved"]
+    assert "kept-key" not in said
+    got = adding("/term")
+    assert got.status_code == 200, got.text
+    assert len(saved(ws)) == len(before) + 1

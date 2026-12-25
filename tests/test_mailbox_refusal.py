@@ -169,7 +169,7 @@ def test_a_fetch_past_its_time_stops_and_names_the_messages_it_dealt_with(monkey
 
 
 def test_an_older_read_past_its_time_keeps_the_newest_and_says_it_stopped(monkeypatch):
-    from datetime import date
+    from datetime import UTC, date, datetime
 
     from engine.connectors import ConnectorContext, mailbox
 
@@ -177,16 +177,21 @@ def test_an_older_read_past_its_time_keeps_the_newest_and_says_it_stopped(monkey
         def uid(self, *args):
             return "OK", [(b"", b"")]
 
+        def response(self, name):
+            return name, [b"42"]
+
     clock = iter(range(0, 1000, 10))
     monkeypatch.setattr(mailbox.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(mailbox, "_open", lambda s: Server())
     monkeypatch.setattr(mailbox, "_close", lambda s: None)
-    monkeypatch.setattr(mailbox, "_older_uids", lambda *a: [1, 2, 3, 4])
+    monkeypatch.setattr(mailbox, "open_folder", lambda *a: None)
+    received = datetime(2026, 1, 20, tzinfo=UTC)
+    monkeypatch.setattr(mailbox, "_newest_by_time", lambda *a: [(received, u) for u in (1, 2, 3, 4)])
     seen: list[int] = []
     real = mailbox._fetch
 
-    def spy(server, uids, max_bytes=None, deadline=None, done=None):
-        out = real(server, uids, max_bytes, deadline, done)
+    def spy(server, uids, max_bytes=None, deadline=None, done=None, *more):
+        out = real(server, uids, max_bytes, deadline, done, *more)
         seen.extend(done)
         return out
 

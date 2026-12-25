@@ -13,7 +13,7 @@ import pytest
 
 from engine import evaluate as ev
 from engine.ai.adapters import stub
-from engine.applier import Context, Inputs, apply_changeset, check
+from engine.applier import MADE_WAITS, Context, Inputs, apply_changeset, check, release
 from engine.dispatcher import undo_changeset
 from engine.names import People
 from engine.ops import CHANGESET, OP_MODELS, TIERS
@@ -211,6 +211,12 @@ def test_an_entry_called_off_holds_the_to_dos_tied_to_it_and_undo_releases_them(
     todo = _todo(store, due_event=entry.id)
     cs, ctx = cancel_ops(store, cfg, entry.id)
     cs_id = apply_changeset(cs, [], ctx, run=None)
+    # Calling the entry off would pause a to-do the person made, so the mail's change waits for their Keep: nothing is
+    # paused before it.
+    (outcome,) = store.read().get("changeset", cs_id).data["ops"]
+    assert (outcome["status"], outcome["reason"]) == ("held", MADE_WAITS)
+    assert not store.read().get("action", todo.id).data.get("on_hold")
+    release(store, cfg, cs_id, 0)
     assert store.read().get("action", todo.id).data["on_hold"]["entry"] == entry.id
     undo_changeset(store, cs_id)
     assert not store.read().get("action", todo.id).data.get("on_hold")
@@ -330,7 +336,7 @@ def test_a_different_domain_for_the_same_date_leaves_the_entry_and_asks(cal):
     _, outcome, after = run(store, cfg, entry.id, sender=OTHER)
     assert outcome["status"] == "held" and not after["cancelled"] and not after.get("called_off_why")
     assert outcome["reason"] == (
-        "A mail says your Hotel reservation HS48213 for Thu Mar 7 is canceled, "
+        "A mail says your Hotel reservation HS48213 for Thu Mar 7, 2030 is canceled, "
         "but it's from a different sender: call it off?"
     )
     assert "; called off)" not in _calendar_section(store, cfg, NOW.date())

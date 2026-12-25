@@ -16,8 +16,8 @@ import { Button } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
 import { LoadFailed } from "../ui/LoadFailed";
 import { useLoadFailure } from "../lib/load-failure";
-import { restoreFocus } from "./ModalPanel";
-import { RestoreDialog } from "./RestoreDialog";
+import { OtherCopies } from "./OtherCopies";
+import { useCopyRestore } from "./CopyRestore";
 import { WelcomeBackup } from "./WelcomeBackup";
 
 import { Actions } from "../ui/Actions";
@@ -26,7 +26,7 @@ import { RowList } from "../ui/RowList";
 import { StateMark, needsYou } from "../ui/StateMark";
 import { useWrite } from "../lib/write";
 export function BackupsPanel(props: { local: boolean }) {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const client = useQueryClient();
   const write = useWrite();
   const found = useQuery({ queryKey: ["backups"], queryFn: api.backups });
@@ -36,36 +36,15 @@ export function BackupsPanel(props: { local: boolean }) {
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const restart = useRestart();
   const status = useQuery({ queryKey: ["status"], queryFn: api.status });
-  // The copy the person asked to restore, while the confirmation is open, and how the try went.
-  const [restoring, setRestoring] = useState<{ copy: S["BackupCopyView"]; opener: HTMLElement | null } | null>(null);
-  const [restoreBusy, setRestoreBusy] = useState(false);
-  const [restoreProblem, setRestoreProblem] = useState("");
-  const [restoreNote, setRestoreNote] = useState("");
-  const whenOf = (iso: string | null | undefined) => (iso ? dayAndTime(iso) : t("backups.restore.when_unknown"));
-
-  const restore = async (key: string | null) => {
-    if (!restoring) return;
-    setRestoreBusy(true);
-    setRestoreProblem("");
-    try {
-      await write(() => api.restoreCopy({ path: restoring.copy.path, key }), { also: ["backups", "status"] });
-      const opener = restoring.opener;
-      setRestoring(null);
-      setRestoreNote(t("backups.restore.staged", { app: t("app.name") }));
-      restart.offer();
-      restoreFocus(() => opener);
-    } catch (err) {
-      setRestoreProblem(problemText(err, t));
-    } finally {
-      setRestoreBusy(false);
-    }
-  };
+  // Restoring a copy: the confirmation, the key, the staging and how it went are one piece, shared with the other workspace's copies.
+  const restore = useCopyRestore();
+  const whenOf = restore.whenOf;
   const cancelRestore = async () => {
     try {
       await write(() => api.cancelRestore(), { also: ["backups", "status"] });
-      setRestoreNote(t("backups.restore.cancelled"));
+      restore.setNote(t("backups.restore.cancelled"));
     } catch (err) {
-      setRestoreNote(problemText(err, t));
+      restore.setNote(problemText(err, t));
     }
   };
 
@@ -97,21 +76,12 @@ export function BackupsPanel(props: { local: boolean }) {
 
   if (!found.data) return failure.failed ? <LoadFailed message={t("settings.failed")} onRetry={() => void found.refetch()} /> : <Skeleton shape="form" rows={2} />;
   const view: S["BackupsView"] = found.data;
+  const sizeOf = (n: number) => (n >= 1_000_000_000 ? t("backups.size.gb", { n: (n / 1e9).toFixed(1) }) : t("backups.size.mb", { n: Math.max(0.1, n / 1e6).toFixed(1) }));
+  const places = view.targets.map((x) => x.label || folderName(x.path));
   return (
-    <section className="panel-section backups-panel backups-block" aria-labelledby="backups-where-title" data-backups="">
-      <div className="heading">
-        <h3 id="backups-where-title">{t("backups.where.title")}</h3>
-      </div>
-      <WelcomeBackup local={props.local} saveLabel={t("welcome.backup.save")} settings />
-      {view.targets.some((x) => !x.reachable) && (
-        <p className="problem-note" role="note">
-          {t("backups.unreachable", { places: view.targets.filter((x) => !x.reachable).map((x) => x.label || folderName(x.path)).join(", ") })}
-        </p>
-      )}
-
-      <div className="backups-block">
-      <h3 id="backups-last-title">{t("backups.last.title")}</h3>
-      <RowList aria-labelledby="backups-last-title" data-last-backup-list="">
+    <section className="panel-section backups-panel backups-block" aria-label={t("backups.where.title")} data-backups="">
+      {/* The answer first: how safe the copies are, then the two things to do about it. */}
+      <RowList aria-label={t("backups.last.title")} data-last-backup-list="">
         <Row
           as="li"
           loop={false}
@@ -126,6 +96,16 @@ export function BackupsPanel(props: { local: boolean }) {
           }
         />
       </RowList>
+      {view.targets.length === 0 && (
+        <p className="hint" data-local-only="">
+          {t("backups.local_only")}
+        </p>
+      )}
+      {view.targets.length > 0 && view.targets.every((x) => x.reachable) && (
+        <p className="hint" data-backup-places="">
+          {t("backups.places", { places: places.join(", ") })}
+        </p>
+      )}
       {view.local_last_error ? (
         <p className="problem-note" data-local-copy-failed="">
           {t("backups.local.failed", { problem: view.local_last_error })}
@@ -137,6 +117,12 @@ export function BackupsPanel(props: { local: boolean }) {
           </p>
         )
       )}
+      {view.targets.some((x) => !x.reachable) && (
+        <p className="problem-note" role="note">
+          {t("backups.unreachable", { places: view.targets.filter((x) => !x.reachable).map((x) => x.label || folderName(x.path)).join(", ") })}
+        </p>
+      )}
+      <WelcomeBackup local={props.local} saveLabel={t("welcome.backup.save")} settings />
       <Actions align="start">
         <Button loading={busy} onClick={() => void backUp()}>
           {t("backups.now")}
@@ -157,47 +143,39 @@ export function BackupsPanel(props: { local: boolean }) {
           ))}
         </ul>
       </details>
-      </div>
 
-      <div className="backups-block">
-      <h3 id="backups-copies-title">{t("backups.copies.title")}</h3>
-      {view.copies.length === 0 ? (
-        <RowList aria-labelledby="backups-copies-title" data-no-copies="">
-          <Row as="li" loop={false} title={<StateMark tone="neutral">{t("backups.copies.none")}</StateMark>} />
-        </RowList>
-      ) : (
-        <ul className="plain-list" aria-labelledby="backups-copies-title">
-          {view.copies.map((copy) => (
-            <li key={copy.path}>
-              <span>{copy.made_at ? dayAndTime(copy.made_at) : copy.name}</span>
-              <span className="hint">
-                {" · "}
-                {copy.local ? t("backups.local.name") : folderName(copy.target)}
-                {copy.encrypted ? ` · ${t("backup.encrypted")}` : ""}
-              </span>{" "}
-              <Button
-                size="sm"
-                disabled={!!view.restore_blocked}
-                reason={view.restore_blocked ?? undefined}
-                aria-label={t("backups.restore.copy_named", { when: whenOf(copy.made_at) })}
-                onClick={(e) => {
-                  setRestoreProblem("");
-                  setRestoring({ copy, opener: e.currentTarget });
-                }}
-              >
-                {t("backups.restore.copy")}
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      </div>
-
+      {/* One Restore block: what it does, the copies to restore from, and a restore waiting for the restart. */}
       <div className="backups-block">
       <h3 id="backups-restore-title">{t("backups.restore.title")}</h3>
       <div aria-labelledby="backups-restore-title" role="group" data-restore="">
         <p className="hint">{t("backups.restore.how", { app: t("app.name") })}</p>
+        {view.copies.length === 0 ? (
+          <RowList aria-label={t("backups.copies.title")} data-no-copies="">
+            <Row as="li" loop={false} title={<StateMark tone="neutral">{t((view.other_copies ?? []).length > 0 ? "backups.copies.none_but_other" : "backups.copies.none")}</StateMark>} />
+          </RowList>
+        ) : (
+          <ul className="plain-list" aria-label={t("backups.copies.title")}>
+            {view.copies.map((copy) => (
+              <li key={copy.path}>
+                <span>{copy.made_at ? dayAndTime(copy.made_at) : copy.name}</span>
+                <span className="hint">
+                  {" · "}
+                  {copy.local ? t("backups.local.name") : folderName(copy.target)}
+                  {copy.encrypted ? ` · ${t("backup.encrypted")}` : ""}
+                </span>{" "}
+                <Button
+                  size="sm"
+                  disabled={!!view.restore_blocked}
+                  reason={view.restore_blocked ?? undefined}
+                  aria-label={t("backups.restore.copy_named", { when: whenOf(copy.made_at) })}
+                  onClick={(e) => restore.ask(copy, e.currentTarget)}
+                >
+                  {t("backups.restore.copy")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
         {view.copies.some((c) => c.encrypted) && <p className="hint">{t("backups.restore.key")}</p>}
         {view.pending && (
           <div data-restore-pending="">
@@ -215,23 +193,27 @@ export function BackupsPanel(props: { local: boolean }) {
             </Actions>
           </div>
         )}
-        <div role="status">{restoreNote && <p className="hint">{restoreNote}</p>}</div>
+        <div role="status">{restore.note && <p className="hint">{restore.note}</p>}</div>
       </div>
       </div>
-      {restoring && (
-        <RestoreDialog
-          when={whenOf(restoring.copy.made_at)}
-          needsKey={restoring.copy.encrypted}
-          busy={restoreBusy}
-          problem={restoreProblem}
-          onGo={(key) => void restore(key)}
-          onCancel={() => {
-            const opener = restoring.opener;
-            setRestoring(null);
-            restoreFocus(() => opener);
-          }}
-        />
+      <OtherCopies />
+      {/* How much room the copies take in each place, so a full disk or cloud folder is seen coming. */}
+      {(view.local_held_bytes != null || view.targets.some((x) => x.held_bytes != null)) && (
+        <ul className="plain-list" aria-label={t("backups.size.title")} data-backup-sizes="">
+          {view.local_held_bytes != null && (
+            <li className="hint">{tn("backups.size.local", view.local_held_copies ?? 0, { size: sizeOf(view.local_held_bytes) })}</li>
+          )}
+          {view.targets.map(
+            (x) =>
+              x.held_bytes != null && (
+                <li key={x.path} className="hint">
+                  {tn("backups.size", x.held_copies ?? 0, { label: x.label || folderName(x.path), size: sizeOf(x.held_bytes) })}
+                </li>
+              ),
+          )}
+        </ul>
       )}
+      {restore.dialog}
     </section>
   );
 }

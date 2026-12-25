@@ -1,6 +1,6 @@
 // The week as a list by day (design 7.7), for a phone: a heading for each day, then its entries in order, each a row with the
-// calendar's mark, its title and, under it, when it is, where and which calendar it is in ("In 2 calendars" for one held in
-// several). Meetings that overlap are one row naming them, with how long they overlap. A day with nothing says so. Every row
+// calendar's mark, its title and, under it, when it is, where and which calendar it is in (the others that hold it are in its
+// details). Meetings that overlap are one row naming them, with how long they overlap. A day with nothing says so. Every row
 // opens the entry's details, as a block of the grid does.
 import { foldIdentical, minutesOf, SHORT } from "../lib/calendar";
 import { dayLong, wallTime, weekdayLong } from "../lib/dates";
@@ -9,7 +9,7 @@ import { GroupLabel } from "../ui/GroupLabel";
 import { Icon } from "../ui/Icon";
 import { MarkDot, type CalendarColor } from "../ui/MarkDot";
 import { SideMark } from "../ui/SideMark";
-import { calendarWords, entryKey, entryTitle, type Calendars, type Entry } from "./ScheduleEntry";
+import { calendarsOf, calendarWords, copiesWords, entryKey, entryTitle, type Calendars, type Entry } from "./ScheduleEntry";
 import { clashCards, clashName, clashReason, type DayEntries } from "./ScheduleGrid";
 import styles from "./Schedule.module.css";
 
@@ -23,7 +23,7 @@ function rangeWords(entry: Entry, t: T): string {
   return entry.ends ? t("today.agenda.until", { time: wallTime(entry.ends) }) : "";
 }
 
-type Row = { type: "entry"; entry: Entry; at: number; count?: number } | { type: "clash"; entries: Entry[]; heading: string; name: string; at: number };
+type Row = { type: "entry"; entry: Entry; at: number; count?: number; heldIn?: number } | { type: "clash"; entries: Entry[]; heading: string; name: string; at: number };
 
 export function ScheduleList(props: {
   days: DayEntries[];
@@ -31,6 +31,8 @@ export function ScheduleList(props: {
   calendars: Calendars;
   selected: string | null;
   onOpen: (entry: Entry, date: string | null) => void;
+  /** Opens a clash row's clash panel: the day and the entries in it. */
+  onOpenClash?: (date: string, entries: Entry[]) => void;
 }) {
   const { t, tn } = useWords();
   const slotOf = (side: string | null | undefined) => props.calendars.side?.(side)?.slot ?? null;
@@ -38,7 +40,7 @@ export function ScheduleList(props: {
   const colorOf = (entry: Entry): CalendarColor | null => (props.calendars.bySide || entry.own || entry.kind === "due" ? null : ((props.calendars.color(entry.source) as CalendarColor | undefined) ?? null));
   // An entry of a calendar that needs signing in again says it may be out of date, as the grid's entries do.
   const stale = (entry: Entry) => !entry.own && entry.kind !== "due" && !!props.calendars.stale?.(entry.source);
-  const open = (entry: Entry, date: string, count = 1) => (
+  const open = (entry: Entry, date: string, count = 1, heldIn = count) => (
     <button
       type="button"
       className={styles.listButton}
@@ -57,10 +59,7 @@ export function ScheduleList(props: {
           {count > 1 && (
             <>
               {" "}
-              <span className={styles.times} aria-hidden="true">
-                {t("schedule.times", { n: count })}
-              </span>
-              <span className="sr">, {t("schedule.times_sr", { n: count })}</span>
+              <span className={styles.times}>· {copiesWords(count, heldIn, t)}</span>
             </>
           )}
         </span>
@@ -81,7 +80,7 @@ export function ScheduleList(props: {
     const clashes = clashCards(d, spans);
     const clashing = new Set(clashes.flatMap((c) => c.items));
     const rows: Row[] = [
-      ...foldIdentical(d.all_day, (e) => [e.kind, e.title, e.own, e.source, e.cancelled].join("|")).map(({ item, count }): Row => ({ type: "entry", entry: item, at: -1, count })),
+      ...foldIdentical(d.all_day, (e) => [e.kind, e.title, e.own, e.source, e.cancelled].join("|")).map(({ item, count, items }): Row => ({ type: "entry", entry: item, at: -1, count, heldIn: calendarsOf(items) })),
       ...spans.filter((s) => !clashing.has(s.item)).map((s): Row => ({ type: "entry", entry: s.item, at: s.start })),
       ...clashes.map((c): Row => ({ type: "clash", entries: c.items, heading: clashReason(c, t), name: clashName(c, t, tn), at: c.start })),
     ].sort((a, b) => a.at - b.at);
@@ -99,15 +98,22 @@ export function ScheduleList(props: {
                 {rows.map((row, n) =>
                   row.type === "entry" ? (
                     <li key={`${entryKey(row.entry, d.date)}:${n}`} className={styles.listRow}>
-                      {open(row.entry, d.date, row.count)}
+                      {open(row.entry, d.date, row.count, row.heldIn)}
                     </li>
                   ) : (
                     <li key={`clash:${row.at}:${n}`} className={`${styles.listRow} ${styles.listClash}`} data-clash="">
                       <div role="group" aria-label={row.name}>
-                        <p className={styles.listClashHead}>
-                          <Icon name="alert" size={16} />
-                          <span>{row.heading}</span>
-                        </p>
+                        {props.onOpenClash ? (
+                          <button type="button" className={`${styles.listClashHead} ${styles.listClashButton}`} data-clash-open={`${d.date}|${row.at}`} onClick={() => props.onOpenClash?.(d.date, row.entries)}>
+                            <Icon name="alert" size={16} />
+                            <span>{row.heading}</span>
+                          </button>
+                        ) : (
+                          <p className={styles.listClashHead}>
+                            <Icon name="alert" size={16} />
+                            <span>{row.heading}</span>
+                          </p>
+                        )}
                         <ul className={styles.listRows}>
                           {row.entries.map((entry, k) => (
                             <li key={`${entryKey(entry, d.date)}:${k}`}>{open(entry, d.date)}</li>

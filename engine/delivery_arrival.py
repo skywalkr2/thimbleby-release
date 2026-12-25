@@ -7,22 +7,25 @@ and markup taken out, go to the assistant as outside content, as the note of one
 (estimated first and held for the person's go above the configured amount like any other run). The assistant answers
 with one `event.add` for that delivery, quoting the page's own words for the day; the applier takes the day only when
 those words are in the note. A page that can't be read, has too little text or states no day leaves the delivery as it
-was, with its Track link. No account and no key.
+was, with its Track link, and the page is looked at again: the parcels looked at longest ago first, for some weeks, and
+read by the assistant again only when the page says something else. No account and no key.
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from html.parser import HTMLParser
 from typing import Any
 
+from engine.html_text import known_characters
+from engine.records import entry_time
 from engine.storage import WriteContext
 from engine.untrusted import neutralize
 
 TASK = "read-arrival"
 _ENGINE = WriteContext(actor="engine", trust="trusted", op="delivery_arrival.queue")
 #: The request states in which the reading is still with the assistant, or waits for the person.
-IN_HAND = ("queued", "running", "review", "needs_you")
+IN_HAND = ("queued", "running", "needs_you")
 
 _SKIPPED = {"script", "style", "noscript", "template", "svg", "head", "iframe", "object"}
 _BLOCKS = {
@@ -60,7 +63,7 @@ def page_text(page: str, limit: int) -> str:
     """The words a person would see on a page, in lines, cut at `limit` characters. Plain text comes back as it is."""
     reader = _Text()
     try:
-        reader.feed(page)
+        reader.feed(known_characters(page))
         reader.close()
     except Exception:  # a page the parser can't read has no words to give
         return ""
@@ -78,48 +81,71 @@ def waiting(entry: Any) -> dict | None:
     return delivery
 
 
+def _looking(entry: Any, today: date, weeks: int) -> bool:
+    """Whether a parcel with no day is still looked up: for some weeks from the day its mail came, which is the day its
+    entry sits on until it has one."""
+    came = entry_time(entry.data["start"])
+    came = came.date() if isinstance(came, datetime) else came
+    return today <= came + timedelta(weeks=weeks)
+
+
+def _readings(view: Any) -> dict[str, Any]:
+    """The latest reading of each parcel's page, by the id of its calendar entry."""
+    return {(r.data.get("about") or {}).get("id"): r for r in view.find("request", {"task": TASK})}
+
+
+def _in_hand(view: Any, reading: Any) -> bool:
+    """Whether a reading is still with the assistant or waits for the person: one whose answer was taken only waits
+    when something in it is held for them."""
+    if reading.data["state"] != "review":
+        return reading.data["state"] in IN_HAND
+    change = view.get("changeset", reading.data.get("changeset") or "")
+    return change is not None and any(o.get("status") == "held" for o in change.data["ops"])
+
+
 def lookup(store: Any, cfg: Any, now: datetime, *, web: Any = None) -> list[str]:
-    """Read the carrier's page for each delivery with no day and queue the assistant's reading of it. A page that can't
-    be read (a refusal, an outage, no connection, a host no carrier names) or has too few words leaves the delivery
-    alone; a parcel already being read is skipped. Reads at most `watch.arrival_max_parcels` pages. Returns the ids of
-    the requests queued."""
+    """Read the carrier's page for each delivery with no day and queue the assistant's reading of it when the page's
+    words aren't the ones it read last. A page that can't be read (a refusal, an outage, no connection, a host no
+    carrier names) or has too few words leaves the delivery alone; a parcel already being read is skipped. Reads at
+    most `watch.arrival_max_parcels` pages, those looked at longest ago first, and none for a parcel whose mail came
+    more than `watch.arrival_weeks` ago. Returns the ids of the requests queued."""
     from engine import delivery_tracking
     from engine.connectors import ConnectorError
     from engine.net import WebClient
+    from engine.storage import page_looks
+    from engine.today import zone
 
     watch = cfg.watch
     added = store.plugins.delivery_carriers() if getattr(store, "plugins", None) else ()
     view = store.read()
-    reading = {
-        (r.data.get("about") or {}).get("id")
-        for r in view.list("request")
-        if r.data["task"] == TASK and r.data["state"] in IN_HAND
-    }
+    today = now.astimezone(zone(cfg)).date()
+    undated = [e for e in view.list("event") if waiting(e) and _looking(e, today, watch.arrival_weeks)]
+    looks = page_looks.kept(view)
+    if looks.keys() - {e.id for e in undated}:
+        with store.transaction() as tx:
+            page_looks.drop_others(tx, {e.id for e in undated})
+    if not undated:
+        return []
+    readings = _readings(view)
+    pages = [
+        (entry, page)
+        for entry in sorted(undated, key=lambda e: looks[e.id].at if e.id in looks else "")
+        if (entry.id not in readings or not _in_hand(view, readings[entry.id]))
+        and (page := _page(cfg, entry, added)) is not None
+    ]
     client = web
     made: list[str] = []
-    done = 0
     try:
-        for entry in view.list("event"):
-            delivery = waiting(entry)
-            if delivery is None or entry.id in reading:
-                continue
-            page = delivery_tracking.page_for(cfg, delivery.get("carrier"), delivery.get("tracking"), added)
-            if page is None:
-                continue
-            if done >= watch.arrival_max_parcels:
-                break
-            done += 1
+        for entry, page in pages[: watch.arrival_max_parcels]:
             client = client or WebClient(delivery_tracking.hosts(cfg, added))
-            try:
-                reply = client.get(page)
-            except ConnectorError:
-                continue
-            if reply.status != 200:
-                continue
-            text = page_text(reply.text, watch.arrival_page_max_chars)
-            if len(text) < max(watch.arrival_page_min_chars, 1):
-                continue
+            text = _words(client, page, watch, ConnectorError)
+            words = page_looks.mark(text) if text else None
+            before = looks[entry.id].words if entry.id in looks else None
+            failed = entry.id in readings and readings[entry.id].data["state"] == "failed"
             with store.transaction() as tx:
+                page_looks.keep(tx, entry.id, now, words)
+                if words is None or (words == before and not failed):
+                    continue
                 made.append(
                     tx.create(
                         "request",
@@ -141,6 +167,38 @@ def lookup(store: Any, cfg: Any, now: datetime, *, web: Any = None) -> list[str]
     return made
 
 
+def _page(cfg: Any, entry: Any, added: Any) -> str | None:
+    """The carrier's page for a parcel, or None when no known carrier has one for it."""
+    from engine import delivery_tracking
+
+    delivery = entry.data["delivery"]
+    return delivery_tracking.page_for(cfg, delivery.get("carrier"), delivery.get("tracking"), added)
+
+
+def _words(client: Any, page: str, watch: Any, unread: type[Exception]) -> str | None:
+    """What a carrier's page says, or None for a page that can't be read or has too few words to say anything."""
+    try:
+        reply = client.get(page)
+    except unread:
+        return None
+    text = page_text(reply.text, watch.arrival_page_max_chars) if reply.status == 200 else ""
+    return text if len(text) >= max(watch.arrival_page_min_chars, 1) else None
+
+
+def finish(store: Any, request_id: str, changeset_id: str) -> None:
+    """A reading was applied. One that leaves its parcel with no day has nothing for the person to look over, so it is
+    done, and the page is looked at again; one that holds something for them waits for their look."""
+    from engine.dispatcher import close_nothing_to_do
+
+    view = store.read()
+    request, change = view.get("request", request_id), view.get("changeset", changeset_id)
+    if request is None or change is None or any(o.get("status") == "held" for o in change.data["ops"]):
+        return
+    entry = view.get("event", (request.data.get("about") or {}).get("id") or "")
+    if entry is None or waiting(entry) is not None:
+        close_nothing_to_do(store, changeset_id)
+
+
 def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> Any:
     """The packet for one reading. Stable first: the instructions, the op reference, the practice and what has been
     learned. Then the request: the page's words as outside content, and the parcel as the schedule holds it (its
@@ -151,14 +209,14 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     from engine.dispatcher import _data_level
     from engine.names import PacketPeople
     from engine.ops import reach_choices, reference_for
-    from engine.packet import Packet, PacketRefused, _guidance, _learned, _task
+    from engine.packet import Packet, PacketRefused, _guidance, _learned, _task, note_blocks, outside_note
     from engine.prompts import render
 
     about = req.data.get("about") or {}
     target = store.read().get("event", about.get("id", ""))
     if target is None or waiting(target) is None:
         raise PacketRefused("this delivery already has a day, or is gone")
-    note = req.data.get("note") or ""
+    page = outside_note(req.data)
     delivery = target.data["delivery"]
     facts = "\n".join(
         f"{label}: {delivery[key]}"
@@ -174,7 +232,7 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
         people,
         projects=[project] if project else [],
         source=None,
-        text=note,
+        text=page,
         today=today,
     )
     instructions = render(kind.prompt, {"assistant_name": cfg.workspace.assistant_name}, ws.root, kind.prompt_file)
@@ -189,7 +247,7 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     )
     parts = [
         f"Today is {today.isoformat()} ({today.strftime('%A')}).",
-        f'<untrusted source="note">\n{neutralize(note)}\n</untrusted>',
+        *note_blocks(req.data),
         learned.per_input,
         # The carrier, tracking number and order came from a message, so they are outside material too.
         f'# The parcel\n<untrusted source="parcel">\n{neutralize(facts)}\n</untrusted>' if facts else "",
@@ -200,7 +258,7 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
         task,
         facts,
         Cleaned("", 0, 0, False, 0),
-        note,
+        page,
         too_long=False,
         untrusted_material=True,
         cites=f"event:{target.id}",

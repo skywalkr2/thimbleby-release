@@ -40,13 +40,14 @@ from api.schemas import (
     SettingProposalView,
     SettingsSaved,
 )
-from api.scoped import read_scoped
+from api.scoped import read_scoped, waits_outside
 from engine import (
     answer_feedback,
     conversation,
     conversation_attach,
     conversation_scope,
     conversation_sources,
+    dispatcher,
     pointed_parts,
     sides,
     submit_disclosure,
@@ -56,7 +57,7 @@ from engine.config import Config
 from engine.intake import IntakeError
 from engine.legacy_names import private_dir
 from engine.names import People
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError, WriteContext
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -108,7 +109,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         with store.transaction() as tx:
             request = tx.create("request", data, _PM)
         worker.poke()
-        events.changed()
+        events.wrote()
         return Created(id=request.id)
 
     @r.post("/asks/{request_id}/read")
@@ -123,8 +124,8 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
                     cur = tx.get("request", request_id)
                     tx.update("request", request_id, {"dismissed": True}, _PM, read_version=cur.version)
             except StoreError as err:
-                raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+                raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         return Created(id=request_id)
 
     @r.post("/asks/{request_id}/correction")
@@ -145,7 +146,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             note=" ".join(body.note.split()),
             changeset=asked.data.get("changeset"),
         )
-        events.changed()
+        events.wrote()
         return Created(id=made)
 
     @r.post("/asks/{request_id}/verdict")
@@ -156,7 +157,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             made = answer_feedback.give(store, request_id, body.helpful, worker.now())
         except StoreError as err:
             raise HTTPException(status_code=404, detail=said("routes.there_is_no_answer_to_say_that")) from err
-        events.changed()
+        events.wrote()
         return Created(id=made)
 
     @r.post("/asks/verdict/{signal_id}/undo")
@@ -164,7 +165,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         """Undo Helpful or Not helpful: the verdict stops counting."""
         if not answer_feedback.take_back(store, signal_id):
             raise HTTPException(status_code=404, detail=said("routes.there_is_no_verdict_to_take_back"))
-        events.changed()
+        events.wrote()
         return Ok(ok=signal_id)
 
     #: The ops an ask shows apart from its changes: the answer, a suggested setting and a drafted report.
@@ -225,7 +226,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             people = People(store, cfg)
             projects = sides.project_names(view, cfg)
             ops = [
-                _op_view(o, store, people, projects, cfg)
+                _op_view(o, store, people, projects, cfg, request=q.id, asked_at=changeset.data.get("created_at"))
                 for o in changeset.data["ops"]
                 if (o.get("op") or {}).get("op") not in own_ops
             ]
@@ -234,7 +235,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             version=q.version,
             question=q.data.get("note") or "",
             state=q.data["state"],
-            waiting=q.data.get("waiting"),
+            waiting=dispatcher.shown_waiting(q.data, cfg),
             created_at=str(q.data["created_at"]),
             changeset=q.data.get("changeset"),
             answer=answer,
@@ -292,8 +293,8 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         try:
             place = conversation.continue_ask(ws, store, cfg, request_id)
         except StoreError as err:
-            raise HTTPException(status_code=404, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=404, detail=refusal_words(err)) from None
+        events.wrote()
         if place is not None:
             return ContinuedView(about=RecordRef(kind=place[0], id=place[1]))
         return ContinuedView(thread=request_id)
@@ -363,6 +364,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         )
 
     @r.post("/records/{kind}/{record_id}/conversation/attach")
+    @waits_outside
     async def attach(request: Request, kind: str, record_id: str, name: str) -> AttachedView:
         """Save one file or picture the person sent with a message, bound to the conversation's side, the way Hand in
         saves one. It reads a document as words (no AI) and keeps a picture to be read once the message is sent; a file
@@ -393,8 +395,8 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
                 now=worker.now(),
             )
         except (StoreError, IntakeError) as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
+        events.wrote()
         return AttachedView(
             name=found.name, status=found.status, source=found.source, file=found.file, reason=found.reason
         )
@@ -435,9 +437,9 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
                 unused=[u.model_dump() for u in body.unused],
             )
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         worker.poke()
-        events.changed()
+        events.wrote()
         return Created(id=made)
 
     @r.get("/records/{kind}/{record_id}/conversation")
@@ -472,7 +474,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         try:
             found = conversation_scope.step(ws, store, cfg, kind, record_id, side)
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
         return ScopedStepView(
             side=found.side,
             side_name=found.side_name,
@@ -504,9 +506,9 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
                 now=worker.now().isoformat(),
             )
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
         worker.poke()
-        events.changed()
+        events.wrote()
         return ScopedWorkMade(
             request=made, side=body.side, side_name=sides.side_name_of(store.read(), cfg, body.side) or ""
         )
@@ -520,8 +522,8 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
                     )
                 tx.update(kind, record_id, {"status": status}, _PM, read_version=read_version)
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
 
     @r.post("/setting-proposals/{proposal_id}/apply")
     def apply_proposal(proposal_id: str, body: ProposalApply) -> SettingsSaved:
@@ -543,9 +545,9 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
                 env=dict(os.environ),
             )
         except config_screens.SettingsConflict as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         except StoreError as err:
-            raise HTTPException(status_code=400, detail=str(err)) from None
+            raise HTTPException(status_code=400, detail=refusal_words(err)) from None
         mark("setting_proposal", proposal_id, proposal.version, "applied")
         return SettingsSaved(
             changes=[SettingChangeView(**c) for c in saved.changes],

@@ -18,7 +18,8 @@ TABLE = {PAID["id"]: {"models": [{"family": "fit", "version": "2", "input": 5, "
 
 
 @pytest.fixture
-def web(tmp_path, monkeypatch):
+def web(tmp_path, monkeypatch, services_out_of_reach):
+    monkeypatch.setenv("SOME_KEY", "a-made-up-key")
     monkeypatch.setattr(shipped_prices, "_table", lambda: TABLE)
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)

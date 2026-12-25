@@ -72,6 +72,21 @@ export function addDay(iso: string, n: number): string {
   return `${String(moved.getFullYear()).padStart(4, "0")}-${pad(moved.getMonth() + 1)}-${pad(moved.getDate())}`;
 }
 
+/** How long ago a day typed with no year may be and still be the one meant; a day further back is the coming one. The same rule as
+ * the server's reader (`engine/add_todo.py`), and one table of examples checks both (`tests/shared/days_without_a_year.json`). */
+const JUST_PASSED = 62;
+
+/** A month and a day with no year, as the day a reader takes: the next one, or the last when it has only just passed ("Dec 30" typed
+ * in the first days of January). Null when the calendar has no such day. */
+function withoutYear(month: number, day: number, today: string): string | null {
+  const year = dateOf(today).getFullYear();
+  // Eight years on holds a February 29 whatever the year.
+  const next = Array.from({ length: 9 }, (_, n) => isoOf(year + n, month, day)).find((iso) => iso !== null && iso >= today) ?? null;
+  if (!next) return null;
+  const last = isoOf(Number(next.slice(0, 4)) - 1, month, day);
+  return last && last < today && last >= addDay(today, -JUST_PASSED) ? last : next;
+}
+
 /**
  * The day a typed text means, as yyyy-mm-dd, or null. `today` (yyyy-mm-dd) is what "today", a weekday and a missing year
  * are read against. Empty text is no day: the caller clears the field.
@@ -112,13 +127,12 @@ export function parseDay(text: string, options: { today: string; locale?: string
       month = found.month;
     }
   }
-  const thisYear = todayDate.getFullYear();
   const yearOf = (digits: string): number | null => (digits.length === 4 ? Number(digits) : digits.length === 2 ? 2000 + Number(digits) : null);
   if (month !== null) {
     // "Oct 28", "28 Oct", "Oct 28 2026", "28 Oct 2026", "2026 Oct 28".
     if (numbers.length === 1) {
       const n = numbers[0];
-      return n.length === 4 ? null : isoOf(thisYear, month, Number(n));
+      return n.length === 4 ? null : withoutYear(month, Number(n), today);
     }
     if (numbers.length === 2) {
       const [a, b] = numbers;
@@ -136,20 +150,23 @@ export function parseDay(text: string, options: { today: string; locale?: string
   }
   const first = Number(numbers[0]);
   const second = Number(numbers[1]);
-  const year = numbers.length === 3 ? yearOf(numbers[2]) : thisYear;
+  const year = numbers.length === 3 ? yearOf(numbers[2]) : undefined;
   if (year === null) return null;
+  const made = (month: number, day: number) => (year === undefined ? withoutYear(month, day, today) : isoOf(year, month, day));
   // The locale's own order first; the other one only when the locale's makes no day (a month of 28).
   const monthFirst = order !== "dmy";
-  const tried = monthFirst ? isoOf(year, first, second) : isoOf(year, second, first);
+  const tried = monthFirst ? made(first, second) : made(second, first);
   if (tried) return tried;
-  return monthFirst ? isoOf(year, second, first) : isoOf(year, first, second);
+  return monthFirst ? made(second, first) : made(first, second);
 }
 
 /**
  * The time of day a typed text means, as HH:MM on the 24-hour clock, or null: "9", "9:30", "930", "0930", "9.30", "9pm",
- * "9:30 pm", "9:30 PM", "21:30". With no am or pm the text is on the 24-hour clock.
+ * "9:30 pm", "9:30 PM", "21:30". With no am or pm the hour is as written, but for one: on a 12-hour clock (`clock12`) a bare hour
+ * from 1 to 6 is the afternoon. A leading zero ("02:30") is the night. The server reads a time in a title by the same rule
+ * (`engine/clock.py`, `tests/shared/typed_times.json`).
  */
-export function parseTime(text: string): string | null {
+export function parseTime(text: string, clock12 = false): string | null {
   const raw = text.trim().toLowerCase().replace(/\./g, ":").replace(/\s+/g, " ");
   const found = /^(\d{1,2})(?::?(\d{2}))?\s?(a|p|am|pm|a:m|p:m)?:?$/.exec(raw.replace(/:$/, ""));
   if (!found) return null;
@@ -161,6 +178,7 @@ export function parseTime(text: string): string | null {
     if (hour < 1 || hour > 12) return null;
     hour = (hour % 12) + (mark === "p" ? 12 : 0);
   } else if (hour > 23) return null;
+  else if (clock12 && hour >= 1 && hour <= 6 && !found[1].startsWith("0")) hour += 12;
   return `${pad(hour)}:${pad(minute)}`;
 }
 

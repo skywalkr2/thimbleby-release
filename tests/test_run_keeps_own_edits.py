@@ -437,3 +437,22 @@ def test_a_run_changing_a_record_it_found_by_searching_is_held_when_the_person_c
     assert found.id not in tasks[0].stable + tasks[0].request  # the first packet did not show it: the search did
     assert store.read().get("action", found.id).data["text"] == "The person's words"
     held_op(env, cs_id, "record.set")
+
+
+def test_a_change_of_something_the_person_didnt_touch_meanwhile_is_made_and_their_edit_stays(env):
+    """Only the same thing changed twice is a question: the person's new wording and the note's new day both stand."""
+    _, _, store = env
+    target = an_open_action(store)
+    words = "push it to the end of next month"
+    cs_id, _ = run_over_an_edit(
+        env,
+        f"{target.data['text']}: {words}",
+        [quote({"op": "action.move", "id": target.id, "due": "2026-11-30"}, words)],
+        [{"op": "record.set", "kind": "action", "id": target.id, "field": "text", "value": "The person's own words"}],
+        reads=(target.id,),
+    )
+    assert [o["status"] for o in store.read().get("changeset", cs_id).data["ops"]] == ["applied"]
+    now = store.read().get("action", target.id).data
+    assert (now["text"], now["due"]) == ("The person's own words", "2026-11-30")
+    assert undo(store, cs_id).restored == [0]
+    assert store.read().get("action", target.id).data["text"] == "The person's own words"

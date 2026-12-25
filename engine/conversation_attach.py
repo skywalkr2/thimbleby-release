@@ -81,7 +81,7 @@ def attach(
             return Attached(name, "picture", file=stored.id)
         return Attached(name, "kept", file=stored.id, reason=read_image._KEPT)
     try:
-        text = handed_file.read_text(ws, store, cfg, data, name, media_type)
+        text, read = handed_file.read_whole(ws, store, cfg, data, name, media_type)
     except ExtractError as err:
         record = handed_file.keep_unread(
             store, cfg, data, name=name, media_type=media_type, project=project, data_level=level
@@ -91,11 +91,12 @@ def attach(
         source = save_pasted(
             ws,
             tx,
-            f"Attached file: {name}\n{text}\nEnd of attached file: {name}",
+            handed_file.as_source(name, text, read),
             now=now,
             data_level=level,
             projects=[project] if project else None,
             title=name,
+            sent=read.sent,
         )
     return Attached(name, "read", source=source)
 

@@ -1,5 +1,7 @@
 version: 1
 max_input_chars: 40000
+scan_max_chars: 300000       # how many characters of one input are searched for new words, names and addresses: its first and last part
+term_scan_seconds: 2        # the longest the search of one input for unknown words may take
 fix_rounds: 1
 retries: 2
 retry_wait_seconds: 30
@@ -14,7 +16,7 @@ cleaning:
   remove_patterns: ["(?is)^(confidentiality notice|this e-?mail and any attachments).*"]
   compare_sources: 200      # the most saved messages a quoted earlier message is compared with: same subject or sender first, then the newest
 ask:
-  guide_max_tokens: 12000   # the whole guide is read by every question while it is this many tokens or fewer
+  guide_max_tokens: 14000   # the whole guide is read by every question while it is this many tokens or fewer
 knowledge:
   glossary_all_below: 150
   facts_budget: 4000
@@ -38,8 +40,6 @@ knowledge:
   rule_review_every_days: 7
   discards_hold_days: 90
   discard_similarity: 0.8
-  corroborate_messages: 3
-  proposals_expire_days: 14
   catch_up_max: 20
   learn: true
   learn_every_minutes: 30
@@ -50,6 +50,7 @@ knowledge:
   correction_reach_items: 20   # the most other open items a correction's request shows after the corrected item
   follow_on_match: 0.67
   question_body_chars: 400     # the most characters of an open question's detail the assistant is shown beside its title
+  project_summary_chars: 300   # the most characters of a project's summary the assistant is shown beside its name; a longer one is cut, never the line that says it is stopped
   closed_questions: 15         # the most answered or dropped questions the assistant is shown, so it never asks one again
   related_mail_items: 5        # the most later messages (any folder) a run on deleted mail is shown, from the same sender or naming the same reference
   related_mail_chars: 600      # the most characters of each such message the assistant is shown
@@ -57,6 +58,7 @@ knowledge:
   person_look: true            # the weekly look at who you deal with (mail headers' counts and repeating calendar entries)
   person_look_every_days: 7    # days between one look and the next
   person_look_entries: 40      # the most people from the tally one look shows the assistant
+  person_look_on_file: 8       # how many of them may be people already in People
   person_look_min_messages: 2  # the fewest messages (both ways added) an address needs to be shown
   person_look_series: 20       # the most repeating calendar entries one look shows
   person_look_slot_weeks: 3    # weeks an entry with no repeat rule must recur at one time to be shown as a slot kept weekly

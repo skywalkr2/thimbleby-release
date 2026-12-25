@@ -4,8 +4,9 @@
 // business and Add a job. The server (`--sides --plain-stages`) is a workspace with Personal, a job and a business, made as setup
 // makes them; /__e2e/sides says what they are called. Names that are typed here are plain made-up ones.
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page } from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import { test } from "./test";
+import { openAddPerson } from "./journey-helpers";
 
 const LOADED = { timeout: 20_000 };
 
@@ -38,26 +39,39 @@ test.describe("People and record pages", () => {
     test.setTimeout(120_000);
     await go(page, "records/people");
     await heading(page, "People");
-    await page.getByRole("button", { name: "Add a person" }).first().click();
+    await openAddPerson(page);
     const dialog = page.getByRole("dialog", { name: "Add a person" });
     await expect(dialog.getByRole("textbox", { name: "Full name" })).toBeFocused(LOADED);
     await dialog.getByLabel("Full name").fill("Hattie Fenn");
-    // The sides are ticked from the list, and a new person starts with Personal.
-    const group = dialog.getByRole("group", { name: "Where they belong" });
+    // The sides are ticked from the list, and a new person starts with Personal; nothing else is asked.
+    const group = dialog.getByRole("group", { name: "Which sides do you know them from?" });
     await expect(group.getByRole("checkbox", { name: "Personal" })).toBeChecked();
-    // The rest of the form is behind More details.
-    await dialog.getByText("More details").click();
-    await dialog.getByRole("combobox", { name: /^Who they are to you/ }).click();
-    await page.getByRole("option", { name: "Other…", exact: true }).click();
-    await dialog.getByRole("textbox", { name: "Who they are to you, in your words" }).fill("my cousin");
-    await dialog.getByLabel("Email").fill("hattie.fenn@example.com");
-    await dialog.getByLabel("Phone").fill("555 0142");
+    await expect(dialog.getByText("More details")).toHaveCount(0);
+    await expect(dialog.getByLabel("Email")).toHaveCount(0);
     await dialog.getByRole("button", { name: "Add a person" }).click();
     await expect(dialog).toHaveCount(0, LOADED);
-
-    // Her page is one panel of details: her email and phone, who she is, her sides, and no work question for a cousin.
     await page.getByRole("link", { name: "Hattie Fenn" }).first().click();
     await heading(page, "Hattie Fenn");
+    // With no address the page's one primary action asks for one, and the box opens in the contact card.
+    await page.getByRole("button", { name: "Add an email to write to Hattie" }).click();
+    await page.getByRole("textbox", { name: /^New email for/ }).fill("hattie.fenn@example.com");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    // The card's one Add… menu offers what is still missing.
+    await page.getByRole("button", { name: "Add…" }).click();
+    await page.getByRole("menuitem", { name: "Phone" }).click();
+    await page.getByRole("textbox", { name: /^New phone for/ }).fill("555 0142");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    // Who they are to you is changed on the person's own form.
+    await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+    const first = page.getByRole("dialog", { name: "Edit person" });
+    await first.getByText("More details").click();
+    await first.getByRole("combobox", { name: /^Who they are to you/ }).click();
+    await page.getByRole("option", { name: "Other…", exact: true }).click();
+    await first.getByRole("textbox", { name: "Who they are to you, in your words" }).fill("my cousin");
+    await first.getByRole("button", { name: "Save" }).click();
+    await expect(first).toHaveCount(0, LOADED);
+
+    // Her page is one panel of details: her email and phone, who she is, her sides, and no work question for a cousin.
     const details = page.getByRole("region", { name: "Details", exact: true });
     await expect(details.getByText("hattie.fenn@example.com")).toBeVisible(LOADED);
     await expect(details.getByText("555 0142")).toBeVisible(LOADED);
@@ -74,7 +88,7 @@ test.describe("People and record pages", () => {
     await page.getByRole("button", { name: "Edit", exact: true }).first().click();
     const edit = page.getByRole("dialog", { name: "Edit person" });
     await expect(edit.getByLabel("Email")).toHaveValue("hattie.fenn@example.com");
-    await edit.getByRole("group", { name: "Where they belong" }).getByRole("checkbox", { name: seeded.sides.business.name }).check();
+    await edit.getByRole("group", { name: "Which sides do you know them from?" }).getByRole("checkbox", { name: seeded.sides.business.name }).check();
     await edit.getByLabel("Phone").fill("555 0199");
     await edit.getByRole("button", { name: "Save" }).click();
     await expect(edit).toHaveCount(0, LOADED);
@@ -83,6 +97,20 @@ test.describe("People and record pages", () => {
     await page.getByRole("button", { name: "More actions for Hattie Fenn" }).click();
     await expect(page.getByRole("menuitem", { name: "Mark as left" })).toBeVisible(LOADED);
     await page.keyboard.press("Escape");
+  });
+
+  test("People has one Add button: its menu offers Person and Organization, and the organizations list has no button of its own", async ({ page }) => {
+    await go(page, "records/people");
+    await heading(page, "People");
+    const add = page.getByRole("button", { name: "Add", exact: true });
+    await add.click();
+    await expect(page.getByRole("menuitem")).toHaveText(["Person", "Organization"]);
+    await page.getByRole("menuitem", { name: "Organization", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Add an organization" });
+    await expect(dialog.getByLabel("Organization name")).toBeFocused(LOADED);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByRole("region", { name: "Organizations" }).getByRole("button", { name: /^Add/ })).toHaveCount(0);
+    expect(await wider(page)).toBeLessThanOrEqual(0);
   });
 
   test("a person's name opens their page in one click, Back returns to People with that row selected, and Preview opens the pane", async ({ page, request }) => {
@@ -109,11 +137,97 @@ test.describe("People and record pages", () => {
     expect(await wider(page)).toBeLessThanOrEqual(0);
   });
 
+  // S-1316 and S-1326: a long name and a long title are read whole on their own page and in the lists, and a record's page reads in
+  // one order (facts, what is open, history, the box to ask) whether it is a to-do or a person, at both widths.
+  const longRecords = async (page: Page, request: APIRequestContext, width: number) => {
+    {
+      await page.setViewportSize({ width, height: 900 });
+      const auth = { Authorization: "Bearer e2e-token" };
+      const name = `Bartholomew Featherstonehaugh-Wintringham-Cholmondeley ${Date.now().toString(36)}`;
+      const person = (await (await request.post("api/people", { headers: auth, data: { full_name: name } })).json()) as { id: string };
+      const title = "Confirm the arrangements for the extraordinary general meeting of the shareholders including catering transport accommodation interpreters";
+      const made = await request.post("api/todos", { headers: auth, data: { text: title, owners: [person.id] } });
+      expect(made.ok()).toBeTruthy();
+      const todoId = ((await made.json()) as { action: string }).action;
+      // The table: the name wraps inside its cell, never ends in an ellipsis, and nothing is wider than the window.
+      await go(page, "records/people");
+      await heading(page, "People");
+      const link = page.getByRole("link", { name, exact: true }).first();
+      await expect(link).toBeVisible(LOADED);
+      const cell = await link.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { whiteSpace: style.whiteSpace, textOverflow: style.textOverflow, cut: el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1 };
+      });
+      expect(cell.whiteSpace).toBe("normal");
+      expect(cell.textOverflow).not.toBe("ellipsis");
+      expect(cell.cut).toBe(false);
+      expect(await wider(page)).toBeLessThanOrEqual(0);
+      // The person's page: the whole name is the heading, and the ask box has its own heading and is last.
+      await link.click();
+      await heading(page, name);
+      const h1 = page.getByRole("heading", { level: 1, name });
+      expect(await h1.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+      expect(await page.locator("[data-clamped]").count()).toBe(0);
+      await expect(page.getByRole("heading", { level: 2, name: /^Ask (about |.* about )/ }).first()).toBeVisible(LOADED);
+      expect(await wider(page)).toBeLessThanOrEqual(0);
+      // The to-do's page: the whole title, and where the columns stack the facts come before the open lines and the ask box is last.
+      await go(page, `records/action/${todoId}`);
+      const h1todo = page.getByRole("heading", { level: 1, name: title });
+      await expect(h1todo).toBeVisible(LOADED);
+      expect(await h1todo.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+      const ask = page.getByRole("heading", { level: 2, name: /^Ask .* about this to-do$/ });
+      await expect(ask).toBeVisible(LOADED);
+      const facts = page.locator("[data-todo-page] .record-side").first();
+      await expect(facts).toBeVisible(LOADED);
+      const [f, a] = await Promise.all([facts.boundingBox(), ask.boundingBox()]);
+      expect(a!.y, "the ask box is below the facts").toBeGreaterThan(f!.y);
+      if (width < 1100) {
+        // Stacked: the facts come first, the page's own lines after them, the ask box last.
+        const main = await page.locator("[data-todo-page] .record-main").first().boundingBox();
+        expect(f!.y).toBeLessThan(main!.y);
+      }
+      expect(await wider(page)).toBeLessThanOrEqual(0);
+    }
+  };
+  test("at 1024px a long name and a long to-do title wrap in full, and the page reads facts first and the ask box last", async ({ page, request }) => {
+    test.setTimeout(120_000);
+    await longRecords(page, request, 1024);
+  });
+  test("at 1440px a long name and a long to-do title wrap in full, and the page reads facts first and the ask box last", async ({ page, request }) => {
+    test.setTimeout(120_000);
+    await longRecords(page, request, 1440);
+  });
+
+  test("a person's page has one way back, named for where it was opened from, and a missing page is the one not-found page (S-1391)", async ({ page, request }) => {
+    const name = `Wynn Orchard ${Date.now().toString(36)}`;
+    expect((await request.post("api/people", { headers: { Authorization: "Bearer e2e-token" }, data: { full_name: name } })).ok()).toBeTruthy();
+    await go(page, "records/people");
+    await heading(page, "People");
+    await page.getByRole("link", { name, exact: true }).click();
+    await heading(page, name);
+    // One back link, a real link, named for People; the older "People ›" crumb and a bare "Back" are gone.
+    const back = page.locator("[data-back-link] a");
+    await expect(back).toHaveCount(1, LOADED);
+    await expect(back).toHaveAccessibleName("Back to People");
+    await expect(back).toHaveAttribute("href", /#records\/people$/);
+    await expect(page.getByRole("button", { name: "Back", exact: true })).toHaveCount(0);
+    await back.click();
+    await heading(page, "People");
+    // A page that is not there says one sentence under the one way back, at 1440 and 1024.
+    for (const width of [1440, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      await go(page, "records/person/PER-9999");
+      await heading(page, "This page isn't here any more: it was removed or its link is old.");
+      await expect(page.locator("[data-back-link] a")).toHaveAccessibleName("Back to People");
+      expect(await wider(page), `at ${width}px`).toBeLessThanOrEqual(0);
+    }
+  });
+
   test("a person who was removed has a page that says so and when, and Restore brings the page back", async ({ page }) => {
     test.setTimeout(120_000);
     await go(page, "records/people");
     await heading(page, "People");
-    await page.getByRole("button", { name: "Add a person" }).first().click();
+    await openAddPerson(page);
     const dialog = page.getByRole("dialog", { name: "Add a person" });
     await expect(dialog.getByRole("textbox", { name: "Full name" })).toBeFocused(LOADED);
     await dialog.getByLabel("Full name").fill("Wren Tallis");
@@ -145,14 +259,15 @@ test.describe("People and record pages", () => {
     test.setTimeout(120_000);
     await go(page, "records/people");
     await heading(page, "People");
-    await page.getByRole("button", { name: "Add a person" }).first().click();
+    await openAddPerson(page);
     const dialog = page.getByRole("dialog", { name: "Add a person" });
     // Someone from the list: the first person other than the person the app is for.
     const links = page.locator('main a[href*="#records/person/"]');
     await expect(links.nth(1)).toBeVisible(LOADED);
     const existing = ((await links.nth(1).textContent()) ?? "").trim();
     await dialog.getByLabel("Full name").fill(existing.toLowerCase());
-    await expect(dialog.getByText(`${existing} is already on your list.`)).toBeVisible(LOADED);
+    await expect(dialog.getByText(/ is saved already\. Is that them\?$/)).toContainText(existing, LOADED);
+    await expect(dialog.getByRole("button", { name: "That's them" })).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Add a person" })).toBeDisabled();
     await dialog.getByRole("button", { name: "Cancel" }).click();
 
@@ -213,11 +328,11 @@ test.describe("People and record pages", () => {
     await go(page, "work/open");
     await heading(page, "To-dos and questions");
     await page.getByRole("textbox", { name: "Add a to-do" }).fill("Call the printer");
-    await page.getByRole("button", { name: "More options" }).click();
-    const words = page.getByRole("textbox", { name: "What to do" });
+    const words = page.getByRole("textbox", { name: "Add a to-do" });
     await words.fill("w".repeat(312));
     await expect(page.getByText(/12 characters too long/)).toBeVisible(LOADED);
-    await expect(page.getByRole("dialog").getByRole("button", { name: "Add", exact: true })).toBeDisabled();
+    await words.press("Enter");
+    await expect(page.getByRole("region", { name: "Notifications" }).getByText(/^Added:/)).toHaveCount(0);
     await words.fill("Water the ferns");
     await expect(page.getByText(/characters too long/)).toHaveCount(0);
   });
@@ -245,7 +360,7 @@ test.describe("People and record pages", () => {
   test("Notes is a screen of its own, reached from the side menu", async ({ page }) => {
     await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Notes", exact: true }).click();
     await heading(page, "Notes");
-    await expect(page.getByText("No notes yet. A note you hand in to be kept shows up here.")).toBeVisible(LOADED);
+    await expect(page.getByText(/^No notes yet\./)).toBeVisible(LOADED);
     expect(await wider(page)).toBeLessThanOrEqual(0);
   });
 
@@ -257,11 +372,11 @@ test.describe("People and record pages", () => {
     const employer = test.info().retry ? `Cedar Works ${test.info().retry + 1}` : "Cedar Works";
     await go(page, "settings/business");
     await expect(page.getByRole("heading", { level: 2, name: "Your business", exact: true })).toBeVisible(LOADED);
-    await page.getByRole("button", { name: "Add a business" }).click();
-    const dialog = page.getByRole("dialog", { name: "Add a business" });
+    await page.getByRole("button", { name: "Add a job or business" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a job or business" });
     await dialog.getByLabel(/^Business name/).fill(business);
     await dialog.getByLabel(/^What it is/).fill("Prints and binds small books.");
-    await dialog.getByRole("button", { name: "Add the business" }).click();
+    await dialog.getByRole("button", { name: "Add" }).click();
     // Waited for by what the add does (the row in the list), not by its toast, which goes away on its own and can be gone before a busy
     // machine looks for it.
     const row = page.getByRole("listitem", { name: business, exact: true });
@@ -289,11 +404,12 @@ test.describe("People and record pages", () => {
 
     // A job is added the same way, with only the employer's name to give.
     await go(page, "settings/business");
-    await page.getByRole("button", { name: "Add a job" }).click();
-    const job = page.getByRole("dialog", { name: "Add a job" });
+    await page.getByRole("button", { name: "Add a job or business" }).click();
+    const job = page.getByRole("dialog", { name: "Add a job or business" });
+    await job.getByRole("radio", { name: "Job" }).click();
     await expect(job.getByLabel(/^What it is/)).toHaveCount(0);
     await job.getByLabel(/^Employer/).fill(employer);
-    await job.getByRole("button", { name: "Add the job" }).click();
+    await job.getByRole("button", { name: "Add" }).click();
     await expect(page.getByRole("listitem", { name: employer, exact: true })).toBeVisible(LOADED);
   });
 });

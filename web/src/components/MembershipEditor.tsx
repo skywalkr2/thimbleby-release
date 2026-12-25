@@ -3,16 +3,16 @@
 // a side's People section and by each side's section on a person's own page.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
-import { useAct } from "../lib/act";
+import { useFormSave } from "../lib/form-save";
 import { api, type S } from "../lib/api";
 import { useFirstField } from "../lib/focus";
 import { day as dayText } from "../lib/dates";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
-import { FormField } from "../ui/FormField";
-import { GroupLabel } from "../ui/GroupLabel";
+import { FieldGroup, FormField } from "../ui/FormField";
 import { Select } from "../ui/Select";
-import { DatesEditor, blankDate, dateLines, heldDates, readDates, type DateLine } from "./DatesEditor";
+import { DatesEditor, blankDate, dateLines, heldDates, readDates, type DateLine, type HeldDate } from "./DatesEditor";
+import { RelationPicker } from "./RelationPicker";
 import { STANCES } from "./StancePicker";
 import styles from "./SidePeople.module.css";
 
@@ -22,7 +22,6 @@ type Role = { name: string; note?: string | null };
  * opens it with a new date line ready and the cursor in it. */
 export function MembershipEditor(props: { side: string; person: S["SidePerson"]; onDone: () => void; personal?: boolean; addDate?: boolean }) {
   const { t } = useWords();
-  const act = useAct();
   const ids = useId();
   const first = useFirstField<HTMLFormElement>();
   const p = props.person;
@@ -33,7 +32,7 @@ export function MembershipEditor(props: { side: string; person: S["SidePerson"];
   const [org, setOrg] = useState(p.org ?? "");
   const [team, setTeam] = useState(p.team ?? "");
   const [why, setWhy] = useState(p.why_they_matter ?? "");
-  const [busy, setBusy] = useState(false);
+  const [relation, setRelation] = useState(p.relation ?? "");
   const personal = !!props.personal;
   const [dates, setDates] = useState<DateLine[]>(() => {
     if (!personal) return [];
@@ -49,58 +48,69 @@ export function MembershipEditor(props: { side: string; person: S["SidePerson"];
   }, [focusAt, ids]);
 
   const kept = roles.map((r) => ({ ...r, name: r.name.trim() })).filter((r) => r.name);
-  const same = (a: Role[], b: Role[]) => JSON.stringify(a.map((r) => [r.name, r.note ?? null])) === JSON.stringify(b.map((r) => [r.name, r.note ?? null]));
+  const plain = (list: readonly Role[]) => list.map((r) => ({ name: r.name, note: r.note ?? null }));
+  const read = readDates(dates, t);
+  const form = useFormSave<{ roles: Role[]; stance: string; org: string; team: string; why: string; relation: string; dates: HeldDate[] | string }>({
+    kind: "person",
+    id: p.id,
+    version: p.version,
+    live: {
+      roles: plain(p.roles),
+      stance: p.stance ?? "",
+      org: p.org ?? "",
+      team: p.team ?? "",
+      why: p.why_they_matter ?? "",
+      relation: p.relation ?? "",
+      dates: personal ? heldDates(p.dates ?? []) : [],
+    },
+    // A date left half done is the person's own and is not any date saved, so it is told apart by its words.
+    typed: { roles: plain(kept), stance, org, team, why: why.trim(), relation: relation.trim(), dates: read.bad >= 0 ? JSON.stringify(dates) : read.next },
+    take: (now) => {
+      if (now.roles) setRoles(now.roles.length ? now.roles : [{ name: "" }]);
+      if (now.stance !== undefined) setStance(now.stance);
+      if (now.org !== undefined) setOrg(now.org);
+      if (now.team !== undefined) setTeam(now.team);
+      if (now.why !== undefined) setWhy(now.why);
+      if (now.relation !== undefined) setRelation(now.relation);
+      if (now.dates) setDates(dateLines(p.dates ?? [], t));
+    },
+    close: props.onDone,
+  });
 
-  const save = async () => {
-    if (busy) return;
-    const body: S["MembershipFields"] = {};
-    if (!same(kept, p.roles)) body.roles = kept.map((r) => ({ name: r.name, note: r.note ?? null }));
-    if (stance !== (p.stance ?? "")) body.stance = (stance || null) as S["MembershipFields"]["stance"];
-    if (org !== (p.org ?? "")) body.org = org || null;
-    if (team !== (p.team ?? "")) body.team = team || null;
-    if (why.trim() !== (p.why_they_matter ?? "")) body.why_they_matter = why.trim() || null;
+  const save = () => {
+    const body: S["MembershipEdit"] = {};
+    const was = form.base;
+    if (JSON.stringify(plain(kept)) !== JSON.stringify(was.roles)) body.roles = plain(kept);
+    if (stance !== was.stance) body.stance = (stance || null) as S["MembershipEdit"]["stance"];
+    if (org !== was.org) body.org = org || null;
+    if (team !== was.team) body.team = team || null;
+    if (why.trim() !== was.why) body.why_they_matter = why.trim() || null;
     if (personal) {
-      const { next, bad } = readDates(dates, t);
-      if (bad >= 0) {
-        setProblem(bad);
+      if (relation.trim() !== was.relation) body.relation = relation.trim() || null;
+      if (read.bad >= 0) {
+        setProblem(read.bad);
         return;
       }
       setProblem(null);
-      const before = heldDates(p.dates ?? []);
-      if (JSON.stringify(next) !== JSON.stringify(before)) body.dates = next;
+      if (JSON.stringify(read.next) !== JSON.stringify(was.dates)) body.dates = read.next;
     }
     if (!Object.keys(body).length) {
       props.onDone();
       return;
     }
-    setBusy(true);
-    const done = await act(
-      () => api.editMembership(props.side, p.id, body),
+    void form.save(
+      (version) => api.editMembership(props.side, p.id, { ...body, read_version: version }),
       (result) => ({ message: t("side.people.saved", { name: p.name }), undo: () => api.undo(result.changeset) }),
-      undefined,
-      { key: `membership:${props.side}:${p.id}`, kinds: ["person"] },
     );
-    setBusy(false);
-    if (done) props.onDone();
   };
 
   const setRole = (i: number, name: string) => setRoles((now) => now.map((r, at) => (at === i ? { ...r, name } : r)));
 
-  return (
-    <form
-      ref={first}
-      className={styles.editor}
-      aria-label={t("side.people.edit_title", { name: p.name })}
-      onSubmit={(e) => {
-        e.preventDefault();
-        void save();
-      }}
-    >
-      <h3 className={styles.editTitle}>{t("side.people.edit_title", { name: p.name })}</h3>
-      <div className={styles.roles} role="group" aria-labelledby={`${ids}-roles`}>
-        <GroupLabel id={`${ids}-roles`} as="h4" sentence>
-          {t("side.people.roles")}
-        </GroupLabel>
+  // What a person does here and how they are worked with sit behind "More details" on Personal, open when one of them holds a value.
+  const workHeld = !!(p.roles.length || p.stance || p.org || p.team);
+  const roleFields = (
+    <>
+      <FieldGroup label={t("side.people.roles")}>
         {roles.map((r, i) => (
           <div key={i} className={styles.roleLine}>
             <input
@@ -111,8 +121,8 @@ export function MembershipEditor(props: { side: string; person: S["SidePerson"];
               autoComplete="off"
               onChange={(e) => setRole(i, e.target.value)}
             />
-            <Button size="sm" onClick={() => setRoles((now) => (now.length > 1 ? now.filter((_, at) => at !== i) : [{ name: "" }]))}>
-              {t("side.people.role_remove", { number: i + 1 })}
+            <Button size="sm" aria-label={t("side.people.role_remove")} onClick={() => setRoles((now) => (now.length > 1 ? now.filter((_, at) => at !== i) : [{ name: "" }]))}>
+              {t("side.people.remove_short")}
             </Button>
           </div>
         ))}
@@ -121,46 +131,85 @@ export function MembershipEditor(props: { side: string; person: S["SidePerson"];
             {t("side.people.role_add")}
           </Button>
         </div>
+      </FieldGroup>
+      <div className={styles.fields}>
+        <FormField id={`${ids}-stance`} label={t("side.people.stance")}>
+          <Select id={`${ids}-stance`} value={stance} onChange={(e) => setStance(e.target.value)}>
+            <option value="">{t("side.people.stance_none")}</option>
+            {STANCES.map((s) => (
+              <option key={s} value={s}>
+                {t(`stance.${s}`)}
+              </option>
+            ))}
+          </Select>
+        </FormField>
+        <FormField id={`${ids}-org`} label={t("side.people.org")}>
+          <Select id={`${ids}-org`} value={org} onChange={(e) => setOrg(e.target.value)}>
+            <option value="">{t("side.people.none")}</option>
+            {(orgs.data ?? []).map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+              </option>
+            ))}
+          </Select>
+        </FormField>
+        <FormField id={`${ids}-team`} label={t("side.people.team")}>
+          <Select id={`${ids}-team`} value={team} onChange={(e) => setTeam(e.target.value)}>
+            <option value="">{t("side.people.none")}</option>
+            {(teams.data ?? []).map((tm) => (
+              <option key={tm.id} value={tm.id}>
+                {tm.name}
+              </option>
+            ))}
+          </Select>
+        </FormField>
       </div>
-      <FormField id={`${ids}-stance`} label={t("side.people.stance")}>
-        <Select id={`${ids}-stance`} value={stance} onChange={(e) => setStance(e.target.value)}>
-          <option value="">{t("side.people.stance_none")}</option>
-          {STANCES.map((s) => (
-            <option key={s} value={s}>
-              {t(`stance.${s}`)}
-            </option>
-          ))}
-        </Select>
-      </FormField>
-      <FormField id={`${ids}-org`} label={t("side.people.org")}>
-        <Select id={`${ids}-org`} value={org} onChange={(e) => setOrg(e.target.value)}>
-          <option value="">{t("side.people.none")}</option>
-          {(orgs.data ?? []).map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.name}
-            </option>
-          ))}
-        </Select>
-      </FormField>
-      <FormField id={`${ids}-team`} label={t("side.people.team")}>
-        <Select id={`${ids}-team`} value={team} onChange={(e) => setTeam(e.target.value)}>
-          <option value="">{t("side.people.none")}</option>
-          {(teams.data ?? []).map((tm) => (
-            <option key={tm.id} value={tm.id}>
-              {tm.name}
-            </option>
-          ))}
-        </Select>
-      </FormField>
-      <FormField id={`${ids}-why`} label={t("side.people.why")}>
-        <textarea id={`${ids}-why`} rows={2} value={why} onChange={(e) => setWhy(e.target.value)} />
-      </FormField>
-      {personal && <DatesEditor idPrefix={ids} dates={dates} onChange={setDates} problem={problem} />}
+    </>
+  );
+
+  return (
+    <form
+      ref={first}
+      className={styles.editor}
+      aria-label={t("side.people.edit_title", { name: p.name })}
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
+      <h3 className={styles.editTitle}>{t("side.people.edit_title", { name: p.name })}</h3>
+      {personal ? (
+        <>
+          <div className={styles.fields} data-relation-fields="">
+            <RelationPicker idPrefix={ids} value={relation} onChange={setRelation} />
+          </div>
+          <DatesEditor idPrefix={ids} dates={dates} onChange={setDates} problem={problem} />
+          <FormField id={`${ids}-why`} label={t("side.people.note")} className={styles.shortBox}>
+            <input id={`${ids}-why`} type="text" value={why} autoComplete="off" onChange={(e) => setWhy(e.target.value)} />
+          </FormField>
+          <details className="more-options" open={workHeld || undefined} data-person-more="">
+            <summary>{t("record.more_details")}</summary>
+            {roleFields}
+          </details>
+        </>
+      ) : (
+        <>
+          {roleFields}
+          <FormField id={`${ids}-why`} label={t("side.people.why")} className={styles.shortBox}>
+            <textarea id={`${ids}-why`} rows={2} value={why} onChange={(e) => setWhy(e.target.value)} />
+          </FormField>
+        </>
+      )}
+      {form.problem && (
+        <p className="problem-note" role="alert">
+          {form.problem}
+        </p>
+      )}
       <div className={styles.buttons}>
-        <Button variant="primary" type="submit" disabled={busy}>
+        <Button variant="primary" type="submit" disabled={form.saving} reason={form.saving ? t("text.saving") : undefined}>
           {t("side.people.save")}
         </Button>
-        <Button onClick={props.onDone}>{t("side.people.back")}</Button>
+        <Button onClick={props.onDone}>{t("action.cancel")}</Button>
       </div>
     </form>
   );

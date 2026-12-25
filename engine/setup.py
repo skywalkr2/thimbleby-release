@@ -19,24 +19,27 @@ import shutil
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from engine import folder_rules
+from engine import cloud_folders, folder_rules
 from engine.ai.presets import clean_presets, match_family
 from engine.ai.program_age import cleaned_tested
-from engine.ai.task import UNSUPPORTED_ADVICE, UNSUPPORTED_PLAIN
+from engine.ai.task import CERTIFICATE_ADVICE, CERTIFICATE_PLAIN, UNSUPPORTED_ADVICE, UNSUPPORTED_PLAIN
 from engine.connectors import CORE, declared_reads, reads
 from engine.legacy_names import private_dir
 from engine.shipped import shipped
 from engine.state_file import write_whole
 from engine.storage import StoreError
 from engine.yaml_load import load_yaml
+
+if TYPE_CHECKING:
+    from engine.config.schema import CloudFolder
 
 STATE_FILE = "setup.json"
 CORE_STEPS = ("workspace", "work", "ai", "mail", "backup", "people", "template", "first_note", "addons")
@@ -92,6 +95,8 @@ class FolderCheck:
     ok: bool
     problem: str | None = None
     free_mb: float | None = None
+    #: On the same disk as the workspace and in no cloud drive's folder: a copy there is lost with the disk.
+    same_disk: bool = False
 
 
 @dataclass
@@ -102,6 +107,8 @@ class FolderList:
     files: list[str] = field(default_factory=list)
     home: bool = False  # the folder is the person's home folder, which the screen names in words
     trail: list[tuple[str, str, bool]] = field(default_factory=list)  # (name, path, is home): the way down to here
+    top: bool = False  # the level above every way down: the home folder and the other drives, in `places`
+    places: list[tuple[str, str, bool]] = field(default_factory=list)  # (name, path, is home), on the top level only
 
 
 # ---- steps -----------------------------------------------------------------------------------------------------------
@@ -273,6 +280,62 @@ def first_go_waiting(store: Any) -> int:
     )
 
 
+#: The fields of a request of the person's own that say whether it is a note they handed in (`_handed_in`), and the one
+#: that says work is held until the app restarts (`reading`). Its state counts only while no change came of it.
+_NOTE_FIELDS = {"origin", "task", "about", "source", "note", "changeset", "waiting"}
+
+
+def touched_families(store: Any, after: int, kinds: list[str]) -> list[str]:
+    """The screen families the writes after ledger position `after` touch beyond what their kinds name.
+
+    The setup: when a request held for the person's go was written (`first_go_waiting`), when what makes a request a
+    note they handed in changed (`_handed_in`), or when the change a run made for one was made or removed. Undoing or
+    applying a change leaves both as they were.
+
+    The sides, whose records are counted: when a to-do or a request was made, removed or restored, or a project's id
+    came into it or left it. A to-do's date or a request's state moves no record between sides."""
+    if not {"action", "changeset", "request"} & set(kinds):
+        return []
+    view = store.read()
+    written = view.changed_fields(after, ("action", "changeset", "request"))
+    found = set()
+    gone = {(kind, record_id) for kind, record_id, name, _, _ in written if name is None}
+    if any(kind == "request" for kind, _ in gone):
+        found.add("setup")
+    fields: dict[str, set[str | None]] = {}
+    behind = set()
+    for kind, record_id, name, _, _ in written:
+        if kind == "request":
+            fields.setdefault(record_id, set()).add(name)
+        elif kind == "changeset" and name in (None, "run", "request"):
+            behind.add(record_id)
+    made_by_a_run = {
+        str(c.data["request"])
+        for c in view.get_many("changeset", behind).values()
+        if c.data.get("request") and c.data.get("run")
+    }
+    for request in view.get_many("request", {*fields, *made_by_a_run}).values():
+        data, changed = request.data, fields.get(request.id, set())
+        if data.get("approval") and changed:
+            found.add("setup")
+        if data.get("origin") != "pm" or data.get("task") != "notes" or data.get("about"):
+            continue
+        if request.id in made_by_a_run or changed & _NOTE_FIELDS or ("state" in changed and not data.get("changeset")):
+            found.add("setup")
+    if any(kind != "changeset" for kind, _ in gone):
+        found.add("business")
+    projects = [json.dumps(project.id) for project in view.list("project")]
+    if any(
+        project in value
+        for kind, *_, before, now in written
+        if kind != "changeset"
+        for value in (before, now)
+        for project in projects
+    ):
+        found.add("business")
+    return sorted(found)
+
+
 def _applies(step: str, done: dict[str, bool], ws: Any, cfg: Any, view: Any) -> bool:
     """Whether there is anything for the person to do at an optional step. The add-ons step is for connecting mail and a
     calendar, so it goes once mail is connected and is offered only while an installed add-on is off; the starting
@@ -410,13 +473,27 @@ def clear_work_choice(ws: Any) -> None:
 
 def first_go_given(ws: Any, cfg: Any) -> bool:
     """Whether the first go was given (the AI step's "turn Reginald on", or the first go anywhere else), or the
-    workspace asks for none (`ai.budgets.first_go` off). Until then the assistant's first runs are held."""
+    workspace asks for none (`ai.budgets.first_go` off). Until then all of the assistant's work is held."""
     return not cfg.ai.budgets.first_go or bool(_state(ws).get("first_go_given"))
 
 
 def first_go_holds(ws: Any, cfg: Any) -> bool:
-    """Whether the assistant's first runs wait for the first go: the workspace asks for one and it wasn't given."""
+    """Whether the assistant's work waits for the first go: the workspace asks for one and it wasn't given. Nothing
+    else ends the wait: not a saved or checked account, a price of nothing, or one item the person started alone."""
     return not first_go_given(ws, cfg)
+
+
+def keep_earlier_go(ws: Any, store: Any, cfg: Any) -> bool:
+    """A workspace the assistant already worked in, from before the go was kept, counts as having given it: true when
+    a run that answered was made for a request the person hadn't started alone. Looked at once, when the app starts."""
+    if first_go_given(ws, cfg):
+        return False
+    view = store.read()
+    asked = {r.data.get("request") for r in view.find("run", {"outcome": "ok"})} - {None}
+    if not any((req := view.get("request", i)) is not None and req.data.get("approval") != "granted" for i in asked):
+        return False
+    give_first_go(ws)
+    return True
 
 
 def give_first_go(ws: Any) -> None:
@@ -551,6 +628,14 @@ def walkthrough_ended(ws: Any) -> bool:
     return bool(_walkthrough_state(_state(ws)).get("finished"))
 
 
+def walkthrough_may_open(ws: Any, cfg: Any) -> bool:
+    """Whether the walkthrough may still open by itself, told from the small file alone, without reading the steps:
+    never on the sandbox workspaces, and never once the person closed or finished it. Every step being done also keeps
+    it shut, which only `walkthrough` can tell."""
+    mine = _walkthrough_state(_state(ws))
+    return not cfg.workspace.demo and not (mine.get("closed") or mine.get("finished"))
+
+
 def finished(found: list[Step]) -> bool:
     """Every step that counts toward finishing is done or skipped. The optional extras never count."""
     return all(s.done or s.skipped for s in found if s.counted)
@@ -567,24 +652,34 @@ class Walkthrough:
     finished: bool  # the person pressed the last button
 
 
-def walkthrough(ws: Any, cfg: Any, found: list[Step]) -> Walkthrough:
+def walkthrough(ws: Any, cfg: Any, found: list[Step], reading_state: str | None = None) -> Walkthrough:
     """Where the walkthrough stands. It opens by itself while the person is partway through it (a new start, or one
     left by closing the window), and never after they pressed Finish later or its last button, or once every step that
     counts is done or skipped: what is left then waits on Today's setup line and its lines, never as a forced return.
     Never on the sandbox workspaces. It resumes at the screen kept from the last visit, else at the first one with a
     step still to do; a new start, where nothing was done or skipped and no screen was ever kept, opens on Welcome,
-    shown once: pressing Start keeps the next screen."""
+    shown once: pressing Start keeps the next screen. `reading_state` is the first reading's state (`reading`): the wait
+    for it is where it resumes only while it is working."""
     mine = _walkthrough_state(_state(ws))
     closed, ended, started = bool(mine.get("closed")), bool(mine.get("finished")), bool(mine.get("started"))
     step = mine.get("step")
-    if step not in WALKTHROUGH_STEPS:
+    kept = step in WALKTHROUGH_STEPS
+    if not kept:
         todo = next((s for s in found if s.counted and not (s.done or s.skipped)), None)
         step = todo.group if todo else "done"
         if not started and not any(s.done or s.skipped for s in found if s.counted):
             step = "welcome"
-    # A screen the person skipped is never where it resumes (a step left out on purpose is not brought back by the app):
-    # it goes on to the next screen, up to the last.
-    while step in WALKTHROUGH_STEPS and step != WALKTHROUGH_STEPS[-1] and _left_out(found, step):
+    # A skipped screen the person opened themselves, after leaving it out, is where it resumes: they came back to it.
+    opened = kept and _opened_after_skip(found, step, mine.get("skipped_then"))
+    # A screen the person skipped is never where it resumes otherwise (a step left out on purpose is not brought back by
+    # the app), nor is the wait for the first reading when nothing is being read: it goes on to the next screen, up to
+    # the last.
+    while step in WALKTHROUGH_STEPS and step != WALKTHROUGH_STEPS[-1] and not opened:
+        passed = (
+            reading_state is not None and reading_state != "working" if step == "reading" else _left_out(found, step)
+        )
+        if not passed:
+            break
         step = WALKTHROUGH_STEPS[WALKTHROUGH_STEPS.index(step) + 1]
     return Walkthrough(
         open=not cfg.workspace.demo and not (closed or ended or finished(found)),
@@ -592,6 +687,13 @@ def walkthrough(ws: Any, cfg: Any, found: list[Step]) -> Walkthrough:
         closed=closed,
         finished=ended,
     )
+
+
+def _opened_after_skip(found: list[Step], screen: str, skipped_then: Any) -> bool:
+    """Whether the screen's counted steps were all already left out when the person moved to it: they opened a skipped
+    screen themselves, rather than leaving it out after they were there."""
+    here = [s.id for s in found if s.counted and s.group == screen]
+    return bool(here) and _left_out(found, screen) and isinstance(skipped_then, list) and set(here) <= set(skipped_then)
 
 
 def _left_out(found: list[Step], screen: str) -> bool:
@@ -605,7 +707,9 @@ def not_reached(ws: Any, screen: str) -> bool:
     closed or finished, and the screen it is on comes before this one. What a later screen is about is not raised on
     Today meanwhile."""
     mine = _walkthrough_state(_state(ws))
-    kept = mine.get("step")
+    # The furthest screen the person got to: going back to an earlier one, or opening one again, never hides a later
+    # screen's lines that Today was already showing.
+    kept = mine.get("reached", mine.get("step"))
     if not mine.get("started") or mine.get("closed") or mine.get("finished") or kept not in WALKTHROUGH_STEPS:
         return False
     return WALKTHROUGH_STEPS.index(kept) < WALKTHROUGH_STEPS.index(screen)
@@ -620,6 +724,13 @@ def keep_walkthrough(ws: Any, step: str | None = None, closed: bool | None = Non
         mine = dict(state["walkthrough"]) if isinstance(state.get("walkthrough"), dict) else {}
         if step is not None:
             mine["step"], mine["started"] = step, True
+            # What was left out when the person moved here, so a screen skipped before it was opened is known as opened
+            # by the person (`walkthrough`), and the furthest screen reached (`not_reached`).
+            mine["skipped_then"] = list(state.get("skipped", []))
+            reached = mine.get("reached", step)
+            if reached not in WALKTHROUGH_STEPS or WALKTHROUGH_STEPS.index(step) > WALKTHROUGH_STEPS.index(reached):
+                reached = step
+            mine["reached"] = reached
         if closed is not None:
             mine["closed"] = closed
         if ended is not None:
@@ -677,8 +788,9 @@ def template_applied(ws: Any, template: str) -> None:
 # ---- folders ---------------------------------------------------------------------------------------------------------
 
 
-def check_backup_folder(ws: Any, raw: str) -> FolderCheck:
-    """Whether a folder can take backups: a full path, there now, outside the workspace, and writable."""
+def check_backup_folder(ws: Any, raw: str, drives: Iterable[CloudFolder] = ()) -> FolderCheck:
+    """Whether a folder can take backups: a full path, there now, outside the workspace, and writable. `drives` are the
+    cloud drives to look for: a folder inside one of them is a real copy, whichever disk it is on."""
     text = raw.strip()
     if not text:
         return FolderCheck(raw, False, "Choose a folder.")
@@ -701,13 +813,19 @@ def check_backup_folder(ws: Any, raw: str) -> FolderCheck:
     except OSError:
         return FolderCheck(str(folder), False, "This app can't write in that folder.")
     free = shutil.disk_usage(folder).free / (1024 * 1024)
-    return FolderCheck(str(folder), True, None, round(free, 1))
+    lost_together = folder_rules.same_disk(folder, root) and not cloud_folders.holds(drives, Path.home(), folder)
+    return FolderCheck(str(folder), True, None, round(free, 1), lost_together)
 
 
-def list_folders(raw: str | None, files: str | None = None) -> FolderList:
+def list_folders(raw: str | None, files: str | None = None, top: bool = False) -> FolderList:
     """The folders inside one folder on this computer, to pick a backup or synced folder, and with `files` (endings
     such as `.ics`, separated by commas) the files that end that way, to pick a file. Hidden ones are left out. Only
-    offered when the app runs on the person's own computer."""
+    offered when the app runs on the person's own computer. With `top`, the level above every way down: the home
+    folder and the other drives (a USB drive, a second disk, a network share) to start down from."""
+    if top:
+        home = Path.home().resolve()
+        places = [(home.name, str(home), True), *((n, p, False) for n, p in folder_rules.other_drives())]
+        return FolderList("", None, top=True, places=places)
     folder = Path(raw).expanduser() if raw else Path.home()
     endings = tuple(e.strip().lower() for e in (files or "").split(",") if e.strip())
     try:
@@ -769,8 +887,11 @@ def known_endpoints() -> list[dict[str, Any]]:
     recommended, alternative, allowed_data,
     settings (a new account's starting provider settings), model_examples with model_roles (what each is for) and
     model_labels (its display name; only for an example the entry lists), model_deep (the example its preset
-    names for harder work), tier_presets (the model family and
-    effort each tier takes, by tier name), a note and an optional one-line summary for its card.
+    names for harder work), free_way (a line on its limits, only for a kind that costs nothing), tier_presets (the
+    model family and effort each tier takes, by tier name), prove_lockdown (an agent whose program
+    names no option that turns its tools off: it is held until its check shows they are), a note and an optional
+    one-line summary for its card, and context_hint (where a program on the person's computer sets how much a model
+    holds at once).
     Entries missing an id, a name or an adapter are left out. At most one entry is the recommended one and at most one
     the alternative: the first marked, so the guide never offers two."""
     data = _catalog()
@@ -826,12 +947,15 @@ def known_endpoints() -> list[dict[str, Any]]:
                     if str(name) in examples and str(label).strip()
                 },
                 "model_optional": bool(e.get("model_optional", False)),
+                "prove_lockdown": bool(e.get("prove_lockdown", False)),
                 "tested_versions": cleaned_tested(e.get("tested_versions")),
                 "update_hint": str(e.get("update_hint") or "").strip(),
                 "tier_presets": presets,
                 "model_deep": deep,
                 "note": str(e.get("note") or ""),
                 "summary": str(e.get("summary") or ""),
+                "free_way": str(e.get("free_way") or "").strip(),
+                "context_hint": str(e.get("context_hint") or "").strip(),
             }
         )
     return found
@@ -934,7 +1058,7 @@ def endpoint(endpoint_id: str) -> dict[str, Any] | None:
 
 #: What the screen says when a service's model list can't be read, by the kind of failure.
 LIST_PROBLEMS = {
-    "auth": "The service didn't accept the key. Check that it was copied whole and is still active.",
+    "auth": "That key wasn't recognized. Check that it was copied whole and is still active.",
     "no_key": "This service needs a key.",
     "unsupported": f"{UNSUPPORTED_PLAIN}. {UNSUPPORTED_ADVICE}.",
     "quota": "The service says the account has no credit or has reached its limit.",
@@ -944,6 +1068,7 @@ LIST_PROBLEMS = {
     "timeout": "The service didn't answer in time. Try again.",
     "provider_down": "The service couldn't be reached. Check the address, or start it if it runs on this computer.",
     "offline": "There is no network connection. Check it, then try again.",
+    "certificate": f"{CERTIFICATE_PLAIN}. {CERTIFICATE_ADVICE}.",
     "invalid_output": "The service answered, but not with a model list. Check the address.",
 }
 
@@ -970,6 +1095,43 @@ def address_problem(address: str) -> str | None:
     return None
 
 
+def unprotected_problem(address: str, accepted: bool) -> tuple[str, str] | None:
+    """Why an account's address can't be used as it stands, as (kind, words), or None: over plain http a key and
+    everything the assistant reads can be read on the way. On the person's own network that is theirs to accept
+    (`own_network`); anywhere else it is refused (`needs_https`)."""
+    from engine.ai.data_path import NETWORK, unprotected
+    from engine.route_words import said
+
+    far = unprotected(address)
+    if far is None or (far == NETWORK and accepted):
+        return None
+    if far == NETWORK:
+        return "own_network", said("routes.address_on_own_network_isnt_protected")
+    return "needs_https", said("routes.address_needs_https")
+
+
+def unaccepted(provider: Any) -> str | None:
+    """How far a saved account's address sends its material unencrypted, while nobody accepted that: `network`,
+    `service` or None. The account keeps working; its row says what to change."""
+    from engine.ai.data_path import NETWORK, unprotected
+
+    far = unprotected(provider.base_url)
+    return None if far == NETWORK and provider.accepted_unencrypted else far
+
+
+def account_address_problems(before: Any, after: Any) -> list[tuple[str, str, str]]:
+    """The accounts a save adds, or gives another address, whose address can't be used as it stands: (account, kind,
+    words). An account that already has its address keeps working."""
+    found = []
+    for name, provider in after.ai.providers.items():
+        old = before.ai.providers.get(name)
+        if not provider.base_url or (old is not None and old.base_url == provider.base_url):
+            continue
+        if problem := unprotected_problem(provider.base_url, provider.accepted_unencrypted):
+            found.append((name, *problem))
+    return found
+
+
 def list_problem(entry: dict[str, Any], kind: str, base_url: str = "") -> str:
     """What the screen says about a failure to list a service's models, in words that fit the kind of account. For an
     address the person typed, a service that can't be reached is named by its host."""
@@ -988,32 +1150,50 @@ def list_problem(entry: dict[str, Any], kind: str, base_url: str = "") -> str:
     return LIST_PROBLEMS.get(kind, "The service answered with an error. Check the address and the key.")
 
 
-def list_models(entry: dict[str, Any], base_url: str, key: str | None) -> tuple[list[tuple[str, Any]], str | None]:
+def list_models_kind(
+    entry: dict[str, Any], base_url: str, key: str | None
+) -> tuple[list[tuple[str, Any]], str | None, str | None]:
     """Ask a service for its models with a key that isn't saved yet: the models (id and what the service says about
-    each, sorted by id) or a problem in plain words. Nothing is kept."""
+    each, sorted by id), a problem in plain words, and the kind of failure behind it (the keys of `LIST_PROBLEMS`).
+    Nothing is kept."""
     from engine.config.schema import ProviderSettings
 
     if entry["needs_key"] and not key:
-        return [], LIST_PROBLEMS["no_key"]
+        return [], LIST_PROBLEMS["no_key"], "no_key"
     settings = ProviderSettings.model_validate(
         {**entry["settings"], "adapter": entry["adapter"], "base_url": base_url, "timeout_seconds": 15}
     )
-    return list_models_of(entry, settings, key)
+    return list_models_of_kind(entry, settings, key)
 
 
-def list_models_of(entry: dict[str, Any], settings: Any, key: str | None) -> tuple[list[tuple[str, Any]], str | None]:
-    """The same answer for an account's own settings (a saved account, or the ones just built for a new one)."""
+def list_models(entry: dict[str, Any], base_url: str, key: str | None) -> tuple[list[tuple[str, Any]], str | None]:
+    """`list_models_kind` without the kind of failure."""
+    found, problem, _ = list_models_kind(entry, base_url, key)
+    return found, problem
+
+
+def list_models_of_kind(
+    entry: dict[str, Any], settings: Any, key: str | None
+) -> tuple[list[tuple[str, Any]], str | None, str | None]:
+    """The same answer for an account's own settings (a saved account, or the ones just built for a new one), with the
+    kind of failure."""
     from engine.ai.adapters import make_adapter
     from engine.ai.task import AiError
 
     try:
         adapter = make_adapter(entry["adapter"], settings, key)
         if not hasattr(adapter, "list_models"):
-            return [], None  # this kind of account doesn't list models: the person names one
+            return [], None, None  # this kind of account doesn't list models: the person names one
         models = adapter.list_models()
     except AiError as err:
-        return [], list_problem(entry, err.kind, settings.base_url or "")
-    return sorted(models.items()), None
+        return [], list_problem(entry, err.kind, settings.base_url or ""), err.kind
+    return sorted(models.items()), None, None
+
+
+def list_models_of(entry: dict[str, Any], settings: Any, key: str | None) -> tuple[list[tuple[str, Any]], str | None]:
+    """`list_models_of_kind` without the kind of failure."""
+    found, problem, _ = list_models_of_kind(entry, settings, key)
+    return found, problem
 
 
 SECRET_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
@@ -1051,7 +1231,9 @@ def keep_secret(ws: Any, name: str, value: str, *, owner: str | None = None, for
 
 def kept_here(ws: Any, reference: str | None) -> bool:
     """Whether a secret reference points at a file this app keeps in its own private folder."""
-    scheme, _, where = (reference or "").partition(":")
+    from engine.secrets import own_kept
+
+    scheme, _, where = own_kept(reference or "", ws.private_dir).partition(":")
     if scheme != "file" or not where:
         return False
     try:

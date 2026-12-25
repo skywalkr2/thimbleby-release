@@ -11,6 +11,7 @@ import type { MenuAction } from "./RowMenu";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 import { Actions } from "../ui/Actions";
+import { undone } from "../lib/undo-outcome";
 export interface VersionActs {
   /** The choices as menu entries; none when the record isn't a file in a watched folder. */
   entries: MenuAction[];
@@ -31,12 +32,12 @@ export function useVersionActs(record: string | null | undefined, closed?: { req
   const apart = () =>
     act(
       () => api.versionApart(record ?? "", closed),
-      (made) => ({ message: t("versions.apart_toast", { title: view.file }), undo: () => api.versionUndo(made) }),
+      (made) => ({ message: t("versions.apart_toast", { title: view.file }), undo: () => undone(api.versionUndo(made)) }),
     );
   const same = async (other: S["VersionFile"]) => {
     const made = await act(
       () => api.versionSame(record ?? "", other.key),
-      (done) => ({ message: t("versions.same_toast", { title: view.file, other: other.title }), undo: () => api.versionUndo(done) }),
+      (done) => ({ message: t("versions.same_toast", { title: view.file, other: other.title }), undo: () => undone(api.versionUndo(done)) }),
     );
     if (made) setAsking(false);
   };
@@ -103,7 +104,7 @@ export function CurrentCopy(props: { question: string; copies: S["Option"][] }) 
     setBusy(true);
     await act(
       () => api.versionAnswer(props.question, file),
-      (made) => ({ message: t("versions.current_toast", { file }), undo: () => api.versionUndo(made) }),
+      (made) => ({ message: t("versions.current_toast", { file }), undo: () => undone(api.versionUndo(made)) }),
     );
     setBusy(false);
   };

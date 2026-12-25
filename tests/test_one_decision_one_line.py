@@ -1,6 +1,6 @@
 """One decision is one Today line (design 7.6, 7.7): a held op leaves the review line of its change and is asked once,
 under Decide. The review line says how many of its ops wait there and counts only what the assistant already did; a
-change whose only ops are held has no review line; and Looks good on a change never settles a held op."""
+change whose only ops are held has no review line; and being shown a change never settles a held op."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ from engine.ai.router import Router
 from engine.dispatcher import looks_good, process
 from engine.intake import hand_in
 from engine.storage import Store
-from engine.today_queue import queue, routine_queue
+from engine.today_queue import queue
 from engine.workspace import init_workspace
+from tests.batch_lines import every_batch
 from tests.conftest import DEMO_B
 from tests.test_corrections import NOW, other_of, pm_of
 from tests.test_held_ask import held_drop
@@ -66,7 +67,7 @@ def add_op(cfg, text="Send the proof to the printer"):
 
 def lines_of(env, kind):
     ws, cfg, store = env
-    return [line for line in [*queue(ws, store, cfg, NOW), *routine_queue(ws, store, cfg, NOW)] if line.kind == kind]
+    return [line for line in every_batch(ws, store, cfg, NOW) if line.kind == kind]
 
 
 def test_a_change_holding_only_a_held_op_has_no_review_line_and_one_decide_line(env):

@@ -1,17 +1,21 @@
 """Questions after a move are one group line under the move (design 7.7): one row inside for each thing to check,
 the questions to other people counted and left to Follow-ups, a group of one a normal row that says what it came
-after, and a second move of the same record leaving one group for the latest. Names and ids come from the fixtures."""
+after, and a second move of the same record closing what the first one asked, in the same change, so one group is left
+for the latest and the old questions never come back (S-2417). Names and ids come from the fixtures."""
 
 from __future__ import annotations
 
 import pytest
 
+from engine import follow_on
 from engine.ai.adapters.stub import set_responder
+from engine.applier import apply_as_person, undo
 from engine.storage import Store
 from engine.today_queue import queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, without_first_go
 from tests.test_follow_on import (
+    _PM,
     ASKED,
     NEW,
     NOW,
@@ -155,6 +159,115 @@ def test_a_second_move_of_the_same_entry_leaves_one_group_for_the_latest(env):
     (group,) = lines(env, "moved")
     assert group.after_move["request"] == latest.id and group.due == "2026-10-26"
     assert {q for q in group.questions} and len(group.questions) == 2
+
+
+def asked_by(store, request_id):
+    """The questions a run filed, by id."""
+    view = store.read()
+    return [view.get("question", q) for q, (_, r) in view.creations("question").items() if r == request_id]
+
+
+def second_questions(env, latest, entry, action):
+    pm = pm_of(env)
+    scripted({"summary": "Asked.", "ops": [ask_date(pm, action), plan(pm, entry)]})
+    run(env, latest.id)
+
+
+def test_a_second_move_closes_the_first_ones_questions_in_the_same_change_and_undo_asks_them_again(env):
+    entry, request, _ = moved_entry_with(env)
+    _, _, store = env
+    first = asked_by(store, request.id)
+    assert [q.data["status"] for q in first] == ["open", "open"]
+
+    again = edit(env, "event", entry, start="2026-10-26")
+    for q in asked_by(store, request.id):
+        assert q.data["status"] == "dropped" and q.data["dropped_reason"] == follow_on.REPLACED
+        assert any(e["changeset"] == again and e["field"] == "status" for e in store.read().ledger(record_id=q.id))
+    assert not store.read().list("signal"), "nobody corrected anything, so nothing is learned from it"
+    assert not lines(env, "moved")
+
+    undo(store, again)
+    assert [q.data["status"] for q in asked_by(store, request.id)] == ["open", "open"]
+    assert all(q.data["dropped_reason"] is None for q in asked_by(store, request.id))
+    (group,) = lines(env, "moved")
+    assert group.due == NEW and group.after_move["request"] == request.id
+
+
+def test_answering_the_latest_moves_questions_never_brings_back_the_earlier_ones(env):
+    entry, request, action = moved_entry_with(env)
+    _, cfg, store = env
+    edit(env, "event", entry, start="2026-10-26")
+    latest = [r for r in follow_ons(store) if r.id != request.id][0]
+    # The same words about the new day are asked: the first ones were replaced, not answered or turned down.
+    second_questions(env, latest, entry, action)
+    asked = asked_by(store, latest.id)
+    assert len(asked) == 2 and all(q.data["status"] == "open" for q in asked)
+
+    with store.transaction() as tx:
+        for q in asked:
+            tx.update("question", q.id, {"status": "answered", "answer": "Yes"}, _PM, read_version=q.version)
+    assert not lines(env, "moved")
+    assert not [x for x in lines(env) if x.after_move]
+
+
+def test_undoing_the_latest_move_closes_what_it_asked(env):
+    entry, request, action = moved_entry_with(env)
+    _, _, store = env
+    again = edit(env, "event", entry, start="2026-10-26")
+    latest = [r for r in follow_ons(store) if r.id != request.id][0]
+    second_questions(env, latest, entry, action)
+    undo(store, again)
+    assert {q.data["status"] for q in asked_by(store, latest.id)} == {"dropped"}
+    (group,) = lines(env, "moved")
+    assert group.after_move["request"] == request.id and group.due == NEW
+
+
+def test_a_run_that_finishes_after_a_later_move_is_closed_at_the_next_look_and_an_ask_again_stays(env):
+    """Its questions were filed about a day that was already replaced; so were those an earlier version only hid."""
+    entry, request, _ = moved_entry_with(env)
+    _, cfg, store = env
+    edit(env, "event", entry, start="2026-10-26")
+    with store.transaction() as tx:
+        for q in asked_by(store, request.id):
+            tx.update("question", q.id, {"status": "open", "dropped_reason": None}, _PM, read_version=q.version)
+    assert not lines(env, "moved"), "left out of Today until they are closed"
+    assert follow_on.settle_now(store) == 2
+    assert {q.data["status"] for q in asked_by(store, request.id)} == {"dropped"}
+
+    back = asked_by(store, request.id)[0].id
+    apply_as_person(store, cfg, [{"op": "question.ask_again", "id": back}], "Asked again")
+    assert follow_on.settle_now(store) == 0
+    assert store.read().get("question", back).data["status"] == "open", "the person's own ask again is theirs"
+
+
+def test_one_of_two_entries_moved_together_moving_again_closes_only_its_own_question(env):
+    _, cfg, store = env
+    pm = pm_of(env)
+    kept, moved = make(store, "event"), make(store, "event", title="Press check")
+    for entry in (kept, moved):
+        for n in range(2):
+            make(store, "action", text=f"Prepare {entry} part {n}", event=entry, due=OLD)
+    ops = [
+        {
+            "op": "record.edit",
+            "record": {"kind": "event", "id": entry},
+            "fields": {"start": NEW},
+            "read_version": store.read().get("event", entry).version,
+        }
+        for entry in (kept, moved)
+    ]
+    apply_as_person(store, cfg, ops, "Moved both")
+    (request,) = follow_ons(store)
+    titles = {kept: "Does the sync's plan still hold?", moved: "Is the press check still fine as planned?"}
+    scripted({"summary": "Asked.", "ops": [plan(pm, entry, title=title) for entry, title in titles.items()]})
+    run(env, request.id)
+    assert len(asked_by(store, request.id)) == 2
+
+    edit(env, "event", moved, start="2026-10-26")
+    status = {q.data["matters_for"]: q.data["status"] for q in asked_by(store, request.id)}
+    assert status == {kept: "open", moved: "dropped"}
+    (row,) = [x for x in lines(env) if x.after_move]
+    assert row.after_move["record"] == kept
 
 
 # ---- each row's own answers (design 7.7) ----------------------------------------------------------------------

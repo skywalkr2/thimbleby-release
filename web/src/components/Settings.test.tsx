@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import type { SettingsSection } from "../lib/views";
 import { project } from "../lib/records-fixtures";
-import { Refuse, fakeApi, rcFixture, renderApp, snapshotOf } from "../test-utils";
+import { setupView, Refuse, fakeApi, rcFixture, renderApp, snapshotOf } from "../test-utils";
 import { RestartNotice, RestartProvider } from "../lib/restart";
 import { Settings } from "./Settings";
 import { ConnectionProvider } from "../lib/connection";
@@ -177,8 +177,9 @@ test("the section list sits down the side: the pages, Your business (where a job
     "You",
     "Your business",
     "AI and spending",
-    "Notices",
+    "Your day",
     "Connections",
+    "Passwords and codes",
     "Backups",
     "Appearance",
     "Add-ons",
@@ -202,7 +203,10 @@ test("the synced folder is shown only in its dedicated section, not as duplicate
     item("storage.sync.shared", { group: "storage.sync", type: "yes_no", description: "Whether others can edit the folder." }),
   ]);
   open("backups");
-  expect(await screen.findByRole("heading", { name: "Synced folder" })).toBeInTheDocument();
+  // Closed and marked optional: Backup key and Synced folder are folds under the Backups answer (S-1344).
+  const fold = (await screen.findByText("Synced folder (optional)")).closest("details");
+  expect(fold).not.toHaveAttribute("open");
+  expect((await screen.findByText("Backup key (optional)")).closest("details")).not.toHaveAttribute("open");
   expect(document.querySelector('[data-key="storage.sync.folder"]')).toBeNull();
   expect(document.querySelector('[data-key="storage.sync.shared"]')).toBeNull();
 });
@@ -256,27 +260,18 @@ test("under Just me with a list that is not a project's, the Lists page is liste
   expect(screen.queryByText("Project status")).toBeNull();
 });
 
-test("with a business the project lists are on the business page and the others on the Lists page, each in one place", async () => {
+test("with a business every list, the project lists too, is on the Lists page, and the business page holds none: Lists is in one fixed place (S-1345)", async () => {
   api([...ITEMS], { ...BUSINESS, "GET lists": () => [projectList(), otherList()] });
   const { unmount } = open("business");
   const nav = await sectionLinks(null);
   await waitFor(() => expect(nav.getByRole("link", { name: "Lists" })).toBeInTheDocument());
-  expect(await screen.findByText("Project status")).toBeInTheDocument();
-  expect(screen.queryByText("Stages")).toBeNull();
+  await screen.findAllByText("Orchard Press");
+  expect(screen.queryByText("Project status")).toBeNull();
   unmount();
   open("lists");
   expect(await screen.findByRole("heading", { level: 2, name: "Lists" })).toBeInTheDocument();
   expect(screen.getByText("Stages")).toBeInTheDocument();
-  expect(screen.queryByText("Project status")).toBeNull();
-});
-
-test("with a business and only project lists there is no Lists page: they are on the business page, which the older address opens", async () => {
-  api([...ITEMS], { ...BUSINESS, "GET lists": () => [projectList()] });
-  open("lists");
-  const nav = await sectionLinks(null);
-  await waitFor(() => expect(nav.getByRole("link", { name: "Your business" })).toHaveAttribute("aria-current", "page"));
-  expect(nav.queryByRole("link", { name: "Lists" })).toBeNull();
-  expect(await screen.findByText("Project status")).toBeInTheDocument();
+  expect(screen.getByText("Project status")).toBeInTheDocument();
 });
 
 test("choosing a section shows that section's settings and no others; the choice goes to the address when the screen asks", async () => {
@@ -401,7 +396,7 @@ test("the search looks at every setting in every section by its key and descript
   expect(screen.getByLabelText("A rarely needed thing.")).toBeInTheDocument();
   expect(screen.queryByLabelText("The display name.")).toBeNull();
   // The Advanced page is a place that says "rarely changed" too, so a place is found beside the setting.
-  expect(screen.getByText("1 place found. 1 setting shown.")).toBeInTheDocument();
+  expect(screen.getByText("2 results.")).toBeInTheDocument();
   await user.clear(search);
   await user.type(search, "demo.advanced");
   expect(screen.getByLabelText("A rarely needed thing.")).toBeInTheDocument();
@@ -433,7 +428,8 @@ test("each type has its own control, with its default shown", async () => {
   expect(await screen.findByLabelText("The display name.")).toHaveValue("Lantern");
   expect(screen.getByLabelText("What demo.limit does")).toHaveValue("2");
   expect(screen.getByLabelText("What demo.on does")).toBeChecked();
-  expect(screen.getByLabelText("What demo.mode does")).toHaveValue("person");
+  // Two or three values are buttons side by side, the current one chosen.
+  expect(within(screen.getByRole("radiogroup", { name: "What demo.mode does" })).getByRole("radio", { name: "person" })).toBeChecked();
   // A list of words is chips, each with its own Remove, and a box to type the next word in.
   expect(screen.getByLabelText("What demo.names does")).toHaveValue("");
   expect(within(screen.getByRole("list", { name: "Words in What demo.names does" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["a×", "b×"]);
@@ -446,7 +442,7 @@ test("each type has its own control, with its default shown", async () => {
 test("a setting's description is the help beside its field, not a line under it, and the field is still described by it", async () => {
   api([item("workspace.name", { value: "Lantern", default: "Workspace", description: "The name shown at the top of every screen." })]);
   open();
-  const field = await screen.findByLabelText("Workspace name");
+  const field = await screen.findByLabelText("Name at the top of the menu");
   const row = field.closest(".setting") as HTMLElement;
   const help = row.querySelector("[data-help]") as HTMLElement;
   expect(help).toHaveTextContent("The name shown at the top of every screen.");
@@ -457,7 +453,7 @@ test("a setting's description is the help beside its field, not a line under it,
   expect(field).toHaveAccessibleDescription(/The name shown at the top of every screen\./);
 });
 
-test("locked settings are disabled and say where they come from; others the screen can't change say which file", async () => {
+test("locked settings are disabled and say where they come from; others the screen can't change are not drawn as rows (S-1312)", async () => {
   api();
   open();
   const env = await screen.findByLabelText("What demo.fixed does");
@@ -465,12 +461,10 @@ test("locked settings are disabled and say where they come from; others the scre
   expect(screen.getByText("Set outside the app by whoever runs it, so it can't be changed here")).toBeInTheDocument();
   expect(screen.getByLabelText("What demo.flagged does")).toBeDisabled();
   expect(screen.getByText("Set when the app was started, so it can't be changed here")).toBeInTheDocument();
-  const table = screen.getByText("What demo.table does").closest(".setting") as HTMLElement;
-  expect(within(table).getByText("Change this setting outside this screen.")).toBeInTheDocument();
-  expect(within(table).queryByRole("textbox")).toBeNull();
-  const server = screen.getByText("What demo.server does").closest(".setting") as HTMLElement;
-  expect(within(server).getByText("local")).toBeInTheDocument();
-  expect(within(server).getByText("Change this setting outside this screen.")).toBeInTheDocument();
+  // A setting this screen has no control for is not drawn as a row that only says it can't be changed here.
+  expect(screen.queryByText("What demo.table does")).toBeNull();
+  expect(screen.queryByText("Change this setting outside this screen.")).toBeNull();
+  expect(screen.queryByText("What demo.server does")).toBeNull();
 });
 
 test("there is no Save button: a text setting saves when the cursor leaves it, with the fingerprint, and reads back with Undo", async () => {
@@ -485,7 +479,7 @@ test("there is no Save button: a text setting saves when the cursor leaves it, w
   await user.tab();
   await waitFor(() => expect(posted(calls)).toHaveLength(1));
   expect(posted(calls)[0]).toEqual({ changes: { "demo.title": "Harbor" }, reset: [], fingerprint: "fp-1" });
-  expect(await screen.findByText("Saved. The display name: Harbor")).toBeInTheDocument();
+  expect(await screen.findByText("Saved. The display name changed from Lantern to Harbor")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
   expect(screen.getByLabelText("The display name.")).toHaveValue("Harbor");
 });
@@ -538,7 +532,7 @@ test("a choice and a yes/no setting save as soon as they change; a list of words
   await user.click(await screen.findByLabelText("What demo.on does"));
   await waitFor(() => expect(posted(calls)).toHaveLength(1));
   expect(posted(calls)[0]).toMatchObject({ changes: { "demo.on": false } });
-  await user.selectOptions(screen.getByLabelText("What demo.mode does"), "rule");
+  await user.click(within(screen.getByRole("radiogroup", { name: "What demo.mode does" })).getByRole("radio", { name: "rule" }));
   await waitFor(() => expect(posted(calls)).toHaveLength(2));
   expect(posted(calls)[1]).toMatchObject({ changes: { "demo.mode": "rule" } });
   const names = screen.getByLabelText("What demo.names does");
@@ -578,7 +572,7 @@ test("each save carries the fingerprint from the one before it, so saves in a ro
   await user.type(await screen.findByLabelText("The display name."), "x");
   await user.tab();
   await user.click(screen.getByLabelText("What demo.on does"));
-  await user.selectOptions(screen.getByLabelText("What demo.mode does"), "rule");
+  await user.click(within(screen.getByRole("radiogroup", { name: "What demo.mode does" })).getByRole("radio", { name: "rule" }));
   await waitFor(() => expect(posted(calls)).toHaveLength(3));
   expect(posted(calls).map((b) => (b as { fingerprint: string }).fingerprint)).toEqual(["fp-1", "fp-2", "fp-3"]);
   expect(screen.queryByRole("alert")).toBeNull();
@@ -641,7 +635,7 @@ test("Undo sends the old values back; after later saves it uses the newest finge
   open();
   await user.type(await screen.findByLabelText("The display name."), "x");
   await user.tab();
-  await screen.findByText("Saved. The display name: Lanternx");
+  await screen.findByText("Saved. The display name changed from Lantern to Lanternx");
   await user.click(screen.getByLabelText("What demo.on does"));
   await waitFor(() => expect(posted(calls)).toHaveLength(2));
   // One toast shows, the newest; its Undo sends the old value with the newest fingerprint, so it still works after later saves.
@@ -674,7 +668,7 @@ test("a value that setup wrote reads as set up, not as changed: no Changed, no R
     item("workspace.language", { value: "en-GB", default: "en-US", source: "file", description: "Which kind of English." }),
   ]);
   open();
-  const set = await screen.findByLabelText("Workspace name");
+  const set = await screen.findByLabelText("Name at the top of the menu");
   const row = set.closest(".setting") as HTMLElement;
   expect(within(row).queryByText("Changed")).toBeNull();
   expect(within(row).queryByRole("button", { name: /^Reset/ })).toBeNull();
@@ -888,7 +882,7 @@ test("each page's More settings fold is its own and starts closed: opening one n
   );
   renderApp(<Settings onOpenGuide={() => undefined} onChooseSource={() => undefined} />);
   const nav = await screen.findByRole("navigation", { name: "Settings sections" });
-  await user.click(await within(nav).findByRole("link", { name: "Notices" }));
+  await user.click(await within(nav).findByRole("link", { name: "Your day" }));
   const notices = (await screen.findByText("More settings")).closest("details") as HTMLDetailsElement;
   expect(notices.open).toBe(false);
   await user.click(within(notices).getByText("More settings"));
@@ -1093,7 +1087,7 @@ test("Connections and Add-ons are sections of Settings, chosen like any other, a
   expect(chosen).toHaveBeenLastCalledWith("connections");
 });
 
-test("the business page holds its sides with Rename, the words that mean it, and the Lists the choices dropdowns offer", async () => {
+test("the business page holds its sides with Rename, and the words that mean it are not on it", async () => {
   const user = userEvent.setup();
   api(
     [
@@ -1107,26 +1101,23 @@ test("the business page holds its sides with Rename, the words that mean it, and
   );
   const first = open("business");
   expect(await screen.findByRole("heading", { level: 2, name: "Your business" })).toBeInTheDocument();
-  // The name is on its row and on its hours row.
-  expect((await screen.findAllByText("Orchard Press")).length).toBe(2);
+  // One list: the side's name is on its one row, with its hours.
+  expect((await screen.findAllByText("Orchard Press")).length).toBe(1);
   // Rename and Remove are in the row's menu, and Add a business is the page's one filled button.
   expect(screen.getByRole("button", { name: "More actions for Orchard Press" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Rename Orchard Press" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Add a business" })).toHaveAttribute("data-weight", "filled");
-  expect(screen.getByRole("button", { name: "Add a job" })).toHaveAttribute("data-weight", "outline");
+  expect(screen.getByRole("button", { name: "Add a job or business" })).toHaveAttribute("data-weight", "filled");
   // The words that mean a side are not here: they are with Filing, under Advanced.
-  expect(screen.queryByLabelText("Words that mean Orchard Press")).toBeNull();
-  expect(await screen.findByText("Project status")).toBeInTheDocument();
-  await user.click(screen.getByText("Project status").closest("summary")!);
-  expect(screen.getByRole("textbox", { name: "Add a choice to Project status" })).toBeInTheDocument();
+  expect(screen.queryByLabelText("Words that mark something as Orchard Press")).toBeNull();
+  expect(screen.queryByText("Project status")).toBeNull();
   expect(screen.queryByLabelText("The display name.")).toBeNull();
   first.unmount();
   open("advanced");
   await user.click(await screen.findByRole("button", { name: "Filing" }));
   // With one side, the words that mean it are named for it, as chips.
-  const box = await screen.findByLabelText("Words that mean Orchard Press");
+  const box = await screen.findByLabelText("Words that mark something as Orchard Press");
   expect(box).toHaveValue("");
-  expect(screen.getByRole("list", { name: "Words in Words that mean Orchard Press" })).toHaveTextContent("spring catalog");
+  expect(screen.getByRole("list", { name: "Words in Words that mark something as Orchard Press" })).toHaveTextContent("spring catalog");
 });
 // ---- an add-on's settings ------------------------------------------------------------------------------------------
 
@@ -1163,10 +1154,9 @@ test("each add-on has a section of its own, after the app's own, and its setting
   expect(screen.getByRole("heading", { level: 2, name: "Sample pack" })).toBeInTheDocument();
   expect(screen.getByLabelText("What greeting does for the add-on")).toHaveValue("Hello");
   expect(screen.getByLabelText("What loud does for the add-on")).not.toBeChecked();
-  expect(screen.getByLabelText("What mode does for the add-on")).toHaveValue("quiet");
+  expect(within(screen.getByRole("radiogroup", { name: "What mode does for the add-on" })).getByRole("radio", { name: "quiet" })).toBeChecked();
   expect(screen.getByText("Default: Hi")).toBeInTheDocument();
-  const fixed = screen.getByText("What fixed does for the add-on").closest(".setting") as HTMLElement;
-  expect(within(fixed).getByText("Change this setting outside this screen.")).toBeInTheDocument();
+  expect(screen.queryByText("What fixed does for the add-on")).toBeNull();
   // Another add-on's setting is in its own section, and the app's own is in theirs.
   expect(screen.queryByLabelText("What limit does for the add-on")).toBeNull();
   expect(screen.queryByLabelText("The display name.")).toBeNull();
@@ -1215,8 +1205,8 @@ test("Advanced groups the rest by its topics, each closed until it is opened, an
   expect(topic).toHaveAttribute("aria-expanded", "true");
   const region = screen.getByRole("group", { name: "What the assistant learns" });
   expect(within(region).getByLabelText("Learn from your corrections")).toBeInTheDocument();
-  expect(region).toHaveTextContent("Review what Helper has learned and your saved rules in Knowledge.");
-  await user.click(within(region).getByRole("button", { name: "Open Knowledge" }));
+  expect(region).toHaveTextContent("Review what Helper has learned and your saved rules.");
+  await user.click(within(region).getByRole("button", { name: "Open what Helper has learned" }));
   expect(onOpenKnowledge).toHaveBeenCalledTimes(1);
   // The other topic is still closed.
   expect(screen.getByRole("button", { name: "Mail", expanded: false })).toBeInTheDocument();
@@ -1257,7 +1247,7 @@ const AI_ROUTES = {
 test("the AI section lists the accounts that are set up, one row each, with its role, its name and one next step", async () => {
   api(ITEMS, AI_ROUTES);
   open("ai");
-  expect(await screen.findByRole("heading", { name: /AI accounts/ })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: /^AI and spending/ })).toBeInTheDocument();
   const row = screen.getByText("Main account", { selector: "li[data-row] span[id$=title]" }).closest("li") as HTMLElement;
   expect(row).toHaveTextContent("In use");
   expect(row).toHaveTextContent("Does your assistant's quick, everyday jobs");
@@ -1298,14 +1288,23 @@ test("Compare what they can do opens the grid", async () => {
   expect(onOpenCompare).toHaveBeenCalledTimes(1);
 });
 
-test("an add-on's data files are listed in an Add-on files section, and the section is absent when no add-on has any", async () => {
-  api(ITEMS, {
+test("an add-on's data files are a page of that add-on, with no Add-on files entry in the menu, and the older address opens it (S-1349)", async () => {
+  const routes = {
+    "GET lists": () => [],
+    "GET addon-secrets": () => [],
     "GET data-forms": () => [{ name: "demo/template", plugin: "demo", label: "Templates", description: "" }],
     "GET data-forms/demo/template/files": () => [{ file: "classic.yaml", layers: ["shipped"], layer: "shipped", problem: null }],
-  });
-  open("files");
-  expect(await screen.findByRole("heading", { name: "Add-on files" })).toBeInTheDocument();
+  };
+  api(ITEMS, routes);
+  const { unmount } = open("addon/demo");
   expect(await screen.findByRole("listitem", { name: "classic.yaml" })).toHaveTextContent("Comes with the add-on");
+  const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+  expect(within(nav).queryByRole("link", { name: "Add-on files" })).toBeNull();
+  unmount();
+  // The older address of the files page opens the add-on's own page.
+  api(ITEMS, routes);
+  open("files");
+  expect(await screen.findByRole("listitem", { name: "classic.yaml" })).toBeInTheDocument();
 });
 
 test("with no add-on data files there is no Add-on files section in the list", async () => {
@@ -1320,7 +1319,19 @@ test("the AI section keeps its spending settings below the accounts, and puts th
   api([item("ai.budgets.per_day_usd", { group: "ai.budgets", type: "number", value: 1, default: 1, description: "Stop starting new work for the day above this." })], AI_ROUTES);
   open("ai");
   expect(await screen.findByLabelText("Most to spend in a day")).toHaveValue("1");
-  await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: /AI accounts/ })).toHaveFocus());
+  await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: /^AI and spending/ })).toHaveFocus());
+});
+test("the three spending limits sit side by side under one sentence, each with its own box and no help of its own (S-1346)", async () => {
+  const money = (key: string, value: number) => item(key, { group: "ai.budgets", type: "number", money: true, value, default: value, description: "A long help text that would repeat." });
+  api([money("ai.budgets.confirm_above_usd", 0.1), money("ai.budgets.per_day_usd", 2), money("ai.budgets.per_month_usd", 30)], AI_ROUTES);
+  open("ai");
+  const day = await screen.findByLabelText("Most to spend in a day");
+  const block = day.closest(".setting-block") as HTMLElement;
+  expect(block).not.toBeNull();
+  const labels = within(block).getAllByRole("textbox").map((box) => box.closest(".setting")?.getAttribute("data-key"));
+  expect(labels).toEqual(["ai.budgets.confirm_above_usd", "ai.budgets.per_day_usd", "ai.budgets.per_month_usd"]);
+  expect(block).toHaveTextContent("Subscriptions don't count.");
+  expect(block).not.toHaveTextContent("A long help text that would repeat.");
 });
 test("a setting that picks a language shows each tag by its name, sorted by name, and saves the tag", async () => {
   const user = userEvent.setup();
@@ -1509,8 +1520,8 @@ test("Advanced topics have plain names, in their order, and none is named after 
 test("a choice setting that doesn't name a list keeps its own order and wording", async () => {
   api();
   open();
-  const select = await screen.findByLabelText("What demo.mode does");
-  expect(within(await snapshotOf(select)).getAllByRole("option").map((o) => o.textContent)).toEqual(["person", "rule"]);
+  const group = await screen.findByRole("radiogroup", { name: "What demo.mode does" });
+  expect(within(group).getAllByRole("radio").map((o) => o.textContent)).toEqual(["person", "rule"]);
 });
 
 test("the Notices page holds the reminder settings as lists, and the button that asks the browser for notifications", async () => {
@@ -1520,12 +1531,12 @@ test("the Notices page holds the reminder settings as lists, and the button that
   api([
     ...ITEMS,
     item("steward.reminders.quiet_start", { group: "steward.reminders", type: "choice", options: ["20:00", "21:00"], value: "21:00", default: "21:00", choices: "times_of_day" }),
-    item("steward.reminders.working_first_day", { group: "steward.reminders", type: "choice", options: ["monday", "tuesday"], value: "monday", default: "monday" }),
+    item("steward.reminders.working_first_day", { group: "steward.reminders", type: "choice", options: ["monday", "tuesday", "wednesday", "thursday"], value: "monday", default: "monday" }),
   ]);
   renderApp(<Settings section="today" onSection={() => undefined} onOpenGuide={() => undefined} onChooseSource={() => undefined} />);
   expect(await screen.findByRole("combobox", { name: "Quiet hours start at" })).toHaveValue("21:00");
   const first = screen.getByRole("combobox", { name: "Your working week starts on" });
-  expect(within(await snapshotOf(first)).getAllByRole("option").map((o) => o.textContent)).toEqual(["Monday", "Tuesday"]);
+  expect(within(await snapshotOf(first)).getAllByRole("option").map((o) => o.textContent)).toEqual(["Monday", "Tuesday", "Wednesday", "Thursday"]);
   expect(request).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Allow notifications" }));
   expect(request).toHaveBeenCalledTimes(1);
@@ -1541,7 +1552,7 @@ test("what the app keeps only in files is no row on any page, though the API lis
   renderApp(<Settings section="today" onSection={() => undefined} onOpenGuide={() => undefined} onChooseSource={() => undefined} />);
   expect(document.body.textContent ?? "").not.toMatch(/Who people are/);
   expect(screen.queryByText("What you keep track of.")).toBeNull();
-  await screen.findByRole("heading", { level: 2, name: "Notices" });
+  await screen.findByRole("heading", { level: 2, name: "Your day" });
 });
 // ---- with no side besides Personal (design 6.32, 7.8) ------------------------------------------------------------------
 
@@ -1563,7 +1574,7 @@ test("with no side besides Personal the settings that name whose side a project 
   api(items, BUSINESS);
   open("advanced");
   await user.click(await screen.findByRole("button", { name: "Filing" }));
-  expect(await screen.findByLabelText("Words that mean personal")).toBeInTheDocument();
+  expect(await screen.findByLabelText("Words that mark something as personal")).toBeInTheDocument();
 });
 
 test("with projects of its own but no side besides Personal, the words that mean each side are not listed either", async () => {
@@ -1692,20 +1703,21 @@ test("the brief's three times are one row in the More settings of Notices", asyn
   expect(posted(calls)[0]).toMatchObject({ changes: { "steward.brief.weekly_day": "tuesday" } });
 });
 
-test("the setup guide link is on You only, and the intro is body text, not a grey hint", async () => {
+test("the setup guide link is on You only, and the title, the search and the guide link are one header row with no intro line (S-1351)", async () => {
   const user = userEvent.setup();
   const guide = vi.fn();
   api([...ITEMS, ...hours()]);
   const first = renderApp(<Settings section="you" onSection={() => undefined} onOpenGuide={guide} onChooseSource={() => undefined} />);
-  await user.click(await screen.findByRole("button", { name: "Open the setup guide" }));
+  await user.click(await screen.findByRole("button", { name: "Run setup again (keeps what you have)" }));
   expect(guide).toHaveBeenCalledTimes(1);
-  const intro = screen.getByText(/Each change is saved as you make it/);
-  expect(intro).not.toHaveClass("hint");
+  expect(screen.queryByText(/Each change is saved as you make it/)).toBeNull();
+  const header = document.querySelector("[data-page-header]") as HTMLElement;
+  expect(within(header).getByRole("searchbox", { name: "Search settings" })).toBeInTheDocument();
+  expect(within(header).getByRole("button", { name: "Run setup again (keeps what you have)" })).toBeInTheDocument();
   first.unmount();
   renderApp(<Settings section="today" onSection={() => undefined} onOpenGuide={guide} onChooseSource={() => undefined} />);
   await screen.findByRole("group", { name: "Working hours" });
-  expect(screen.queryByRole("button", { name: "Open the setup guide" })).toBeNull();
-  expect(screen.getByText(/Each change is saved as you make it/)).not.toHaveClass("hint");
+  expect(screen.queryByRole("button", { name: "Run setup again (keeps what you have)" })).toBeNull();
 });
 
 test("quiet hours are one compact row, '21:00 to 07:00', each end saved as its own setting", async () => {
@@ -1788,14 +1800,18 @@ test("the theme and the spacing apply at once when saved, show what this device 
   setTheme("light");
   try {
     open("appearance");
-    const theme = await screen.findByLabelText("Theme");
-    expect(screen.getByLabelText("Spacing")).toBeInTheDocument();
-    expect(theme).toHaveValue("light");
-    await user.selectOptions(theme, "dark");
+    // The choices are buttons side by side, never a list to open (S-1353).
+    const theme = await screen.findByRole("radiogroup", { name: "Theme" });
+    expect(screen.queryByRole("combobox", { name: "Theme" })).toBeNull();
+    expect(within(theme).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Match the computer", "Light", "Dark"]);
+    const rows = screen.getByRole("radiogroup", { name: "Row height" });
+    expect(within(rows).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Roomy", "Compact"]);
+    expect(within(theme).getByRole("radio", { name: "Light" })).toBeChecked();
+    await user.click(within(theme).getByRole("radio", { name: "Dark" }));
     await waitFor(() => expect(root.getAttribute("data-theme")).toBe("dark"));
-    await user.selectOptions(screen.getByLabelText("Spacing"), "compact");
+    await user.click(within(rows).getByRole("radio", { name: "Compact" }));
     await waitFor(() => expect(root.getAttribute("data-density")).toBe("compact"));
-    expect(await screen.findByText(/Saved\. Spacing: Compact/)).toBeInTheDocument();
+    expect(await screen.findByText(/Saved\. Row height changed from Roomy to Compact/)).toBeInTheDocument();
   } finally {
     setTheme("system");
     setDensity("comfortable");
@@ -1810,6 +1826,31 @@ test("an address naming a page Settings doesn't have here says so and shows the 
   expect(note).toHaveAttribute("data-not-available");
   expect(within(note).getByRole("link", { name: "Back to Today" })).toHaveAttribute("href", expect.stringMatching(/#today$/));
   expect(screen.getByLabelText("The display name.")).toBeInTheDocument();
+});
+
+test("an add-on that is signed in, with no settings of its own, has no menu entry and no empty page; one that still needs its keys has (S-1349)", async () => {
+  const pack = (signed: boolean) => ({
+    enabled: true,
+    feeds: [],
+    available: [],
+    installed: [{ name: "mail", version: "0.4.0", description: "Reads mail.", enabled: true, state: "enabled", reason: null, removable: false, signed_in: signed, what: { adds: { item_types: [], screens: 0, today: 0, ai_work: 0, actions: 0, setup_steps: 0, sources: 0 }, reaches: { sign_ins: [], hosts: [], programs: [], keys: 0 }, keeps: "open" } }],
+  });
+  const routes = (signed: boolean) => ({
+    "GET lists": () => [],
+    "GET data-forms": () => [],
+    "GET addon-secrets": () => [{ plugin: "mail", secrets: [{ secret: "token", where: "none", name: null }] }],
+    "GET packs": () => pack(signed),
+  });
+  api(ITEMS, routes(true));
+  const first = open();
+  const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+  await screen.findByLabelText("The display name.");
+  await waitFor(() => expect(within(nav).queryAllByRole("link").some((l) => (l.getAttribute("href") ?? "").endsWith("settings/addon/mail"))).toBe(false));
+  first.unmount();
+  api(ITEMS, routes(false));
+  open();
+  const nav2 = await screen.findByRole("navigation", { name: "Settings sections" });
+  await waitFor(() => expect(within(nav2).queryAllByRole("link").some((l) => (l.getAttribute("href") ?? "").endsWith("settings/addon/mail"))).toBe(true));
 });
 
 // The words a beginner types are matched against what the shipped list says they mean, and the search finds places as well as rows.
@@ -1852,20 +1893,20 @@ test("a search also finds sections, an AI account, the backup key and an add-on'
   await screen.findByLabelText("The display name.");
   const search = screen.getByRole("searchbox", { name: "Search settings" });
   await user.type(search, "money");
-  const places = await screen.findByRole("region", { name: "Go to" });
+  const places = await screen.findByRole("region", { name: "Pages" });
   expect(within(places).getByRole("link", { name: "AI and spending" })).toBeInTheDocument();
   await user.clear(search);
   await user.type(search, "password");
-  const found = within(await screen.findByRole("region", { name: "Go to" }));
+  const found = within(await screen.findByRole("region", { name: "Pages" }));
   expect(found.getByRole("link", { name: "Backup key" })).toBeInTheDocument();
   expect(found.getByRole("link", { name: /keys and passwords/ })).toBeInTheDocument();
   expect(found.getByRole("link", { name: "Connections" })).toBeInTheDocument();
   await user.clear(search);
   await user.type(search, "studio");
-  expect(within(await screen.findByRole("region", { name: "Go to" })).getByRole("link", { name: "Studio account" })).toHaveAttribute("href", expect.stringMatching(/#settings\/ai$/));
+  expect(within(await screen.findByRole("region", { name: "Pages" })).getByRole("link", { name: "Studio account" })).toHaveAttribute("href", expect.stringMatching(/#settings\/ai$/));
   await user.clear(search);
   await user.type(search, "sign out");
-  await user.click(within(await screen.findByRole("region", { name: "Go to" })).getByRole("link", { name: "Connections" }));
+  await user.click(within(await screen.findByRole("region", { name: "Pages" })).getByRole("link", { name: "Connections" }));
   await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search settings" })).toHaveValue(""));
   expect(onSection).toHaveBeenCalledWith("connections");
 });
@@ -1877,7 +1918,7 @@ test("a search that is the start of a listed word counts, and a word with no mat
   await screen.findByLabelText("The display name.");
   const search = screen.getByRole("searchbox", { name: "Search settings" });
   await user.type(search, "pass");
-  expect(within(await screen.findByRole("region", { name: "Go to" })).getByRole("link", { name: "Backup key" })).toBeInTheDocument();
+  expect(within(await screen.findByRole("region", { name: "Pages" })).getByRole("link", { name: "Backup key" })).toBeInTheDocument();
   await user.clear(search);
   await user.type(search, "qqqq");
   expect(screen.getByText("No settings match.")).toBeInTheDocument();
@@ -1912,7 +1953,7 @@ test("what was typed and not saved when the page was left comes back after a rel
   window.sessionStorage.clear();
 });
 
-test("a save under way says Saving, then Saved, on the page and on the row", async () => {
+test("a save under way says Saving on the page and on the row, and leaves one confirmation, the toast", async () => {
   const user = userEvent.setup();
   window.sessionStorage.clear();
   let release: () => void = () => undefined;
@@ -1933,7 +1974,8 @@ test("a save under way says Saving, then Saved, on the page and on the row", asy
   await waitFor(() => expect(document.querySelector("[data-save-status]")).toHaveTextContent("Saving…"));
   expect(rowOf("The display name.")).toHaveTextContent("Saving…");
   release();
-  await waitFor(() => expect(document.querySelector("[data-save-status]")).toHaveTextContent("Saved"));
+  expect(await screen.findByText("Saved. The display name changed from Lantern to Harbor")).toBeInTheDocument();
+  await waitFor(() => expect(document.querySelector("[data-save-status]")).toHaveTextContent(/^$/));
 });
 
 
@@ -1956,7 +1998,7 @@ test("a settings page that could not load is the shared error card with Try agai
   fakeApi({ "GET settings": () => (ok ? { items: ITEMS, search_words: {} } : new Refuse(500, "no")), "GET acts/accounts": () => ({ accounts: [] }) });
   renderApp(<Settings section="you" onOpenGuide={() => undefined} onChooseSource={() => undefined} />);
   const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("The settings didn't load.");
+  expect(alert).toHaveTextContent("The settings couldn't be loaded.");
   ok = true;
   await user.click(within(alert).getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
@@ -2045,10 +2087,62 @@ test("offline, the settings' fields and Add an account are held, and the page sa
   expect(screen.getByText("Needs a connection.")).toBeInTheDocument();
 });
 
+test("offline, every control of Backups that asks the app for something is held, as a setting is, and what was read stays (S-2124)", async () => {
+  const page = (state: "offline" | "live") =>
+    renderApp(
+      <ConnectionProvider live={{ state, lastUpdate: null, refresh: () => undefined }}>
+        <Settings section="backups" onOpenGuide={() => undefined} onChooseSource={() => undefined} onOpenCompare={() => undefined} />
+      </ConnectionProvider>,
+    );
+  api([...ITEMS, item("storage.local", { group: "storage" })], { "GET ai/accounts": () => [], "GET backups": () => ({ targets: [], copies: [], other_copies: [], message: "", local_path: "", schedule: true, switch: true, state: {} }) });
+  page("live");
+  const now = () => screen.findByRole("button", { name: "Back up now" });
+  expect(await now()).toBeEnabled();
+  document.body.innerHTML = "";
+  page("offline");
+  expect(await now()).toBeDisabled();
+  expect(screen.getByText("Settings can't be changed until the app is back online.")).toBeInTheDocument();
+  for (const button of document.querySelectorAll("[data-held-offline] button")) expect(button).toBeDisabled();
+  expect(screen.getByRole("heading", { level: 2, name: /Backups/ })).toBeInTheDocument();
+});
+
+test.each([
+  [{ state: "newest", version: null, reason: null }, /^The newest version, looked /],
+  [{ state: "found", version: "9.9.0", reason: null }, /^9\.9\.0 found, looked /],
+  [{ state: "failed", version: null, reason: "offline" }, /^The last look for a new version failed, /],
+] as const)("Settings says how and when the last look for a new version ended: %o", async (look, said) => {
+  api(ITEMS, { "GET runtime-config": () => rcFixture({ version: "9.8.7" }), "GET update/look": () => ({ running: "9.8.7", at: "2026-12-20T09:00:00Z", ...look }) });
+  open();
+  expect(await screen.findByText(said)).toBeInTheDocument();
+});
+
+// Above the page the menu's lines push the page's own content down (Backups' Restore left the first window), so the last look is
+// said there only on the first page, which also holds the switch for looking.
+test("where the menu sits above the page, the last look for a new version is said on Settings' first page only; beside the page it is on every page (S-1985)", async () => {
+  const look = { "GET runtime-config": () => rcFixture({ version: "9.8.7" }), "GET update/look": () => ({ running: "9.8.7", at: "2026-12-20T09:00:00Z", state: "newest", version: null, reason: null }) };
+  const said = /^The newest version, looked /;
+  const window_ = (narrow: boolean) =>
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: narrow && query === "(max-width: 1100px)", media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  try {
+    for (const [narrow, section, shown] of [[true, "you", true], [true, "ai", false], [false, "ai", true]] as const) {
+      window_(narrow);
+      const calls = api(ITEMS, look);
+      open(section);
+      expect(await screen.findByText("Version 9.8.7")).toBeInTheDocument();
+      await waitFor(() => expect(calls.some((c) => c.route === "GET update/look")).toBe(true));
+      if (shown) expect(await screen.findByText(said)).toBeInTheDocument();
+      else await expect(screen.findByText(said, {}, { timeout: 300 })).rejects.toThrow();
+      cleanup();
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 test("Settings says which version of the app this is, from what the server reports", async () => {
   api(ITEMS, { "GET runtime-config": () => rcFixture({ version: "9.8.7" }) });
   open();
-  expect(await screen.findByText("Version 9.8.7, run from source, not an installed build")).toBeInTheDocument();
+  expect(await screen.findByText("Version 9.8.7")).toBeInTheDocument();
 });
 
 test("Settings names the build by its number and commit when the installer stamped them", async () => {
@@ -2066,7 +2160,7 @@ test("Settings says who made the app only when the installer stamped a maker, an
   cleanup();
   api(ITEMS, { "GET runtime-config": () => rcFixture({ version: "9.8.7" }) });
   open();
-  await screen.findByText("Version 9.8.7, run from source, not an installed build");
+  await screen.findByText("Version 9.8.7");
   expect(screen.queryByText(/Made by/)).toBeNull();
 });
 
@@ -2090,4 +2184,158 @@ test("Today holds the working-hours hold as one clear switch with a one-line exp
   await user.click(box);
   await waitFor(() => expect(posted(calls)).toHaveLength(1));
   expect(posted(calls)[0]).toMatchObject({ changes: { "steward.hold_outside_hours": false } });
+});
+
+// ---- S-1311, S-1313: a failed save puts the old value back; searching "name" finds Your name ------------------------------
+
+test("a save that fails puts the field back to what is stored, says it was not saved, and never leaves the device on the unsaved theme (S-1311)", async () => {
+  const user = userEvent.setup();
+  const root = document.documentElement;
+  const theme = item("ui.theme", { group: "ui", type: "choice", options: ["system", "light", "dark"], value: "system", default: "system", description: "Light or dark screens." });
+  api([theme], { "POST settings": () => new Refuse(500, "") });
+  setTheme("system");
+  try {
+    open("appearance");
+    const box = await screen.findByRole("radiogroup", { name: "Theme" });
+    await user.click(within(box).getByRole("radio", { name: "Dark" }));
+    expect(await screen.findByText(/Not saved, and put back as it was\./)).toBeInTheDocument();
+    await waitFor(() => expect(within(screen.getByRole("radiogroup", { name: "Theme" })).getByRole("radio", { name: "Match the computer" })).toBeChecked());
+    expect(root.getAttribute("data-theme")).not.toBe("dark");
+    expect(screen.queryByText("Changed")).toBeNull();
+  } finally {
+    setTheme("system");
+  }
+});
+
+test("a save cut off by the page going away keeps what was typed for the reload, and says nothing failed", async () => {
+  const user = userEvent.setup();
+  window.sessionStorage.clear();
+  let cut: () => void = () => undefined;
+  const held = new Promise<void>((done) => {
+    cut = done;
+  });
+  api(ITEMS, {
+    "POST settings": async () => {
+      await held;
+      return new Refuse(500, "");
+    },
+  });
+  open();
+  const title = await screen.findByLabelText("The display name.");
+  await user.clear(title);
+  await user.type(title, "Harbor");
+  await user.tab();
+  await waitFor(() => expect(document.querySelector("[data-save-status]")).toHaveTextContent("Saving…"));
+  // A reload: the page is left first, then the save on its way is cut off.
+  window.dispatchEvent(new Event("beforeunload"));
+  cut();
+  await waitFor(() => expect(document.querySelector("[data-save-status]")).toHaveTextContent(/^$/));
+  expect(JSON.parse(window.sessionStorage.getItem(UNSAVED) ?? "{}")).toEqual({ "demo.title": "Harbor" });
+  expect(screen.queryByText(/Not saved/)).toBeNull();
+  window.dispatchEvent(new Event("pageshow"));
+  window.sessionStorage.clear();
+});
+
+test("a value the service refuses stays as typed with its reason, so it can be corrected (S-1311)", async () => {
+  const user = userEvent.setup();
+  api(ITEMS, { "POST settings": () => new Refuse(400, "Use at least one letter.") });
+  open();
+  const title = await screen.findByLabelText("The display name.");
+  await user.clear(title);
+  await user.type(title, "!!");
+  await user.tab();
+  expect(await screen.findByText(/Use at least one letter\./)).toBeInTheDocument();
+  expect(screen.getByLabelText("The display name.")).toHaveValue("!!");
+});
+
+test("searching name finds Your name as a page, counts every result once, and marks the match in the help (S-1313)", async () => {
+  const user = userEvent.setup();
+  api([...ITEMS, item("dispatch.knowledge.learn", { type: "yes_no", value: true, default: true, description: "Remembers the name you give each thing." })], { "GET me": () => ({ person: "PER-1", full_name: "Sam Tester" }) });
+  open();
+  await screen.findByLabelText("The display name.");
+  await user.type(screen.getByRole("searchbox", { name: "Search settings" }), "name");
+  const pages = within(await screen.findByRole("region", { name: "Pages" }));
+  expect(pages.getByRole("link", { name: "Your name" })).toHaveAttribute("href", expect.stringMatching(/#settings\/you$/));
+  // The description holds the word, so the word is marked there.
+  expect(document.querySelector(".setting-help mark")).not.toBeNull();
+  expect(screen.getByText(/^\d+ results?\.$/)).toBeInTheDocument();
+});
+
+test("the menu says in words what needs the person: no AI account, backups on this computer only, notices blocked (S-1351)", async () => {
+  api([...ITEMS, item("storage.local", { group: "storage" })], { "GET ai/accounts": () => [], "GET backups": () => ({ copies: [{ name: "Here", local: true }], message: "", local_path: "" }) });
+  open();
+  await screen.findByLabelText("The display name.");
+  const marks = await waitFor(() => {
+    const found = [...document.querySelectorAll("[data-nav-mark]")].map((m) => m.textContent?.trim());
+    expect(found).toHaveLength(2);
+    return found;
+  });
+  expect(marks).toContain("· needs an account");
+  expect(marks).toContain("· this computer only");
+});
+
+test("Your day is marked notifications blocked only while the person asked for them and the browser blocks them (S-1691)", async () => {
+  vi.stubGlobal("Notification", Object.assign(function Notification() {}, { permission: "denied", requestPermission: vi.fn() }));
+  const switchOf = (value: boolean) => item("ui.notifications.enabled", { group: "ui.notifications", type: "yes_no", value, default: false, description: "Tell me when something needs me." });
+  const markOf = (section: string) => screen.getByRole("link", { name: section }).closest("li")?.querySelector("[data-nav-mark]") ?? null;
+  try {
+    // Turned off: the browser's refusal flags nothing the person uses.
+    api([...ITEMS, switchOf(false)], { "GET ai/accounts": () => [] });
+    open();
+    await screen.findByLabelText("The display name.");
+    await waitFor(() => expect(markOf("AI and spending")).not.toBeNull());
+    expect(markOf("Your day")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/blocked/);
+    cleanup();
+
+    // Turned on: the mark says what is blocked.
+    api([...ITEMS, switchOf(true)], { "GET ai/accounts": () => [] });
+    open();
+    await screen.findByLabelText("The display name.");
+    await waitFor(() => expect(markOf("Your day")).not.toBeNull());
+    expect(markOf("Your day")?.textContent?.trim()).toBe("· notifications blocked");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("You holds the optional extras of setup in a fold that starts closed, and the Notifications switch stands under its heading on Your day", async () => {
+  api(
+    [...ITEMS, item("ui.notifications.enabled", { group: "ui.notifications", type: "yes_no", value: false, default: false, description: "Tell me when something needs me." }), ...hours()],
+    { "GET setup": () => setupView([], { walkthrough: { open: false, step: "done" } }) },
+  );
+  const first = renderApp(<Settings section="you" onSection={() => undefined} onOpenGuide={() => undefined} onChooseSource={() => undefined} onOpenPeople={() => undefined} onOpenAddons={() => undefined} onHandIn={() => undefined} />);
+  const fold = await screen.findByText("Optional extras", { selector: "summary" });
+  expect(fold.closest("details")).not.toHaveAttribute("open");
+  first.unmount();
+  fakeApi({
+    "GET settings": () => ({ fingerprint: "fp", items: [item("ui.notifications.enabled", { group: "ui.notifications", type: "yes_no", value: false, default: false, description: "Tell me when something needs me." })] }),
+    "GET acts/accounts": () => ({ accounts: [] }),
+    "GET notifications": () => ({ enabled: false, browser: true, webhook: { where: "none", name: null }, app: "generic-chat", apps: [], quiet_now: false, mail_ready: false, problem: null }),
+  });
+  renderApp(<Settings section="today" onSection={() => undefined} onOpenGuide={() => undefined} onChooseSource={() => undefined} />);
+  const head = await screen.findByRole("heading", { name: "Notifications" });
+  const box = await screen.findByRole("checkbox", { name: "Tell me when something needs me (on this computer)" });
+  const off = await screen.findByText(/Notices are off, so none of these reach you/);
+  // The switch sits after the heading and before the line that says notices are off, so the two are together.
+  expect(head.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(box.compareDocumentPosition(off) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test("working hours, the hold rule and quiet hours are one set on Your day, with one heading saying how they work together (S-1661)", async () => {
+  api([
+    ...hours(),
+    item("steward.hold_outside_hours", { group: "steward", type: "yes_no", value: true, default: true }),
+    item("steward.reminders.quiet_start", { group: "steward.reminders", type: "choice", options: TIMES, value: "17:00", default: "17:00", choices: "times_of_day" }),
+    item("steward.reminders.quiet_end", { group: "steward.reminders", type: "choice", options: TIMES, value: "08:00", default: "08:00", choices: "times_of_day" }),
+  ]);
+  openToday();
+  const set = (await screen.findByRole("heading", { level: 3, name: "Your hours" })).closest("[data-setting-set]") as HTMLElement;
+  expect(set).toHaveAttribute("data-setting-set", "hours");
+  expect(set).toHaveTextContent("Quiet hours always win");
+  expect(within(set).getByRole("group", { name: "Working hours" })).toBeInTheDocument();
+  expect(within(set).getByRole("checkbox", { name: /Hold what arrives outside working hours/ })).toBeInTheDocument();
+  expect(within(set).getByText("Quiet hours")).toBeInTheDocument();
+  // Nothing of the three is a row outside the set.
+  expect(document.querySelectorAll(".setting").length).toBe(set.querySelectorAll(".setting").length);
 });

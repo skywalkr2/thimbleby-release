@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import type { SettingsSection } from "../lib/views";
@@ -90,6 +90,36 @@ describe("the backup key", () => {
     await user.type(within(group).getByLabelText("Key for locking backups"), TYPED);
     await user.click(within(group).getByRole("button", { name: "Save backup key" }));
     await waitFor(() => expect(post(calls, "POST backup-key")).toEqual({ value: TYPED, fingerprint: "fp-1" }));
+  });
+
+  // Today's "Lock your backups" opens this page: the key is in sight there, and a key just made stays in sight to copy.
+  test("the key section is open while copies go to a folder with no key, stays open when the key is made, and is a closed optional fold otherwise (S-1120)", async () => {
+    const user = userEvent.setup();
+    const places = (targets: unknown[]) => ({ "GET backups": () => ({ targets, copies: [], other_copies: [], message: "", local_path: "", schedule: true, switch: true, state: {} }) });
+    const plain = [{ label: "Plain folder", path: "/mnt/plain", reachable: true, copies: 1, size: 1 }];
+    let kept = false;
+    fakeApi(
+      routes(true, {
+        ...places(plain),
+        "GET backup-key": () => (kept ? key("kept") : key()),
+        "POST backup-key": () => {
+          kept = true;
+          return { ...SAVED, made: MADE };
+        },
+      }),
+    );
+    openSettings("backups");
+    const fold = () => document.querySelector('details[data-optional="backup-key"]') as HTMLDetailsElement;
+    await waitFor(() => expect(fold()).toHaveAttribute("open"));
+    expect(fold().querySelector("summary")).toHaveTextContent(/^Backup key$/);
+    await user.click(await screen.findByRole("button", { name: "Make one for me" }));
+    expect(await screen.findByDisplayValue(MADE)).toBeInTheDocument();
+    expect(fold()).toHaveAttribute("open");
+    cleanup();
+    fakeApi(routes(true, places([])));
+    openSettings("backups");
+    expect(await screen.findByText("Backup key (optional)")).toBeInTheDocument();
+    expect(fold()).not.toHaveAttribute("open");
   });
 
   test("Make one for me shows the key once to copy, and it is gone when it is dismissed", async () => {
@@ -204,9 +234,7 @@ describe("an add-on's own keys", () => {
       ...addonRoutes(),
       "GET packs": () => ({ enabled: true, feeds: [], available: [], installed: [installed("keyed"), installed("plain")] }),
     });
-    const user = userEvent.setup();
     renderApp(<Addons onBack={() => undefined} />);
-    await user.click(screen.getByRole("tab", { name: "Installed" }));
     const keyed = (await screen.findByText("Keyed")).closest("li")!;
     expect(await within(keyed).findByLabelText("Api key")).toHaveAttribute("type", "password");
     const plain = screen.getByText("Plain").closest("li")!;

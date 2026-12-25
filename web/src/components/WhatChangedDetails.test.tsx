@@ -17,7 +17,7 @@ function change(id: string, partial: boolean): S["ChangeItem"] {
     first_go: false,
     refused: false,
     state: "done",
-    views: ["unchecked"],
+    views: ["new"],
     waiting: null,
     created_at: "2026-10-09T14:00:00Z",
     note: null,

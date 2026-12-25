@@ -9,6 +9,7 @@ import { useWords } from "../lib/wording";
 import type { MenuGroup } from "../ui/MenuButton";
 import type { QueueLine } from "../lib/today";
 import type { MenuAction } from "./RowMenu";
+import { undone } from "../lib/undo-outcome";
 
 export interface QuietChoices {
   menu: MenuAction[];
@@ -36,12 +37,13 @@ export function useQuietChoices(line: QueueLine): QuietChoices {
       account: sending?.can_act ? (sending.account ?? undefined) : undefined,
       recipients: [{ person: written.person, kind: "email", role: "to", called_out: false, from_text: false }],
       parts: written.parts,
+      secret_left_out: written.secret_left_out,
     });
   };
   const snooze = (until: string) =>
     void act(
       () => api.snoozeQuietPromise(action, until),
-      (done) => ({ message: t("queue.quiet.snoozed", { date: day(until) }), undo: () => api.undoNotNowSuggestion(done.signal) }),
+      (done) => ({ message: t("queue.quiet.snoozed", { date: day(until) }), undo: () => undone(api.undoNotNowSuggestion(done.signal)) }),
       undefined,
       PUT_OFF_WRITES,
     );

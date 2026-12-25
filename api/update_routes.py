@@ -8,7 +8,7 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException
 
-from api.schemas import Ok
+from api.schemas import Ok, UpdateLook
 from engine import app_update, update_offer
 from engine.route_words import said
 from engine.sides import word
@@ -25,6 +25,15 @@ def build_update_router(
         found = update_offer.offer_for(ws, cfg)
         if found is None or found.version != version:
             raise HTTPException(status_code=404, detail=said("routes.that_version_isnt_on_offer_any_more"))
+
+    @r.get("/look")
+    def look() -> UpdateLook:
+        """How the last look for a newer version ended and when, and the version running."""
+        ended = update_offer.looked(ws.private_dir)
+        running = update_offer.current_version()
+        if ended is None:
+            return UpdateLook(running=running)
+        return UpdateLook(running=running, at=ended.at, state=ended.state, version=ended.version, reason=ended.reason)
 
     @r.post("/{version}/later")
     def put_off(version: str) -> Ok:

@@ -55,13 +55,13 @@ MY_ADDRESS = "the.person@example.com"
 ANOTHER_ADDRESS = "another.recipient@example.com"
 
 
-def mail(sender: tuple[str, str], to: list[tuple[str, str]], subject: str, body: str, cc=()) -> str:
+def mail(sender: tuple[str, str], to: list[tuple[str, str]], subject: str, body: str, cc=(), extra=()) -> str:
     """A message as a mail source writes its text: the header lines, a blank line, then the body."""
     write = lambda pair: f"{pair[0]} <{pair[1]}>"  # noqa: E731
     lines = [f"From: {write(sender)}", f"To: {', '.join(write(p) for p in to)}"]
     if cc:
         lines.append(f"Cc: {', '.join(write(p) for p in cc)}")
-    return "\n".join([*lines, f"Subject: {subject}", "", body])
+    return "\n".join([*lines, f"Subject: {subject}", *extra, "", body])
 
 
 @pytest.fixture
@@ -117,6 +117,48 @@ def reply_lines_of(env, now=NOW):
     return lines(env, now, kind="reply")
 
 
+# ---- who really wrote (S-1447) ---------------------------------------------------------------------------------------
+
+STRANGER_ADDRESS = "a.stranger@example.net"
+
+
+def test_a_reply_line_for_an_unknown_sender_shows_its_address_and_carries_no_prefilled_draft_from_facts(env):
+    ws, cfg, store = env
+    asked(env, sender=("A Stranger", STRANGER_ADDRESS))
+    (owed_one,) = reply_lines.plan(ws, store.read(), NOW, People(store, cfg))
+    assert (owed_one.sender, owed_one.sender_address, owed_one.alike) == ("A Stranger", STRANGER_ADDRESS, None)
+    assert owed_one.reply is None and owed_one.reply_unread == DRAFT  # drafted, and not offered as the reply
+    (line,) = reply_lines_of(env)
+    assert line.sender_address == STRANGER_ADDRESS and line.reply is None and line.reply_unread == DRAFT
+
+
+def test_a_stranger_using_the_name_of_someone_you_know_is_told_apart_from_them(env):
+    ws, cfg, store = env
+    asked(env, sender=(ASKER["full_name"], STRANGER_ADDRESS))
+    (owed_one,) = reply_lines.plan(ws, store.read(), NOW, People(store, cfg))
+    assert owed_one.asker is None and owed_one.alike == ASKER["id"]
+    assert owed_one.sender_address == STRANGER_ADDRESS and owed_one.reply is None
+
+
+def test_the_persons_own_reply_to_a_stranger_is_theirs_to_send(env):
+    from engine.applier import apply_as_person
+
+    ws, cfg, store = env
+    asked(env, sender=("A Stranger", STRANGER_ADDRESS))
+    (action,) = owed(store)
+    with store.transaction() as tx:
+        tx.update("action", action.id, {"reply_reviewed": True}, _TEST, read_version=action.version)
+    (owed_one,) = reply_lines.plan(ws, store.read(), NOW, People(store, cfg))
+    assert owed_one.reply == DRAFT and owed_one.reply_unread is None
+    assert owed_one.sender_address == STRANGER_ADDRESS  # still said, before Copy too
+    # Once the address is on someone's record, the line is to that person.
+    known = store.read().get("person", ANOTHER["id"]).data["how_to_reach"]
+    op = {"op": "person.contact", "person": ANOTHER["id"], "kind": "email", "value": STRANGER_ADDRESS}
+    assert known and apply_as_person(store, cfg, [op], "Added an address")
+    (owed_one,) = reply_lines.plan(ws, store.read(), NOW, People(store, cfg))
+    assert owed_one.asker == ANOTHER["id"] and owed_one.sender_address is None
+
+
 # ---- which actions are replies owed ----------------------------------------------------------------------------------
 
 
@@ -164,7 +206,9 @@ def test_automatic_mail_and_mail_the_person_sent_are_not_replies_owed(env, what,
     ws, cfg, store = env
     sender = named(ASKER, address_of(ASKER)) if from_asker else ("The person", MY_ADDRESS)
     quote = body.splitlines()[0]
-    outcome, _ = asked(env, sender=sender, subject=subject, body=body)
+    extra = ("Auto-Submitted: auto-replied",) if from_asker else ()
+    text = mail(sender, [("The person", MY_ADDRESS)], subject, body, extra=extra)
+    outcome, _ = asked(env, text=text, body=body)
     assert outcome["status"] == "refused", what
     assert [p["check"] for p in outcome["problems"] if p["severity"] == "refuse"] == ["reply-not-owed"]
     assert outcome["reason"].startswith("no reply is owed") and why in outcome["reason"] and owed(store) == []
@@ -223,7 +267,13 @@ def test_a_list_mark_is_a_hint_in_the_packet_and_never_refuses_a_reply_owed(env)
 
 def test_an_auto_reply_on_a_list_is_still_refused_by_the_rules(env):
     ws, cfg, store = env
-    text = mail(named(ASKER, address_of(ASKER)), [("The person", MY_ADDRESS)], "Automatic reply: " + SUBJECT, ASK)
+    text = mail(
+        named(ASKER, address_of(ASKER)),
+        [("The person", MY_ADDRESS)],
+        "Automatic reply: " + SUBJECT,
+        ASK,
+        extra=("Auto-Submitted: auto-replied",),
+    )
     assert "no reply is owed" in reply_lines.refusal(store.read(), cfg, text, NOW)
     text = mail(("The person", MY_ADDRESS), [named(ASKER, address_of(ASKER))], SUBJECT, ASK)
     assert "no reply is owed" in reply_lines.refusal(store.read(), cfg, text, NOW)
@@ -233,6 +283,20 @@ def test_an_auto_reply_on_a_list_is_still_refused_by_the_rules(env):
         )
         is None
     )
+
+
+def test_a_subject_that_begins_like_an_out_of_office_notice_does_not_refuse_a_real_ask(env):
+    """A colleague can write "Out of office: ..." as a plain subject: with no automatic-reply header it is a person's
+    mail and a reply may be owed. The headers decide, not the subject."""
+    _, cfg, store = env
+    asker = named(ASKER, address_of(ASKER))
+    for subject in ("Out of office: can you cover Tuesday?", "Automatic reply: " + SUBJECT):
+        text = mail(asker, [("The person", MY_ADDRESS)], subject, ASK)
+        assert reply_lines.refusal(store.read(), cfg, text, NOW) is None, subject
+    marked = mail(asker, [("The person", MY_ADDRESS)], "Out of office", ASK, extra=("Auto-Submitted: auto-replied",))
+    assert "no reply is owed" in reply_lines.refusal(store.read(), cfg, marked, NOW)
+    precedence = mail(asker, [("The person", MY_ADDRESS)], SUBJECT, ASK, extra=("Precedence: bulk",))
+    assert reply_lines.refusal(store.read(), cfg, precedence, NOW) is None  # a bulk mark is a hint, never a refusal
 
 
 WAIVER = "Thanks, that settles it. No need to reply."

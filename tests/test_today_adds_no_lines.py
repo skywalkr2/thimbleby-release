@@ -1,5 +1,5 @@
 """No action on Today adds a line to Today (design 7.7, check U14; the designer's answer F39): whatever the person does
-to a line (look it over, say all looks good, say it is not right, answer, keep, drop, snooze, put it off), the queue
+to a line (look it over, dismiss it, say it is not right, answer, drop, snooze, put it off), the queue
 never has more lines afterward. A correction that needs a follow-up goes into the same line or its details pane. Names
 and ids come from the fixtures."""
 
@@ -12,6 +12,7 @@ import pytest
 from engine.ai.adapters.stub import set_responder
 from engine.storage import WriteContext
 from engine.today import zone
+from tests.batch_lines import listed
 from tests.test_open_items import PEOPLE, add_action, stamp
 from tests.test_today_queue import api, hand_in  # noqa: F401  (the fixture and the helper)
 
@@ -27,7 +28,7 @@ def world(client, base, worker, store, cfg):
     long_ago = datetime.now(UTC) - timedelta(days=cfg.ui.today.stale_after_days + 5)
     for text in ("Tidy the style sheet", "Sort the old proofs"):
         stamp(store, "action", add_action(store, text), long_ago)
-    return client.get(f"{base}/today/queue").json() + client.get(f"{base}/handled/batches").json()
+    return listed(client, base)
 
 
 def on_today(client, base):
@@ -50,7 +51,7 @@ def acts(client, base, lines):
     person = PEOPLE[1]["id"]
     return {
         "look over": lambda: client.get(f"{base}/changes"),
-        "all looks good": lambda: client.post(f"{base}/changesets/confirm", json={"changesets": review["changesets"]}),
+        "open what was done": lambda: client.post(f"{base}/waiting/looked", json={"screen": "handled"}),
         "not right": lambda: client.post(
             f"{base}/changesets/{review['changeset']}/send-back", json={"note": "Not a to-do.", "undo_first": True}
         ),
@@ -69,7 +70,7 @@ def acts(client, base, lines):
 
 NAMES = (
     "look over",
-    "all looks good",
+    "open what was done",
     "not right",
     "answer",
     "pick who",
@@ -102,13 +103,13 @@ def test_every_action_above_is_tried_on_the_world_that_has_its_line(api):  # noq
     store = client.app_store
     lines = world(client, base, worker, store, store.plugins.cfg)
     assert {"review", "decision", "who_is", "held", "stale"} <= {line["kind"] for line in lines}
-    # The batch that needs no decision is Handled's, not Today's: confirming it leaves Handled one batch shorter.
+    # The batch that only did things is not a line of Today, and opening the list of what was done leaves Today as it
+    # is.
     assert "review" not in {line["kind"] for line in on_today(client, base)}
     today_before = len(on_today(client, base))
-    batches_before = len(client.get(f"{base}/handled/batches").json())
-    assert acts(client, base, lines)["all looks good"]().status_code == 200
+    assert acts(client, base, lines)["open what was done"]().status_code == 200
     assert len(on_today(client, base)) == today_before
-    assert len(client.get(f"{base}/handled/batches").json()) == batches_before - 1
+    assert client.get(f"{base}/handled/work/new").json() == {"new": 0}
 
 
 def test_keep_it_open_with_a_note_hands_the_note_in_and_a_refused_note_changes_nothing(api):  # noqa: F811

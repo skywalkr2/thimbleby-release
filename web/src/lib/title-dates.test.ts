@@ -1,4 +1,4 @@
-import { plainTitle, setTitleWords, shortTitle, answerTitle } from "./title-dates";
+import { plainTitle, setTitleWords, shortTitle, answerTitle, wholeShortTitle } from "./title-dates";
 import { day } from "./dates";
 
 const DUE = "2026-11-02";
@@ -19,6 +19,11 @@ test("a date in the middle of a title is written as a day, and a title without o
   expect(plainTitle(DUE, DUE)).toBe(day(DUE));
 });
 
+test("a date with its time is a day and a time in a title, and a date inside a name stays as it is", () => {
+  expect(plainTitle("Call the bank 2026-11-02T10:00")).toBe(`Call the bank ${day(DUE)}, 10:00 AM`);
+  for (const text of ["File scan-2024-11-02.pdf", "Order NL-2025-03-04 arrived", "Open 2024-11-02.pdf", "Order 114-2025-03-04"]) expect(plainTitle(text)).toBe(text);
+});
+
 describe("a short title (X86)", () => {
   beforeEach(() => setTitleWords(12));
 
@@ -26,9 +31,24 @@ describe("a short title (X86)", () => {
     expect(shortTitle("Send the venue list")).toBe("Send the venue list");
   });
 
-  test("a pasted note of three sentences is titled by its first sentence", () => {
+  test("a pasted note of three sentences is titled by its first sentence, with an ellipsis for the rest", () => {
     const note = `Send the florist order by ${DUE}. We need a table booked at The Old Mill by 2026-11-10. Decided: Mum will bring the cake and the plates for everyone.`;
-    expect(shortTitle(note)).toBe(`Send the florist order by ${day(DUE)}.`);
+    expect(shortTitle(note)).toBe(`Send the florist order by ${day(DUE)}…`);
+    expect(wholeShortTitle(note)).toBe(`Send the florist order by ${day(DUE)}…`);
+  });
+
+  test("a sentence that says too little is no title, and a stop after a short form ends none", () => {
+    expect(shortTitle("Call. Ask whether the blood test results are back and if a follow-up visit is needed this month")).toBe("Call. Ask whether the blood test results are back and if a…");
+    for (const long of [
+      "Ask Dr. Patel whether the blood test results are back and if a follow-up visit is needed",
+      "Send Mrs. Okafor the revised quote for the kitchen before she leaves for her holiday on Friday",
+      "Book a table at St. Marks for the whole team after the meeting on the last day of the month",
+      "Send the signed lease to Acme Inc. Attn Robin with a copy for the landlord and the agent",
+      "Pay invoice No. A-331 from the roofers once the last of the tiles is on and checked",
+    ]) {
+      const out = shortTitle(long);
+      expect(out).toBe(`${long.split(" ").slice(0, 12).join(" ")}…`);
+    }
   });
 
   test("a long single sentence is cut at a word with an ellipsis, never in the middle of one", () => {
@@ -73,4 +93,26 @@ test("a decision's or a question's own words show whole up to 240 characters by 
   expect(answerTitle(wall).endsWith("…")).toBe(true);
   const run = "x".repeat(3000);
   expect(answerTitle(run).length).toBeLessThan(260);
+});
+
+describe("a title that is never left on a cut (S-1262)", () => {
+  beforeEach(() => setTitleWords(12));
+  const subject = "Shipped: Wizards of The Coast - Magic: The Gathering Foundations Beyond Booster Box 36 Packs Order 1234";
+
+  test("a long mail subject stops at its own break, with no ellipsis", () => {
+    expect(shortTitle(subject).endsWith("…")).toBe(true);
+    expect(wholeShortTitle(subject)).toBe("Shipped: Wizards of The Coast");
+  });
+
+  test("a sentence that goes on after a comma keeps its ellipsis, and a date's own comma is no break", () => {
+    expect(wholeShortTitle("Ask the new clinic, the one by the station, whether they take the blood test results from the old one")).toBe("Ask the new clinic, the one by the station…");
+    const dated = `Send the florist order that is due by ${DUE} together with the list of all the names and tables`;
+    expect(wholeShortTitle(dated)).toBe(shortTitle(dated));
+  });
+
+  test("a title that fits, or has no break to stop at, is as shortTitle gives it", () => {
+    expect(wholeShortTitle("Send the venue list")).toBe("Send the venue list");
+    const plain = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
+    expect(wholeShortTitle(plain)).toBe(shortTitle(plain));
+  });
 });

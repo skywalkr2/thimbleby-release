@@ -15,8 +15,9 @@ backups:
   cloud_path: [Backups, Thimbleby]
   former_cloud_path: [Backups, PM Cockpit]
   every_hours: 24
-  keep: 14
-  local_keep: 14   # how many copies this computer keeps for itself: one a day from the first day, and one before every update
+  keep: 7
+  local_keep: 3   # how many daily copies this computer keeps for itself: one a day from the first day
+  before_keep: 3   # how many copies made just before a change that is hard to take back each place keeps, beside the daily ones
   local_folder: ""   # empty: a folder beside the workspace's own; it can't be inside the workspace
   warn_after_hours: 48   # how old the newest copy may be before the header and Today say it is overdue
   nudge_again_days: 14   # how long after Not now the reminder to pick a folder off this computer comes back
@@ -35,6 +36,11 @@ files:
   open_extensions: [pdf, png, jpg, jpeg, gif, webp, txt, csv, rtf, md, doc, docx, xls, xlsx, ppt, pptx, odt, ods, odp, mp3, m4a, mp4, mov]   # endings the app opens with the computer's program; any other is only shown in its folder
   open_types: [application/pdf, image/png, image/jpeg, image/gif, image/webp, text/plain, text/csv, text/markdown, text/rtf, application/rtf, application/msword, application/vnd.ms-excel, application/vnd.ms-powerpoint, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.openxmlformats-officedocument.presentationml.presentation, application/vnd.oasis.opendocument.text, application/vnd.oasis.opendocument.spreadsheet, application/vnd.oasis.opendocument.presentation, audio/mpeg, audio/mp4, video/mp4, video/quicktime]   # media types it opens; both must match
   read_max_chars: 30000
+  read_pdf_page_max_mb: 1   # a PDF page whose content unzips past this is skipped, unread
+  read_pdf_max_mb: 2   # the most page content read from one PDF
+  read_pdf_blank_pages: 20   # pages with no text read before a PDF's reading stops
+  read_seconds: 30        # a file that takes longer to read is named as not read
+  read_memory_mb: 1024    # nor one that needs more memory than this to read
 sync:
   folder: ""   # e.g. ~/CloudDrive/cockpit; off until set
   watch_outside_edits: true

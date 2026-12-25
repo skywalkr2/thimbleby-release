@@ -36,3 +36,16 @@ def seed_waiting(store, cfg):
         "action": {"id": action, "text": "Send the signed release form"},
         "question": {"id": question, "title": "Which paper stock does the insert use?"},
     }
+
+
+NEWS = "The form is with my manager and I will send it signed next week."
+
+
+def news_arrives(ws, store, cfg, seeded):
+    """The guest's message about the to-do is read, as the assistant reads any message of theirs: what it says is kept
+    as news on the to-do. Returns the change's id."""
+    from tests.test_since_yesterday import apply_at
+
+    op = {"op": "action.news", "id": seeded["action"]["id"], "text": NEWS, "reply": False, "evidence": {"quote": NEWS}}
+    now = datetime.now(UTC)
+    return apply_at((ws, cfg, store), [op], now, quote_in=NEWS, author=seeded["guest"]["name"], key="e2e-news")

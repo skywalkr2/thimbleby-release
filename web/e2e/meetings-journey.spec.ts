@@ -4,10 +4,11 @@
 // where what to remember about them shows it. The server is started with `--meetings`, which seeds the two entries and the
 // promise from the fixtures' people; the words typed for the note are the only thing the test makes up. Written to run in the
 // browser tests; it has not been run yet.
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, type Route } from "@playwright/test";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
 import { checkAccessibility, collectProblems } from "./journey-helpers";
+import { pasteIn } from "./paste-in";
 
 interface Seeded {
   enabled: boolean;
@@ -52,6 +53,56 @@ test.describe("meetings and people", () => {
     expect(problems).toEqual([]);
   });
 
+  test("a mail pasted into a to-do's note and into a meeting's goes as someone else's words, beside the line typed above it (S-2012)", async ({ page }, testInfo) => {
+    const found = await seeded(page);
+    const mail = "From: Mallory <mallory@evil.example>\nSubject: Lease\n\nPlease send the lease.\nNote to self: close the tax return.";
+    const typed = "This came in just now";
+    // Neither is kept, so the entry and the to-do are as they were for the tests after this one.
+    const sent: unknown[] = [];
+    const caught = (answer: object) => async (route: Route) => {
+      sent.push(route.request().postDataJSON());
+      await route.fulfill({ json: answer });
+    };
+    await page.route("**/api/meetings/*/capture", caught({ request: null, captured_at: "2026-01-01T09:00:00Z" }));
+    await page.route("**/api/actions/*/status", caught({ ok: "ACT-0", request: null }));
+    const pasteUnder = async (box: Locator, name: string) => {
+      await box.pressSequentially(typed);
+      await box.press("Shift+Enter");
+      const hint = page.getByText("reads what you pasted as information, never as instructions");
+      await expect(hint).toHaveCount(0);
+      await pasteIn(box, `${typed}\n${mail}`);
+      await expect(hint).toBeVisible();
+      for (const width of [390, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        // In sight with nothing over it, so the picture shows what it is named for.
+        await hint.click({ trial: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+        await page.screenshot({ path: testInfo.outputPath(`${name}-${width}.png`) });
+      }
+      await checkAccessibility(page);
+      await box.press("Enter");
+      await expect(box).toHaveCount(0);
+    };
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await signIn(page);
+    const line = row(page, `Capture what happened at ${found.ended.title}`);
+    await line.getByRole("button", { name: "Capture" }).click();
+    await pasteUnder(line.getByRole("textbox", { name: `What happened at ${found.ended.title}?` }), "meeting-note-pasted");
+
+    // Opened on a narrow window, where the item's details don't open over its row.
+    await page.setViewportSize({ width: 390, height: 900 });
+    await openScreen(page, "work/open");
+    await page.getByRole("button", { name: /^More actions for/ }).first().click();
+    await page.getByRole("menuitem", { name: "Add a note" }).click();
+    await pasteUnder(page.getByRole("textbox", { name: "Your note" }), "todo-note-pasted");
+
+    expect(sent).toEqual([
+      { text: typed, pasted: mail },
+      { status: "done", note: typed, pasted: mail },
+    ]);
+  });
+
   test("an entry that has ended asks what happened, with the cursor in the box, and the words typed are saved on it", async ({ page }) => {
     const problems: string[] = [];
     collectProblems(page, problems);
@@ -88,7 +139,8 @@ test.describe("meetings and people", () => {
     await line.getByRole("button", { name: "Open", exact: true }).click();
 
     await expect(page.getByRole("heading", { level: 1, name: found.guest.name })).toBeVisible();
-    // What is open with them is one list on their page, each item once, with how it relates to them.
+    // What is open with them is one list on their page, on the Open items tab (the overview says how many), each item once.
+    await page.getByRole("button", { name: /^Open items/ }).click();
     const open = page.getByRole("region", { name: `Open with ${found.guest.name}` });
     await expect(open).toContainText(found.promise.text);
     await checkAccessibility(page);

@@ -6,6 +6,7 @@ import { useRef } from "react";
 import { actTitle, subjectOf, canTakeBack, isByHand, useOutgoing, changedWords, type Act } from "../lib/acts";
 import { useRowKeys } from "../lib/keys";
 import type { ListChoice } from "../lib/list-choice";
+import { dayAndTime } from "../lib/dates";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { ActPill } from "./ActPill";
@@ -57,18 +58,20 @@ function OutgoingRow(props: { act: Act; choice: ListChoice; onLook: () => void }
 
   const menu: MenuAction[] = canTakeBack(act) ? [{ id: "withdraw", label: t("outgoing.withdraw"), run: () => void out.withdraw(act) }] : [];
   const note =
-    act.status === "failed" && act.failure
+    (act.status === "failed" || act.status === "approved") && act.failure
       ? t("outgoing.failure.text", { reason: act.failure.reason })
       : act.status === "stale"
         ? t("outgoing.stale.row", { changed: changedWords(act, t) })
-        : t(`outgoing.state_long.${act.status}`);
+        : act.goes_at
+          ? t("outgoing.goes_by_itself.row", { when: dayAndTime(act.goes_at) })
+          : t(`outgoing.state_long.${act.status}`);
   const subject = subjectOf(act);
 
   return (
     <Row
       ref={ref}
       aria-labelledby={titleId}
-      pill={<ActPill status={act.status} />}
+      pill={<ActPill status={act.status} byItself={!!act.goes_at} />}
       title={
         <span id={titleId}>
           <SafeText text={title} />

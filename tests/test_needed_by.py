@@ -293,9 +293,19 @@ def _assistant(env, qid, value, quote, raw):
     return cs, ctx
 
 
+def _made_question(store, pm, title, project):
+    """A decision question the assistant made from an earlier mail: a later mail fills its date at once (one the
+    person made waits for their Keep)."""
+    with store.transaction() as tx:
+        made = WriteContext("engine", "untrusted", "test.made")
+        return tx.create(
+            "question", dict(to=pm, title=title, kind="decision", status="open", projects=[project]), made
+        ).id
+
+
 def test_the_assistant_sets_it_only_from_words_that_say_when_and_at_their_precision(env):
     _, cfg, store = env
-    qid = _question(store, me(cfg), "Choose", "decision", store.read().list("project")[0].id)
+    qid = _made_question(store, me(cfg), "Choose", store.read().list("project")[0].id)
     raw = "We need your call on the proof date by Friday, please."
     quote = "by Friday"
     cs, ctx = _assistant(env, qid, day(4), quote, raw)
@@ -303,7 +313,7 @@ def test_the_assistant_sets_it_only_from_words_that_say_when_and_at_their_precis
     apply_changeset(cs, [], ctx, run=None)
     assert store.read().get("question", qid).data["needed_by"] == day(4)
     # A time the words never gave is refused; a value already there is the person's to correct.
-    other = _question(store, me(cfg), "Choose again", "decision", store.read().list("project")[0].id)
+    other = _made_question(store, me(cfg), "Choose again", store.read().list("project")[0].id)
     cs, ctx = _assistant(env, other, f"{day(4)}T09:00", quote, raw)
     assert any("not a time" in p.message for p in check(cs, ctx) if p.severity == "refuse")
     cs, ctx = _assistant(env, qid, day(5), quote, raw)
@@ -461,3 +471,54 @@ def test_the_queue_route_passes_a_known_side_to_the_engine_and_refuses_an_unknow
         refused = client.get("/api/today/queue", params={"side": "PRJ-nowhere"})
     assert refused.status_code == 422
     assert seen == [side, "unassigned", None]
+
+
+# ---- one table of every kind of line --------------------------------------------------------------------------------
+
+
+def test_every_kind_of_line_has_its_place_and_its_time_in_the_one_table():
+    """S-2272: a kind left out of the table would sort by a guess. The parts a time is read from are the line's own."""
+    from dataclasses import fields
+    from typing import get_args
+
+    from api.schemas import QueueLineView
+
+    kinds = set(get_args(QueueLineView.model_fields["kind"].annotation))
+    assert set(today_queue.KINDS) == kinds
+    of_a_line = {f.name for f in fields(today_queue.Line)}
+    for kind, row in today_queue.KINDS.items():
+        assert isinstance(row.place, int | float), kind
+        assert isinstance(row.time, tuple) and set(row.time) <= of_a_line, kind
+
+
+def test_a_due_reminder_and_an_overdue_promise_come_before_undated_questions(env):
+    ws, cfg, store = env
+    pm = me(cfg)
+    project = store.read().list("project")[0].id
+    for n in range(3):
+        _question(store, pm, f"Which paper for stand {n}?", "question", project)
+    mine = {"owners": [{"person": pm}], "status": "open", "project": project}
+    other = next(p.id for p in store.read().list("person") if p.id != pm)
+    remind_at = (NOW - timedelta(minutes=5)).isoformat()
+    make(store, "action", text="Call the bank", remind_at=remind_at, **mine)
+    make(store, "action", text="Send the report", due=day(-10), promised_to=[other], **mine)
+    make(store, "action", text="Water the plants", due=day(-1), **mine)
+    lines = [x for x in today_queue.queue(ws, store, cfg, NOW) if x.kind in RANKED]
+    assert [x.kind for x in lines] == ["promise", "overdue", "reminder", *["question"] * 3]
+
+
+def test_a_reminder_ranks_by_its_moment_an_invitation_by_its_start_and_a_promise_by_its_day(env):
+    _, cfg, _ = env
+    here = today_queue.zone(cfg)
+    soon, later = f"{day(0)}T10:00:00+00:00", f"{day(3)}T10:00:00+00:00"
+
+    def at(kind, **said):
+        return today_queue.needs_person_at(today_queue.Line(key="k", group="risk", kind=kind, **said), here)
+
+    assert at("reminder", at=soon) == at("invitation", at=soon) == today_queue._moment(soon, here)
+    assert at("reminder_digest", reminders=[{"at": later}, {"at": soon}]) == today_queue._moment(soon, here)
+    assert at("promise", due=day(0)) == today_queue._moment(day(0), here)
+    assert at("promise") is None and at("whose", due=day(0)) is None
+
+
+RANKED = ("question", "promise", "overdue", "reminder")

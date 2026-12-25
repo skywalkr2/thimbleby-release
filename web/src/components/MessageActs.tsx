@@ -9,7 +9,7 @@ import { api, type S } from "../lib/api";
 import { useDraftAct, useActOptions } from "../lib/acts";
 import { useWords } from "../lib/wording";
 import { Skeleton } from "../ui/Skeleton";
-import { PersonPicker } from "./PersonPicker";
+import { recipientsIn, WhoPicker, type Who } from "./WhoPicker";
 import type { MenuAction } from "./RowMenu";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
@@ -27,8 +27,8 @@ export interface MessageActs {
   options: S["ActOptionsView"] | null;
   /** Whether the account carries the act after the person's yes, so the primary is "Send reply" rather than Copy. */
   canAct: boolean;
-  /** Reply with these words at once: the drafted reply of a reply owed. */
-  replyNow: (text: string) => Promise<unknown>;
+  /** Reply with these words at once: the drafted reply of a reply owed, saying whether a password or a code was left out of it. */
+  replyNow: (text: string, leftOut?: boolean | null) => Promise<unknown>;
   /** Open the form for one of the acts that asks something first. */
   ask: (what: Asking) => void;
   /** The acts the message's account does besides the primary one, as menu entries, each drafting or opening its form. */
@@ -48,13 +48,14 @@ export function useMessageActs(record: string | null, subject: string, enabled =
   const message = options?.record ?? null;
   const offers = (what: string) => (options?.actions ?? []).includes(what);
 
-  const reply = (action: "reply" | "reply_all" | "forward", text: string, to?: string) =>
+  const reply = (action: "reply" | "reply_all" | "forward", text: string, to: Who[] = [], leftOut?: boolean | null) =>
     draft({
       kind: "message",
       action,
       in_reply_to: message,
-      recipients: to ? [{ person: to, kind: "email", role: "to", called_out: false, from_text: false }] : [],
+      recipients: recipientsIn(to),
       parts: { subject: withPrefix(t(action === "forward" ? "acts.forward.prefix" : "acts.reply.prefix"), subject), body: text },
+      secret_left_out: leftOut,
     });
   const change = (action: "archive" | "mark_read" | "move" | "label", more: Partial<S["ActDraftIn"]> = {}) =>
     draft({ kind: "mailbox", action, about: message ? [message] : [], ...more });
@@ -83,7 +84,7 @@ export function useMessageActs(record: string | null, subject: string, enabled =
   return {
     options,
     canAct: !!options?.can_act,
-    replyNow: (text) => reply("reply", text),
+    replyNow: (text, leftOut) => reply("reply", text, [], leftOut),
     ask: setAsking,
     menu: (leave = []) =>
       (["reply", "reply_all", "forward", "archive", "move", "label", "mark_read"] as const)
@@ -129,22 +130,23 @@ function TextForm(props: { label: string; go: string; onCancel: () => void; onSu
   );
 }
 
-/** Who a forward goes to (a person on file with an email address, from a list) and the person's own note. */
-function ForwardForm(props: { onCancel: () => void; onSubmit: (text: string, to: string) => Promise<void> }) {
+/** Who a forward goes to (people on file with an email address, picked from a list, or an address typed) and the person's own
+ * note. */
+function ForwardForm(props: { onCancel: () => void; onSubmit: (text: string, to: Who[]) => Promise<void> }) {
   const { t } = useWords();
   const id = useId();
-  const people = useQuery({ queryKey: ["people"], queryFn: api.people });
-  const [to, setTo] = useState("");
+  const [to, setTo] = useState<Who[]>([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const reachable = (people.data ?? []).filter((p) => !p.is_pm && (p.how_to_reach?.email ?? []).length > 0);
+  const [unfinished, setUnfinished] = useState(false);
+  const ready = !unfinished && to.some((w) => w.role === "to") && !!text.trim() && !busy;
   return (
     <form
       className="answer-form"
       data-act-form="forward"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!to || !text.trim() || busy) return;
+        if (!ready) return;
         setBusy(true);
         void props.onSubmit(text.trim(), to).finally(() => setBusy(false));
       }}
@@ -152,7 +154,7 @@ function ForwardForm(props: { onCancel: () => void; onSubmit: (text: string, to:
         if (e.key === "Escape") props.onCancel();
       }}
     >
-      <PersonPicker label={t("acts.forward.to")} value={to} onChange={setTo} suggested={[]} people={reachable} noAdd autoFocus />
+      <WhoPicker label={t("acts.forward.to")} value={to} onChange={setTo} onUnfinished={setUnfinished} autoFocus />
       <label className="hint" htmlFor={id}>
         {t("acts.forward.label")}
       </label>
@@ -161,7 +163,7 @@ function ForwardForm(props: { onCancel: () => void; onSubmit: (text: string, to:
         <Button variant="quiet" onClick={props.onCancel}>
           {t("acts.cancel")}
         </Button>
-        <Button variant="primary" type="submit" disabled={!to || !text.trim() || busy}>
+        <Button variant="primary" type="submit" disabled={!ready}>
           {t("acts.forward.go")}
         </Button>
       </Actions>

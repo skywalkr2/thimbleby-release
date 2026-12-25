@@ -193,3 +193,29 @@ def test_the_referrers_of_several_projects_are_what_each_one_alone_gave(served):
     for project_id in ids:
         assert together[project_id] == referrers(view, "project", project_id)
     assert together[empty] == [] and ("project", inner) in together[side] and len(together[inner]) == 2
+
+
+def test_reading_a_source_with_no_calendar_entries_reads_no_to_do(served, tmp_path, monkeypatch):
+    """A mailbox, a feed or a folder keeps no calendar entries, so no promise can be due at one: its read, every few
+    minutes, doesn't go over the to-dos to find out."""
+    from engine.entry_rules import Plain
+
+    _client, store = served
+    with store.transaction() as tx:
+        owners = _owner(tx)
+        entry = tx.create(
+            "event", {"title": "Pick up the key", "start": "2026-10-28T09:00", "source": "calendar", "key": "k#1"}, _PM
+        ).id
+        tx.create("action", {"text": "Pick up the key", "status": "open", "owners": owners, "due_event": entry}, _PM)
+        tx.create("action", {"text": "Done before", "status": "done", "owners": owners, "due_event": entry}, _PM)
+        for n in range(40):
+            tx.create("action", {"text": f"Open {n}", "status": "open", "owners": owners}, _PM)
+    cfg = Workspace(tmp_path / "ws").config(env={})
+    real, kinds = store_module._stored, []
+    monkeypatch.setattr(store_module, "_stored", lambda row: kinds.append(row["kind"]) or real(row))
+    assert Plain(store.read(), cfg, "mailbox").promised == set()
+    assert "action" not in kinds
+    # The calendar whose entry a promise is due at still knows it, by the entry's key and its series', from the to-dos
+    # tied to an entry alone.
+    assert Plain(store.read(), cfg, "calendar").promised == {"k#1", "k"}
+    assert kinds.count("action") == 2

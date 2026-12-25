@@ -69,8 +69,8 @@ test("a rule stated in a note shows the four lines and Undo, each overlapping ru
   renderApp(<WhatChanged />);
   const lines = await screen.findByRole("region", { name: "What this rule does" });
   const row = (name: string) => within(lines).getByText(name).closest("div")!;
-  expect(row("Applies to")).toHaveTextContent("to-do project, in Launch reading");
-  expect(row("Doesn't change")).toHaveTextContent("note project");
+  expect(row("Applies to")).toHaveTextContent("to-do side or project, in Launch reading");
+  expect(row("Doesn't change")).toHaveTextContent("note side or project");
   expect(within(row("Overlaps with")).getByRole("link", { name: "Every to-do names a project." }).getAttribute("href")).toMatch(/#records\/rule\/RULE-3$/);
   expect(row("Right now it would change")).toHaveTextContent("2 open items");
   await user.click(within(lines).getByRole("button", { name: "Show the items" }));
@@ -78,6 +78,19 @@ test("a rule stated in a note shows the four lines and Undo, each overlapping ru
   await user.click(await screen.findByRole("button", { name: /More actions for Add the rule/ }));
   await user.click(await screen.findByRole("menuitem", { name: "Undo this" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/CS-1/undo")?.body).toEqual({ ops: [0] }));
+});
+
+test("a rule that took the place of an older one names it, and nothing is named when none went", async () => {
+  const replaced = { read_back: back({ overlaps: [], replaces: [{ id: "RULE-4", name: "one-side", text: "Every to-do has a side." }] }) };
+  fakeApi({ "GET changes": () => [change(replaced)], "GET changes/REQ-1": () => change(replaced) });
+  const view = renderApp(<WhatChanged />);
+  const row = (await screen.findByText("No longer followed")).closest("div")!;
+  expect(within(row).getByRole("link", { name: "Every to-do has a side." }).getAttribute("href")).toMatch(/#records\/rule\/RULE-4$/);
+  view.unmount();
+  fakeApi({ "GET changes": () => [change({ read_back: back() })], "GET changes/REQ-1": () => change({ read_back: back() }) });
+  renderApp(<WhatChanged />);
+  await screen.findByRole("region", { name: "What this rule does" });
+  expect(screen.queryByText("No longer followed")).toBeNull();
 });
 
 test("a rule that matches nothing now says so in words, and one about no record says nothing is counted", async () => {
@@ -136,4 +149,13 @@ test("a held contradiction can keep the old rule, keep both, or narrow the new o
     const sent = calls.filter((c) => c.route === "POST changesets/CS-1/ops/0/rule-answer").map((c) => c.body as { applies_to: { projects: string[] } });
     expect(sent.at(-1)?.applies_to.projects).toEqual(["PRJ-2"]);
   });
+});
+
+test("a rule that stops questions about a record, or runs a check, says so in its read-back", async () => {
+  const read = back({ pauses: { kind: "action", id: "ACT-2", title: "Agree the cover copy", until: "the printer writes back" }, check: "example/has-text" });
+  fakeApi({ "GET changes": () => [change({ read_back: read })], "GET changes/REQ-1": () => change({ read_back: read }) });
+  renderApp(<WhatChanged />);
+  const region = (await screen.findAllByRole("region", { name: "What this rule does" }))[0]!;
+  expect(region.querySelector("[data-pauses]")).toHaveTextContent("It stops questions about 'Agree the cover copy' until the printer writes back.");
+  expect(region.querySelector("[data-check]")).toHaveTextContent("It runs the check 'Has text' on each change, and one that fails waits for you.");
 });

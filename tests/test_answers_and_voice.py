@@ -5,7 +5,8 @@ S-0717, S-0718, S-0720, S-0730). Names and ids come from the fixtures."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -231,6 +232,30 @@ def test_a_todo_whose_quote_states_its_day_is_not_marked(env):
     assert kept["due"] == "2026-12-03" and not kept.get("due_check")
 
 
+@pytest.mark.parametrize(
+    "said, due, check",
+    [
+        ("tomorrow at 5", 1, False),
+        ("on Monday at 14:00", 5, False),
+        ("in a week", 7, False),
+        ("in 3 weeks", 21, False),
+        ("Monday next week", 5, False),
+        ("tomorrow at teatime", 1, False),  # only the time can't be read, so the day alone is compared
+        ("by 9am", 1, True),  # nine had passed when it came, so it is the next day and the person checks it
+    ],
+)
+def test_everyday_words_for_a_day_keep_the_assistants_right_date_firm(env, said, due, check):
+    ws, cfg, store = env
+    cfg.workspace.user.timezone = "America/Los_Angeles"
+    evening = datetime(2026, 11, 18, 20, tzinfo=ZoneInfo("America/Los_Angeles"))  # a Wednesday; Thursday in UTC
+    words = f"Send marketing the jacket copy {said}"
+    request = hand_in(ws, store, note="", pasted=f"{words}.", now=evening).request
+    day = (evening.date() + timedelta(days=due)).isoformat()
+    run(env, request, {"summary": "Recorded it.", "ops": [_todo(words, day, said, cfg)]})
+    kept = _the_todo(store)
+    assert kept["due"] == day and bool(kept.get("due_check")) is check
+
+
 def test_a_todo_whose_due_words_are_in_the_input_keeps_its_day(env):
     ws, cfg, store = env
     words = "Send marketing the jacket copy by Wednesday"
@@ -440,6 +465,25 @@ def test_an_outside_mail_asking_for_a_message_drafts_nothing(env):
     # Run end to end: the draft is refused and no act exists.
     run(env, request, {"summary": "Drafted the message.", "ops": [draft_op(store, cfg)]})
     assert store.read().list("act") == []
+
+
+def test_an_ask_on_a_record_holding_outside_words_may_draft_and_the_draft_waits_for_the_persons_yes(env):
+    from engine.applier import ACT_WAITS
+
+    ws, cfg, store = env
+    with store.transaction() as tx:
+        asked = tx.create(
+            "request",
+            {"task": "ask", "origin": "pm", "state": "running", "note": "Draft a reply", "created_at": store.clock()},
+            _PERSON,
+        ).id
+    # The Ask is the person's, but the record it is opened on was written from a mail, so the run is untrusted.
+    assert refusals(env, asked, "untrusted") == []
+    cs = CHANGESET.validate_python({"ops": [draft_op(store, cfg)]}, context={"op_models": store.plugins.ops})
+    ctx = Context(
+        store, cfg, People(store, cfg), ("act.draft",), Inputs(asked, None, "", "", "untrusted"), actor="assistant"
+    )
+    assert [p.message for p in check(cs, ctx) if p.severity == "hold"] == [ACT_WAITS]
 
 
 # ---- S-0786: the person's own note asking for a message is drafted, not a to-do -------------------------------

@@ -60,8 +60,10 @@ def test_results_are_the_requests_the_whole_read_listed_at_the_edges_of_the_keep
     make_result(store, make_source(ws, store, key="d"), at=NOW - outside)
     make_result(store, make_source(ws, store, key="e"), at=NOW - timedelta(days=days + 40))
     make_result(store, make_source(ws, store, key="f"), at=NOW, dismissed=True)
-    make_result(store, make_source(ws, store, key="g"), at=NOW, state="review")
-    make_result(store, make_source(ws, store, key="h"), at=NOW, ops=[("action.add", "refused", None)])
+    # What waits for an answer, or could not be recorded, is listed with the rest.
+    kept.append(make_result(store, make_source(ws, store, key="g"), at=NOW, state="review")[0])
+    refused = [("action.add", "refused", None)]
+    kept.append(make_result(store, make_source(ws, store, key="h"), at=NOW, ops=refused)[0])
     listed = sorted(r["id"] for r in handled_work.results(ws, store, cfg, NOW))
     assert listed == _reference_results(store, cfg, NOW)
     assert set(kept) <= set(listed) and len(listed) == len(kept)
@@ -146,13 +148,13 @@ def _held(action, status="held", name="action.close"):
     return [{"index": 0, "op": {"op": name, "id": action}, "status": status, "label": "x", "group": "g", "records": []}]
 
 
-def _reference_pending(view, hidden=frozenset()):
+def _reference_pending(view):
     """The earlier read: every change, and every request that has one."""
     changesets = {c.id: c.data for c in view.shared_list("changeset")}
     live = {
         str(r.data["changeset"])
         for r in view.marked("request", "changeset")
-        if r.data.get("changeset") in changesets and not r.data.get("dismissed") and r.id not in hidden
+        if r.data.get("changeset") in changesets and not r.data.get("dismissed")
     }
     return promises.held_endings(changesets, live)
 
@@ -168,10 +170,9 @@ def test_the_endings_that_wait_for_a_keep_are_the_ones_every_change_gave(app):
         _change(tx, "held", _held(_action(tx, "open")), dismissed=True)
         _change(tx, "applied", _held(_action(tx, "open"), status="applied"), request_state="done")
         _change(tx, "undone", _held(_action(tx, "open"), status="undone"), request_state="done")
-        hidden_request, _ = _change(tx, "held", _held(_action(tx, "open")))
+        _change(tx, "held", _held(_action(tx, "open")))
     view = store.read()
     assert promises.pending_endings(view) == _reference_pending(view) and waits in promises.pending_endings(view)
-    assert promises.pending_endings(view, {hidden_request}) == _reference_pending(view, {hidden_request})
     with store.read_scope():
         scoped = store.read()
         assert promises.pending_endings(scoped) == _reference_pending(scoped)
@@ -179,7 +180,7 @@ def test_the_endings_that_wait_for_a_keep_are_the_ones_every_change_gave(app):
         assert promises.pending_endings(scoped) == _reference_pending(scoped)
 
 
-def _reference_unchecked(view, cfg, now):
+def _reference_new(view, cfg, now):
     """What What changed counted before: every request that has a change, filtered in Python."""
     from engine import change_rows, review_batches
     from engine.today_queue import request_project
@@ -192,13 +193,13 @@ def _reference_unchecked(view, cfg, now):
         if not r.data.get("dismissed")
         and r.data["state"] in ("review", "done")
         and r.data.get("changeset")
-        and review_batches.may_wait_for_looks_good(r.data, reviewed.get(r.data["changeset"]))
+        and review_batches.may_be_new(r.data, reviewed.get(r.data["changeset"]))
     ]
     changes = view.get_many("changeset", {r.data["changeset"] for r in mine})
     found = []
     for req in mine:
         cs = changes.get(req.data["changeset"])
-        if cs is None or not review_batches.waits_for_looks_good(req.data, cs.data):
+        if cs is None or not review_batches.is_new(req.data, cs.data):
             continue
         if change_rows.hidden(req.data, cs.data, cfg, since):
             continue
@@ -223,5 +224,5 @@ def test_what_changed_counts_the_requests_the_whole_read_counted(app):
                     )
     view = store.read()
     now = NOW + timedelta(minutes=1)
-    counted = waiting._unchecked(view, cfg, now)
-    assert counted == _reference_unchecked(view, cfg, now) and counted
+    counted = waiting._new_changes(view, cfg, now)
+    assert counted == _reference_new(view, cfg, now) and counted

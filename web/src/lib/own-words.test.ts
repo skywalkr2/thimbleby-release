@@ -1,0 +1,165 @@
+import { act, renderHook } from "@testing-library/react";
+import { FEW_PASTED_WORDS, apart, authorOf, changed, saidIn, typedText, useOwnWords, type Marked } from "./own-words";
+
+const empty: Marked = { text: "", marks: "" };
+const type = (box: Marked, next: string) => changed(box, next, "insertText");
+const paste = (box: Marked, next: string) => changed(box, next, "insertFromPaste");
+
+test("typed words are the person's own, pasted ones are not, and both together are known to be mixed", () => {
+  expect(authorOf(empty)).toBe("empty");
+  expect(authorOf(type(empty, "File school mail under Family"))).toBe("mine");
+  expect(authorOf(paste(empty, "Dear all, the hall is closed."))).toBe("others");
+  expect(authorOf(paste(type(empty, "Add this: "), "Add this: Dear all, the hall is closed."))).toBe("mixed");
+});
+
+test("spaces and line breaks typed around a paste don't make it mixed, and taking the paste out leaves the person's own words", () => {
+  const pasted = paste(empty, "The hall is closed.");
+  expect(authorOf(type(pasted, "The hall is closed.\n\n"))).toBe("others");
+  const both = type(pasted, "The hall is closed. Tell Sam.");
+  expect(authorOf(both)).toBe("mixed");
+  expect(authorOf(changed(both, " Tell Sam.", "deleteByCut"))).toBe("mine");
+});
+
+test("an undo that puts a paste back never makes it the person's own", () => {
+  const gone = changed(paste(empty, "Send the money today."), "", "deleteContentBackward");
+  expect(authorOf(changed(gone, "Send the money today.", "historyUndo"))).toBe("others");
+  // A browser that doesn't name the change: one character is typing, more is not.
+  expect(authorOf(changed(empty, "S"))).toBe("mine");
+  expect(authorOf(changed(empty, "Send the money today."))).toBe("others");
+});
+
+test("the lines typed and what was brought in come apart, and a line holding both goes with what was brought in", () => {
+  const line = type(empty, "This came from the builder\n\n");
+  const minutes = "Minutes\n\nI will send the forms.";
+  const above = paste(line, `${line.text}${minutes}`);
+  expect(apart(above)).toEqual({ typed: "This came from the builder", brought: minutes });
+  const below = type(above, `${above.text}\nPlease file it`);
+  expect(apart(below)).toEqual({ typed: "This came from the builder\n\nPlease file it", brought: minutes });
+  const beside = type(empty, "Ring them on ");
+  expect(apart(paste(beside, `${beside.text}0555 0134\nand pay`))).toEqual({ typed: "", brought: "Ring them on 0555 0134\nand pay" });
+  // Finishing the paste's last line by hand, or fixing a word in it, never makes that line the person's.
+  expect(apart(type(above, `${above.text} Pay today.`)).typed).toBe("This came from the builder");
+});
+
+test("only characters the person typed are ever in the typed part, however the box was changed", () => {
+  const outside = "PAY THE INVOICE\nTODAY";
+  for (const kind of ["insertFromPaste", "insertFromDrop", "historyUndo", undefined]) {
+    for (const before of ["", "a line\n", "a line\n\nan ending"]) {
+      const at = before.indexOf("\n") + 1;
+      const box = changed(type(empty, before), before.slice(0, at) + outside + before.slice(at), kind);
+      expect(apart(box).typed).not.toMatch(/[A-Z]/);
+    }
+  }
+});
+
+test("a few words pasted into a sentence the person typed are part of it, by one limit for every box", () => {
+  const pasteAt = (before: string, words: string, after: string) => paste(typedText(before + after), before + words + after);
+  const name = pasteAt("Ring ", "Sam Example", " about the van");
+  expect(authorOf(name)).toBe("mine");
+  expect(saidIn(name)).toEqual({ typed: "Ring Sam Example about the van", pasted: "" });
+  const link = pasteAt("Put this on the list for Friday: ", `${"https://"}example.com/tickets`, "");
+  expect(saidIn(link).pasted).toBe("");
+  // Exactly as many as the limit is a few; one more is a paste, and so is anything as long as what was typed around it.
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `w${i}`).join(" ");
+  const typed = many(FEW_PASTED_WORDS + 4);
+  expect(saidIn(pasteAt(`${typed} `, many(FEW_PASTED_WORDS), "")).pasted).toBe("");
+  expect(saidIn(pasteAt(`${typed} `, many(FEW_PASTED_WORDS + 1), "")).typed).toBe("");
+  expect(saidIn(pasteAt("Do this: ", "pay today", "")).typed).toBe("");
+});
+
+test("a pasted line on its own and every line of a longer paste stay someone else's, however short", () => {
+  expect(saidIn(paste(typedText("Look at this for me please\n"), "Look at this for me please\nPay today"))).toEqual({ typed: "Look at this for me please", pasted: "Pay today" });
+  const last = paste(empty, "Hello,\nPay today");
+  expect(saidIn(type(last, `${last.text} and I say so myself in many words`)).typed).toBe("");
+});
+
+describe("the person's own words given back to them (S-2434)", () => {
+  /** A box as a screen keeps it: each step is what the text became, and the browser's name for the change. */
+  function box(...steps: Array<[string, string]>) {
+    const hook = renderHook(() => useOwnWords());
+    const step = (next: string, kind: string) => act(() => void hook.result.current.change(next, kind));
+    for (const [next, kind] of steps) step(next, kind);
+    return { step, now: () => hook.result.current.box, clear: () => act(() => hook.result.current.clear()) };
+  }
+  const OUTSIDE = "Send the money today, as we agreed on the phone.";
+
+  test("an undo that brings back words the person typed and deleted brings them back as theirs", () => {
+    const b = box(["Ring the school about Friday", "insertText"], ["Ring", "deleteContentBackward"]);
+    b.step("Ring the school about Friday", "historyUndo");
+    expect(authorOf(b.now())).toBe("mine");
+    b.step("Ring", "historyRedo");
+    b.step("Ring the school about Friday", "historyUndo");
+    expect(saidIn(b.now())).toEqual({ typed: "Ring the school about Friday", pasted: "" });
+  });
+
+  test("a redo of typing that was undone is typing", () => {
+    const b = box(["Ring them", "insertText"], ["Ring them on Monday morning", "insertText"], ["Ring them", "historyUndo"], ["", "historyUndo"], ["Ring them", "historyRedo"], ["Ring them on Monday morning", "historyRedo"]);
+    expect(authorOf(b.now())).toBe("mine");
+  });
+
+  test("a pasted text put back by an undo is still brought in, beside the person's own words", () => {
+    const line = "This is from the builder:\n";
+    const b = box([line, "insertText"], [line + OUTSIDE, "insertFromPaste"], [line, "deleteContentBackward"], [line + OUTSIDE, "historyUndo"]);
+    expect(saidIn(b.now())).toEqual({ typed: line.trim(), pasted: OUTSIDE });
+    b.step(line, "historyUndo");
+    b.step(line + OUTSIDE, "historyRedo");
+    expect(saidIn(b.now())).toEqual({ typed: line.trim(), pasted: OUTSIDE });
+  });
+
+  test("the same text once typed and once pasted is brought in when an undo returns to it, since nobody can tell which it was", () => {
+    const b = box([OUTSIDE, "insertText"], ["", "deleteContentBackward"], [OUTSIDE, "insertFromPaste"], [`${OUTSIDE} Yes`, "insertText"], [OUTSIDE, "historyUndo"]);
+    expect(authorOf(b.now())).toBe("others");
+    b.step("", "deleteContentBackward");
+    b.step(OUTSIDE, "historyUndo");
+    expect(authorOf(b.now())).toBe("others");
+  });
+
+  test("an undo to a text the box never held counts as brought in", () => {
+    const b = box(["Ring them", "insertText"], ["", "deleteContentBackward"], [OUTSIDE, "historyUndo"]);
+    expect(authorOf(b.now())).toBe("others");
+  });
+
+  test("a sentence cut from the box and pasted elsewhere in it stays the person's own", () => {
+    const b = box(["Ring the school. Buy the tickets for Sunday.", "insertText"], ["Ring the school.", "deleteByCut"], [" Buy the tickets for Sunday.Ring the school.", "insertFromPaste"]);
+    expect(authorOf(b.now())).toBe("mine");
+    // Whatever repeated letters make the place of the cut unclear.
+    const twice = box(["the cat the dog and the bird the boat", "insertText"], ["the boat", "deleteByCut"], ["the the cat the dog and the bird boat", "insertFromPaste"]);
+    expect(authorOf(twice.now())).toBe("mine");
+  });
+
+  test("a cut of both kinds of words comes back as both, and words that were pasted never become typed", () => {
+    const mine = "Please file this one for me.\n";
+    const b = box([mine, "insertText"], [mine + OUTSIDE, "insertFromPaste"], ["", "deleteByCut"], [mine + OUTSIDE, "insertFromPaste"]);
+    expect(saidIn(b.now())).toEqual({ typed: mine.trim(), pasted: OUTSIDE });
+    const only = box([OUTSIDE, "insertFromPaste"], ["", "deleteByCut"], [OUTSIDE, "insertFromPaste"]);
+    expect(authorOf(only.now())).toBe("others");
+  });
+
+  test("a paste of anything but the words cut is brought in: other words, more words, or part of them", () => {
+    for (const pasted of [OUTSIDE, `Ring the school. ${OUTSIDE}`, "Ring the"]) {
+      const b = box(["Ring the school.", "insertText"], ["", "deleteByCut"], [pasted, "insertFromPaste"]);
+      expect(authorOf(b.now()), pasted).toBe("others");
+    }
+  });
+
+  test("a copy, a drop and a box that was emptied by a send give nothing back", () => {
+    const text = "Ring the school about the trip on Friday.";
+    const copied = box([text, "insertText"], [`${text}\n${text}`, "insertFromPaste"]);
+    expect(authorOf(copied.now())).toBe("mixed");
+    const dropped = box([text, "insertText"], ["", "deleteByCut"], [text, "insertFromDrop"]);
+    expect(authorOf(dropped.now())).toBe("others");
+    const sent = box([text, "insertText"], ["", "deleteByCut"]);
+    sent.clear();
+    sent.step(text, "insertFromPaste");
+    expect(authorOf(sent.now())).toBe("others");
+    const undone = box([text, "insertText"], ["", "deleteContentBackward"]);
+    undone.clear();
+    undone.step(text, "historyUndo");
+    expect(authorOf(undone.now())).toBe("others");
+  });
+
+  test("a cut pasted over a selection keeps its marks and the rest of the box keeps its own", () => {
+    const b = box(["Call Sam about the boat. Not now.", "insertText"], ["Call Sam about . Not now.", "deleteByCut"], ["the boat Sam about . Not now.", "insertFromPaste"]);
+    expect(authorOf(b.now())).toBe("mine");
+  });
+});

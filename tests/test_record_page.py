@@ -68,6 +68,34 @@ def test_a_project_page_shows_its_open_actions_and_activity(api):
     assert rows[project]["open_actions"] >= 1
 
 
+def edited(client, store, record_id: str, **fields) -> None:
+    body = {"kind": "action", "id": record_id, "fields": fields}
+    done = client.post(
+        "/api/records/edit", json={**body, "read_version": store.read().get("action", record_id).version}
+    )
+    assert done.status_code == 200, done.text
+
+
+def test_each_change_is_an_entry_that_names_every_field_it_changed(api):
+    """Three saves within one minute are three entries, and one save of two fields names both."""
+    client, store = api
+    target = next(a for a in store.read().list("action") if a.data["status"] == "open")
+    other = next(p.id for p in store.read().list("person") if p.id not in {o["person"] for o in target.data["owners"]})
+
+    def told() -> list[tuple[bool, list[str]]]:
+        page = client.get(f"/api/record-pages/{target.id}", params={"kind": "action"}).json()
+        return [(e["by_assistant"], e["fields"]) for e in page["activity"] if e["id"] == target.id and not e["made"]]
+
+    before = told()
+    edited(client, store, target.id, text="Order the printed covers")
+    edited(client, store, target.id, owners=[{"person": other}])
+    edited(client, store, target.id, notes="They need a week.")
+    assert told() == [(False, ["notes"]), (False, ["owners"]), (False, ["text"]), *before]
+    edited(client, store, target.id, text="Order the covers again", notes="They need two weeks.")
+    first, *rest = told()
+    assert sorted(first[1]) == ["notes", "text"] and len(rest) == len(before) + 3
+
+
 def test_people_rows_count_open_items(api):
     client, store = api
     rows = client.get("/api/people").json()
@@ -373,6 +401,17 @@ def test_a_saved_messages_page_loads_read_only_and_a_calendar_entrys_page_loads_
     # A calendar entry's page loads as before, and keeps the fields it could already edit.
     assert client.get("/api/record", params={"kind": "event", "id": entry}).status_code == 200
     assert any(f["editable"] for f in client.get("/api/kinds/event").json()["fields"])
+
+
+def test_a_form_offers_no_field_whose_edit_is_refused(api):
+    """A rule's address and side, and every other field a kind fixes when it is made, change only by other ways."""
+    client, store = api
+    fixed = {kind: set(getattr(model, "fixed_fields", ())) for kind, model in store.plugins.records.items()}
+    assert {"sender", "side"} <= fixed["rule"]
+    for kind, names in fixed.items():
+        answer = client.get(f"/api/kinds/{kind}")
+        if answer.status_code == 200:
+            assert not [f["name"] for f in answer.json()["fields"] if f["editable"] and f["name"] in names], kind
 
 
 def test_the_persons_own_page_leaves_out_a_question_about_a_stopped_connection(api):

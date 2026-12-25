@@ -4,9 +4,9 @@ A save that moves a calendar entry's start or end, moves an open action's due da
 (`supersedes`) queues **one** request, in the same transaction as the change, whether the person made it or the
 assistant made it from an input. The request names the change in `follows`; what moved, before and after, is read back
 from the change's ledger entries. What is tied to the moved record is found here, by code, never by the model: items
-that name the calendar entry or its series, and items on the same project whose words give the old day or repeat the
-replaced fact. The run answers with questions about what the move may have left out of line, a drafted correction
-for anyone an item already reached (it waits for the person and is never sent) and notes.
+that name the calendar entry or its series, and items on the same project (never a side) whose words give the old
+day or repeat the replaced fact. The run answers with questions about what the move may have left out of line, a
+drafted correction for anyone an item already reached (it waits for the person and is never sent) and notes.
 
 A decided action's date or wording is never changed by the run. For each tied action whose date the move affects, it
 asks whoever decides (the action's owner, the person when nobody is named or no link can be carried to the owner)
@@ -28,7 +28,7 @@ from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from engine import areas, provenance
+from engine import areas, provenance, sides
 from engine.language_words import language_words
 from engine.storage.store import WriteContext
 from engine.untrusted import neutralize
@@ -42,8 +42,11 @@ DATED = {"event": ("start", "end"), "action": ("due",)}
 
 _ENGINE = WriteContext(actor="engine", trust="trusted", op="follow_on.queue")
 _CLOSE = WriteContext(actor="engine", trust="trusted", op="follow_on.close")
+_ASK_AGAIN = "question.ask_again"
 
 NOTHING_TIED = "Nothing tied to this needed a change."
+#: Why a question a run asked is closed when what it was about moved again (`settle`).
+REPLACED = "what it was about moved again"
 STALE = "The date was changed again or the change was undone, so there is nothing to bring in line."
 
 
@@ -87,7 +90,10 @@ def is_move(kind: str, version: int, field_name: str | None, before: Any, after:
 def queue(tx: Any, cfg: Any, now: str) -> str | None:
     """Queue the request for the moves this transaction made, inside it. One request however many records moved. Nothing
     is queued when following is off, when nothing moved, when no change wrote the move, or when the change is a
-    follow-on run's own (one hop). Returns the request id."""
+    follow-on run's own (one hop). What an earlier move of the same record left open is closed first, whatever moved
+    it, and asked again when an Undo puts the day back (`settle`). Returns the request id."""
+    if any(version > 1 and f in DATED.get(kind, ()) for kind, _, version, f, *_ in tx.pending):
+        settle(tx, changeset=tx.changeset)
     if not cfg.dispatch.knowledge.follow_on:
         return None
     if not any(is_move(kind, version, f, before, after, op) for kind, _, version, f, before, after, op in tx.pending):
@@ -193,6 +199,86 @@ def _current(view: Any, move: Move) -> bool:
     if found is None:
         return False
     return move.kind == "fact" or found.data.get(move.field) == move.after
+
+
+def about(view: Any, question: Mapping[str, Any], moves: list[Move]) -> tuple[str, str] | None:
+    """The moved record a run's question is about: the only one the run answers, else the one the question says it
+    matters for, by its id or by the id of an action on it. None when it can't be told."""
+    records = list(dict.fromkeys((m.kind, m.record) for m in moves))
+    if len(records) < 2:
+        return records[0] if records else None
+    named = str(question.get("matters_for") or "")
+    found = [r for r in records if _names(named, r[1])]
+    if not found and named:
+        for action in view.list("action"):
+            if not _names(named, action.id):
+                continue
+            for kind, rid in records:
+                moved = view.get(kind, rid)
+                series = moved.data.get("series") if moved is not None and kind == "event" else None
+                if action.data.get("event") == rid or (series and action.data.get("series") == series):
+                    found.append((kind, rid))
+    return found[0] if len(set(found)) == 1 else None
+
+
+def still_asks(view: Any, question: Mapping[str, Any], moves: list[Move]) -> bool:
+    """Whether what a run's question is about is still where the move put it. When it can't be told which of several
+    moved records it is about, it still asks while any of them is. A record that was removed didn't move again."""
+    standing: dict[tuple[str, str], bool] = {}
+    for m in moves:
+        key = (m.kind, m.record)
+        standing[key] = standing.get(key, True) and (view.get(*key) is None or _current(view, m))
+    one = about(view, question, moves)
+    return standing[one] if one is not None else any(standing.values())
+
+
+def was_replaced(question: Mapping[str, Any]) -> bool:
+    """Whether a question was closed because what it was about moved again. Nobody answered or dropped it, so the same
+    words may be asked about the new day."""
+    return question.get("status") == "dropped" and question.get("dropped_reason") == REPLACED
+
+
+def settle(tx: Any, *, changeset: str | None = None) -> int:
+    """Close the questions of a run whose move no longer stands, as replaced, and ask again those closed that way whose
+    move stands again (the later move was undone). One already sent to someone stays: it waits for their answer. One
+    the person asked again themselves is theirs. Returns how many changed."""
+    asked = [q for q in tx.find("question", {"status": "open"})]
+    asked += [q for q in tx.find("question", {"status": "dropped"}) if was_replaced(q.data)]
+    if not asked:
+        return 0
+    made, moves, count = tx.creations("question"), {}, 0
+    for question in asked:
+        request_id = made.get(question.id, (None, None))[1]
+        if request_id is None:
+            continue
+        if request_id not in moves:
+            request = tx.get("request", request_id)
+            follows = request is not None and request.data.get("task") == TASK
+            moves[request_id] = moves_of_request(tx, request.data) if follows else []
+        if not moves[request_id]:
+            continue
+        stands, closed = still_asks(tx, question.data, moves[request_id]), question.data["status"] == "dropped"
+        if stands != closed:
+            continue
+        if closed:
+            changes = {"status": "open", "dropped_reason": None}
+        elif any(e["op"].startswith(_ASK_AGAIN) for e in tx.ledger(kind="question", record_id=question.id)):
+            continue
+        else:
+            changes = {"status": "dropped", "dropped_reason": REPLACED}
+        w = WriteContext(actor="engine", trust="trusted", op="follow_on.settle", changeset=changeset)
+        tx.update("question", question.id, changes, w, read_version=question.version)
+        count += 1
+    return count
+
+
+def settle_now(store: Any) -> int:
+    """`settle` in a change of its own, for a run that finished after its move was replaced and for questions an
+    earlier version only left out of Today. Writes nothing when every question still asks."""
+    if not store.read().find("request", {"task": TASK}):
+        return 0
+    with store.transaction() as tx:
+        return settle(tx)
 
 
 def skip_reason(store: Any, cfg: Any, request: Mapping[str, Any]) -> str | None:
@@ -310,6 +396,13 @@ def _on_project(kind: str, data: Mapping[str, Any], project: str | None) -> bool
     return project in (data.get("projects") or []) if kind == "question" else data.get("project") == project
 
 
+def _ties_on(view: Any, cfg: Any, project: str | None) -> str | None:
+    """The project that may tie records to a moved one: a real project, never a side. A side (Personal, a business) only
+    groups everything filed under it, so two records on it share nothing the move could change; a record on a project
+    below it still ties on that project."""
+    return None if project is None or sides.is_side(view, cfg, project) else project
+
+
 def reached(view: Any, kind: str, data: Mapping[str, Any]) -> list[str]:
     """The ids of the people an action or question already reached: those an action's notice told or a chase followed
     up, and the person a sent question went to."""
@@ -322,9 +415,10 @@ def reached(view: Any, kind: str, data: Mapping[str, Any]) -> list[str]:
 
 def tied_records(view: Any, cfg: Any, moves: list[Move]) -> list[Tied]:
     """The records tied to the moves, at most the configured number: those that name the moved entry or its series
-    first, then those on the moved record's project whose words give the old day (or repeat the replaced fact), then
-    open actions on an entry's project due between its old and new day (the new day included). Each comes with why,
-    once, and the moved records it is tied to; the moved records themselves are never among them."""
+    first, then those on the moved record's project (never a side) whose words give the old day (or repeat the
+    replaced fact), then open actions on an entry's project (never a side) due between its old and new day (the new
+    day included). Each comes with why, once, and the moved records it is tied to; the moved records themselves are
+    never among them."""
     from engine.knowledge_section import topic_share
     from engine.today import zone
 
@@ -365,7 +459,7 @@ def tied_records(view: Any, cfg: Any, moves: list[Move]) -> list[Tied]:
             continue
         old: list[date] = []
         window: tuple[date, date] | None = None
-        project = entry.data.get("project")
+        project = _ties_on(view, cfg, entry.data.get("project"))
         series = entry.data.get("series") if move.kind == "event" else None
         if move.kind == "event":
             for kind, stored in items:
@@ -382,7 +476,7 @@ def tied_records(view: Any, cfg: Any, moves: list[Move]) -> list[Tied]:
                     window = (before, after)
         replaced = view.get("fact", move.after) if move.kind == "fact" else None
         if replaced is not None:
-            project = project or replaced.data.get("project")
+            project = project or _ties_on(view, cfg, replaced.data.get("project"))
             for kind, stored in items:
                 data = stored.data
                 if replaced.data.get("event") and data.get("event") == replaced.data["event"] and kind != "fact":

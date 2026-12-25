@@ -23,6 +23,8 @@ from tests.conftest import DEMO_B, fixture_records
 from tests.test_knowledge_records import request as make_request
 
 _PM = WriteContext("pm", "trusted", "test")
+# An entry the assistant made from an earlier mail: a later mail moves it at once (one the person made would wait).
+_MADE = WriteContext("engine", "untrusted", "test.made")
 PROJECT = fixture_records(DEMO_B, "project")[0]["id"]
 OLD_START, OLD_END = "2026-11-16T14:00:00+00:00", "2026-11-16T15:00:00+00:00"
 NEW_START, NEW_END = "2026-11-17T15:00:00+00:00", "2026-11-17T16:00:00+00:00"
@@ -40,10 +42,10 @@ def env(tmp_path):
     set_responder(None)
 
 
-def entry(store, **more) -> str:
+def entry(store, w=_MADE, **more) -> str:
     fields = {"title": "Walkthrough", "start": OLD_START, "end": OLD_END, "project": PROJECT, "trust": "trusted"}
     with store.transaction() as tx:
-        return tx.create("event", {**fields, **more}, _PM).id
+        return tx.create("event", {**fields, **more}, w).id
 
 
 def set_op(entry_id, **more) -> dict:
@@ -161,7 +163,7 @@ def test_a_refused_move_changes_nothing_and_queues_nothing(env):
 
 def test_the_packet_lists_an_entrys_end_with_its_start_so_a_move_can_name_both(env):
     _, cfg, store = env
-    found = entry(store)
+    found = entry(store, _PM)
     section = _calendar_section(store, cfg, date(2026, 10, 14))
     assert f"{found} Walkthrough ({OLD_START} to {OLD_END})" in section
 

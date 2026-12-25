@@ -34,13 +34,20 @@ class Drain:
         self.during: dict[int, object] = {}  # after the n-th request, something to do (hand in a note)
         monkeypatch.setattr(worker_module, "process", self.process)
 
+    def wait(self, seconds: float) -> None:
+        """Time that passes with the computer awake: the watchdog looks at the clock all the while, as in the app."""
+        ends = self.mono[0] + seconds
+        while self.mono[0] < ends:
+            self.mono[0] = min(ends, self.mono[0] + self.worker.WATCHDOG_CHECK_SECONDS)
+            self.worker.awake()
+
     def process(self, ws, store, cfg, router, request_id, now=None, started=None, **_how):
         self.ran.append(request_id)
         self.seen.append((request_id, self.worker.stuck_since(self.mono[0])))
         with store.transaction() as tx:
             current = tx.get("request", request_id)
             tx.update("request", request_id, {"state": "done"}, _DONE, read_version=current.version)
-        self.mono[0] += STEP_SECONDS
+        self.wait(STEP_SECONDS)
         self.clock.move(seconds=STEP_SECONDS)
         if (todo := self.during.pop(len(self.ran), None)) is not None:
             todo()
@@ -132,7 +139,7 @@ def test_a_step_that_stops_moving_is_the_one_stuck_state_and_it_clears_when_the_
     stalled: list[object] = []
 
     def hang() -> None:  # the second request takes past the check-in limit
-        drain.mono[0] += limit + 60
+        drain.wait(limit + 60)
         stalled.append(drain.worker.stuck_since(drain.mono[0]))
         state = next(s for s in drain.worker.loop_states(drain.mono[0]) if s["loop"] == "requests")
         stalled.append(state["stalled"])
@@ -170,7 +177,7 @@ def test_a_stall_that_only_a_restart_clears_repeats_no_finished_request(drain, e
             if stuck_on:
                 break
             release.wait(0.05)
-        drain.mono[0] += drain.cfg.steward.background_stuck_after_minutes * 60 + 60
+        drain.wait(drain.cfg.steward.background_stuck_after_minutes * 60 + 60)
         assert drain.worker.stuck_since(drain.mono[0]) is not None  # the one actionable state
         # The restart: a new process puts back what the stop left running, then works through the queue.
         queued, held = requeue_interrupted(drain.store)
@@ -243,7 +250,7 @@ def test_a_jobs_pass_reading_many_sources_moves_on_with_each_and_is_never_stalle
     seen: list[object] = []
 
     def slow(*_args, **_kwargs):
-        drain.mono[0] += each
+        drain.wait(each)
         seen.append(worker.stuck_since(drain.mono[0]))
         return SimpleNamespace(new=[], changed=[], removed=[], taken_in=[], outcome="read")
 
@@ -317,7 +324,7 @@ def test_held_sorting_runs_again_when_its_accounts_return_and_never_at_every_tur
         drain.mono[0] += 1
         drain.turn()
     assert len(tried) == before
-    drain.mono[0] += drain.worker.SORT_RETRY_SECONDS
+    drain.wait(drain.worker.SORT_RETRY_SECONDS)
     drain.turn()
     assert len(tried) == before + 1  # an hour passed with nothing visible changing: tried once more
 

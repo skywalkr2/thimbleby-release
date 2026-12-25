@@ -93,3 +93,69 @@ test("each line of the header's reading section spans the section at every width
   }
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+// S-1273: with older mail still waiting and held by the spending limit, the header is never "All good", Today says why and until
+// when once (its own line, with Raise the limit), and the notice beside it says only how many are left. The status, the queue
+// and the notice are served by the test.
+test("older mail held by the spending limit: the header is not All good, the wait is said once, and the notice counts what is left", async ({ page }) => {
+  const until = new Date(Date.parse(momentAt) + 3_600_000).toISOString();
+  const LIMIT = { ...base, key: "limit", group: "risk", kind: "limit", text: "day", count: 30, until };
+  const held = { phase: "held", held: [{ source: "src-a", label: "Your inbox", why: "limit", until }], queued: [], partial: [] };
+  await page.route("**/api/status", async (route) => {
+    const real = (await (await route.fetch()).json()) as { assistant: Record<string, unknown> };
+    return route.fulfill({ json: { ...real, assistant: { ...real.assistant, reading: held } } });
+  });
+  await page.route("**/api/today/queue", (route) => route.fulfill({ json: [LIMIT] }));
+  await page.route("**/api/today/agenda", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/today/learning", (route) => route.fulfill({ json: { active: true, state: "held", read: 3, of: 9, reason: "limit", until, left: 30 } }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openScreen(page, "today");
+  const notice = page.locator("[data-learning-notice]");
+  await expect(notice).toContainText("still learning from your older mail: 30 messages left.");
+  await expect(notice).not.toContainText("spending limit is reached");
+  await expect(notice).not.toContainText("is read for the days you chose");
+  await expect(page.locator('[data-queue-line="limit"]')).toContainText("30 tasks are waiting for the budget");
+  await expect(page.locator('[data-queue-line="limit"]').getByRole("button", { name: "Raise the limit" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Raise the limit" })).toHaveCount(1);
+  await expect(page.getByRole("banner").getByRole("button", { name: /^App status: All good/ })).toHaveCount(0);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+// A read of older mail the person started can be stopped where its progress shows (S-1545): the account's card on Connections offers
+// "Stop reading older mail", which acts at once, says that what was read stays, and has Undo. The source list is served by the test,
+// with one account whose older mail is being read; the stop and its Undo are answered by the test too.
+test("an account's card offers to stop reading its older mail, which acts at once with Undo", async ({ page }) => {
+  const posted: string[] = [];
+  await page.route("**/api/watch", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const real = (await (await route.fetch()).json()) as Record<string, unknown>[];
+    const inbox = {
+      ...real[0],
+      id: "src-older",
+      label: "Your inbox",
+      reads: ["mail"],
+      enabled: true,
+      account: "reader@example.com",
+      reading: { phase: "reading", taken: 40, about: 400 },
+      older_read: { kind: "reading", at: null, gave_up: false, taken: 40, tries: 0, about: 400 },
+    };
+    return route.fulfill({ json: [inbox] });
+  });
+  await page.route("**/api/watch/src-older/older-read/stop**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    posted.push(path);
+    return route.fulfill({ json: { stopped: !path.endsWith("/undo"), requests: 3 } });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openScreen(page, "settings/connections");
+
+  const line = page.locator('[data-older-read="src-older"]');
+  await expect(line).toContainText("Reading older mail: 40 of about 400.");
+  await line.getByRole("button", { name: "Stop reading older mail from Your inbox" }).click();
+  await expect(page.getByText("Stopped reading older mail from Your inbox. What was already read stays.")).toBeVisible();
+  expect(posted).toEqual([expect.stringMatching(/\/older-read\/stop$/)]);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => posted.length).toBe(2);
+  expect(posted[1]).toMatch(/\/older-read\/stop\/undo$/);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

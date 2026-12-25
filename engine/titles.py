@@ -18,6 +18,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from engine.intake import part_names
+from engine.mail_addresses import name_and_address
 from engine.names import People
 
 # How far into an input its header lines and first meaningful line are looked for.
@@ -45,6 +47,8 @@ class Title:
     #: For work the app started: its kind of task (an AI task kind id) and what it is about, in the record's own words.
     task: str | None = None
     subject: str = ""
+    #: The address it came from, when nobody known has it: whoever writes chooses the name.
+    address: str | None = None
 
 
 def title_for(
@@ -71,7 +75,7 @@ def title_for(
         return _topic(assistant, head() if callable(head) else head, skipping, min_words)
 
     if source is None:
-        note = request.get("note") or ""
+        note = request.get("note") or part_names(request)
         if request.get("task") == "action-work":
             # The drafting of a to-do is titled by that to-do.
             return Title("task", None, None, assistant, "action-work", subject)
@@ -86,14 +90,17 @@ def title_for(
     if watched:
         sender = watched.get("author")
         person, shown = _who(sender, people)
-        return Title(watched_kind or "change", person, shown, _clean_subject(source.get("title") or "") or topic_from())
+        words = _clean_subject(source.get("title") or "") or topic_from()
+        return Title(watched_kind or "change", person, shown, words, address=_beside(sender, person, shown))
     if source.get("trust") == "trusted":
         # The words typed to answer a question are the person's answer, though they are kept as a note.
         return Title("answer" if source.get("kind") == ANSWER_NOTE else "note", None, None, topic_from())
     headers = _headers(head() if callable(head) else head)
     if "from" in headers or "subject" in headers:
-        person, shown = _who(headers.get("from"), people)
-        return Title("email", person, shown, _clean_subject(headers.get("subject", "")) or topic_from())
+        sender = headers.get("from")
+        person, shown = _who(sender, people)
+        words = _clean_subject(headers.get("subject", "")) or topic_from()
+        return Title("email", person, shown, words, address=_beside(sender, person, shown))
     return Title("pasted", None, None, topic_from())
 
 
@@ -189,12 +196,21 @@ def _who(sender: str | None, people: People) -> tuple[str | None, str | None]:
     return answers[sender]
 
 
+def _beside(sender: str | None, person: str | None, shown: str | None) -> str | None:
+    """The address to show beside a sender's name, when the sender is nobody known. None for someone known, and for a
+    sender already shown as their address."""
+    address = name_and_address(sender or "")[1].strip()
+    return address if person is None and "@" in address and address != shown else None
+
+
 def _who_of(sender: str, people: People) -> tuple[str | None, str | None]:
     name = _ADDRESS.sub(" ", sender).strip().strip('"').strip() or sender.strip()
     # An address a person can be reached at says who on its own, whatever title or spelling the name is written with.
     if "@" in sender and (by_address := people.resolve(sender)).status == "ok" and by_address.person:
         return by_address.person, name
-    resolved = people.resolve(name)
+    # The name alone says who only when no address is given, or the person of that name is saved with none.
+    address = name_and_address(sender)[1].strip()
+    resolved = people.resolve(f"{name} <{address}>" if "@" in address and "@" not in name else name)
     if resolved.status == "ok" and resolved.person:
         return resolved.person, name
     # A bare address names the service or the person it belongs to, never the address itself.

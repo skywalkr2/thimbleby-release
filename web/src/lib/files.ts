@@ -32,3 +32,14 @@ export function useAcceptWords() {
     return t("addfile.accepts_some", { types: list, max });
   };
 }
+
+/** The kinds of file a file kind can take, as a sentence a wrong pick can act on: "Documents, pictures and sound files can." */
+export function useCanWords() {
+  const { t } = useWords();
+  return (types: string[]): string => {
+    const groups = new Set(types.map(fileGroup));
+    const named = ["document", "picture", "sound", "font"].filter((g) => groups.has(g as ReturnType<typeof fileGroup>)).map((g) => t(`media.group.${g}.plural`));
+    const list = named.length < 2 ? named.join("") : t("media.list", { first: named.slice(0, -1).join(", "), last: named[named.length - 1] });
+    return t("addfile.can", { types: list });
+  };
+}

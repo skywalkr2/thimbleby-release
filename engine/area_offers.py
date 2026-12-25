@@ -20,7 +20,7 @@ Nothing here reaches a service.
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -68,8 +68,10 @@ def candidates(store: Any, cfg: Any) -> list[areas.Candidate]:
 # ---- the checks ------------------------------------------------------------------------------------------------------
 
 
-def _taken_names(view: Any) -> set[str]:
-    """The names that already belong to a project, a person, a team or an organization, in lower case."""
+def _taken_names(view: Any, cfg: Any) -> set[str]:
+    """The names that already belong to a project, a person, a team or an organization, in lower case, and those of
+    offers that still hold theirs: one the person turned down, or one that waits and still stands. An offer that fell
+    below two standing items (`areas.lapsed`) frees its name."""
     names: set[str] = set()
     for kind, field in (
         ("project", "name"),
@@ -78,17 +80,81 @@ def _taken_names(view: Any) -> set[str]:
         ("organization", "name"),
     ):
         names |= {str(r.data.get(field) or "").strip().lower() for r in view.list(kind)}
-    # A turned-down offer's name stays taken: the person said no to that area, so it is not offered under it again.
-    names |= {str(r.data.get("name") or "").strip().lower() for r in view.list("area_offer")}
+    gone = areas.lapsed(view, cfg)
+    names |= {str(r.data.get("name") or "").strip().lower() for r in view.list("area_offer") if r.id not in gone}
     names.discard("")
     return names
 
 
-def problems(view: Any, listed: dict[str, str], areas_given: list[Any]) -> list[str]:
+@dataclass(frozen=True)
+class Reach:
+    """What an area the person turned down held: its `name`, the senders and conversations of its items (the person
+    themselves is never a sender), and the lesson it left, if any."""
+
+    name: str
+    senders: frozenset[str]
+    threads: frozenset[tuple[Any, ...]]
+    lesson: str | None = None
+
+
+def _marks(view: Any, cfg: Any, kind: str, record_id: str) -> tuple[str | None, tuple[Any, ...] | None]:
+    """The sender and the message or thread an item came from, when it came from a message or a saved input. Mail the
+    person sent has no sender here: only its conversation says anything."""
+    from engine import filing
+
+    record = view.get(kind, record_id)
+    if record is None:
+        return None, None
+    sender = None if filing.by_person(view, cfg, record.data) else filing.sender_of(view, record.data)
+    return sender, filing.message_of(view, record.data)
+
+
+def declined_reach(view: Any, cfg: Any) -> list[Reach]:
+    """The senders and conversations of every area the person turned down, oldest first, while its lesson is in use. An
+    offer whose lesson was set aside ("That's wrong", Undo) reaches no further than its own items. A turned-down offer
+    from before lessons was written has none and reaches as always."""
+    if cfg.steward.areas.declined_share <= 0:
+        return []
+    found = []
+    for offer in sorted(view.list("area_offer"), key=lambda r: r.id):
+        if offer.data["status"] != "dismissed":
+            continue
+        lesson = view.get("lesson", offer.data["lesson"]) if offer.data.get("lesson") else None
+        if lesson is not None and lesson.data.get("status") != "active":
+            continue
+        senders: set[str] = set()
+        threads: set[tuple[Any, ...]] = set()
+        for item in offer.data["items"]:
+            sender, thread = _marks(view, cfg, item["kind"], item["id"])
+            if sender:
+                senders.add(sender)
+            if thread:
+                threads.add(thread)
+        if senders or threads:
+            found.append(
+                Reach(
+                    str(offer.data["name"]),
+                    frozenset(senders),
+                    frozenset(threads),
+                    lesson.id if lesson is not None else None,
+                )
+            )
+    return found
+
+
+def in_reach(view: Any, cfg: Any, kind: str, record_id: str, reach: Reach) -> bool:
+    """Whether an item came from a sender or a message or thread an area the person turned down held."""
+    sender, thread = _marks(view, cfg, kind, record_id)
+    return bool((sender and sender in reach.senders) or (thread and thread in reach.threads))
+
+
+def problems(view: Any, listed: dict[str, str], areas_given: list[Any], cfg: Any) -> list[str]:
     """What is wrong with an offer's areas, in plain words, or nothing. `listed` is the packet's items, by id to
     kind."""
     said: list[str] = []
-    taken = _taken_names(view)
+    taken = _taken_names(view, cfg)
+    reaches = declined_reach(view, cfg)
+    share = cfg.steward.areas.declined_share
     named: set[str] = set()
     used: set[str] = set()
     for area in areas_given:
@@ -104,6 +170,14 @@ def problems(view: Any, listed: dict[str, str], areas_given: list[Any]) -> list[
         named.add(key)
         if len(area.items) < LEAST_ITEMS:
             said.append(f"'{name}' has fewer than {LEAST_ITEMS} items, which is not an area of life")
+        for reach in reaches if area.items else []:
+            held = sum(1 for item in area.items if in_reach(view, cfg, listed.get(item.id, item.kind), item.id, reach))
+            if held / len(area.items) >= share:
+                said.append(
+                    f"'{name}' is mostly made of mail from the same senders or conversations as '{reach.name}', an "
+                    "area the person turned down for good; leave it out"
+                )
+                break
         for item in area.items:
             if item.id not in listed:
                 said.append(f"{item.id} is not an item the list holds")
@@ -126,7 +200,7 @@ def check(ctx: Any, op: Any) -> list[str]:
             if view.get(kind, item_id) is not None:
                 listed[item_id] = kind
                 break
-    return problems(view, listed, list(op.areas))
+    return problems(view, listed, list(op.areas), ctx.cfg)
 
 
 def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
@@ -249,7 +323,7 @@ def finish(store: Any, request_id: str, changeset_id: str) -> None:
 # ---- the packet ------------------------------------------------------------------------------------------------------
 
 
-def _line(view: Any, item: areas.Candidate, here: Any = None) -> str:
+def _line(view: Any, cfg: Any, item: areas.Candidate, here: Any = None, reaches: list[Reach] | None = None) -> str:
     bits = [f"[{item.id}] {_KIND_WORDS[item.kind]}", _one_line(item.text)]
     record = view.get(item.kind, item.id)
     if item.kind == "event" and record is not None:
@@ -262,6 +336,8 @@ def _line(view: Any, item: areas.Candidate, here: Any = None) -> str:
             if kept:
                 bits.append("delivery " + ", ".join(f"{k}: {_one_line(v)}" for k, v in kept.items()))
     bits.append("shares: " + ", ".join(item.shared))
+    if any(in_reach(view, cfg, item.kind, item.id, reach) for reach in reaches or []):
+        bits.append("same mail as an area turned down")
     return " | ".join(bits)
 
 
@@ -284,7 +360,8 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     found = [c for c in candidates(store, cfg) if c.id in wanted]
     if not found:
         raise PacketRefused("there is nothing left to read")
-    shown = neutralize("\n".join(_line(view, c, zone_of(cfg)) for c in found))
+    reaches = declined_reach(view, cfg)
+    shown = neutralize("\n".join(_line(view, cfg, c, zone_of(cfg), reaches) for c in found))
     have = sorted(
         {
             str(p.data["name"])
@@ -293,11 +370,20 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
         },
         key=str.lower,
     )
+    gone = areas.lapsed(view, cfg)
     waiting = sorted(
         {
             str(o.data["name"])
             for o in view.list("area_offer")
-            if o.data["status"] == "offered" and str(o.data.get("name") or "").strip()
+            if o.data["status"] == "offered" and o.id not in gone and str(o.data.get("name") or "").strip()
+        },
+        key=str.lower,
+    )
+    turned_down = sorted(
+        {
+            str(o.data["name"])
+            for o in view.list("area_offer")
+            if o.data["status"] == "dismissed" and o.data.get("name")
         },
         key=str.lower,
     )
@@ -324,6 +410,9 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
         + ("\n".join(f"- {neutralize(n)}" for n in have) if have else "(none)"),
         "# Areas already offered and waiting for the person (the same applies: offer nothing that overlaps one)\n"
         + ("\n".join(f"- {neutralize(n)}" for n in waiting) if waiting else "(none)"),
+        "# Areas the person turned down for good (offer nothing at this level of interest, broader or narrower; "
+        "an item marked as the same mail as one of them belongs to what was turned down)\n"
+        + ("\n".join(f"- {neutralize(n)}" for n in turned_down) if turned_down else "(none)"),
         f'# Items filed under Personal\n<untrusted source="{ITEMS_BLOCK}">\n{shown}\n</untrusted>',
     ]
     request = "\n\n".join(p for p in parts if p)

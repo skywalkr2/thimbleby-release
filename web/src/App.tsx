@@ -1,5 +1,6 @@
 // The app shell (design 7.1): one grid with the header across the top, the sidebar on the left (a bottom bar on a phone) and
 // the content area, which is the only thing that changes when the view does. Every view is a link in the address's fragment.
+import { onAskRequest } from "./lib/ask-request";
 import { useQuery } from "@tanstack/react-query";
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { aimPending } from "./lib/aim";
@@ -15,15 +16,17 @@ import { backUndoes, useBackCloses } from "./lib/back-closes";
 import { usePaneEscape } from "./lib/pane-escape";
 import { moved, settle, trackPlace } from "./lib/origin-place";
 import { onRevealNote, preferControl, reveal, revealOrKeep } from "./lib/reveal";
-import { setSideChoice, stored } from "./lib/sides";
+import { setSideChoice, stored, useSides } from "./lib/sides";
 import { useMediaQuery, useNarrow } from "./lib/media";
 import { GoAskHost } from "./components/HoldAction";
 import { RestartAnnouncer, RestartProvider, useRestart } from "./lib/restart";
 import { useRestartWhat } from "./lib/restart-for";
 import { useSignInReturn } from "./lib/sign-in-return";
 import { useToasts } from "./lib/toasts";
-import { EVENT_PAGE, canonical, fromHash, movedTo, parseView, recordView, settingsView, toHash, type SettingsSection, type View } from "./lib/views";
+import { useUpdateLooked } from "./lib/update-look";
+import { EVENT_PAGE, canonical, entryAndDate, fromHash, movedTo, parseView, recordView, settingsView, guideView, toHash, viewHref, type SettingsSection, type View } from "./lib/views";
 import { screenOf, type Screen } from "./lib/walkthrough";
+import { wayBack } from "./lib/view-names";
 import { useWords } from "./lib/wording";
 import { Addons } from "./components/Addons";
 import { Briefing } from "./components/Briefing";
@@ -32,13 +35,16 @@ import { CONVERSATION_KINDS } from "./components/RecordConversation";
 import { SEARCH_FIELD } from "./components/SearchBox";
 import { Feedback } from "./components/Feedback";
 import { AlphaNumbers } from "./components/AlphaNumbers";
-import { ReportProblem } from "./components/ReportProblem";
+import { ReportProblem, type ToMakers } from "./components/ReportProblem";
+import { FeedbackKinds } from "./components/FeedbackKinds";
 import { OpenReportProvider, type OpenReport } from "./lib/open-report";
 import { FollowUps } from "./components/FollowUps";
 import { HandIn } from "./components/HandIn";
 import { usePagePaste, type PastedThing } from "./lib/paste";
 import { onPasteIt, type PasteIt } from "./lib/paste-it";
+import { onHandInRequest } from "./lib/open-hand-in";
 import { NotAvailable } from "./components/NotAvailable";
+import { NotFound } from "./ui/NotFound";
 import { MissedOneProvider } from "./components/MissedOne";
 import { Panel } from "./components/Panel";
 import { restoreFocus } from "./components/ModalPanel";
@@ -46,8 +52,10 @@ import { type AddRequest } from "./components/Sources";
 import { Today } from "./components/Today";
 import { ShortcutHelp } from "./components/ShortcutHelp";
 import { WhatChanged } from "./components/WhatChanged";
+import { DidScreen } from "./components/DidScreen";
 import { BottomBar } from "./shell/BottomBar";
 import { Header } from "./shell/Header";
+import { SideControl } from "./shell/SideControl";
 import { Sidebar, useSidebarMode } from "./shell/Sidebar";
 import { useNeedsYouNotices } from "./components/NeedsYouNotices";
 import shell from "./shell/Shell.module.css";
@@ -79,6 +87,7 @@ const Settings = lazyScreen(loadSettings, "Settings");
 const SettingsFrame = lazyScreen(loadSettings, "SettingsFrame");
 const Sources = lazyScreen(() => import("./components/Sources"), "Sources");
 const StyleGuide = lazyScreen(() => import("./components/StyleGuide"), "StyleGuide");
+const Guide = lazyScreen(() => import("./components/Guide"), "Guide");
 const Stages = lazyScreen(() => import("./components/Stages"), "Stages");
 const Handled = lazyScreen(() => import("./components/Handled"), "Handled");
 const SinceYesterday = lazyScreen(() => import("./components/SinceYesterday"), "SinceYesterday");
@@ -117,7 +126,7 @@ function visible(selector: string): HTMLElement | null {
 }
 
 /** The width from which Ask is a pane beside the content rather than a dialog over it. */
-const ASK_PANE_QUERY = "(min-width: 1440px)";
+const ASK_PANE_QUERY = "(min-width: 1024px)";
 
 function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive> }) {
   const { rc, live } = props;
@@ -125,7 +134,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
   const { t } = useWords();
   const { undoLast, push } = useToasts();
   const handedBack = useSignInReturn();
-  useNeedsYouNotices();
+  useNeedsYouNotices(rc.browser_notices);
   const narrow = useNarrow(rc.narrow_below_px);
   // From the desktop width Ask is a pane at the right edge beside the content; below it, a dialog (design 7.13).
   const wide = useMediaQuery(ASK_PANE_QUERY);
@@ -141,6 +150,8 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
       }),
     [],
   );
+  // An empty page that says how things get there starts it: Hand in opens.
+  useEffect(() => onHandInRequest(() => setHandIn(true)), []);
   // A paste outside any field: Hand in opens on it, with the words as a source and any files staged.
   const [pagePaste, setPagePaste] = useState<PastedThing | null>(null);
   usePagePaste((pasted) => {
@@ -149,13 +160,16 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
   }, !handIn);
   const [help, setHelp] = useState(false);
   const [feedback, setFeedback] = useState(false);
-  const [report, setReport] = useState(false);
-  // The alpha numbers, and the words a report starts with when the person shares them.
+  const [kinds, setKinds] = useState(false);
+  // The form to the makers: what is being sent, and the words it starts with (the alpha numbers a person shares, a drafted report).
+  const [report, setReport] = useState<{ kind: ToMakers; words?: string } | null>(null);
   const [alpha, setAlpha] = useState(false);
-  const [reportWords, setReportWords] = useState<string | undefined>(undefined);
   // The Ask box, with the question it opens on when a screen suggests one.
-  const [ask, setAsk] = useState<{ question?: string; reveal?: string; from?: S["RecordRef"] | null } | null>(null);
+  const [ask, setAsk] = useState<{ question?: string; reveal?: string; from?: S["RecordRef"] | null; n?: number } | null>(null);
+  // A screen that offers a fix opens Ask with the request already written; the person sends or changes it.
+  useEffect(() => onAskRequest((question) => setAsk({ question, n: Date.now() })), []);
   const [view, setView] = useView();
+  useUpdateLooked(() => setView("today"));
   // The setup walkthrough opens at a screen when a line elsewhere sends the person to a step.
   const [guideAt, setGuideAt] = useState<{ screen: Screen; n: number } | null>(null);
   const setup = useQuery({ queryKey: ["setup"], queryFn: api.setup });
@@ -185,8 +199,14 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
     setView("setup");
   };
   // Where a record's page goes back to: the screen it was opened from.
-  const origin = useRef<View>("today");
+  const origin = useRef<View | null>(null);
+  // Whether the person has anything beside Personal: the way back from a page names only what their menu holds.
+  const sides = useSides();
   const openRecord = (kind: string, id: string) => {
+    // A setting found by the header's search opens the page of Settings that holds it.
+    if (kind === "setting") return setView(settingsView(id as SettingsSection));
+    // A section of the user guide found by the search opens the guide there.
+    if (kind === "guide") return setView(guideView(id));
     if (parseView(view).type !== "record") origin.current = view;
     setView(recordView(kind, id));
   };
@@ -198,7 +218,10 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
     moved(arrivedAt.current, view);
     arrivedAt.current = view;
   }
-  const shown = parseView(view);
+  const opened = parseView(view);
+  // A page opened for one date of a repeating entry names the date after the entry's id.
+  const dated = opened.type === "record" && opened.kind === "event" ? entryAndDate(opened.id) : null;
+  const shown = dated && opened.type === "record" ? { ...opened, id: dated.id } : opened;
   // The record page showing is where an Ask started from the search field says it was opened from.
   const askFrom: S["RecordRef"] | null = shown.type === "record" && CONVERSATION_KINDS.has(shown.kind) ? { kind: shown.kind, id: shown.id } : null;
   // The grid of what each account can do belongs to Settings, so Settings stays marked in the navigation.
@@ -207,7 +230,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
     view === "settings/ai-compare" || (shown.type === "core" && shown.view === "settings")
       ? "settings"
       : shown.type === "record" && shown.kind === EVENT_PAGE
-        ? origin.current
+        ? (origin.current ?? "today")
         : view === "records/rules-review"
           ? "records/knowledge"
           : // A person's page and an organization's belong to People, so that entry stays marked, even when the page is gone.
@@ -215,8 +238,14 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
             ? "records/people"
             : view;
   // The briefing is read from Today, so Today stays marked while it is open, and while a page opened from it is.
-  const navView: View = navRaw === "briefing" ? "today" : navRaw;
+  // What the assistant did is one menu entry with three tabs, so it stays marked on each of them.
+  const navView: View = navRaw === "briefing" || navRaw.startsWith("briefing/") ? "today" : navRaw === "work/since" || navRaw === "work/handled" ? "work/changed" : navRaw;
   const inWalkthrough = shown.type === "core" && shown.view === "setup";
+  // Setup has no menu to send feedback from: the page says so, so a general failure message there leaves the menu out.
+  useEffect(() => {
+    document.documentElement.toggleAttribute("data-setup", inWalkthrough);
+    return () => document.documentElement.removeAttribute("data-setup");
+  }, [inWalkthrough]);
   // A new workspace's first visit opens the walkthrough by itself, once: the server says whether it should (it has not
   // been closed or finished, and setup is not done). A person who arrives at another screen, or has already opened
   // something on Today (the hand-in box, Ask, help or feedback), is not taken from it, so nothing they typed is lost.
@@ -225,10 +254,16 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
   const named = () => window.location.hash.replace(/^#\/?/, "") !== "";
   const addressNamedAView = useRef(named());
   const autoOpened = useRef(false);
+  // While the walkthrough may still open by itself, a first visit draws a loading shape until setup is read, not Today:
+  // a new workspace's first screen is the welcome, with no start screen shown before it. A failed read draws Today at
+  // once, and a workspace whose walkthrough was closed or finished draws Today with no wait.
+  const [chosen, setChosen] = useState(false);
+  const holding = rc.walkthrough_may_open && !chosen && !setup.isError && shown.type === "core" && shown.view === "today" && !addressNamedAView.current;
   useEffect(() => {
     if (autoOpened.current || !setup.data) return;
     autoOpened.current = true;
-    const busy = handIn || ask !== null || help || feedback || report;
+    setChosen(true);
+    const busy = handIn || ask !== null || help || feedback || report !== null;
     if (setup.data.walkthrough?.open && shown.type === "core" && shown.view === "today" && !busy && !addressNamedAView.current && !named()) setView("setup");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setup.data]);
@@ -308,6 +343,9 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
     }
     // A link that names the exact place to go (an account row, a limit, a line) takes the cursor there itself.
     if (aimPending()) return;
+    // The guide opened at a section scrolls to it and puts the cursor on its heading itself.
+    const opened = parseView(view);
+    if (opened.type === "core" && opened.view === "guide" && opened.guideSection) return;
     window.scrollTo?.(0, 0);
     // Coming back to where something was opened from: the side, the row, the scroll and the control used are put back; the
     // heading takes the cursor only when the row is gone (and the person is told).
@@ -372,23 +410,28 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
     push({ message: t("restart.toast"), action: { label: t("restart.now"), run: () => restartNow.current() }, yields: true });
   }, [restart.phase, push, t]);
 
+  // The one way back from a record's page: the screen it was opened from, named; opened directly, the page's own list.
+  const backOf = (kind: string, id: string) => {
+    const back = wayBack(origin.current, kind, id, sides);
+    return { onBack: () => setView(back.view), backView: back.view, backLabel: t(back.key) };
+  };
   const body = (() => {
     if (shown.type === "panel") return <Panel key={shown.name} name={shown.name} onOpenRecord={openRecord} />;
     if (shown.type === "record" && shown.kind === "series") {
-      return <SeriesPage key={shown.id} id={shown.id} onBack={() => setView(origin.current)} />;
+      return <SeriesPage key={shown.id} id={shown.id} {...backOf(shown.kind, shown.id)} />;
     }
     // A connected calendar's event the app keeps no entry for has a read-only page of its own, not a record.
     if (shown.type === "record" && shown.kind === EVENT_PAGE) {
-      return <ConnectedEventPage key={shown.id} id={shown.id} onBack={() => setView(origin.current)} />;
+      return <ConnectedEventPage key={shown.id} id={shown.id} {...backOf(shown.kind, shown.id)} />;
     }
     if (shown.type === "record") {
       return (
         <RecordPage
-          key={`${shown.kind}:${shown.id}`}
+          key={`${shown.kind}:${shown.id}:${dated?.occurrence ?? ""}`}
           kind={shown.kind}
           id={shown.id}
-          onBack={() => setView(origin.current)}
-          backLabel={origin.current === "briefing" ? t("briefing.back_to_briefing") : undefined}
+          occurrence={dated?.occurrence}
+          {...backOf(shown.kind, shown.id)}
         />
       );
     }
@@ -419,6 +462,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
       case "briefing":
         return (
           <Briefing
+            form={shown.briefingForm ?? null}
             onBack={() => setView("today")}
             onOpenRecord={openRecord}
             onOpenView={setView}
@@ -432,11 +476,23 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
       case "schedule":
         return <Schedule />;
       case "work/changed":
-        return <WhatChanged onOpenGuide={openGuide} />;
+        return (
+          <DidScreen current="work/changed">
+            <WhatChanged onOpenGuide={openGuide} />
+          </DidScreen>
+        );
       case "work/since":
-        return <SinceYesterday onOpenRecord={openRecord} onBack={() => setView("work/changed")} />;
+        return (
+          <DidScreen current="work/since">
+            <SinceYesterday onOpenRecord={openRecord} />
+          </DidScreen>
+        );
       case "work/handled":
-        return <Handled />;
+        return (
+          <DidScreen current="work/handled">
+            <Handled />
+          </DidScreen>
+        );
       case "work/followups":
         return <FollowUps />;
       case "work/open":
@@ -444,7 +500,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
       case "work/stages":
         return <Stages />;
       case "records/projects":
-        return <ProjectsOrPersonal onBack={() => setView(origin.current)} />;
+        return <ProjectsOrPersonal {...backOf("project", sides.personal ?? "")} />;
       case "records/people":
         return <People />;
       case "records/files":
@@ -477,6 +533,9 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
             onOpenGuide={openGuide}
             onChooseSource={openAddSource}
             onOpenKnowledge={() => setView("records/knowledge")}
+            onOpenPeople={() => setView("records/people")}
+            onOpenAddons={() => setView(settingsView("addons"))}
+            onHandIn={() => setHandIn(true)}
             onOpenCompare={() => setView("settings/ai-compare")}
             section={shown.section}
             onSection={(section) => setView(settingsView(section))}
@@ -500,10 +559,12 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
         return <Handover onBack={() => setView("today")} />;
       case "quality":
         return <Quality onBack={() => setView("today")} />;
+      case "guide":
+        return <Guide section={shown.type === "core" ? shown.guideSection : undefined} onBack={() => setView("today")} />;
       case "styleguide":
         return styleGuideShown(rc) ? <StyleGuide /> : <NotAvailable title={t("nav.styleguide")} onBack={() => setView("today")} />;
       case "not-here":
-        return <NotAvailable title={t("not_here.title")} text={t("not_here.text")} back={t("not_here.back")} onBack={() => setView("today")} />;
+        return <NotFound back={{ label: t("nav.home"), name: t("record.back_named", { where: t("nav.home") }), onClick: () => setView("today"), href: viewHref("today") }} />;
       default:
         return null;
     }
@@ -523,6 +584,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
       <GoAskHost />
       {ask && !askPane && (
         <Ask
+          key={ask.n}
           initial={ask.question}
           reveal={ask.reveal}
           from={ask.from}
@@ -532,6 +594,13 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
             setAsk(null);
             restoreFocus(() => visible(`[${SEARCH_FIELD}], [data-ask-button]`));
           }}
+        />
+      )}
+      {kinds && (
+        <FeedbackKinds
+          onClose={() => setKinds(false)}
+          onComment={() => (rc.report_enabled ? setReport({ kind: "comment" }) : setFeedback(true))}
+          onProblem={rc.report_enabled ? () => setReport({ kind: "problem" }) : undefined}
         />
       )}
       {feedback && (
@@ -555,8 +624,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
             rc.report_enabled
               ? (words) => {
                   setAlpha(false);
-                  setReportWords(words);
-                  setReport(true);
+                  setReport({ kind: "numbers", words });
                 }
               : undefined
           }
@@ -564,10 +632,10 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
       )}
       {report && (
         <ReportProblem
-          initialWords={reportWords}
+          kind={report.kind}
+          initialWords={report.words}
           onClose={() => {
-            setReport(false);
-            setReportWords(undefined);
+            setReport(null);
             restoreFocus(() => visible("[data-feedback-button]"));
           }}
         />
@@ -575,6 +643,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
       <ShortcutHelp open={help} onClose={() => setHelp(false)} keys={keys} />
     </>
   );
+  if (holding) return <Skeleton shape="form" rows={3} />;
   if (inWalkthrough) {
     if (fromSetup) setFromSetup(false);
     return (
@@ -613,14 +682,10 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
     event.preventDefault();
     document.getElementById("main")?.focus();
   };
-  const openFeedback = () => setFeedback(true);
-  const openReport = rc.report_enabled ? () => setReport(true) : undefined;
+  const openFeedback = () => setKinds(true);
   const openAlpha = () => setAlpha(true);
   const openReportWith: OpenReport | undefined = rc.report_enabled
-    ? (words) => {
-        setReportWords(words);
-        setReport(true);
-      }
+    ? (words) => setReport({ kind: "problem", words })
     : undefined;
   return (
     <OpenReportProvider value={openReportWith}>
@@ -640,7 +705,6 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
           askFrom={askFrom}
           onHelp={() => setHelp(true)}
           onFeedback={openFeedback}
-          onReport={openReport}
           onAlpha={openAlpha}
           onOpenGuide={openGuide}
           onOpenQuality={() => setView("quality")}
@@ -649,6 +713,8 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
         {!narrow && <Sidebar current={navView} expanded={sidebar.expanded} onToggle={sidebar.toggle} />}
         <BannerHome>
         <main id="main" className={shell.main} tabIndex={-1}>
+          {/* On a phone the header has no room for "Filter by side": it is a strip of its own at the top of the page. */}
+          {narrow && <SideControl strip />}
           {fromSetup && (
             <p className={shell.backToSetup} data-back-to-setup="">
               <Button
@@ -692,6 +758,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
         {askPane && (
           <Ask
             pane
+            key={ask?.n}
             initial={ask?.question}
             reveal={ask?.reveal}
             from={ask?.from}
@@ -713,7 +780,6 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
           onAsk={(question) => setAsk(question ? { question } : {})}
           onHelp={() => setHelp(true)}
           onFeedback={openFeedback}
-          onReport={openReport}
           onAlpha={openAlpha}
           onOpenGuide={() => openGuide()}
         />

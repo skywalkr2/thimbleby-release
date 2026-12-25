@@ -23,9 +23,9 @@ def build_since_router(ws: Workspace, cfg: Config, store: Store, events: Events,
     @r.get("/since-yesterday")
     def since() -> SinceYesterdayView:
         """What the assistant or a rule did since the start of yesterday (or the last time the list was opened, when
-        that is later), newest first, one entry for each record."""
+        that is later), newest first, one entry for each record: what Today's line counts, read the same way."""
         people = People(store, cfg)
-        plan = since_yesterday.build(ws, store.read(), cfg, people, worker.now())
+        plan = since_yesterday.listed(ws, store.read(), cfg, people, worker.now())
         return SinceYesterdayView(
             as_of=plan.until,
             since=plan.since,
@@ -45,7 +45,7 @@ def build_since_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         """The person opened the list as it was drawn at `until`: everything made up to then counts as seen, and Today's
         line goes until something new happens."""
         since_yesterday.mark_seen(store, cfg, body.until)
-        events.changed()
+        events.wrote()
         return Ok(ok="seen")
 
     return r

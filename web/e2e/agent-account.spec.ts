@@ -9,6 +9,7 @@ import { expect } from "@playwright/test";
 import { test } from "./test";
 import { choose } from "./choose";
 import { pressStart, showSteps, turnOnAndGoOn } from "./journey-helpers";
+import { pasteIn } from "./paste-in";
 
 const LOADED = { timeout: 60_000 };
 const offset = Number(process.env.PW_PORT_OFFSET) || 0;
@@ -29,9 +30,29 @@ test("S-1136, S-1137: a command-line account added in setup is ready on every sc
   await expect(main.getByRole("heading", { level: 2, name: "What it's for" })).toBeVisible(LOADED);
   await main.getByRole("button", { name: "Continue" }).click();
   await expect(main.getByRole("heading", { level: 2, name: "Your AI account" })).toBeVisible(LOADED);
+  // With no key yet, the ways that cost nothing come first, whole at a laptop's and a phone's width.
+  const free = main.locator("[data-free-ways]");
+  await expect(free.getByRole("button")).toHaveCount(2);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const sideways = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(sideways, `no sideways scroll at ${width}px`).toBeLessThanOrEqual(0);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/setup-ai-${width}.png` });
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
   await main.getByRole("radio", { name: /Something else/ }).check();
   await main.getByRole("button", { name: /^An app or program/ }).click();
-  await main.getByRole("radio", { name: /^Another command-line agent/ }).check();
+  // The last card of a long list: the cursor on it is clear of the step's footer, never under it.
+  const agentCard = main.getByRole("radio", { name: /^Another command-line agent/ });
+  await agentCard.focus();
+  const clear = await agentCard.evaluate((radio) => {
+    const card = radio.closest("[data-radio-card]")!.getBoundingClientRect();
+    return { card: Math.round(card.bottom), footer: Math.round(document.querySelector("[data-step-footer]")!.getBoundingClientRect().top) };
+  });
+  console.log(`MEASURE the last card's bottom ${clear.card}, the step footer's top ${clear.footer}`);
+  expect(clear.card, "the card the cursor is on is above the footer").toBeLessThanOrEqual(clear.footer);
+  // Choosing a kind puts its own form in the list's place, so the card is gone once it is pressed.
+  await agentCard.click();
   await main.locator("#ai-command").fill(info.agent_command);
   await main.locator("#ai-model").fill("stand-in");
   await choose(main.locator("#ai-agent-billing"), "A subscription: a run costs nothing more");
@@ -70,20 +91,20 @@ test("S-1136, S-1137: a command-line account added in setup is ready on every sc
   await page.getByRole("button", { name: "Hand something in" }).first().click();
   const drawer = page.getByRole("dialog", { name: "Hand something in" });
   const note = `Ask the printer for the proof copies by Friday (${Date.now()})`;
-  await drawer.getByLabel("Paste or type it here").fill(note);
+  await pasteIn(drawer.getByLabel("Paste or type it here"), note);
   // S-1196: the form says private, and why, in the same word and the same reason the stopped line then gives.
   await expect(drawer).toContainText("isn't allowed to see private material yet", LOADED);
   await expect(drawer).toContainText("It counts as private because it is on the Personal side.", LOADED);
   await expect(drawer).not.toContainText("No AI account is set up");
-  const sent = page.waitForResponse((r) => r.url().endsWith("/api/handin") && r.request().method() === "POST");
+  const sent = page.waitForResponse((r) => r.url().endsWith("/api/handin/sheet") && r.request().method() === "POST");
   await drawer.getByRole("button", { name: "Hand in", exact: true }).click();
   const request = ((await (await sent).json()) as { request: string }).request;
-  // The run stops: Today's line names the account and the kind of material, and its one action names the source.
+  // The run stops: Today's line names the account and the kind of material, and its one action lets that account see it.
   const stopped = page.locator(`[data-queue-line="refused"]`);
   await expect(stopped).toContainText("isn't allowed to see private material, so nothing was changed.", LOADED);
   await expect(stopped).toContainText("It counts as private because it is on the Personal side.", LOADED);
   await expect(stopped).not.toContainText("confidential");
-  const allow = stopped.getByRole("button", { name: /^Let .+ see private material, such as “Ask the printer for the proof copies by Friday/ });
+  const allow = stopped.getByRole("button", { name: /^Let .+ see private material, such as “.+”$/ });
   await expect(allow).toBeVisible();
   await expect(stopped.getByRole("button", { name: "Try again" })).toHaveCount(0);
   await allow.click();
@@ -93,6 +114,7 @@ test("S-1136, S-1137: a command-line account added in setup is ready on every sc
   await page.evaluate(() => void (window.location.hash = "work/changed"));
   const review = page.locator(`[data-row][data-choice="${request}"]`);
   await expect(review).toBeVisible(LOADED);
-  const listed = (await (await page.request.get("api/changes")).json()) as Array<{ id: string; source_title: string | null }>;
-  expect(listed.find((c) => c.id === request)?.source_title).toBe(note);
+  const listed = (await (await page.request.get("api/changes")).json()) as Array<{ id: string; note: string | null; source_title: string | null }>;
+  // What was pasted is the material of the hand-in, never the person's own note.
+  expect(listed.find((c) => c.id === request)).toMatchObject({ source_title: note, note: null });
 });

@@ -11,4 +11,18 @@
 .sideLine { min-width: 0; }
 .sideLine h3 { margin: 0 0 var(--space-1); font-size: var(--text-md); overflow-wrap: anywhere; }
 .dateLine { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; min-width: 0; }
-.dateLine input { flex: 1 1 10rem; min-width: 0; }
+.dateLine input { min-width: 0; }
+
+/* Fields are as wide as what they hold: a list about 24 characters, a short box about 60, side by side where the form is wide. */
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 24ch), 24ch)); column-gap: var(--space-4); min-width: 0; }
+.shortBox { width: min(100%, 60ch); }
+.shortBox input, .shortBox textarea { width: 100%; }
+.roleLine input { max-width: 60ch; }
+/* One date is one line: the kind, month and day side by side, an optional year, and a small Remove at the end. */
+.dateRow { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.dateKind { flex: 0 1 15ch; min-width: 12ch; }
+.dateName { flex: 0 1 20ch; min-width: 10ch; }
+.dateMonth { flex: 0 1 16ch; min-width: 12ch; }
+.dateDay { flex: 0 1 9ch; min-width: 8ch; }
+.dateYear { flex: 0 1 12ch; min-width: 10ch; }
+.dateLine .dateName { flex: 0 1 20ch; }

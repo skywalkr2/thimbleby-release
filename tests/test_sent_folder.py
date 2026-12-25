@@ -94,6 +94,7 @@ def test_a_mailbox_source_offers_its_folders_with_the_sent_one_marked_and_what_i
         "sent": "Sent Items",
         "taken": ["INBOX"],
         "listed": True,
+        "spelled": {},
         "reason": None,
     }
     assert c.get(f"{api}/watch/nope/folders").status_code == 404

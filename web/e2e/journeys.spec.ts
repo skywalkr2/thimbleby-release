@@ -10,7 +10,8 @@ import { expect, type Locator } from "@playwright/test";
 import { test } from "./test";
 import { screenReady } from "./open-screen";
 import { choose } from "./choose";
-import { collectProblems, connectedAgain, dismissToasts, fakeAddress, openView, openBatches, pressStart, visit, type Info, type Requests, FIRST_SCREEN, pickFolder, leaveOut, continueBackups } from "./journey-helpers";
+import { collectProblems, connectedAgain, dismissToasts, fakeAddress, openView, nothingToApprove, openWork, pressStart, visit, type Info, type Requests, FIRST_SCREEN, pickFolder, leaveOut, continueBackups } from "./journey-helpers";
+import { pasteIn } from "./paste-in";
 
 const FAKE = fakeAddress("JOURNEY_FAKE_PORT", 8790);
 
@@ -45,9 +46,9 @@ test.describe.serial("journeys", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Getting started" })).toBeVisible(FIRST_SCREEN);
     await expect(page.getByText("About 10–20 minutes. You can stop and come back.")).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Views" })).toHaveCount(0);
-    // It opens on Welcome: what the app does, what I'll need, and Start. It is no step, so there is no list of steps yet.
-    await expect(page.getByRole("heading", { level: 2, name: "Welcome", exact: true })).toBeVisible();
-    await expect(page.getByRole("navigation", { name: "Setup steps" })).toHaveCount(0);
+    // It opens on one first screen: a short welcome, then my name and time zone, with the list of steps beside it.
+    await expect(page.getByRole("heading", { level: 2, name: "You", exact: true })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Setup steps" })).toBeVisible();
     await visit(page);
     await pressStart(page);
 
@@ -57,7 +58,7 @@ test.describe.serial("journeys", () => {
     await expect(main.getByRole("heading", { level: 2, name: "You" })).toBeVisible();
     await main.getByLabel("Your full name").fill(info.people[0]);
     await expect(main.getByLabel("Your time zone")).toBeVisible();
-    await expect(main.getByLabel("Workspace name")).toHaveCount(0);
+    await expect(main.getByLabel("Name at the top of the menu")).toHaveCount(0);
     // The assistant is introduced by name, with Rename; the name isn't a box until I ask to change it.
     await expect(main.getByText("Your assistant is called Reginald.")).toBeVisible();
     await expect(main.getByLabel("Your assistant's name")).toHaveCount(0);
@@ -82,7 +83,7 @@ test.describe.serial("journeys", () => {
     await expect(main.getByText(/It asks you before anything over/)).toBeVisible();
     await main.getByRole("radio", { name: /Something else/ }).check();
     await main.getByRole("button", { name: /^Another service/ }).click();
-    await main.getByLabel(/^Another service/).check();
+    await main.getByLabel(/^Another service/).click();
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
@@ -171,22 +172,22 @@ test.describe.serial("journeys", () => {
     await visit(page);
 
     // The assistant's work waits behind "N new · Show" while the cursor is in the queue, so the list doesn't move under it.
-    // The batch needs no decision, so it is not a line of Today: Handled for you lists it (design 7.7, 7.20).
+    // What was done needs no decision, so it is not a line of Today: the line under the heading leads to it, with how much is new.
     await expect(page.locator('[data-queue-line="review"]')).toHaveCount(0);
-    const review = await openBatches(page);
-    await expect(review).toHaveCount(1, { timeout: 20_000 });
-    await expect(review.getByRole("button", { name: "Look over", exact: true })).toBeVisible();
+    await expect(page.locator("[data-what-was-done]").getByRole("link", { name: /^What .+ did \(1 new\)$/ })).toBeVisible({ timeout: 20_000 });
+    const work = await openWork(page);
+    await expect(work).toHaveCount(1, { timeout: 20_000 });
     expect((await requests()).work).toBe(1);
     await visit(page);
 
-    // Look over opens what needs a look under its row on Handled: nothing is marked seen, and each thing
-    // the assistant did is one line with Correct. My own words filed the action, and nothing asks who owns it.
-    await review.getByRole("button", { name: "Look over", exact: true }).click();
+    // My note's row opens in place into each step, with its own way back, and nothing in it asks to be kept. My own words filed
+    // the action, and nothing asks who owns it.
+    await work.getByRole("button", { name: /^What .+ did \(\d+\)/ }).click();
     await expect(page).toHaveURL(/#work\/handled$/);
-    const opened = review;
-    await expect(opened.getByText(/Send the venue list/).first()).toBeVisible();
-    await expect(opened.getByRole("button", { name: /^Correct: / }).first()).toBeVisible();
-    await expect(opened.getByRole("button", { name: /^Keep (it|all \d+)$/ })).toBeVisible();
+    const steps = work.locator("[data-handled-result] [data-item]");
+    await expect(steps.filter({ hasText: /Send the venue list/ }).first()).toBeVisible();
+    await expect(steps.first().getByRole("button", { name: /^Undo/ })).toBeVisible();
+    await nothingToApprove(page);
     await expect(page.getByText("Who owns this?")).toHaveCount(0);
     await visit(page);
     await expect(page.getByText(/stopped, see why below/)).toHaveCount(0);
@@ -206,8 +207,9 @@ test.describe.serial("journeys", () => {
     await openView(page, "Connections");
     await expect(page.getByRole("heading", { level: 2, name: "Connections" })).toBeVisible();
     await page.getByRole("button", { name: /Add mail, calendar or folder/ }).first().click();
-    await page.getByRole("radio", { name: /^A folder on this computer/ }).check();
-    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("radio", { name: /^A folder/ }).click();
+    // Choosing a card is the step; Continue is only there for a kind that was already chosen.
+    if ((await page.getByRole("button", { name: "Continue" }).count()) > 0) await page.getByRole("button", { name: "Continue" }).click();
     await page.getByLabel("Folder", { exact: true }).fill(info.source_folder);
     // With no name typed, the connection is named after what it reads: the folder's own name.
     const name = info.source_folder.split(/[\\/]/).filter(Boolean).pop() ?? "";
@@ -254,8 +256,8 @@ test.describe.serial("journeys", () => {
     await openView(page, "To-dos and questions");
     await expect(page.getByText(/^Book the venue\b/).first()).toBeVisible({ timeout: 20_000 });
     // The item that arrived is on What changed, named for the file.
-    await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: /^What changed/ }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible();
+    await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: /^What .+ did/ }).click();
+    await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible();
     await expect(page.getByText(/folder-note\.txt/).first()).toBeVisible();
     await visit(page);
   });
@@ -296,8 +298,8 @@ test.describe.serial("journeys", () => {
     // I hand in someone else's words; the result is a line on Today, and its card is read on What changed.
     const handIn = async (text: string) => {
       // Leaving Today first, so a line answered there (it stays until the person moves on) is gone when Today opens again.
-      await page.getByRole("link", { name: /^What changed/ }).first().click();
-      await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible();
+      await page.getByRole("link", { name: /^What .+ did/ }).first().click();
+      await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible();
       await expect(page.locator("main [data-skeleton]")).toHaveCount(0);
       // The changes already listed, so the one just handed in is found by what is new, whatever else (a lesson from a
       // correction) is listed above it.
@@ -305,17 +307,18 @@ test.describe.serial("journeys", () => {
       const known = (await json<{ id: string }[]>("api/changes")).map((c) => c.id);
       await page.getByRole("link", { name: /^Today/ }).first().click();
       await page.getByRole("button", { name: "Hand something in" }).first().click();
-      await page.getByLabel("Paste or type it here").fill(text);
+      // What came in from someone else, so it is brought in as a paste is, not typed.
+      await pasteIn(page.getByLabel("Paste or type it here"), text);
       await page.getByRole("button", { name: "Hand in", exact: true }).click();
       // The change is Handled's when it needs no decision (design 7.7), so it is waited for by what the server lists.
       await expect
         .poll(async () => (await json<{ id: string }[]>("api/changes")).some((c) => !known.includes(c.id)), { timeout: 30_000 })
         .toBe(true);
-      await page.getByRole("link", { name: /^What changed/ }).first().click();
+      await page.getByRole("link", { name: /^What .+ did/ }).first().click();
       // The change just handed in is the one that was not listed before.
       // Choosing the line shows the whole change in the detail pane beside the list, which is what the steps read.
       const fresh = known.filter(Boolean).map((id) => `:not([data-choice="${id}"])`).join("");
-      const line = page.getByRole("main").locator(`[data-row-list] > li[data-row]${fresh}`).filter({ hasText: /unchecked|filed/i }).first();
+      const line = page.getByRole("main").locator(`[data-row-list] > li[data-row]${fresh}`).filter({ has: page.locator("[data-state-mark]", { hasText: /^\s*(New|Done|Saved)\s*$/ }) }).first();
       await expect(line).toBeVisible({ timeout: 30_000 });
       const expander = line.locator("[data-expander]").first();
       if ((await expander.getAttribute("aria-expanded")) !== "true") await expander.click();
@@ -560,8 +563,8 @@ test.describe.serial("journeys", () => {
     // Install puts it in place and the app takes it in by itself (the person's install is their word for it): the waiting
     // notice names the add-on, nothing asks for a restart, and it is not turned on.
     // Install first shows what the add-on will ask for; its own Install goes on.
-    await row.getByRole("button", { name: "Install Example panel" }).click();
-    await page.getByRole("dialog", { name: "Before you install Example panel" }).getByRole("button", { name: "Install" }).click();
+    await row.getByRole("button", { name: "Add Example panel" }).click();
+    await page.getByRole("dialog", { name: "Before you add Example panel" }).getByRole("button", { name: "Add" }).click();
     const notices = page.getByRole("region", { name: "Notifications" });
     await expect(notices.getByText("Example panel is ready.")).toBeVisible({ timeout: 90_000 });
     expect(existsSync(join(String(info.install_target), "journey_panel"))).toBe(true);
@@ -571,11 +574,9 @@ test.describe.serial("journeys", () => {
     await connectedAgain(page);
     await visit(page);
 
-    // It is listed under Installed, off; turning it on is taken in the same way, with no restart to choose. (Available leaves
-    // out what is installed.)
-    await page.getByRole("tab", { name: "Installed" }).click();
+    // It is listed as Installed, off; turning it on is taken in the same way, with no restart to choose.
     const onList = page.locator("[data-row-list] > li", { hasText: "Example panel" });
-    await expect(onList.getByText("Off", { exact: true }).first()).toBeVisible();
+    await expect(onList.getByText("Installed · Off", { exact: true }).first()).toBeVisible();
     await onList.getByRole("button", { name: "Turn on Example panel" }).click();
     // Taken in when its screen reaches the sidebar, below.
     await expect(page.getByRole("button", { name: "Restart now" })).toHaveCount(0);
@@ -594,7 +595,6 @@ test.describe.serial("journeys", () => {
     // It is on, and its menu offers Remove all the same (S-0362: Remove was hidden until the add-on was off). Remove turns it off
     // and removes it in one step, and asks first, saying so, because Undo can't bring it back; Cancel leaves it on.
     await openView(page, "Add-ons");
-    await page.getByRole("tab", { name: "Installed" }).click();
     const installed = page.locator("[data-row-list] > li", { hasText: "Example panel" });
     await expect(installed.getByRole("button", { name: "Turn off Example panel" })).toBeVisible();
     await installed.getByRole("button", { name: "More actions for Example panel" }).click();
@@ -618,18 +618,15 @@ test.describe.serial("journeys", () => {
     await connectedAgain(page);
     await expect(page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Example overview" })).toHaveCount(0);
     await openView(page, "Add-ons");
-    await page.getByRole("tab", { name: "Installed" }).click();
 
-    // Removed: the row is gone from Installed, the files are gone from the place the app installs into, and the
+    // Removed: it is no longer marked Installed, the files are gone from the place the app installs into, and the
     // catalog offers it again.
-    await expect(page.locator("[data-row-list] > li", { hasText: "Example panel" })).toHaveCount(0);
+    await expect(page.locator("[data-row-list] > li", { hasText: "Example panel" }).getByText(/^Installed/)).toHaveCount(0);
     expect(existsSync(join(String(info.install_target), "journey_panel"))).toBe(false);
     await page.reload();
-    await page.getByRole("tab", { name: "Installed" }).click();
-    await expect(page.locator("[data-row-list] > li", { hasText: "Example panel" })).toHaveCount(0);
-    await page.getByRole("tab", { name: "Available" }).click();
+    await expect(page.locator("[data-row-list] > li", { hasText: "Example panel" }).getByText(/^Installed/)).toHaveCount(0);
     await expect(
-      page.locator("[data-row-list] > li", { hasText: "Example panel" }).getByRole("button", { name: "Install Example panel" }),
+      page.locator("[data-row-list] > li", { hasText: "Example panel" }).getByRole("button", { name: "Add Example panel" }),
     ).toBeVisible();
     await visit(page);
 

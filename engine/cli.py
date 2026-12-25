@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -16,8 +17,6 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from engine import gc_policy
 from engine.config import ConfigError
 from engine.config import current as config_current
@@ -28,7 +27,7 @@ from engine.local_guards import local_address_problem, local_origin
 from engine.made_up import made_up_hidden
 from engine.state_file import write_whole
 from engine.storage import Store, StoreError
-from engine.storage.export import commit_export, export_data, import_data
+from engine.storage.export import commit_export, export_data, import_data, values_left_out
 from engine.storage.lease import Lease, LeaseHeld
 from engine.workspace import Workspace, WorkspaceError, init_workspace, resolve
 from engine.yaml_load import load_yaml
@@ -121,6 +120,10 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument(
         "--sync", type=Path, help="a synced folder that already holds the workspace: set this computer up from it"
     )
+    sp.add_argument(
+        "--key",
+        help="with --sync: where this computer keeps the backup key the folder is locked with (env:NAME or file:/path)",
+    )
     sp.set_defaults(func=cmd_init)
 
     sp = sub.add_parser(
@@ -154,6 +157,12 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--version", default=None)
     sp.set_defaults(func=cmd_update_step)
 
+    sp = sub.add_parser("check-secure-connection", help=argparse.SUPPRESS)
+    sp.add_argument("host")
+    sp.add_argument("port", type=int)
+    sp.add_argument("--trust", type=Path, default=None)
+    sp.set_defaults(func=cmd_check_secure_connection)
+
     sp = sub.add_parser("restore", help="make a new workspace from one dated backup folder")
     sp.add_argument("--backup", type=Path, required=True, help="the dated backup folder (it holds the database)")
     sp.add_argument("path", type=Path, help="the new workspace folder; it must not hold any files")
@@ -161,11 +170,22 @@ def _parser() -> argparse.ArgumentParser:
         "--key",
         help="for an encrypted backup, where its key is kept: env:NAME or file:/path (asked for when left out)",
     )
+    sp.add_argument(
+        "--files-only",
+        action="store_true",
+        help="only open an encrypted backup's files into the folder, without making a workspace of them",
+    )
     sp.set_defaults(func=cmd_restore)
 
     sp = sub.add_parser("export", help="write the readable export to data/ and commit it")
     ws_arg(sp)
     sp.add_argument("--no-commit", action="store_true")
+    sp.add_argument(
+        "--with-secrets",
+        action="store_true",
+        help="also write the passwords, codes and account numbers the app recognizes in the records (left out "
+        "otherwise; the next export takes them out of the files again)",
+    )
     sp.set_defaults(func=cmd_export)
 
     sp = sub.add_parser("import", help="load an export into an empty workspace database")
@@ -372,6 +392,9 @@ def cmd_init(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    if args.key and args.sync is None:
+        print("thimbleby: --key goes with --sync, to open a synced folder locked with a backup key.", file=sys.stderr)
+        return 1
     ws = init_workspace(
         args.path,
         template=args.template,
@@ -382,18 +405,22 @@ def cmd_init(args: argparse.Namespace) -> int:
         personal=args.sync is None,
     )
     if args.sync is not None:
+        from engine.config.yaml_edit import set_key
         from engine.handover import Refused, open_workspace
 
-        storage = load_yaml((ws.config_dir / "storage.yaml").read_text(encoding="utf-8")) or {}
-        storage.setdefault("sync", {})["folder"] = str(args.sync.expanduser().resolve())
-        write_whole(ws.config_dir / "storage.yaml", yaml.safe_dump(storage, sort_keys=False))
+        storage = (ws.config_dir / "storage.yaml").read_text(encoding="utf-8")
+        storage = set_key(storage, ["sync", "folder"], str(args.sync.expanduser().resolve()))
+        if args.key:
+            storage = set_key(storage, ["backups", "encrypt"], args.key)
+        write_whole(ws.config_dir / "storage.yaml", storage)
         try:
             opened = open_workspace(ws, ws.config())
         except Refused as err:
             print(f"thimbleby: {err}", file=sys.stderr)
             return 1
         if opened.action not in ("loaded", "first"):
-            print(f"thimbleby: the synced folder couldn't be loaded. {opened.message}", file=sys.stderr)
+            hint = " Give --key with where the backup key is kept (env:NAME or file:/path)." if not args.key else ""
+            print(f"thimbleby: the synced folder couldn't be loaded. {opened.message}{hint}", file=sys.stderr)
             return 1
         from engine.handover import release
 
@@ -413,10 +440,11 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_restore(args: argparse.Namespace) -> int:
-    from engine.backup import KeyNeeded, RestoreError, restore_backup
+    from engine.backup import SIGN_INS_NOTE, KeyNeeded, RestoreError, open_files, restore_backup
     from engine.secrets import SecretError, resolve_secret
 
     key = None
+    bring: Callable[..., Any] = open_files if args.files_only else restore_backup
     if args.key:
         try:
             key = resolve_secret(args.key)
@@ -425,21 +453,25 @@ def cmd_restore(args: argparse.Namespace) -> int:
             return 1
     try:
         try:
-            restored = restore_backup(args.backup, args.path, key)
+            restored = bring(args.backup, args.path, key)
         except KeyNeeded as err:
             if key is not None or not sys.stdin.isatty():
                 print(f"thimbleby: {err} Give --key with where it is kept (env:NAME or file:/path).", file=sys.stderr)
                 return 1
             import getpass
 
-            restored = restore_backup(args.backup, args.path, getpass.getpass("Key for this backup: "))
+            restored = bring(args.backup, args.path, getpass.getpass("Key for this backup: "))
     except RestoreError as err:
         print(f"thimbleby: {err}", file=sys.stderr)
         return 1
+    if args.files_only:
+        print(f"Opened {restored} files into {args.path}. The backup was not changed.")
+        return 0
     root = restored.workspace.root
     print(f"Restored {restored.records} records ({restored.ledger} changes in the log) into {root}")
     if restored.note:
         print(restored.note)
+    print(SIGN_INS_NOTE)
     print("The backup was not changed.")
     if notice := temp_folder_notice(root, system_temp_roots()):
         print(notice, file=sys.stderr)
@@ -622,6 +654,20 @@ def cmd_update(args: argparse.Namespace) -> int:
     return update_checkout(repo_root(), run_command, shutil.which, workspaces=update_workspaces(args.workspace))
 
 
+def cmd_check_secure_connection(args: argparse.Namespace) -> int:
+    """Open one secure connection as the app's mail connections do and print the server's greeting: how a build check,
+    or a person helping someone, sees that this copy of the app trusts what the computer trusts. `--trust` adds one
+    certificate file for this check alone. Nothing is sent. Exit 0 when trusted, 2 for a certificate the check refused,
+    1 when the server couldn't be reached."""
+    from engine import tls
+
+    extra = args.trust.read_text(encoding="utf-8") if args.trust else None
+    found = tls.check_connection(args.host, args.port, extra_pem=extra)
+    print(f"OpenSSL's own certificate file: {tls.openssl_file_certificates()} certificates (not used)")
+    print(f"{found.outcome}: {found.said}")
+    return {"trusted": 0, "certificate": 2}.get(found.outcome, 1)
+
+
 def cmd_update_step(args: argparse.Namespace) -> int:
     """The steps an installer runs around an install, one at a time: `backup` (with the version it came from), `check`
     and `restore`, for the workspace named or else the one started last (no workspace means nothing to do). Not for
@@ -737,52 +783,78 @@ def make_app(
     opened: Any,
     *,
     on_restart: Callable[[], None],
-    on_erased: Callable[[], None],
+    on_erased: Callable[[list[str]], None],
     on_lost: Callable[[], None] | None = None,
     on_update: Callable[[str], None] | None = None,
 ) -> tuple[Any, Callable[[], None]]:
     """The running app for a workspace, and the function that gives back what it holds: its database opened, its lease
-    taken and kept, its log attached. The app calls that function when it shuts down; calling it again does nothing.
-    Shared by `thimbleby serve` and the desktop start (`engine/desktop.py`)."""
+    taken and kept, its log attached. The app saves through that one opened database, so no write of its own passes by
+    the hold on the workspace. The app calls that function when it shuts down, and before it deletes the workspace;
+    calling it again does nothing. Shared by `thimbleby serve` and the desktop start (`engine/desktop.py`)."""
     from api.app import create_app
-    from engine import app_log
+    from engine import app_log, run_record
 
-    store = Store(ws.db_path)
+    store = Store(ws.db_path, cfg=cfg)
     log_handler = app_log.install(ws, cfg, store)
+    run_record.install_hooks()
     lease = Lease(store)
-    lease.acquire()
-    lease.keep_alive(
-        on_lost=on_lost or (lambda: print("thimbleby: another copy took over this workspace.", file=sys.stderr))
-    )
-    if note := untested_ai_note(ws, cfg, store):
-        print(note, file=sys.stderr)
+    app: Any = None
     released = False
 
-    def shut_down() -> None:
+    def let_go() -> None:
         nonlocal released
         if not released:
             released = True
-            lease.release()
-            store.close()
-            app_log.remove(log_handler)
+            try:
+                lease.release()
+            finally:
+                store.close()
+                app_log.remove(log_handler)
 
-    def erased() -> None:
-        """The person deleted the workspace: nothing is left to release, so the server just stops."""
-        nonlocal released
-        released = True
-        on_erased()
+    def shut_down() -> None:
+        if not released:
+            run_record.mark_quit(ws)
+        let_go()
 
-    app = create_app(
-        ws,
-        cfg,
-        token,
-        on_shutdown=shut_down,
-        start_worker=True,
-        on_restart=on_restart,
-        sync_held=opened.action == "held",
-        on_erased=erased,
-        on_update=on_update,
-    )
+    def lost() -> None:
+        """Another copy has the workspace: said where this copy was started, and on its open screen."""
+        if on_lost is not None:
+            on_lost()
+        else:
+            print("thimbleby: another copy took over this workspace.", file=sys.stderr)
+        if app is not None:
+            app.state.events.changed()
+
+    try:
+        earlier = lease.current()
+        lease.acquire()
+        lease.keep_alive(on_lost=lost)
+        if note := untested_ai_note(ws, cfg, store):
+            print(note, file=sys.stderr)
+        try:
+            app = create_app(
+                ws,
+                cfg,
+                token,
+                store=store,
+                on_shutdown=shut_down,
+                start_worker=True,
+                on_restart=on_restart,
+                sync_held=opened.action == "held",
+                folder_unreadable=opened.problem if opened.held == "unreadable" else None,
+                on_erased=on_erased,
+                on_update=on_update,
+            )
+        finally:
+            # Every start writes its line, one that fails too; then the mark that tells the next start how this one
+            # ended.
+            run_record.write_start_line(cfg, store)
+    except BaseException:
+        let_go()  # nothing runs here, so nothing here may go on holding the workspace
+        raise
+    run_record.mark_running(ws, earlier.heartbeat if earlier is not None else None)
+    # No screen is open yet: what this start wrote itself is not a change the first press has to tell.
+    app.state.events.opened()
     return app, shut_down
 
 
@@ -870,7 +942,34 @@ def cmd_serve(args: argparse.Namespace) -> int:
         restart.set()
         server.stop()
 
-    app, shut_down = make_app(ws, cfg, token, opened, on_restart=ask_restart, on_erased=lambda: server.stop())
+    gone: list[str] = []  # what a deletion of the workspace was to delete
+
+    def stop_erased(paths: list[str]) -> None:
+        gone.extend(paths)
+        server.stop()
+
+    from engine import app_log, run_record
+    from engine.system_end import SystemEnd
+
+    server: Any = None
+    ended = threading.Event()
+
+    def end() -> None:
+        """The system asked for the end (a log-out, a closed terminal): stop as Ctrl+C does, and start nothing again."""
+        ended.set()
+        run_record.mark_ending(ws.private_dir)
+        if server is not None:
+            server.stop()
+
+    # From before the running mark is written, so no ordinary end is taken for a crash.
+    system_end = SystemEnd(end)
+    try:
+        run_record.install_hooks(app_log.log_path(ws).parent)
+        app, shut_down = make_app(ws, cfg, token, opened, on_restart=ask_restart, on_erased=stop_erased)
+    except BaseException:
+        run_record.close_faults()
+        system_end.close()
+        raise
     config_current.warm(ws.config_dir)
     gc_policy.settle()
 
@@ -887,24 +986,39 @@ def cmd_serve(args: argparse.Namespace) -> int:
             app.state.events.close()
             self.should_exit = True
 
+    # The server's own warnings and errors still show in the terminal, as they did, and reach the app's log too.
+    terminal = logging.StreamHandler(sys.stderr)
+    terminal.setLevel(logging.WARNING)
+    logging.getLogger("uvicorn").addHandler(terminal)
     server = CockpitServer(
         uvicorn.Config(
             app,
             host=cfg.server.host,
             port=cfg.server.port,
             log_level="warning",
+            # The server's own lines go through the app's logging, so its errors reach the app's log.
+            log_config=None,
             timeout_keep_alive=KEEP_ALIVE,
             # A restart does not wait on a request that is stuck.
             timeout_graceful_shutdown=cfg.steward.restart_wait_seconds,
         )
     )
+    if ended.is_set():  # asked for while the app was starting
+        server.stop()
     try:
         server.run()
     except KeyboardInterrupt:
         restart.clear()
     finally:
         shut_down()
-    if restart.is_set():
+        run_record.close_faults()
+        system_end.close()
+    if gone:
+        from engine import erase
+
+        erase.sweep(ws.root, gone)
+        return 0
+    if restart.is_set() and not ended.is_set():
         return restart_self()
     return 0
 
@@ -961,7 +1075,7 @@ def cmd_export(args: argparse.Namespace) -> int:
     cfg = ws.config()
     store = Store(ws.db_path)
     try:
-        files = export_data(store, ws.data_dir)
+        files = export_data(store, ws.data_dir, with_secrets=args.with_secrets)
     finally:
         store.close()
     committed = False
@@ -983,12 +1097,18 @@ def cmd_import(args: argparse.Namespace) -> int:
         if (source / ".cockpit" / "export").is_dir():
             from engine.sync import load_folder
 
-            count = load_folder(store, source)
+            count = load_folder(store, source, ws.config())
         else:
             count = import_data(store, source)
+        left_out = values_left_out(store)
     finally:
         store.close()
     print(f"Loaded {count} records.")
+    if left_out:
+        print(
+            "Left out of these files, where the app recognized them, and marked (passwords, codes, account numbers): "
+            f"{left_out}."
+        )
     return 0
 
 
@@ -1071,6 +1191,7 @@ def cmd_ai(args: argparse.Namespace) -> int:
     from engine.ai.checked import remember
     from engine.ai.smoke import lift_pauses, record, smoke_test, tier_summary
     from engine.ai.spending import BudgetReached
+    from engine.worker import release_account
 
     ws = resolve(args.workspace)
     cfg = ws.config()
@@ -1089,7 +1210,12 @@ def cmd_ai(args: argparse.Namespace) -> int:
             print(f"      ({r.key_source})")
     record(ws, results, cfg)
     remember(ws, cfg, results)
-    lift_pauses(ws, results)
+    if freed := lift_pauses(ws, results):
+        store = Store(ws.db_path)
+        try:
+            release_account(store, freed)  # the work that waited on an account that answers again goes on
+        finally:
+            store.close()
     lines, every = tier_summary(results)
     print("\n".join(lines))
     return 0 if every else 1
@@ -1103,7 +1229,8 @@ def cmd_backup(args: argparse.Namespace) -> int:
     if not cfg.storage.backups.targets:
         print("thimbleby: no backup folder is set; add one under storage.backups.targets.", file=sys.stderr)
         return 1
-    status = run_backup(ws, cfg)
+    kept = run_backup(ws, cfg)  # it also holds the day backups were first looked after, and this computer's own copy
+    status = {t.path: kept[t.path] for t in cfg.storage.backups.targets}
     for path, result in status.items():
         print(
             f"{result.get('label') or path}: " + (f"failed: {result['last_error']}" if result["last_error"] else "ok")
@@ -1133,9 +1260,29 @@ def cmd_erase(args: argparse.Namespace) -> int:
                 erase.UNFINISHED: "a backup copy that was never finished",
             }.get(item.kind, "in the workspace folder")
             more = f", {item.commits} changes in its history" if item.commits else ""
+            if item.elsewhere:
+                more += "; made while this workspace was at another place"
             print(f"  {item.path}  ({how}; {item.files} files, {_megabytes(item.bytes)}{more})")
         for item in found.stays:
-            print(f"Not deleted: {item.path} is shared with another computer. Delete its files there yourself.")
+            if item.kind == erase.SYNCED:
+                print(f"Not deleted: {item.path} is shared with another computer. Delete its files there yourself.")
+            elif item.kind == erase.AWAY:
+                print(
+                    f"Not deleted: {item.path} can't be opened now, so backup copies may stay in it. Connect it and "
+                    "run this again, or delete them there yourself."
+                )
+            elif item.kind == erase.EARLIER:
+                print(f"Not deleted: {item.path} still holds backup copies made earlier. Delete them there yourself.")
+            elif item.kind == erase.LEFT:
+                print(
+                    f"Not deleted: {item.path} was set aside when it couldn't be opened. Delete that folder yourself "
+                    "when you don't need it."
+                )
+            else:
+                print(
+                    f"Not deleted: {item.path}. This workspace was opened from a backup, and this copy may belong to "
+                    "the workspace it came from."
+                )
         print("Deleting one item in the app keeps its history; this removes the history too. It can't be undone.")
         typed = args.confirm
         if typed is None and sys.stdin.isatty():
@@ -1185,7 +1332,7 @@ def _failure_line(result: Any) -> str:
 def _failed_cases_of(report_file: Path) -> tuple[list[str], str]:
     """The case ids with at least one failing run in a saved report, and the reason when there are none."""
     try:
-        rows = json.loads(report_file.read_text())["results"]
+        rows = json.loads(report_file.read_text(encoding="utf-8"))["results"]
         failed = [r["case"] for r in rows if not r["passed"] and not r.get("not_run")]
     except (OSError, ValueError, KeyError, TypeError):
         return [], f"thimbleby: {report_file} is missing or is not a report written by --out."
@@ -1206,6 +1353,22 @@ def _keep_in_matrix(workspace: Path, report: Any) -> None:
         record_report(Workspace(workspace), report, stale_days=days)
     except (ConfigError, OSError) as err:
         print(f"thimbleby: the results were not added to what each model can do: {err}", file=sys.stderr, flush=True)
+
+
+def _evaluation_meter(workspace: Path) -> tuple[Any, Any]:
+    """The workspace's store and the meter that counts an evaluation's calls in it. Neither for a folder that has no
+    database (a template), which has no spending to count in."""
+    from engine.ai.measure import Meter, settings_now
+    from engine.config import load_config
+    from engine.storage import Store
+    from engine.workspace import Workspace
+
+    ws = Workspace(workspace)
+    if not ws.db_path.is_file():
+        return None, None
+    store = Store(ws.db_path)
+    env = dict(os.environ)
+    return store, Meter(store, load_config(ws.config_dir, env=env), settings=settings_now(ws, env))
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
@@ -1269,17 +1432,30 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             write_whole(out, Report(args.account or "configured", runs, done).as_json())
 
     run_set = evaluate_pairs if args.pairs else evaluate_replays if args.replays else evaluate
-    report = run_set(
-        template,
-        account=args.account,
-        runs=runs,
-        stub=args.stub,
-        only=args.only,
-        ai_config=args.ai_config,
-        **how,
-        progress=progress,
-        notice=lambda line: print(line, file=sys.stderr, flush=True),
-    )
+    # With the person's own workspace, what the cases cost counts there, toward its limits, as the app's tests do.
+    store, meter = _evaluation_meter(workspace) if workspace is not None and not args.stub else (None, None)
+    try:
+        report = run_set(
+            template,
+            account=args.account,
+            runs=runs,
+            stub=args.stub,
+            only=args.only,
+            ai_config=args.ai_config,
+            **how,
+            progress=progress,
+            notice=lambda line: print(line, file=sys.stderr, flush=True),
+            meter=meter,
+        )
+    finally:
+        if meter is not None:
+            meter.release()
+        if store is not None:
+            store.close()
+    if meter is not None and meter.reason is not None:
+        from engine.ai.measure import limit_words
+
+        print(limit_words(load_config(workspace / "config", env=dict(os.environ)), meter.reason), file=sys.stderr)
     if out is not None:
         write_whole(out, report.as_json())
         print(f"The report is in {out}.", file=sys.stderr, flush=True)

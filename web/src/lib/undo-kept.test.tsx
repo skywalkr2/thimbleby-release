@@ -32,6 +32,11 @@ test("an Undo that left a note already sent says so and offers nothing to withdr
   expect(screen.queryByRole("button", { name: "Withdraw it" })).toBeNull();
 });
 
+test("an Undo that left details changed since, or a sorting rule it couldn't put back, says so", async () => {
+  await undone({ restored: [0], skipped: [], kept: [], left: [{ kind: "action", id: "ACT-1", field: "owners" }], rules_left: true });
+  expect(await screen.findByText("Undone. 1 detail was changed since, so it stays as it is now. A sorting rule couldn't be put back. Look at your sorting rules in Settings.")).toBeInTheDocument();
+});
+
 test("an Undo that left a note that may have gone out says it may have gone out", async () => {
   await undone({ restored: [0], skipped: [], kept: [{ act: "ACT-1", state: "unsure" }] });
   expect(await screen.findByText("Undone. The note about it may already have gone out.")).toBeInTheDocument();

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from engine.connectors.folder_names import spelled
 from engine.state_file import changing, write_whole
 
 STATE_FILE = "sent-folder-offers.json"
@@ -55,7 +56,7 @@ def dismiss(private_dir: Path, sources: str | list[str] | tuple[str, ...], on: b
 def _folders_of(source: Any, connector: Any) -> list[str]:
     """The folders a source reads, as its settings give them (a kind's own default when they don't)."""
     if source.connector == "mailbox":
-        return [str(source.settings.get("folder") or "INBOX")]
+        return [spelled(str(source.settings.get("folder") or "INBOX"))]
     if connector is None:
         return []
     for name, field in connector.settings.model_fields.items():
@@ -77,15 +78,16 @@ def _identity(source: Any, connector: Any) -> tuple[str, ...] | None:
     return (source.connector, str(source.account or "").casefold())
 
 
-def _is_sent(folder: str, names: set[str]) -> bool:
+def is_sent(folder: str, cfg: Any) -> bool:
+    """Whether a folder has one of the usual names for sent mail, whatever its capitals and what it is under."""
+    names = {n.casefold() for n in cfg.watch.sent_folder_names}
+    names |= {n.rsplit(".", 1)[-1] for n in names}
     low = folder.casefold()
     return low in names or low.replace(".", "/").rsplit("/", 1)[-1] in names
 
 
 def missing(cfg: Any, connectors: dict[str, Any]) -> list[Missing]:
     """The connected mailboxes that read no sent folder, in the order their first source is listed."""
-    names = {n.casefold() for n in cfg.watch.sent_folder_names}
-    names |= {n.rsplit(".", 1)[-1] for n in names}
     boxes: dict[tuple[str, ...], list[Any]] = {}
     for source in cfg.watch.sources:
         if not source.enabled:
@@ -98,7 +100,7 @@ def missing(cfg: Any, connectors: dict[str, Any]) -> list[Missing]:
         reads = False
         for source in sources:
             for folder in _folders_of(source, connectors.get(source.connector)):
-                if _is_sent(folder, names) or (source.author and folder.casefold() != INBOX):
+                if is_sent(folder, cfg) or (source.author and folder.casefold() != INBOX):
                     reads = True
         if not reads:
             found.append(Missing(sources[0].id, sources[0].label or sources[0].id))

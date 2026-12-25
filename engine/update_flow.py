@@ -48,9 +48,11 @@ def install(
     steps: Steps | None = None,
     install_at: app_update.Install | None = None,
     environ: Mapping[str, str] | None = None,
+    work: Any = None,
 ) -> bool:
-    """Update to `version` from the starting window. True when the hand-over has started, so the caller ends the app;
-    False when the person chose to go on with the version they have (or quit)."""
+    """Update to `version` from the starting window. True when the hand-over has started, so the caller ends the app
+    (and calls `last_copy` once it has stopped); False when the person chose to go on with the version they have (or
+    quit). `work` is the running app's background work, stopped for the last steps (`app_update.run`)."""
     offer = update_offer.offer_for(ws, cfg)
     running = current or update_offer.current_version()
     here = install_at if install_at is not None else app_update.own_install()
@@ -77,6 +79,7 @@ def install(
                 progress=progress,
                 steps=steps,
                 environ=environ,
+                work=work,
             )
             return True
         except UpdateFailed as err:
@@ -85,6 +88,21 @@ def install(
             choice = shell.update_failed(running, reason(shell.words, err.kind), details)
             if choice != "again":
                 return False
+        except Exception as err:  # any other failure ends on the failed-update screen, never on "Updating"
+            log.exception("the update to %s stopped on an unexpected error", version)
+            details = f"Update from {running} to {version}\nother: {type(err).__name__}: {err}"
+            choice = shell.update_failed(running, reason(shell.words, "other"), details)
+            if choice != "again":
+                return False
+
+
+def last_copy(ws: Any, version: str | None = None) -> None:
+    """The app has stopped for a hand-over that waits for it to end: the copy the update can go back to is made once
+    more, so everything saved up to the last moment is in it. When it can't be made the one from just before stays."""
+    try:
+        updating.copy_database(ws, version or update_offer.current_version())
+    except updating.UpdateError as err:
+        log.warning("the last copy before updating couldn't be made, so the one before it stays: %s", err)
 
 
 def _put_back(ws: Any, shell: Any, shown: str) -> str | None:
@@ -120,13 +138,14 @@ def settle(
 
     A rolled-back update whose copy of the work has to be put back is noted on its own (`app_update.mark_restore`)
     before anything else, and the note stays until the copy is back: while it can't be put back the screen offers Try
-    again and Quit only, and the workspace is never opened."""
+    again and Quit only, and the workspace is never opened. The copy is put back only when the version the update opened
+    got as far as opening the workspace: otherwise the records are as the app left them."""
     running = current or update_offer.current_version()
     found = app_update.read_result(ws)
     failed = found is not None and found.get("status") == "failed"
     pending = app_update.restore_needed(ws)
     shown = str((found or {}).get("from") or (pending or {}).get("from") or running)
-    if failed and found.get("restore") and pending is None:
+    if failed and found.get("restore") and pending is None and app_update.was_opened(ws):
         app_update.mark_restore(ws, shown)
         pending = app_update.restore_needed(ws)
     extra = ""
@@ -138,7 +157,8 @@ def settle(
             return False
         extra = back
     if found is None or not failed:
-        app_update.drop_stale_plan(ws)
+        app_update.drop_stale_plan(ws, running)
+        app_update.note_opened(ws, running)
         if pending is not None:
             shell.resume_starting()
         return True

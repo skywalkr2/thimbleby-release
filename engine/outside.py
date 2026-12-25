@@ -1,19 +1,21 @@
-"""Edits made outside the cockpit, picked up from the synced folder (design 5.0) and turned into proposals.
+"""Edits made outside the cockpit, picked up from the synced folder (design 5.0) and applied, or asked about.
 
 The folder's index says what each readable file holds. When one no longer matches what the cockpit wrote:
 - long text (a Markdown body, or a text file) becomes a pending `text.propose` made from the version written there,
   marked as edited outside, so its review is three-way when the text moved on since;
-- fields (front matter or a YAML file) become a `record.edit` held for the person;
-- a collection becomes a held `record.edit` per changed entry and a held `record.delete` per removed one; an added
-  entry is reported, since creating a record takes its plugin's own op;
+- fields (front matter or a YAML file) become a `record.edit`;
+- a collection becomes a `record.edit` per changed entry and a `record.delete` per removed one; an added entry is
+  reported, since creating a record takes its plugin's own op;
 - a working copy is taken back by its format;
 - history, sources, outputs and generated files are never read back.
 
-When the folder is shared (anyone else can change it), the edits are not the person's own words: the request is filed
-as an outside input, the changeset and its writes are marked untrusted, and the notes say so. The person's review is the
-same, and releasing a held change is still their decision.
+In a folder only the person uses, an edit is their own act: it applies at once, with Undo, and new text becomes the
+field's text. Two things still wait for them: text that moved on in the cockpit since it was written there, which is
+theirs to compare, and a list with every entry gone, which a half-copied file looks like.
 
-Nothing applies without the person. Each change is handled once (`.cockpit/outside.json` keeps the hash it was
+When the folder is shared (anyone else can change it), the edits are not the person's own words: the request is filed
+as an outside input, the changeset and its writes are marked untrusted, the notes say so, and nothing applies without
+the person. Each change is handled once (`.cockpit/outside.json` keeps the hash it was
 handled at); once the person has decided, the cockpit writes the file again from the records.
 """
 
@@ -23,7 +25,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from engine import secrets_readable
+from engine.secrets_readable import Cover
 from engine.sync import MACHINE, Entry, _write_atomic, file_digest, read_index, read_manifest, read_yaml
+from engine.sync_lock import UnsafeName, confined, readable_value
 
 OUTSIDE = f"{MACHINE}/outside.json"
 NOTE = "edited outside the cockpit"
@@ -68,7 +73,13 @@ def pick_up(store: Any, ws: Any, cfg: Any) -> list[str]:
     for rel, entry in sorted(index.items()):
         if entry.part not in ("record", "fields", "text", "collection", "working"):
             continue
-        path = folder / rel
+        path = _inside(folder, rel)
+        if path is None:
+            # The folder's plain index names a file outside it, or in its machine copy: never read, only reported.
+            if rel not in handled:
+                handled[rel] = {"problem": UNSAFE}
+                done.append(rel)
+            continue
         if not path.is_file() or rel not in manifest:
             continue
         found = file_digest(path)
@@ -106,16 +117,31 @@ def settled(store: Any, cfg: Any) -> set[str]:
     return ready
 
 
+UNSAFE = "the synced folder names a file outside it, so it isn't read"
+
+
+def _inside(folder: Path, rel: object) -> Path | None:
+    """The file in the folder that a name from its plain index or manifest stands for, or None for a name that leaves
+    the folder or points into its machine copy: anyone who can write the folder can write those names."""
+    try:
+        path = confined(folder, rel)
+    except UnsafeName:
+        return None
+    if str(rel).split("/", 1)[0].casefold() == MACHINE.casefold():
+        return None
+    return path
+
+
 def forget(cfg: Any) -> None:
     """Drop what was kept about files that agree with the cockpit's copy again (written again, or the person's change
     accepted as it stood) or are gone."""
     folder = Path(cfg.storage.sync.folder).expanduser().resolve()
     handled, manifest = _handled(folder), read_manifest(folder)
-    keep = {
-        rel: note
-        for rel, note in handled.items()
-        if (folder / rel).is_file() and file_digest(folder / rel) != manifest.get(rel)
-    }
+    keep = {}
+    for rel, note in handled.items():
+        path = _inside(folder, rel)
+        if path is None or (path.is_file() and file_digest(path) != manifest.get(rel)):
+            keep[rel] = note
     if keep != handled:
         _save(folder, keep)
 
@@ -146,7 +172,7 @@ def _propose(store: Any, ws: Any, cfg: Any, rel: str, entry: Entry, path: Path) 
         front, body = split_front_matter(text) if entry.part == "record" else (read_yaml(text) or {}, None)
         if not isinstance(front, dict):
             raise ValueError("the fields aren't a list of name: value lines")
-        changes = _changes(front, record, model, set(long_text_fields(model)))
+        changes = _changes(front, record, model, set(long_text_fields(model)), secrets_readable.of(store, view))
         if changes:
             ops.append(_edit(entry.kind, entry.id, changes, entry.record_version or record.version))
     else:
@@ -154,6 +180,12 @@ def _propose(store: Any, ws: Any, cfg: Any, rel: str, entry: Entry, path: Path) 
     if body is not None and entry.field:
         written = {v.data["number"]: v for v in versions(view, entry.kind, entry.id, entry.field)}.get(entry.version)
         before = read_text(store, written.data["sha256"]) if written is not None else ""
+        cover = secrets_readable.of(store, view, [before])
+        if body != before and cover.held(before):
+            # The file shows a marker where the text holds a password or a code: the value goes back where it was.
+            body = cover.put_back(body, before)
+            if body is None:
+                raise ValueError("a mark for something left out was added or taken out; change this text in the app")
         if body != before:
             ops.append(
                 {
@@ -170,7 +202,7 @@ def _propose(store: Any, ws: Any, cfg: Any, rel: str, entry: Entry, path: Path) 
     return _apply(store, cfg, rel, ops)
 
 
-def _changes(front: dict[str, Any], record: Any, model: Any, texts: set[str]) -> dict[str, Any]:
+def _changes(front: dict[str, Any], record: Any, model: Any, texts: set[str], cover: Cover) -> dict[str, Any]:
     if front.get("id", record.id) != record.id:
         raise ValueError("the id at the top was changed; put it back to edit this record")
     changes = {}
@@ -179,8 +211,16 @@ def _changes(front: dict[str, Any], record: Any, model: Any, texts: set[str]) ->
             continue
         if name not in model.model_fields or name in texts or name in ("stage", "ext"):
             raise ValueError(f"{name} can't be changed in this file")
-        if value != record.data.get(name):
-            changes[name] = value
+        current = record.data.get(name)
+        if value == current:
+            continue
+        shown = cover.value(readable_value(name, current))
+        if shown != current:
+            # The file shows this field without a source's own words, a password or a code: the locked copy has them.
+            if value == shown:
+                continue
+            raise ValueError(f"{name} holds words kept in the locked copy, so it can't be changed in this file")
+        changes[name] = value
     return changes
 
 
@@ -195,6 +235,7 @@ def _collection(store: Any, cfg: Any, rel: str, entry: Entry, path: Path, view: 
     model = store.plugins.records[entry.kind]
     versions = dict(entry.records)
     ops, added, seen = [], 0, set()
+    cover = secrets_readable.of(store, view)
     for item in entries:
         record_id = item.get("id")
         if record_id not in versions:
@@ -204,7 +245,7 @@ def _collection(store: Any, cfg: Any, rel: str, entry: Entry, path: Path, view: 
         record = view.get(entry.kind, record_id)
         if record is None:
             continue
-        changes = _changes(item, record, model, set())
+        changes = _changes(item, record, model, set(), cover)
         if changes:
             ops.append(_edit(entry.kind, record_id, changes, versions[record_id]))
     for record_id, version in versions.items():
@@ -212,7 +253,7 @@ def _collection(store: Any, cfg: Any, rel: str, entry: Entry, path: Path, view: 
             ops.append(
                 {"op": "record.delete", "record": {"kind": entry.kind, "id": record_id}, "read_version": version}
             )
-    outcome = _apply(store, cfg, rel, ops) if ops else {}
+    outcome = _apply(store, cfg, rel, ops, emptied=not seen) if ops else {}
     if added:
         outcome["problem"] = (
             f"{added} new entr{'y' if added == 1 else 'ies'} without an id weren't added; add them in the cockpit"
@@ -220,16 +261,38 @@ def _collection(store: Any, cfg: Any, rel: str, entry: Entry, path: Path, view: 
     return outcome
 
 
-def _apply(store: Any, cfg: Any, rel: str, ops: list[dict[str, Any]]) -> dict[str, Any]:
-    """File the ops from a changed file: field edits and deletes held for the person's review, long text pending."""
+def _apply(store: Any, cfg: Any, rel: str, ops: list[dict[str, Any]], emptied: bool = False) -> dict[str, Any]:
+    """File the ops from a changed file (`file_ops`), and take the person's own text as the field's text."""
     where = "Edited in the shared folder" if shared(cfg) else "Edited outside the cockpit"
-    return file_ops(store, cfg, f"{where}: {rel}", ops)
+    result = file_ops(store, cfg, f"{where}: {rel}", ops, emptied)
+    if result.get("version"):
+        take_own_text(store, cfg, result["version"], f"{where}: {rel}")
+    return result
 
 
-def file_ops(store: Any, cfg: Any, summary: str, ops: list[dict[str, Any]]) -> dict[str, Any]:
-    """File ops that came from the synced folder. From a folder only the person uses they are the person's own work;
-    from a shared folder they are untrusted content (the request is an outside input and every write carries the
-    mark). Either way nothing applies without the person: field edits and deletes are held, long text is pending."""
+def take_own_text(store: Any, cfg: Any, version_id: str, summary: str) -> bool:
+    """Make text the person wrote in their own folder the field's text, as their own change with Undo. Left pending,
+    for them to compare, when the folder is shared or the field's text moved on since the version they wrote from."""
+    from engine.applier import apply_as_person
+    from engine.texts import current
+
+    view = store.read()
+    pending = view.get("text_version", version_id)
+    if shared(cfg) or pending is None or pending.data["status"] != "pending":
+        return False
+    now = current(view, *(pending.data[k] for k in ("owner_kind", "owner_id", "field")))
+    if (now.data["number"] if now is not None else None) != pending.data.get("base"):
+        return False
+    accept = {"op": "text.accept", "version": pending.id, "read_version": pending.version, "choices": {}}
+    apply_as_person(store, cfg, [accept], summary)
+    return True
+
+
+def file_ops(store: Any, cfg: Any, summary: str, ops: list[dict[str, Any]], emptied: bool = False) -> dict[str, Any]:
+    """File ops that came from the synced folder. From a folder only the person uses they are the person's own act:
+    field edits and removed entries apply, with Undo, unless the file lost every entry it had (`emptied`). From a shared
+    folder they are untrusted content (the request is an outside input and every write carries the mark) and are held
+    for the person. Long text is a pending version either way (`take_own_text`)."""
     from engine.applier import Context, Inputs, Problem, apply_changeset
     from engine.names import People
     from engine.ops import CHANGESET
@@ -262,7 +325,7 @@ def file_ops(store: Any, cfg: Any, summary: str, ops: list[dict[str, Any]]) -> d
     held = [
         Problem("outside-edit", "hold", i, message)
         for i, op in enumerate(ops)
-        if op["op"] in ("record.edit", "record.delete")
+        if op["op"] in ("record.edit", "record.delete") and (untrusted or emptied)
     ]
     cs_id = apply_changeset(changeset, held, ctx, run=None)
     with store.transaction() as tx:

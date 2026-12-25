@@ -347,3 +347,94 @@ def test_an_overdue_line_of_one_side_names_its_side_so_the_lines_of_two_sides_ar
         assert line["side"] == side
         assert line["side_name"] == sides.side_name_of(read, env.cfg, side)
     assert queue[f"overdue:{env.job}"]["side_name"] != queue[f"overdue:{env.personal}"]["side_name"]
+
+
+def test_removing_a_project_that_was_a_side_takes_its_views_and_memberships_with_it_and_undo_puts_them_back(env):
+    """S-1836: a side removed with its work ended stays a project the Projects screen lists (and offers Remove for);
+    removing it leaves no view inside it and nobody on it, and one Undo puts both back."""
+    c = env.client
+    old_name = fixture_records(DEMO_B, "organization")[1]["name"]
+    made = c.post("/api/setup/business", json={"name": old_name, "kind": "job"})
+    assert made.status_code == 200, made.text
+    old = made.json()["project"]
+    env.app.state.worker.apply_live()
+    with env.store.transaction() as tx:
+        person = tx.create("person", {"full_name": fixture_records(DEMO_B, "person")[1]["full_name"]}, CTX).id
+    assert c.post(f"/api/sides/{old}/people", json={"person": person}).status_code == 200
+    inside = env.add_view("Old job work", None, [], side=old)
+    ended = c.post(f"/api/sides/{old}/remove", json={"where": "end"})
+    assert ended.status_code == 200, ended.text
+    listed = {p["id"]: p for p in c.get("/api/projects").json()}
+    assert old in listed and not listed[old]["side"], "no longer a side: a row of the Projects screen, with Remove"
+    held = env.store.read().get("person", person).data
+    assert old in held["sides"] and [m["side"] for m in held["memberships"]] == [old]
+
+    removed = c.post(f"/api/projects/{old}/remove")
+    assert removed.status_code == 200, removed.text
+    assert env.store.read().get("project", old) is None
+    shown = c.get("/api/views").json()
+    assert inside not in {v["id"] for v in shown} and old not in {v["side"] for v in shown}
+    assert all(v["side_name"] for v in shown), "no view is listed inside a side that is gone"
+    people = {p["id"]: p for p in c.get("/api/people").json()}
+    assert old not in people[person]["sides"]
+    after = env.store.read().get("person", person).data
+    assert old not in after.get("sides", []) and old not in {m["side"] for m in after.get("memberships", [])}
+    assert env.store.read().get("view", env.own) is not None, "a view of another side stays"
+
+    assert c.post(f"/api/projects/{old}/restore").status_code == 200
+    back = env.store.read()
+    assert back.get("project", old) is not None and back.get("view", inside) is not None
+    again = back.get("person", person).data
+    assert old in again["sides"] and [m["side"] for m in again["memberships"]] == [old]
+
+
+def test_values_said_to_hold_for_a_removed_side_never_come_to_hold_for_another(env):
+    from engine import person_facts
+
+    name = fixture_records(DEMO_B, "person")[1]["full_name"]
+    with env.store.transaction() as tx:
+        gone = tx.create("project", {"name": "Gone work"}, CTX).id
+        person = tx.create(
+            "person", {"full_name": name, "sides": [gone, env.personal], "role": "Auditor", "facts_side": gone}, CTX
+        ).id
+    assert env.client.post(f"/api/projects/{gone}/remove").status_code == 200
+    data = env.store.read().get("person", person).data
+    assert data["sides"] == [env.personal]
+    assert person_facts.value(data, "role", env.personal) is None, "a role from the gone side is not a role at home"
+
+
+def test_removing_a_project_nothing_names_as_a_side_is_one_plain_removal_with_its_undo(env):
+    c = env.client
+    assert c.post(f"/api/projects/{env.home}/remove").status_code == 200
+    assert env.store.read().get("project", env.home) is None
+    assert c.post(f"/api/projects/{env.home}/restore").status_code == 200
+    assert env.store.read().get("project", env.home) is not None
+
+
+def test_a_side_with_someone_on_it_or_a_view_inside_it_is_not_taken_out_as_empty_during_setup(env):
+    """The setup's own removal counts the people on a side and the views inside it as filed under it, so it never
+    deletes a side they still name."""
+    from engine import side_holders
+
+    c = env.client
+    made = c.post(
+        "/api/setup/business", json={"name": fixture_records(DEMO_B, "organization")[1]["name"], "kind": "job"}
+    )
+    old = made.json()["project"]
+    env.app.state.worker.apply_live()
+
+    def state() -> tuple[bool, int]:
+        listed = {s["project"]: s for s in c.get("/api/setup/business").json()["sides"]}
+        return listed[old]["removable"], listed[old]["filed"]
+
+    assert state() == (True, 0)
+    inside = env.add_view("Old job work", None, [], side=old)
+    assert state() == (False, 1) and side_holders.views_inside(env.store.read(), old) == [inside]
+    assert c.post(f"/api/setup/sides/{old}/remove").status_code == 409
+    apply_as_person(env.store, env.cfg, [{"op": "view.remove", "id": inside}], "Removed a view")
+    with env.store.transaction() as tx:
+        person = tx.create("person", {"full_name": fixture_records(DEMO_B, "person")[1]["full_name"]}, CTX).id
+    assert c.post(f"/api/sides/{old}/people", json={"person": person}).status_code == 200
+    assert state() == (False, 1) and not sides.removable_side(env.store.read(), old)
+    assert c.post(f"/api/setup/sides/{old}/remove").status_code == 409
+    assert env.store.read().get("project", old) is not None

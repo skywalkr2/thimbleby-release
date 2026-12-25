@@ -94,6 +94,8 @@ def _copy_first(store: Any) -> None:
         return
     from engine import backup
 
+    if backup.being_restored(ws.root):
+        return
     try:
         backup.local_backup_before(ws)
     except backup.BackupFirstFailed as err:

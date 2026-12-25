@@ -31,13 +31,20 @@ from api.schemas import (
     RecordRef,
 )
 from api.scoped import read_scoped
-from engine import brief, person_facts, sides, week_goals, week_plan
+from engine import brief, brief_coverage, person_facts, safe_lists, sides, week_goals, week_plan
 from engine.config import Config
 from engine.names import People
-from engine.route_words import said
+from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
+
+
+def coverage_view(found: brief_coverage.Coverage) -> BriefCoverageView:
+    return BriefCoverageView(
+        **{k: v for k, v in vars(found).items() if k != "sources"},
+        sources=[BriefSourceCoverageView(**vars(x)) for x in found.sources],
+    )
 
 
 def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
@@ -60,7 +67,7 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         with store.read_scope():
             if side is not None and side != sides.UNASSIGNED and side not in sides.side_ids(store.read(), cfg):
                 raise HTTPException(status_code=422, detail=said("routes.not_a_side_of_workspace"))
-            return _get_brief(form, side)
+            return safe_lists.build(store, safe_lists.BRIEF, lambda: _get_brief(form, side))
 
     def _get_brief(form: Literal["morning", "evening", "monday"] | None, side: str | None = None) -> BriefView:
         found = brief.build(ws, store, cfg, worker.now(), form, side=side)
@@ -78,10 +85,7 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             quiet=found.quiet,
             afternoon_from_hour=cfg.ui.afternoon_from_hour,
             on_today=found.on_today,
-            coverage=BriefCoverageView(
-                **{k: v for k, v in vars(found.coverage).items() if k != "sources"},
-                sources=[BriefSourceCoverageView(**vars(x)) for x in found.coverage.sources],
-            ),
+            coverage=coverage_view(found.coverage),
             prepared_at=found.prepared_at,  # type: ignore[arg-type]
             revision=found.revision,
             goals=BriefGoalsView(**vars(goals)) if goals is not None else None,
@@ -97,7 +101,13 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                     for p in message.choices
                 ],
                 text=message.text,
+                week=message.week,
+                act=message.act,
+                act_status=message.act_status,  # type: ignore[arg-type]
+                why=message.why,
+                sent_at=message.sent_at,  # type: ignore[arg-type]
                 estimate_usd=message.estimate_usd,
+                secret_left_out=message.secret_left_out or None,
                 left_out_goals=message.unplaced_goals or None,
             )
             if message is not None
@@ -114,13 +124,17 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
     @r.put("/brief/goals")
     def put_goals(body: BriefGoalsIn) -> BriefGoalsKept:
         """Confirm the goals for this week as the person's own, or take them back out with none. Sending the previous
-        goals again is Undo."""
+        goals again is Undo. `seen` says which confirmed goals the person was looking at: when the week holds others by
+        now (saved in another window), nothing is written and the answer is 409, "look again"."""
         try:
-            previous = week_plan.set_goals(store, cfg, body.goals, worker.now())
+            kept = week_plan.cleaned(body.goals, cfg)
+            previous = week_plan.set_goals(store, cfg, kept, worker.now(), seen=body.seen, of=body.week)
         except week_plan.GoalsError as err:
-            raise HTTPException(status_code=422, detail=str(err)) from None
-        events.changed()
-        return BriefGoalsKept(previous=previous)
+            raise HTTPException(status_code=422, detail=refusal_words(err)) from None
+        except StoreError as err:
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
+        return BriefGoalsKept(previous=previous, goals=kept)
 
     @r.post("/brief/goals/offer")
     def offer_goals() -> HandedOver:
@@ -129,8 +143,8 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             request = week_goals.ask(store, cfg, worker.now())
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         worker.poke()
         return HandedOver(request=request)
 
@@ -139,14 +153,14 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         """Dismiss the offer of this week's briefing: the morning brief stops offering it for the week. Undo is
         POST /api/brief/weekly/undismiss."""
         week_plan.set_offer_dismissed(store, cfg, worker.now(), True)
-        events.changed()
+        events.wrote()
         return Ok(ok="dismissed")
 
     @r.post("/brief/weekly/undismiss")
     def undismiss_weekly() -> Ok:
         """Take back the dismissal: the week's briefing is offered again."""
         week_plan.set_offer_dismissed(store, cfg, worker.now(), False)
-        events.changed()
+        events.wrote()
         return Ok(ok="offered")
 
     @r.post("/brief/message")
@@ -155,8 +169,8 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             request = week_plan.ask_for_message(store, cfg, worker.now(), body.note)
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         worker.poke()
         return HandedOver(request=request)
 
@@ -171,8 +185,8 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             else:
                 week_plan.set_reports_to_nobody(store, cfg, worker.now(), bool(body.nobody))
         except StoreError as err:
-            raise HTTPException(status_code=409, detail=str(err)) from None
-        events.changed()
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        events.wrote()
         return BriefMessageForSaved(changeset=changeset)
 
     @r.post("/brief/message/copied")
@@ -180,7 +194,7 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         """The person copied the message: the draft waiting for review is theirs as it is."""
         if not week_plan.copied(store, cfg, worker.now()):
             raise HTTPException(status_code=409, detail=said("routes.there_is_no_message_waiting_to_be"))
-        events.changed()
+        events.wrote()
         return Ok(ok="copied")
 
     return r

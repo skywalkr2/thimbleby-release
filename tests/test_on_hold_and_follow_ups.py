@@ -13,7 +13,6 @@ from api.app import create_app
 from engine.config.loader import load_config
 from engine.followups import (
     FollowUpError,
-    follow_up_due,
     put_on_hold,
     restore_hold,
     sections,
@@ -147,7 +146,7 @@ def _set_question(store, question_id, **changes):
 
 
 def test_the_rule_reads_every_threshold_from_the_settings(env):
-    ws, _, _ = env
+    ws, _, store = env
     cfg = ws.config(
         env={},
         flags={
@@ -156,13 +155,16 @@ def test_the_rule_reads_every_threshold_from_the_settings(env):
             "ui.followups.question_after_days": 1,
         },
     )
-    due = TODAY + timedelta(days=2)
-    assert follow_up_due(cfg, TODAY, waiting_days=1, action=True, due=due)
-    assert not follow_up_due(cfg, TODAY, waiting_days=1, action=True, due=due + timedelta(days=1))
-    assert not follow_up_due(cfg, TODAY, waiting_days=29, action=True)
-    assert follow_up_due(cfg, TODAY, waiting_days=30, action=True)
-    assert follow_up_due(cfg, TODAY, waiting_days=1) and not follow_up_due(cfg, TODAY, waiting_days=0)
-    assert not follow_up_due(cfg, TODAY, waiting_days=None, action=True, due=due)
+    changed = (ws, cfg, store)
+
+    def chased(**how) -> bool:
+        return _row(changed, *_told(changed, **how))["chase_due"]
+
+    assert chased(told_days_ago=1, due_in_days=2)
+    assert not chased(told_days_ago=0, due_in_days=2)
+    assert not chased(told_days_ago=1, due_in_days=3)
+    assert not chased(told_days_ago=29)
+    assert chased(told_days_ago=30)
 
 
 def test_the_old_nudge_setting_is_read_as_the_question_wait(tmp_path):

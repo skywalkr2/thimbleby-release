@@ -30,7 +30,7 @@ def env(tmp_path):
 
 
 def seen():
-    return next(m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "SEEN")).SEEN
+    return [m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "SEEN")][-1].SEEN
 
 
 def test_the_packet_and_the_accepted_event_name_the_request_and_its_part(env, monkeypatch):

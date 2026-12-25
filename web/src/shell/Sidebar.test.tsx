@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -60,8 +58,7 @@ test("the views are links, in the fixed groups, with plugin panels only under Wo
   expect(links.map((l) => l.label)).toEqual([
     "Today",
     "Schedule",
-    "What changed",
-    "Handled for you",
+    "What Helper did",
     "Follow-ups",
     "To-dos",
     "Stages",
@@ -70,7 +67,7 @@ test("the views are links, in the fixed groups, with plugin panels only under Wo
     "People",
     "Files",
     "Notes",
-    "Knowledge",
+    "What Helper has learned",
     "Contacts",
     "Settings",
   ]);
@@ -102,10 +99,10 @@ test("a plugin panel is the current view when its address is", async () => {
 
 test("counts show where they help and an empty count shows nothing", async () => {
   show({ waiting: { changed: none(), followups: { total: 3, sides: [] }, open: none(), handled: none() } });
-  const changed = await screen.findByRole("link", { name: /^What changed/ });
+  const changed = await screen.findByRole("link", { name: /^What Helper did/ });
   await waitFor(() => expect(screen.getByRole("link", { name: /^Follow-ups/ })).toHaveTextContent("3"));
   // Nothing waiting on What changed (the answer holds none): no badge.
-  expect(changed).toHaveTextContent(/^What changed$/);
+  expect(changed).toHaveTextContent(/^What Helper did$/);
   // Today counts its own lines (the queue's and the add-ons'), the same number its heading gives; the views with no count
   // have none.
   await within(screen.getByRole("link", { name: /^Today/ })).findByText("4");
@@ -115,8 +112,9 @@ test("counts show where they help and an empty count shows nothing", async () =>
 test("every entry with something waiting for the person shows its count, and says in words what it counts", async () => {
   show({ waiting: waitingFixture() });
   // The words are for a screen reader: the figure is drawn, and the name of the link carries what it counts.
-  expect(await screen.findByRole("link", { name: "What changed, 2 unchecked changes" })).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Handled for you, 1 new since you last looked" })).toBeInTheDocument();
+  // What the assistant did is one entry, counting the unchecked changes and what is new in Handled for you together.
+  expect(await screen.findByRole("link", { name: "What Helper did, 3 things to look at" })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /^Taken care of/ })).toBeNull();
   expect(screen.getByRole("link", { name: "Follow-ups, 3 follow-ups to send" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "To-dos, 4 open to-dos and questions" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: /^Today, 4 things need you/ })).toBeInTheDocument();
@@ -130,7 +128,7 @@ test("every entry with something waiting for the person shows its count, and say
 
 test("a count of one is singular in words, and a view with nothing waiting has no count", async () => {
   show({ waiting: { changed: { total: 1, sides: [] }, followups: { total: 1, sides: [] }, open: none(), handled: none() } });
-  expect(await screen.findByRole("link", { name: "What changed, 1 unchecked change" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "What Helper did, 1 thing to look at" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Follow-ups, 1 follow-up to send" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "To-dos" })).toBeInTheDocument();
 });
@@ -187,15 +185,14 @@ test("with no side besides Personal the first group has no Work heading, and Sta
   expect(labels()).toEqual([
     "Today",
     "Schedule",
-    "What changed",
-    "Handled for you",
+    "What Helper did",
     "Follow-ups",
     "To-dos",
     "Personal",
     "People",
     "Files",
     "Notes",
-    "Knowledge",
+    "What Helper has learned",
     "Settings",
   ]);
   expect(within(nav()).queryByText("Work")).toBeNull();
@@ -205,37 +202,31 @@ test("with no side besides Personal the first group has no Work heading, and Sta
   expect(screen.getByRole("link", { name: "Personal" })).toHaveAttribute("href", expect.stringMatching(new RegExp(`#records/project/${PERSONAL}$`)));
 });
 
-test("with sides the menu has Personal and each side by its own name, each a link to that top project's page, and the work views return", async () => {
+test("with sides the menu has one Projects entry and no group of sides, and the work views return", async () => {
   showWithSides([FIRST, SECOND]);
-  await screen.findByRole("link", { name: FIRST.name });
+  await screen.findByRole("link", { name: "Projects" });
   expect(labels()).toEqual([
     "Today",
     "Schedule",
-    "What changed",
-    "Handled for you",
+    "What Helper did",
     "Follow-ups",
     "To-dos",
     "Stages",
-    "Personal",
-    FIRST.name,
-    SECOND.name,
+    "Projects",
     "People",
     "Files",
     "Notes",
-    "Knowledge",
+    "What Helper has learned",
     "Settings",
   ]);
   expect(within(nav()).getByText("Work")).toBeInTheDocument();
-  // Personal and the sides are a group of their own, "Your sides"; the records are another.
-  const sides = within(nav()).getByRole("group", { name: "Your sides" });
-  expect(within(sides).getAllByRole("link").map((a) => a.textContent)).toEqual(["Personal", FIRST.name, SECOND.name].map((n) => expect.stringContaining(n)));
-  expect(within(within(nav()).getByRole("group", { name: "Saved items" })).queryByRole("link", { name: "Personal" })).toBeNull();
-  expect(within(nav()).queryByRole("link", { name: "Projects" })).toBeNull();
-  expect(screen.getByRole("link", { name: FIRST.name })).toHaveAttribute("href", expect.stringMatching(new RegExp(`#records/project/${FIRST.project}$`)));
-  expect(screen.getByRole("link", { name: SECOND.name })).toHaveAttribute("href", expect.stringMatching(new RegExp(`#records/project/${SECOND.project}$`)));
+  // The sides are chosen in the header's Filter by side, and each side's page is reached from the Projects page.
+  expect(within(nav()).queryByRole("group", { name: "Your sides" })).toBeNull();
+  for (const name of ["Personal", FIRST.name, SECOND.name]) expect(within(nav()).queryByRole("link", { name })).toBeNull();
+  expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("href", expect.stringMatching(/#records\/projects$/));
 });
 
-test("the current top project's page is the marked one", async () => {
+test("on a side's own page the menu marks Projects, the page it is reached from", async () => {
   fakeApi({
     "GET panels": () => [],
     "GET changes": () => [],
@@ -246,7 +237,8 @@ test("the current top project's page is the marked one", async () => {
     "GET projects": () => [project(PERSONAL, "Personal"), project(FIRST.project, FIRST.name)],
   });
   renderApp(<Sidebar current={`records/project/${FIRST.project}`} expanded onToggle={() => undefined} />);
-  expect(await screen.findByRole("link", { name: FIRST.name, current: "page" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Projects", current: "page" })).toBeInTheDocument();
+  expect(within(nav()).getAllByRole("link").filter((a) => a.getAttribute("aria-current") === "page")).toHaveLength(1);
 });
 
 test("a workspace with projects of its own and no side keeps the Projects and Stages entries", async () => {
@@ -281,7 +273,7 @@ test("Notes and Knowledge have icons of their own, so two destinations never loo
   const icon = (name: string) => within(nav()).getByRole("link", { name }).querySelector("[data-icon]")?.getAttribute("data-icon");
   expect(view).toBeInTheDocument();
   expect(icon("Notes")).toBe("note");
-  expect(icon("Knowledge")).toBe("book");
+  expect(icon("What Helper has learned")).toBe("book");
 });
 
 test("a long name in the side menu shows whole on focus, as a tooltip", async () => {
@@ -292,39 +284,19 @@ test("a long name in the side menu shows whole on focus, as a tooltip", async ()
   expect(await screen.findByRole("tooltip")).toHaveTextContent("Notes");
 });
 
-test("a long side name shows whole on focus, as a tooltip (hover uses the same tooltip)", async () => {
-  const user = userEvent.setup();
-  const long = { project: "PRJ-long", kind: "business", name: "Harborview Community Printing and Binding Cooperative" };
-  showWithSides([long]);
-  const link = await screen.findByRole("link", { name: long.name });
-  while (document.activeElement !== link) await user.tab();
-  expect(await screen.findByRole("tooltip")).toHaveTextContent(long.name);
-});
-
-test("each side is a colored dot in the menu, never two-letter initials, and the dot's name is still its link's name", async () => {
-  showWithSides([FIRST, SECOND]);
-  const link = await screen.findByRole("link", { name: FIRST.name });
-  await waitFor(() => expect(link.querySelector("[data-mark='side']")).not.toBeNull());
-  expect(link.querySelector('[class*="glyph"]')).toBeNull();
-  expect(link.textContent).toBe(FIRST.name);
-});
-
-test("on the icon rail each side's dot carries the side's initial, so the sides are told apart without hovering; with labels it is the plain dot", async () => {
-  showWithSides([FIRST, SECOND], false);
-  const link = await screen.findByRole("link", { name: FIRST.name });
-  expect(link.querySelector("[data-initial] [data-color]")).toHaveTextContent(FIRST.name[0]);
-  expect(screen.getByRole("link", { name: SECOND.name }).querySelector("[data-initial] [data-color]")).toHaveTextContent(SECOND.name[0]);
-});
-
-test("a side's name wraps beside the dot to two lines at most, the whole name on hover", () => {
-  const css = readFileSync(join(__dirname, "Sidebar.module.css"), "utf8");
-  expect(css).toMatch(/data-side-entry\] \.label \{[^}]*white-space: normal/);
-  expect(css).toMatch(/data-side-entry\] \.label \{[^}]*-webkit-line-clamp: 2/);
+test.each([
+  [false, "Keep the side menu open", "panel-left-open", "false"],
+  [true, "Hide the side menu", "panel-left-close", "true"],
+] as const)("the menu's toggle (expanded: %s) is %s with the %s icon, and says whether the menu is open", async (expanded, name, icon, open) => {
+  show({ expanded });
+  const toggle = await screen.findByRole("button", { name });
+  expect(toggle.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe(icon);
+  expect(toggle).toHaveAttribute("aria-expanded", open);
 });
 
 test("Stages is in the menu only while some kind of record has stages", async () => {
   show({ hasStages: false });
-  await screen.findByRole("link", { name: /^What changed/ });
+  await screen.findByRole("link", { name: /^What Helper did/ });
   await waitFor(() => expect(screen.queryByRole("link", { name: "Stages" })).toBeNull());
 });
 

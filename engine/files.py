@@ -84,9 +84,9 @@ def effective_type(name: str, media_type: str, data: bytes) -> str:
     if not guessed:
         return sent or "application/octet-stream"
     if guessed.startswith("text/"):
-        try:
-            data.decode("utf-8")
-        except UnicodeDecodeError:
+        from engine.extract.decoding import decoded
+
+        if decoded(data) is None:
             return "application/octet-stream"
     return guessed
 
@@ -153,7 +153,13 @@ def description_of(store: Store, record: Stored) -> str | None:
 
 
 def edit_fields(
-    store: Store, record: Stored, *, name: str | None = None, description: str | None = None
+    store: Store,
+    record: Stored,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    project: str | None = None,
+    clear_project: bool = False,
 ) -> dict[str, Any]:
     """The fields a person's rename or description change sets, checked the way adding a file checks them. Raises
     StoreError in words when the new name is empty, the kind keeps no description, or the details wouldn't be valid."""
@@ -176,6 +182,13 @@ def edit_fields(
             raise StoreError(f"{'.'.join(map(str, first['loc'])) or 'details'}: {reason_of(first)}") from None
         if checked != (record.data.get("meta") or {}):
             fields["meta"] = checked
+    if clear_project and record.data.get("project") is not None:
+        fields["project"] = None
+    elif project is not None and not clear_project:
+        if store.read().get("project", project) is None:
+            raise StoreError(f"there is no project {project}")
+        if project != record.data.get("project"):
+            fields["project"] = project
     if not fields:
         raise StoreError("nothing to change")
     return fields
@@ -233,42 +246,82 @@ def add_file(
         allow_generic=preserve_generic,
         meta=meta,
     )
-    digest = store_blob(store, data)
-    level = level_for(store.plugins.file_kinds().get(file_kind), data_level)
+    store_blob(store, data)
     with store.transaction() as tx:
-        name, details = check_file(
+        return record_file(
             store,
             cfg,
             tx,
+            data,
             name=name,
             media_type=media_type,
-            size=len(data),
             file_kind=file_kind,
-            allow_generic=preserve_generic,
-            meta=meta,
             project=project,
+            meta=meta,
+            origin=origin,
             replaces=replaces,
             from_person=from_person,
+            data_level=data_level,
+            preserve_generic=preserve_generic,
+            context=context,
+            now=now,
         )
-        return tx.create(
-            "file",
-            {
-                "name": name,
-                "media_type": media_type,
-                "size": len(data),
-                "sha256": digest,
-                "file_kind": file_kind,
-                "project": project,
-                "meta": details,
-                "origin": origin,
-                "trust": "trusted" if origin == "upload" else "untrusted",
-                "replaces": replaces,
-                "from_person": from_person,
-                "added_at": (now or datetime.now(UTC)).isoformat(),
-                "sensitivity": level,
-            },
-            context,
-        )
+
+
+def record_file(
+    store: Store,
+    cfg: Config,
+    tx: Any,
+    data: bytes,
+    *,
+    name: str,
+    media_type: str,
+    file_kind: str = "attachment",
+    project: str | None = None,
+    meta: dict[str, Any] | None = None,
+    origin: str = "upload",
+    replaces: str | None = None,
+    from_person: str | None = None,
+    data_level: str | None = None,
+    preserve_generic: bool = False,
+    context: WriteContext = _PM,
+    now: datetime | None = None,
+) -> Stored:
+    """Record a file inside a transaction the caller holds, so it is saved with whatever came with it or not at all.
+    Its bytes are kept already (`store_blob`), and `media_type` is the type it is taken as (`effective_type`)."""
+    name, details = check_file(
+        store,
+        cfg,
+        tx,
+        name=name,
+        media_type=media_type,
+        size=len(data),
+        file_kind=file_kind,
+        allow_generic=preserve_generic,
+        meta=meta,
+        project=project,
+        replaces=replaces,
+        from_person=from_person,
+    )
+    return tx.create(
+        "file",
+        {
+            "name": name,
+            "media_type": media_type,
+            "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "file_kind": file_kind,
+            "project": project,
+            "meta": details,
+            "origin": origin,
+            "trust": "trusted" if origin == "upload" else "untrusted",
+            "replaces": replaces,
+            "from_person": from_person,
+            "added_at": (now or datetime.now(UTC)).isoformat(),
+            "sensitivity": level_for(store.plugins.file_kinds().get(file_kind), data_level),
+        },
+        context,
+    )
 
 
 def read_bytes(store: Store, file_id: str) -> tuple[Stored, bytes]:
@@ -319,7 +372,9 @@ def drop_blobs(store: Store, hashes: set[str]) -> list[str]:
 
 def forget_file(ws: Any, store: Store, cfg: Config, file_id: str, *, read_version: int, summary: str) -> str:
     """The person's removal of a file with forgetting: one change, then the stored bytes are deleted unless another
-    file holds them, the readable export is written again and its history rebuilt. Returns the changeset id."""
+    file holds them, the copies opened from it go too (one a program has open is tried again at each start, and Today
+    says so), the readable export is written again and its history rebuilt. Returns the changeset id."""
+    from engine import forget_cleanup
     from engine.applier import apply_as_person
     from engine.redactions import rebuild_export, rebuild_problem
 
@@ -336,6 +391,7 @@ def forget_file(ws: Any, store: Store, cfg: Config, file_id: str, *, read_versio
         summary,
     )
     drop_blobs(store, {digest})
+    forget_cleanup.finish(ws, store)
     rebuild_export(ws, store)
     return cs_id
 

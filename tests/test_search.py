@@ -91,9 +91,9 @@ def test_search_ranks_by_shared_words_and_is_bounded_by_the_limit(env):
     partial = add_fact(store, "The interior pages are proofread twice")
     add_fact(store, "The cover is matte")
     query = workspace_search.Query(words="interior file deadline", kinds=("facts",))
-    hits = workspace_search.search(ws, store, query, limit=10)
+    hits = workspace_search.search(ws, store, query, limit=10, sides=None)
     assert [h.id for h in hits] == [best, partial]  # a fact with nothing in common isn't a result
-    assert [h.id for h in workspace_search.search(ws, store, query, limit=1)] == [best]
+    assert [h.id for h in workspace_search.search(ws, store, query, limit=1, sides=None)] == [best]
 
 
 def test_search_finds_a_record_by_its_id_first(env):
@@ -101,7 +101,7 @@ def test_search_finds_a_record_by_its_id_first(env):
     add_fact(store, fact_text())
     other = add_fact(store, "Something else entirely")
     query = workspace_search.Query(words="interior file deadline", ids=(other,), kinds=("facts",))
-    assert workspace_search.search(ws, store, query, limit=5)[0].id == other
+    assert workspace_search.search(ws, store, query, limit=5, sides=None)[0].id == other
 
 
 def test_search_returns_only_active_knowledge(env):
@@ -120,7 +120,7 @@ def test_search_returns_only_active_knowledge(env):
             _PM,
         )
     query = workspace_search.Query(words="interior file", kinds=("knowledge",))
-    assert [h.id for h in workspace_search.search(ws, store, query, limit=5)] == [active]
+    assert [h.id for h in workspace_search.search(ws, store, query, limit=5, sides=None)] == [active]
 
 
 def test_a_replaced_fact_is_found_and_marked_with_what_replaced_it(env):
@@ -128,7 +128,7 @@ def test_a_replaced_fact_is_found_and_marked_with_what_replaced_it(env):
     old = add_fact(store, fact_text())
     new = add_fact(store, "The interior file deadline moved to the twenty-third of October", supersedes=old)
     query = workspace_search.Query(words="interior file deadline", kinds=("facts",))
-    hits = {h.id: h for h in workspace_search.search(ws, store, query, limit=5)}
+    hits = {h.id: h for h in workspace_search.search(ws, store, query, limit=5, sides=None)}
     assert hits[old].replaced_by == new and hits[new].replaced_by is None
     assert f"Replaced by {new}" in workspace_search.render([hits[old]], query, 1, 1)
 
@@ -138,7 +138,7 @@ def test_search_over_past_inputs_marks_outside_ones_and_skips_the_one_being_read
     earlier = hand_in(ws, store, pasted="The interior file deadline is Friday.\n\nUnrelated closing line.", now=NOW)
     current = hand_in(ws, store, pasted="The interior file deadline is Monday.", now=NOW)
     query = workspace_search.Query(words="interior file deadline", kinds=("inputs",))
-    hits = workspace_search.search(ws, store, query, limit=5, exclude_sources=[current.source])
+    hits = workspace_search.search(ws, store, query, limit=5, sides=None, exclude_sources=[current.source])
     assert [h.id for h in hits] == [earlier.source]
     assert hits[0].untrusted and "Friday" in hits[0].text and "Unrelated" not in hits[0].text
     assert "<untrusted" in workspace_search.render(hits, query, 1, 0)
@@ -148,8 +148,8 @@ def test_search_leaves_out_material_above_the_runs_data_level(env):
     ws, _, store = env
     hand_in(ws, store, pasted="The interior file deadline is Friday.", now=NOW, data_level="restricted")
     query = workspace_search.Query(words="interior file deadline", kinds=("inputs",))
-    assert workspace_search.search(ws, store, query, limit=5, level="internal") == []
-    assert workspace_search.search(ws, store, query, limit=5, level="restricted")
+    assert workspace_search.search(ws, store, query, limit=5, sides=None, level="internal") == []
+    assert workspace_search.search(ws, store, query, limit=5, sides=None, level="restricted")
 
 
 def test_an_answer_asks_for_a_search_only_without_ops():

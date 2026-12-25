@@ -5,6 +5,7 @@ was installed from here."""
 import hashlib
 import io
 import zipfile
+from pathlib import Path
 
 import httpx
 import pytest
@@ -16,7 +17,15 @@ WEB = "https" + "://"
 RELEASE = f"{WEB}releases.example.com/p/pack-0.1.0-py3-none-any.whl"
 
 
+#: The made-up add-on's manifest, as a release ships it; a test that needs another passes its own in `extra`.
+PACK_MANIFEST = (
+    "name: packdemo\nversion: 0.1.0\nplugin_api: '>=0.3,<0.4'\ndescription: A made-up add-on.\n"
+    "config_schema: pack_demo:Config\nentry: pack_demo:register\n"
+)
+
+
 def wheel(name="pack-demo", tag="py3-none-any", purelib="true", requires=(), extra=None):
+    extra = {"pack_demo/plugin.yaml": PACK_MANIFEST, **(extra or {})}
     buffer = io.BytesIO()
     info = f"{name.replace('-', '_')}-0.1.0.dist-info"
     with zipfile.ZipFile(buffer, "w") as z:
@@ -510,7 +519,9 @@ def test_an_app_built_again_imports_its_add_ons_afresh(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "journey_old_addon", old)
     monkeypatch.setitem(sys.modules, "journey_own_module", own)
     monkeypatch.setattr(sys, "path", list(sys.path))
-    addons.activate(str(root))
+    addons.activate(str(root))  # beside an app still running, nothing it loaded is dropped
+    assert sys.modules["journey_old_addon"] is old
+    addons.activate(str(root), fresh=True)
     assert "journey_old_addon" not in sys.modules
     assert sys.modules["journey_own_module"] is own
 
@@ -536,3 +547,186 @@ def test_an_install_the_screen_turns_on_next_asks_for_no_swap_and_a_swap_on_its_
     status = able.get(f"{api}/status").json()
     assert status["restart_needed"] is None and status["restart_for"] == []
     able.close()
+
+
+# ---- an update that fails leaves the earlier version installed ----------------------------------------------------
+
+
+def versioned(version, text=None):
+    """The made-up add-on at a version, its package file saying which."""
+    from tests.test_pack_libraries import built
+
+    return built("pack-demo", version, files={"pack_demo/__init__.py": text or f"VERSION = {version!r}\n"})
+
+
+def still_one_point_oh(place):
+    assert pack_install.installed_here("pack-demo", place)
+    assert (place / "pack_demo" / "__init__.py").read_text() == "VERSION = '1.0'\n"
+    assert [p.name for p in place.glob("*.dist-info")] == ["pack_demo-1.0.dist-info"]
+    assert not [p for p in place.parent.iterdir() if ".staging-" in p.name or ".aside-" in p.name]
+
+
+def test_a_write_failure_while_updating_leaves_the_earlier_version_installed_and_says_so(tmp_path, monkeypatch):
+    """The disk fills while 1.1 is written over 1.0: 1.0 stays installed, whole, and the message saying nothing was
+    changed is true."""
+    import errno
+
+    place = tmp_path / "site"
+    place.mkdir()
+    pack_install.install(versioned("1.0"), place)
+
+    def full(*_a, **_k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(pack_install.shutil, "copyfileobj", full)
+    with pytest.raises(InstallError, match="nothing was changed"):
+        pack_install.install(versioned("1.1"), place)
+    still_one_point_oh(place)
+
+
+@pytest.mark.parametrize("fails_at", [1, 3, 5])
+def test_a_failure_while_the_new_files_are_moved_in_puts_the_earlier_version_back(tmp_path, monkeypatch, fails_at):
+    """A file held by another program (the earlier version moved aside, or the new one moved in) fails the swap
+    part-way: every change is taken back and 1.0 is installed as it was."""
+    place = tmp_path / "site"
+    place.mkdir()
+    pack_install.install(versioned("1.0"), place)
+    real, calls = pack_install.os.replace, []
+
+    def held(source, goal):
+        if ".staging-" in str(goal) or (".staging-" not in str(source) and ".aside-" not in str(goal)):
+            return real(source, goal)  # a small file written whole, in the staging folder or not part of the swap
+        calls.append(goal)
+        if len(calls) == fails_at:
+            raise PermissionError("the file is held by another program")
+        return real(source, goal)
+
+    monkeypatch.setattr(pack_install.os, "replace", held)
+    with pytest.raises(InstallError, match="nothing was changed"):
+        pack_install.install(versioned("1.1"), place)
+    monkeypatch.setattr(pack_install.os, "replace", real)
+    still_one_point_oh(place)
+    assert pack_install.install(versioned("1.1"), place).version == "1.1"  # and the update works once it can
+
+
+def test_a_failed_move_into_the_new_metadata_folder_leaves_no_folder_and_the_add_on_can_still_be_updated(
+    tmp_path, monkeypatch
+):
+    """The first file of the new version's metadata fails to move in: the folder made for it is taken back too, so the
+    add-on is still seen as installed from here, and updating and removing it still work."""
+    place = tmp_path / "site"
+    place.mkdir()
+    pack_install.install(versioned("1.0"), place)
+    before = sorted(p.name for p in place.iterdir())
+    real = pack_install.os.replace
+
+    def held(source, goal):
+        moved_in = ".staging-" in str(source) and ".staging-" not in str(goal)
+        if moved_in and Path(goal).parent.name.endswith("-1.1.dist-info"):
+            raise OSError(5, "Input/output error")
+        return real(source, goal)
+
+    monkeypatch.setattr(pack_install.os, "replace", held)
+    with pytest.raises(InstallError, match="nothing was changed"):
+        pack_install.install(versioned("1.1"), place)
+    monkeypatch.setattr(pack_install.os, "replace", real)
+    assert sorted(p.name for p in place.iterdir()) == before
+    assert pack_install.installed_here("pack-demo", place)
+    assert pack_install.install(versioned("1.1"), place).version == "1.1"
+
+
+def test_a_metadata_folder_left_part_written_never_hides_the_installed_one(tmp_path, monkeypatch):
+    """An empty metadata folder beside the real one, left by an earlier fault, doesn't make the add-on look installed
+    another way."""
+    place = tmp_path / "site"
+    place.mkdir()
+    pack_install.install(versioned("1.0"), place)
+    empty = place / "pack_demo-1.1.dist-info"
+    empty.mkdir()
+    real_glob = Path.glob
+    # The part-written folder is listed first, as a file system may list it.
+    monkeypatch.setattr(Path, "glob", lambda self, pattern: sorted(real_glob(self, pattern), key=lambda p: p != empty))
+    assert pack_install.installed_here("pack-demo", place)
+
+
+def test_a_retry_rewrites_a_library_whose_recorded_files_are_missing(tmp_path):
+    """An earlier try left a library's metadata but not its package file: the next install writes it again instead of
+    only recording that the add-on uses it."""
+    from tests.test_pack_libraries import HERE, built
+
+    place = tmp_path / "site"
+    place.mkdir()
+    pack_install.install(versioned("1.0"), place, [built("alpha-lib")], fits=HERE)
+    pack_install.install(built("pack-other", "1.0"), place, [built("alpha-lib")], fits=HERE)
+    (place / "alpha_lib" / "__init__.py").unlink()
+    pack_install.install(versioned("1.1"), place, [built("alpha-lib")], fits=HERE)
+    assert (place / "alpha_lib" / "__init__.py").read_text() == "VALUE = 1\n"
+    required = (place / "alpha_lib-1.0.0.dist-info" / pack_install.REQUIRED_BY).read_text().split()
+    assert required == ["pack-demo", "pack-other"]
+
+
+def test_the_install_route_answers_a_disk_fault_in_plain_words(screen, monkeypatch):
+    """A fault reading or writing the add-ons folder that reaches the route is an answer the screen can show, not a
+    server error."""
+    c, api, _, _ = screen
+
+    def broken(*_a, **_k):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(pack_install, "install", broken)
+    done = c.post(f"{api}/packs/packdemo/install")
+    assert done.status_code == 409
+    assert "couldn't be written" in done.json()["detail"] and "access denied" not in done.json()["detail"]
+
+
+def test_a_remove_that_fails_part_way_puts_back_what_it_took(tmp_path, monkeypatch):
+    """A file held by another program stops a remove part-way: the add-on is installed as it was, and the message says
+    nothing was changed."""
+    place = tmp_path / "site"
+    place.mkdir()
+    pack_install.install(versioned("1.0"), place)
+    real, calls = pack_install.os.replace, []
+
+    def held(source, goal):
+        if ".aside-" in str(goal):
+            calls.append(goal)
+            if len(calls) == 2:
+                raise PermissionError("the file is held by another program")
+        return real(source, goal)
+
+    monkeypatch.setattr(pack_install.os, "replace", held)
+    with pytest.raises(InstallError, match="nothing was changed"):
+        pack_install.remove("pack-demo", place)
+    monkeypatch.setattr(pack_install.os, "replace", real)
+    still_one_point_oh(place)
+
+
+@pytest.mark.parametrize(
+    "manifest, problem",
+    [
+        ("name: packdemo\nversion: [0.1\n", "can't be read"),
+        ("name: packdemo\n", "doesn't fit"),
+        (None, "comes without the file that describes it"),
+    ],
+    ids=["not-yaml", "missing-fields", "missing"],
+)
+def test_an_add_on_whose_manifest_cant_be_used_is_refused_before_anything_is_written(tmp_path, manifest, problem):
+    """The release's own plugin.yaml is read and checked before the install writes anything, so an add-on the app
+    couldn't run never lands in the add-ons folder."""
+    place = tmp_path / "site"
+    place.mkdir()
+    data = wheel(extra={"pack_demo/plugin.yaml": manifest}) if manifest else wheel_without_manifest()
+    with pytest.raises(InstallError, match=problem):
+        pack_install.install(data, place)
+    assert list(place.iterdir()) == []
+
+
+def wheel_without_manifest():
+    """The made-up add-on's wheel with every file but its plugin.yaml."""
+    source = zipfile.ZipFile(io.BytesIO(wheel()))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        for item in source.infolist():
+            if item.filename != "pack_demo/plugin.yaml":
+                z.writestr(item, source.read(item))
+    return buffer.getvalue()

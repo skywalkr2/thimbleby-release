@@ -10,6 +10,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from engine import sorting_lessons
 from engine.ai.adapters.stub import set_responder
 from engine.config import load_config
 from engine.mail_sorting import ANSWERS, RULE, read_answers
@@ -18,7 +19,9 @@ from engine.storage import WriteContext
 from tests.conftest import DEMO_B
 from tests.test_set_aside import CLUB, NOW, UNIQUE, mail, requests_in
 
-REASON = {"sales": "the assistant sorted it as sales mail"}
+#: The assistant's name in the workspace the tests start from: the reason names it.
+ASSISTANT = load_config(DEMO_B / "config", env={}).workspace.assistant_name
+REASON = {"sales": f"{ASSISTANT} sorted it as sales mail"}
 
 
 class Account:
@@ -188,7 +191,7 @@ def test_sales_is_set_aside_with_the_reason_personal_is_filed_under_personal_and
         assert [snaps[f"thread-{n}"]["set_aside"] for n in (0, 2, 3, 4)] == [None] * 4, "personal is never set aside"
         aside = [r for r in requests_in(store, "done") if r.data.get("set_aside")]
         assert {r.data["set_aside"]["section"] for r in aside} == {"sales"}
-        assert all(r.data["waiting"].startswith("Set aside: the assistant sorted it") for r in aside)
+        assert all(r.data["waiting"].startswith(f"Set aside: {ASSISTANT} sorted it") for r in aside)
         # The personal answer, a word that isn't one of the four and a message left out are handed in.
         queued = requests_in(store, "queued")
         assert len(queued) == 4
@@ -574,7 +577,7 @@ def test_the_first_go_sorts_the_mail_handed_in_before_it_sets_aside_the_newslett
 
 def test_the_first_go_leaves_alone_mail_the_person_pulled_back_as_work(tmp_path):
     from engine.dispatcher import signal
-    from engine.set_aside import put_back, set_aside_item
+    from engine.set_aside import bring_in, set_aside_item
     from engine.watch import sort_before_first_go
 
     set_responder(Account(answers={"Subject 0": "personal"}))
@@ -583,7 +586,7 @@ def test_the_first_go_leaves_alone_mail_the_person_pulled_back_as_work(tmp_path)
         read(ws, store)
         snap = store.read().list("snapshot")[0]
         set_aside_item(store, snap.id, "personal")
-        waiting = put_back(ws, store, cfg, snap.id, hand_in=True)
+        waiting = bring_in(ws, store, cfg, snap.id)
         signal(store, "pulled_back", [waiting])
         assert sort_before_first_go(ws, store, cfg) == 0 and sort_runs(store) == []
     finally:
@@ -901,7 +904,7 @@ def test_the_run_decides_what_the_hints_noticed_a_notice_is_set_aside_with_the_r
         read(ws, store)
         mark = snapshots(store)["site"]["set_aside"]
         assert mark["rule"] == RULE and mark["by"] == "assistant" and mark["section"] == "notices"
-        assert mark["reason"] == "the assistant sorted it as automated notices"
+        assert mark["reason"] == f"{ASSISTANT} sorted it as automated notices"
     finally:
         store.close()
 
@@ -938,8 +941,7 @@ def lessons(store):
     return [r for r in store.read().list("lesson")]
 
 
-def test_bring_it_in_proposes_one_sorting_lesson_and_the_next_packet_carries_it_once_kept(app, account):
-    from engine import knowledge
+def test_bring_it_in_teaches_one_sorting_lesson_and_the_next_packet_carries_it(app, account):
 
     ws, cfg, store, client, base, items = app
     read(ws, store)
@@ -949,43 +951,56 @@ def test_bring_it_in_proposes_one_sorting_lesson_and_the_next_packet_carries_it_
     found = lessons(store)
     assert len(found) == 1, "one lesson, and no second one from a learning run"
     lesson = found[0]
-    assert lesson.data["status"] == "proposed" and lesson.data["applies_to"]["task_kinds"] == ["sort-mail"]
+    assert lesson.data["status"] == "active" and lesson.data["applies_to"]["task_kinds"] == ["sort-mail"]
     assert lesson.data["origin"] == "assistant" and CLUB in lesson.data["text"]
     assert "Subject 0" not in lesson.data["text"], "the lesson holds the sender, never the message's words"
     signal = next(s for s in store.read().list("signal") if s.data["kind"] == "pulled_back")
     assert signal.data["learned"] == [lesson.id], "the signal names the lesson, so no learning run is queued for it"
     assert not [r for r in store.read().list("request") if r.data["task"] == "learn-correction"]
-    # Proposed: the next sorting packet does not carry it yet.
+    # In use at once: the next sorting packet carries it, in the stable part, before the batch.
     source = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
     source["sources"][0]["settings"]["items"] = [*items, unplaced(7)]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(source))
-    read(ws, store)
-    assert lesson.data["text"] not in account.tasks[-1].stable
-    # Kept: the packet after it carries the lesson, in the stable part, before the batch.
-    with store.transaction() as tx:
-        current = tx.get("lesson", lesson.id)
-        fields = knowledge.keep_fields(current, "person-x", "2026-11-16T10:00:00+00:00")
-        tx.update(
-            "lesson", lesson.id, fields, WriteContext("pm", "trusted", "knowledge.keep"), read_version=current.version
-        )
-    source["sources"][0]["settings"]["items"] = [*items, unplaced(7), unplaced(8)]
     (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(source))
     read(ws, store)
     task = account.tasks[-1]
     assert lesson.data["text"] in task.stable and "# Lessons" in task.stable and lesson.data["text"] not in task.request
 
 
-def test_setting_aside_by_hand_a_message_the_run_kept_proposes_a_sorting_lesson_and_one_signal(app, account):
+def test_setting_aside_by_hand_a_message_the_run_kept_teaches_a_sorting_lesson_and_one_signal(app, account):
     ws, cfg, store, client, base, items = app
     read(ws, store)
     kept = next(s for s in store.read().list("snapshot") if s.data["title"] == "Subject 1")
     done = client.post(f"{base}/mail/{kept.id}/set-aside", json={"section": "sales"})
     assert done.status_code == 200
     found = lessons(store)
-    assert len(found) == 1 and found[0].data["status"] == "proposed"
+    assert len(found) == 1 and found[0].data["status"] == "active"
     assert found[0].data["applies_to"]["task_kinds"] == ["sort-mail"] and "doesn't need you" in found[0].data["text"]
     signals = [s for s in store.read().list("signal") if s.data["kind"] == "set_aside"]
     assert len(signals) == 1 and signals[0].data["learned"] == [found[0].id]
+
+
+def test_each_sender_has_a_sorting_lesson_and_the_latest_press_about_one_stands_alone(app, account):
+    ws, cfg, store, client, base, items = app
+    read(ws, store)
+    first = next(s for s in store.read().list("snapshot") if s.data["title"] == "Subject 1")
+    mine = sorting_lessons.teach(ws, store, cfg, first.id, "work")
+    with store.transaction() as tx:
+        other = tx.get("snapshot", first.id)
+        message = {**other.data["message"], "sender": "Someone <someone@elsewhere.example>"}
+        other = tx.create(
+            "snapshot",
+            {**{k: v for k, v in other.data.items() if k != "id"}, "key": "x2", "message": message},
+            WriteContext("pm", "trusted", "test.snapshot"),
+        ).id
+    theirs = sorting_lessons.teach(ws, store, cfg, other, "work")
+    assert theirs != mine, "a lesson about one sender never stands for another"
+    turned = sorting_lessons.teach(ws, store, cfg, first.id, "sales")
+    active = [r.id for r in lessons(store) if r.data["status"] == "active"]
+    assert sorted(active) == sorted([theirs, turned])
+    # And back again: the newest press wins.
+    sorting_lessons.teach(ws, store, cfg, first.id, "work")
+    texts = [r.data["text"] for r in lessons(store) if r.data["status"] == "active"]
+    assert len(texts) == 2 and all("matters to you" in t for t in texts)
 
 
 def test_bringing_in_mail_the_persons_own_rule_set_aside_teaches_no_sorting_lesson(app, account):

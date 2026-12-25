@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import urlsplit
+
+from engine.web_address import parts_of
 
 #: The most a document may hold, in characters, and in blocks.
 MAX_CHARS = 200_000
@@ -134,7 +135,7 @@ def _link(text: str, target: str, can_link: Any) -> dict[str, Any]:
         if kind and record_id and (can_link is None or can_link(kind, record_id)):
             return {"text": text, "record": {"kind": kind, "id": record_id}}
         return {"text": text}
-    parts = urlsplit(target)
-    if parts.scheme in ("http", "https") and parts.hostname:
+    parts = parts_of(target)
+    if parts is not None and parts.scheme in ("http", "https") and parts.hostname:
         return {"text": text, "url": target, "domain": parts.hostname}
     return {"text": text}

@@ -35,8 +35,8 @@ test("a row's title is never clamped to a number of lines unless the list opts i
   expect(title).not.toMatch(/line-clamp|overflow: hidden/);
   expect(css.match(/\n\.clamp \{[^}]*\}/)?.[0]).toMatch(/line-clamp: 2/);
   const queue = readFileSync(join(root, "components", "TodayQueue.tsx"), "utf-8");
-  // Today opts in for every row except a decision's or a question's, whose own title wraps whole (design 7.x, change log 635).
-  expect(queue).toMatch(/clamp=\{line\.kind === "decision" \|\| line\.kind === "question" \? undefined : title\}/);
+  // Today opts in for every row except one that asks the person to decide, whose title wraps whole (design 7.7).
+  expect(queue).toMatch(/clamp=\{line\.group === "decide" \|\| line\.kind === "decision" \|\| line\.kind === "question" \|\| d\.other \? undefined : title\}/);
 });
 
 test("an expandable row's title is a button that covers the row's text and grows with its words; the detail's menu shares the state's line", () => {

@@ -15,8 +15,9 @@ from engine.config import load_config
 from engine.config.schema import Price
 from engine.names import People
 from engine.storage import Store, StoreError, WriteContext
-from engine.today_queue import queue, routine_queue
+from engine.today_queue import queue
 from engine.workspace import init_workspace
+from tests.batch_lines import every_batch
 from tests.conftest import DEMO_B
 
 NOW = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
@@ -308,8 +309,9 @@ def with_changeset(store, request_id, ops):
 
 
 def every_line(ws, store, cfg, now=None):
-    """Today's lines and the batches Handled lists (those that need no decision), for a test about the batch itself."""
-    return [*queue(ws, store, cfg, now or NOW), *routine_queue(ws, store, cfg, now or NOW)]
+    """Today's lines with the batches it leaves out because they hold only what was done, for a test about the batch
+    itself."""
+    return every_batch(ws, store, cfg, now or NOW)
 
 
 def lines_of(env, *kinds):
@@ -333,6 +335,20 @@ def test_while_the_intake_runs_its_results_have_no_lines_and_afterwards_one_line
     assert (line.kind, line.group, line.source, line.subject) == ("intake_review", "review", "m", "Inbox")
     assert line.count == 2, "two items have something to look over"
     assert line.outcome == {"actions_added": 2, "questions": 1, "held": 1}
+
+
+def test_the_look_over_line_names_an_inbox_by_its_short_name_never_its_full_address(env):
+    ws, cfg, store = env
+    cfg.watch.sources[0].label = "pat.writer@example.com"
+    read(env)
+    first, second, third = requests_of(store, intake="m")
+    with_changeset(store, first.id, [("action.add", "applied")])
+    with_changeset(store, second.id, [("action.add", "applied")])
+    with store.transaction() as tx:
+        cur = tx.get("request", third.id)
+        tx.update("request", third.id, {"state": "done", "waiting": None}, _TEST, read_version=cur.version)
+    (line,) = lines_of(env, "intake_review")
+    assert line.subject == "pat.writer"
 
 
 def test_a_failed_intake_request_still_has_its_own_line_and_counts_as_finished(env):

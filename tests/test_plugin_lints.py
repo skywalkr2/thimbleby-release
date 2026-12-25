@@ -127,3 +127,19 @@ def test_a_lint_can_never_default_to_refusing(tmp_path):
     ws, cfg, store = workspace(tmp_path, severity="refuse")
     assert "default severity" in store.plugins.status["p07"].reason
     store.close()
+
+
+SYSTEM_FIXTURE = FIXTURE.replace('ops=("note",)', 'ops=("project.add",)').replace("op.text", "op.name")
+
+
+def test_a_lint_on_a_change_to_how_the_product_behaves_keeps_it_waiting_for_the_person(tmp_path):
+    # A plugin's lint on a system op from someone else's input must not let the op apply without the person.
+    ws, cfg, store = workspace(tmp_path, severity="warn", fixture=SYSTEM_FIXTURE)
+    names = {p.id for p in store.read().list("project")}
+    proposal = {"summary": "A project.", "ops": [{"op": "project.add", "name": "A very big party"}]}
+    set_responder(lambda task: json.dumps(proposal))
+    cs_id = run(ws, cfg, store)
+    ops = store.read().get("changeset", cs_id).data["ops"]
+    assert ops[0]["status"] == "held"
+    assert {p.id for p in store.read().list("project")} == names
+    store.close()

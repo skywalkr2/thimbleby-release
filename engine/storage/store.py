@@ -29,6 +29,8 @@ from engine.storage.db import (
     FLAGGED,
     HAVING,
     LATEST_BY,
+    MADE_FROM,
+    MADE_KINDS,
     MARKED,
     REFERRING,
     connect,
@@ -116,10 +118,20 @@ def dumps(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
+def json_lines(text: str) -> list[str]:
+    """The entries of a JSON-lines text (one `dumps` per line), blank lines left out. Split at line feeds only: a stored
+    text may hold U+2028, U+2029 or U+0085 inside a value, which `str.splitlines` would also split at."""
+    return [line for line in text.split("\n") if line.strip()]
+
+
 @lru_cache(maxsize=1 << 18)
 def id_number(record_id: str) -> int | None:
     match = _ID.match(record_id)
     return int(match["n"]) if match else None
+
+
+class _Tried(Exception):
+    """Ends a write made only to see what it would do (`Store.tried`)."""
 
 
 class ReadMemo:
@@ -284,6 +296,10 @@ class Store:
             self._conn.in_transaction and not getattr(self._local, "snapshot", False)
         )
 
+    def writing(self) -> bool:
+        """Whether this thread is inside a save that isn't finished, so what it reads may still be taken back."""
+        return self._in_write()
+
     def _open_snapshot(self) -> None:
         """Begin the read snapshot of this thread's read scope. The database fixes it at the first read, so what the
         scope reads is one moment of the database whatever other threads write meanwhile."""
@@ -315,6 +331,29 @@ class Store:
         finally:
             self._close_snapshot()
             self._local.memo = None
+
+    @contextmanager
+    def leaving_out(self, records: Collection[tuple[str, str]]) -> Iterator[None]:
+        """Reads made on this thread inside the block see these records, each a (kind, id), as deleted. Nothing is
+        written: the marks are made in a transaction that is only ever rolled back, so no other reader sees them and a
+        stop halfway leaves nothing. The block is a read scope of its own, and a write made inside it ends the marks
+        first and is saved without them."""
+        if self._in_write():
+            raise StoreError("records can't be left out of the reads of a write")
+        outer = getattr(self._local, "memo", None)
+        self._close_snapshot()
+        self._local.memo = ReadMemo(self._thread_writes)
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._local.snapshot = True
+            self._conn.executemany("UPDATE records SET deleted=1 WHERE kind=? AND id=?", list(records))
+            yield
+        finally:
+            self._close_snapshot()
+            self._local.memo = None
+            if outer is not None:
+                self._local.memo = ReadMemo(self._thread_writes)
+                self._open_snapshot()
 
     @contextmanager
     def unguarded(self) -> Iterator[None]:
@@ -376,6 +415,24 @@ class Store:
                 self.plugins.publish(event, payload, follows=tx.changeset)
 
     @contextmanager
+    def tried(self) -> Iterator[Tx]:
+        """Writes made only to see what they would do: they are taken back when the block ends, however it ends, and no
+        event goes out. Inside a transaction of this thread's own, what that one wrote is seen, and is kept."""
+        if not self._in_write():
+            try:
+                with self.transaction(notify=False) as tx:
+                    yield tx
+                    raise _Tried
+            except _Tried:
+                return
+        self._conn.execute("SAVEPOINT tried")
+        try:
+            yield Tx(self._conn, self.clock, self.plugins.records)
+        finally:
+            self._conn.execute("ROLLBACK TO tried")
+            self._conn.execute("RELEASE tried")
+
+    @contextmanager
     def snapshot(self) -> Iterator[Tx]:
         """A consistent read-only view: every read on this thread inside the block sees the database as it was when
         the first one ran, whatever other threads write meanwhile."""
@@ -388,6 +445,27 @@ class Store:
             yield Tx(conn, self.clock, self.plugins.records)
         finally:
             conn.execute("ROLLBACK")
+
+    @contextmanager
+    def wiping(self) -> Iterator[None]:
+        """Writes made inside the block overwrite what they delete or replace with zeros, on this thread's connection,
+        and the write-ahead log is folded into the database file when it ends, so no earlier value stays behind in
+        freed space or in an old page of the log. Used where a person asked for something to be forgotten."""
+        conn = self._conn
+        conn.execute("PRAGMA secure_delete=ON")
+        try:
+            yield
+        finally:
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                # Pages freed before the block, by edits made without the wipe, are cleared too: the file is rebuilt.
+                try:
+                    conn.execute("VACUUM")
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except sqlite3.OperationalError as err:
+                    log.warning("the database couldn't be compacted after a forget: %s", err)
+            finally:
+                conn.execute("PRAGMA secure_delete=OFF")
 
     def version_snapshot(self) -> Versions:
         """The versions of every live record as they stand now, held: a lookup made later, whatever was written
@@ -448,6 +526,23 @@ class Tx:
         self.redactions: list[tuple[str, str, str]] = []
         #: When set, every ledger entry whose values are given up also loses its evidence quote.
         self.blank_evidence = False
+
+    @contextmanager
+    def part(self) -> Iterator[None]:
+        """Writes that hold together or not at all inside a transaction that goes on either way: an error in the block
+        takes back what the block wrote, and nothing written before it, and is raised for the caller to decide."""
+        kept = (self.pending[:], self.emitted[:], self.person_edits[:], set(self.signalled), self.redactions[:])
+        reviewed, changeset = dict(self.review_outcomes), self.changeset
+        self._c.execute("SAVEPOINT part")
+        try:
+            yield
+        except BaseException:
+            self._c.execute("ROLLBACK TO part")
+            self._c.execute("RELEASE part")
+            self.pending, self.emitted, self.person_edits, self.signalled, self.redactions = kept
+            self.review_outcomes, self.changeset = reviewed, changeset
+            raise
+        self._c.execute("RELEASE part")
 
     def events(self) -> list[tuple[str, dict[str, Any]]]:
         grouped = {}
@@ -918,6 +1013,112 @@ class Tx:
                     )
         return found
 
+    def last_watch_run(self, source: str) -> Stored | None:
+        """A watched source's latest read, whatever came of it: one step on the index of its reads, however many it
+        has."""
+        rows = self._remembered(
+            ("last watch run", source),
+            lambda: self._c.execute(
+                "SELECT * FROM records INDEXED BY watch_run_source_number WHERE kind='watch_run' AND deleted=0 "
+                "AND json_extract(data, '$.source') = ? "
+                "ORDER BY CAST(substr(id, instr(id, '-') + 1) AS INTEGER) DESC, id DESC LIMIT 1",
+                (source,),
+            ).fetchall(),
+        )
+        self._seen("watch_run", rows)
+        return _stored(rows[0]) if rows else None
+
+    def watched_keys(self, source: str) -> set[str]:
+        """The keys of a watched source's items that were handed in (a saved input names each), read from the index on
+        them alone: no saved input is read or parsed."""
+        rows = self._remembered(
+            ("watched keys", source),
+            lambda: self._c.execute(
+                "SELECT DISTINCT json_extract(data, '$.watched.key') FROM records INDEXED BY source_watched "
+                "WHERE kind='source' AND deleted=0 AND json_extract(data, '$.watched.source') = ? "
+                "AND json_extract(data, '$.watched.key') IS NOT NULL",
+                (source,),
+            ).fetchall(),
+        )
+        return {row[0] for row in rows}
+
+    def watched_levels(self, source: str) -> dict[str, str]:
+        """How private the inputs of a watched source were kept, each level with the kind of source written on them,
+        read from the index on their source: what is still known of a source that isn't set up any more."""
+        rows = self._remembered(
+            ("watched levels", source),
+            lambda: self._c.execute(
+                "SELECT DISTINCT json_extract(data, '$.sensitivity') AS level, json_extract(data, '$.kind') AS kind "
+                "FROM records INDEXED BY source_watched WHERE kind='source' AND deleted=0 "
+                "AND json_extract(data, '$.watched.source') = ?",
+                (source,),
+            ).fetchall(),
+        )
+        self._seen("source", rows)
+        return {row["level"]: row["kind"] for row in rows if row["level"]}
+
+    def watched_handed_in(self, source: str, key: str) -> bool:
+        """Whether a watched source's item was handed in (a saved input names it), by the index on its source and
+        key."""
+        row = self._remembered(
+            ("watched handed in", source, key),
+            lambda: self._c.execute(
+                "SELECT 1 FROM records INDEXED BY source_watched WHERE kind='source' AND deleted=0 "
+                "AND json_extract(data, '$.watched.source') = ? AND json_extract(data, '$.watched.key') = ? LIMIT 1",
+                (source, key),
+            ).fetchone(),
+        )
+        return row is not None
+
+    def snapshots_not_handed_in(self, source: str) -> list[Stored]:
+        """The live snapshots of a source whose item was never handed in (no saved input names it), in id order. The
+        two indexes on the source and the key decide, so what was handed in already, nearly all of a mailbox that is
+        being read, is never read or parsed."""
+        rows = self._remembered(
+            ("snapshots not handed in", source),
+            lambda: self._c.execute(
+                "SELECT * FROM records AS n INDEXED BY snapshot_key WHERE n.kind='snapshot' AND n.deleted=0 "
+                "AND json_extract(n.data, '$.source') = ? AND NOT EXISTS (SELECT 1 FROM records AS s "
+                "INDEXED BY source_watched WHERE s.kind='source' AND s.deleted=0 "
+                "AND json_extract(s.data, '$.watched.source') = json_extract(n.data, '$.source') "
+                "AND json_extract(s.data, '$.watched.key') = json_extract(n.data, '$.key'))",
+                (source,),
+            ).fetchall(),
+        )
+        self._seen("snapshot", rows)
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def sorted_and_kept(self, source: str) -> int:
+        """How many requests for a watched source's items the assistant's sorting gave a kind of mail and didn't set
+        aside, counted in the database from the source's own inputs, through the indexes on them."""
+        row = self._remembered(
+            ("sorted and kept", source),
+            lambda: self._c.execute(
+                "SELECT COUNT(*) FROM records AS s INDEXED BY source_watched CROSS JOIN records AS r "
+                "INDEXED BY request_source ON r.kind='request' AND r.deleted=0 "
+                "AND json_extract(r.data, '$.source') = s.id "
+                "WHERE s.kind='source' AND s.deleted=0 AND json_extract(s.data, '$.watched.source') = ? "
+                "AND json_extract(r.data, '$.mail_kind') IS NOT NULL "
+                "AND COALESCE(json_extract(r.data, '$.set_aside'), '{}') = '{}'",
+                (source,),
+            ).fetchone(),
+        )
+        return row[0]
+
+    def snapshots_of_message(self, message_id: str) -> list[Stored]:
+        """The live snapshots, of any source, that hold a message with this Message-ID, in id order, found through the
+        index on it."""
+        rows = self._remembered(
+            ("snapshots of message", message_id),
+            lambda: self._c.execute(
+                "SELECT * FROM records INDEXED BY snapshot_message_id WHERE kind='snapshot' AND deleted=0 "
+                "AND json_extract(data, '$.message.message_id') = ?",
+                (message_id,),
+            ).fetchall(),
+        )
+        self._seen("snapshot", rows)
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
     def message_held_apart_from(self, message_id: str, source: str) -> bool:
         """Whether a live saved item of a source other than this one holds a message with this Message-ID, found through
         the index on a saved item's Message-ID."""
@@ -1070,20 +1271,27 @@ class Tx:
         fields: tuple[str, ...],
         equals: dict[str, Any] | None = None,
         mentioning: tuple[str, ...] | None = None,
+        among: Iterable[str] | None = None,
     ) -> list[tuple[Any, ...]]:
         """Chosen fields of the live records of a kind (those matching `equals`, as `find`), as one row per record in
         id order: the id, then each field's value as the parsed record would give it (None for a field the record
         leaves out; a list or a mapping as the list or mapping), read in the database without parsing a record. With
         `mentioning` (lower-case text), only the records whose stored text holds one of them, in any case, are read:
-        for a caller that goes on to check each field, so a record that holds none of them is never one it keeps."""
+        for a caller that goes on to check each field, so a record that holds none of them is never one it keeps. With
+        `among`, only the records with those ids are looked at."""
         where, args = self._equals_sql(kind, equals or {})
         self._equals_sql(kind, dict.fromkeys(fields, None))
         if mentioning is not None:
             if not mentioning:
                 return []
+            # A word that holds another ("door code", "code") finds nothing the shorter one doesn't.
+            mentioning = tuple(m for m in dict.fromkeys(mentioning) if not any(o != m and o in m for o in mentioning))
             where += " AND (" + " OR ".join("instr(lower(data), ?) > 0" for _ in mentioning) + ")"
             args = [*args, *mentioning]
-        if not equals and mentioning is None and self._memo is not None:
+        if among is not None:
+            where += " AND id IN (SELECT value FROM json_each(?))"
+            args = [*args, json.dumps(sorted(set(among)))]
+        if not equals and mentioning is None and among is None and self._memo is not None:
             table = self._memo.table()
             if (shared := table.get(("shared", kind))) is not None:
                 # A kind this read scope has already parsed whole is answered from those records, with no statement.
@@ -1141,11 +1349,29 @@ class Tx:
             found.update({r["record_id"]: _ledger_row(r) for r in rows})
         return found
 
-    def requests_of_watched(self, pairs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], list[Stored]]:
-        """The live requests made for each watched item, by its (source, key) pair, in a few reads however many pairs
-        there are: the saved items whose `watched` names the pair (through the index on it), then the requests made
-        for those items (through the index on a request's source). Within a pair they are in id order. A pair no
-        request was made for is left out."""
+    def entries_on(self, kind: str, field: str, ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+        """The ledger entries that changed one field of each of these records, oldest first, by record id, in a few
+        reads however many ids there are (through the index on a record's entries). A record with none is left out."""
+        wanted = sorted(set(ids))
+        found: dict[str, list[dict[str, Any]]] = {}
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows = self._remembered(
+                ("entries on", kind, field, tuple(chunk)),
+                lambda marks=marks, chunk=chunk: self._c.execute(
+                    f"SELECT * FROM ledger INDEXED BY ledger_record WHERE kind=? AND record_id IN ({marks}) "
+                    "AND field=? ORDER BY seq",
+                    [kind, *chunk, field],
+                ).fetchall(),
+            )
+            for row in rows:
+                found.setdefault(row["record_id"], []).append(_ledger_row(row))
+        return found
+
+    def sources_of_watched(self, pairs: Iterable[tuple[str, str]]) -> dict[str, tuple[str, str]]:
+        """The live saved inputs whose `watched` names one of these (source, key) pairs, each by its id with its pair,
+        in a few reads however many pairs there are (through the index on it)."""
         by_source: dict[str, list[str]] = {}
         for source, key in set(pairs):
             by_source.setdefault(source, []).append(key)
@@ -1165,6 +1391,68 @@ class Tx:
                     ).fetchall(),
                 )
                 pair_of.update({row[0]: (source, row[1]) for row in rows})
+        return pair_of
+
+    def made_from(self, sources: Iterable[str]) -> list[Stored]:
+        """The live to-dos, facts, notes and questions made from any of these saved inputs, in id order within a kind,
+        in a few reads however many inputs there are (through the index on what a record was made from)."""
+        wanted = sorted(set(sources))
+        found: list[Stored] = []
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows = self._remembered(
+                ("made from", tuple(chunk)),
+                lambda marks=marks, chunk=chunk: self._c.execute(
+                    f"SELECT * FROM records INDEXED BY made_from WHERE {MADE_KINDS} AND deleted=0 "
+                    f"AND {MADE_FROM} IN ({marks})",
+                    chunk,
+                ).fetchall(),
+            )
+            for kind in {r["kind"] for r in rows}:
+                self._seen(kind, [r for r in rows if r["kind"] == kind])
+            found += self._parsed_rows(rows)
+        return sorted(found, key=lambda s: (s.kind, id_number(s.id) or 0, s.id))
+
+    def snapshots_after(self, message_ids: Iterable[str]) -> list[Stored]:
+        """The live snapshots of the messages whose thread began with one of these Message-IDs, as the first id each
+        says it follows, in id order (through the index on it)."""
+        wanted = tuple(sorted(set(message_ids)))
+        marks = ",".join("?" for _ in wanted)
+        first = "json_extract(data, '$.message.references[0]')"
+        rows = self._remembered(
+            ("snapshots after", wanted),
+            lambda: self._c.execute(
+                "SELECT * FROM records INDEXED BY snapshot_thread WHERE kind='snapshot' AND deleted=0 "
+                f"AND {first} IS NOT NULL AND {first} IN ({marks})",
+                wanted,
+            ).fetchall(),
+        )
+        self._seen("snapshot", rows)
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def snapshots_from(self, address: str, first: str, last: str) -> list[Stored]:
+        """The live snapshots of messages received from `first` to `last` (days, as each message's own time gives its
+        day) whose sender line holds this address, in id order: found through the index on the day, and only those of
+        the sender are read."""
+        day = "substr(json_extract(data, '$.message.received'), 1, 10)"
+        rows = self._remembered(
+            ("snapshots from", address, first, last),
+            lambda: self._c.execute(
+                "SELECT * FROM records INDEXED BY snapshot_received WHERE kind='snapshot' AND deleted=0 "
+                f"AND {day} >= ? AND {day} <= ? AND instr(lower(json_extract(data, '$.message.sender')), ?) > 0",
+                (first, last, address.lower()),
+            ).fetchall(),
+        )
+        self._seen("snapshot", rows)
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def requests_of_watched(self, pairs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], list[Stored]]:
+        """The live requests made for each watched item, by its (source, key) pair, in a few reads however many pairs
+        there are: the saved items whose `watched` names the pair (through the index on it), then the requests made
+        for those items (through the index on a request's source). Within a pair they are in id order. A pair no
+        request was made for is left out."""
+        pair_of = self.sources_of_watched(pairs)
         wanted = sorted(pair_of)
         found: dict[tuple[str, str], list[Stored]] = {}
         for start in range(0, len(wanted), 500):
@@ -1308,6 +1596,19 @@ class Tx:
         )
         self._seen(kind, rows)
         return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def sent_recipients(self) -> list[tuple[str, list[dict[str, Any]]]]:
+        """The id and the recipients of each live act that went out to someone, read through an index that holds only
+        those: an act that went to nobody (a message filed, a calendar entry) is never looked at."""
+        rows = self._remembered(
+            ("sent recipients",),
+            lambda: self._c.execute(
+                "SELECT id, json_extract(data, '$.target.recipients') FROM records INDEXED BY act_sent_to"
+                " WHERE kind='act' AND deleted=0 AND json_extract(data, '$.status') = 'sent'"
+                " AND json_array_length(data, '$.target.recipients') > 0"
+            ).fetchall(),
+        )
+        return [(row[0], json.loads(row[1])) for row in rows]
 
     def flagged(self, kind: str, field: str, key: str) -> list[Stored]:
         """Live records of a kind whose `field.key` is true, found through an index (only the triples in
@@ -1789,6 +2090,52 @@ class Tx:
             rows = self._c.execute(query, (provider, tier, limit)).fetchall()
         return [_stored(r) for r in rows]
 
+    def answer_sizes(self, task_kind: str, limit: int) -> list[int]:
+        """The output tokens of the latest answered runs of a kind of work that reported any, newest recorded first, at
+        most `limit`, walked back from the newest on their index: no other run is looked at and none is parsed, so
+        the cost doesn't grow with the history."""
+        rows = self._remembered(
+            ("answer sizes", task_kind, limit),
+            lambda: self._c.execute(
+                "SELECT json_extract(data, '$.output_tokens') FROM records INDEXED BY run_answered_task "
+                "WHERE kind='run' AND deleted=0 AND json_extract(data, '$.outcome') = 'ok' "
+                "AND json_extract(data, '$.output_tokens') != 0 AND json_extract(data, '$.task') = ? "
+                "ORDER BY CAST(substr(id, instr(id, '-') + 1) AS INTEGER) DESC, id DESC LIMIT ?",
+                (task_kind, limit),
+            ).fetchall(),
+        )
+        return [row[0] for row in rows]
+
+    def sent_sizes(self, task_kind: str, limit: int) -> list[int]:
+        """How many characters the latest answered runs of a kind of work sent, newest recorded first, at most
+        `limit`, read as `answer_sizes` is."""
+        rows = self._remembered(
+            ("sent sizes", task_kind, limit),
+            lambda: self._c.execute(
+                "SELECT json_extract(data, '$.input_chars') FROM records INDEXED BY run_answered_task "
+                "WHERE kind='run' AND deleted=0 AND json_extract(data, '$.outcome') = 'ok' "
+                "AND json_extract(data, '$.output_tokens') != 0 AND json_extract(data, '$.task') = ? "
+                "ORDER BY CAST(substr(id, instr(id, '-') + 1) AS INTEGER) DESC, id DESC LIMIT ?",
+                (task_kind, limit),
+            ).fetchall(),
+        )
+        return [row[0] or 0 for row in rows]
+
+    def cached_tokens(self, provider: str, limit: int) -> list[int]:
+        """The input tokens served from the cache (0 when none) in an account's latest answered runs whose service
+        reported their input, newest recorded first, at most `limit`, read as `answer_sizes` is."""
+        rows = self._remembered(
+            ("cached tokens", provider, limit),
+            lambda: self._c.execute(
+                "SELECT json_extract(data, '$.cached_input_tokens') FROM records INDEXED BY run_answered_provider "
+                "WHERE kind='run' AND deleted=0 AND json_extract(data, '$.outcome') = 'ok' "
+                "AND json_extract(data, '$.input_tokens') IS NOT NULL AND json_extract(data, '$.provider') = ? "
+                "ORDER BY CAST(substr(id, instr(id, '-') + 1) AS INTEGER) DESC, id DESC LIMIT ?",
+                (provider, limit),
+            ).fetchall(),
+        )
+        return [row[0] or 0 for row in rows]
+
     def _timestamp_field(self, kind: str, field: str) -> None:
         model = self.models.get(kind)
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field) or (
@@ -1809,9 +2156,11 @@ class Tx:
         record_id: str | None = None,
         op: str | None = None,
         fields: Iterable[str] | None = None,
+        from_day: str | None = None,
     ) -> list[dict[str, Any]]:
-        """The ledger's entries, oldest first: all of them, or those of a kind, of one record, written by one op and
-        changing one of these fields. The database picks them, so only the ones asked for are read and parsed."""
+        """The ledger's entries, oldest first: all of them, or those of a kind, of one record, written by one op,
+        changing one of these fields and written on `from_day` (a year-month-day, as the times are written) or later.
+        The database picks them, so only the ones asked for are read and parsed."""
         sql, args = "SELECT * FROM ledger", []
         where: list[str] = []
         if kind is not None:
@@ -1827,6 +2176,9 @@ class Tx:
             names = list(fields)
             where.append(f"field IN ({','.join('?' for _ in names)})")
             args += names
+        if from_day is not None:
+            where.append("at >= ?")
+            args.append(from_day)
         if where:
             sql += " WHERE " + " AND ".join(where)
         # One record's entries are found through the index on the kind and the record: left to choose, the database
@@ -1835,6 +2187,65 @@ class Tx:
         sql = sql.replace("FROM ledger", f"FROM ledger{by_record}", 1) if by_record else sql
         rows = self._remembered(("ledger", sql, tuple(args)), lambda: _rows(self._c, sql + " ORDER BY seq", args))
         return [_ledger_row(r) for r in rows]
+
+    def made_in(self, kind: str) -> dict[str, str | None]:
+        """The change that made each live record of a kind, by the record's id (None for one made outside a change).
+        Each record's first entry is looked up through the index on a record's entries, so what was written to it since
+        is never read, however long its history."""
+        rows = self._remembered(
+            ("made in", kind),
+            lambda: _rows(
+                self._c,
+                "SELECT r.id AS id, (SELECT l.changeset FROM ledger l INDEXED BY ledger_record WHERE l.kind = r.kind "
+                "AND l.record_id = r.id ORDER BY l.version LIMIT 1) AS changeset "
+                "FROM records r WHERE r.kind = ? AND r.deleted = 0",
+                (kind,),
+            ),
+        )
+        return {r["id"]: r["changeset"] for r in rows}
+
+    def entries_between(self, after: int, upto: int) -> list[dict[str, Any]]:
+        """The ledger's entries past position `after`, up to and including `upto`, oldest first."""
+        sql = "SELECT * FROM ledger WHERE seq > ? AND seq <= ? ORDER BY seq"
+        return [_ledger_row(r) for r in _rows(self._c, sql, (after, upto))]
+
+    def quotes_of(self, kind: str, ids: Iterable[str]) -> list[tuple[str, str]]:
+        """The words these records' ledger entries quote as evidence, as (record id, quote), each once for a record and
+        in the order they were first written. Only these records' entries are looked at, through the index on a
+        record's entries, and only the quotes are read from them."""
+        wanted = sorted(set(ids))
+        found: list[tuple[int, str, str]] = []
+        for start in range(0, len(wanted), 500):
+            chunk = tuple(wanted[start : start + 500])
+            sql = (
+                "SELECT MIN(seq) AS seq, record_id, json_extract(evidence, '$.quote') AS quote"
+                " FROM ledger INDEXED BY ledger_record"
+                f" WHERE kind=? AND record_id IN ({','.join('?' for _ in chunk)}) AND evidence IS NOT NULL"
+                " AND json_type(evidence, '$.quote') = 'text' GROUP BY record_id, quote"
+            )
+            rows = self._remembered(
+                ("quotes of", kind, chunk), lambda sql=sql, chunk=chunk: _rows(self._c, sql, (kind, *chunk))
+            )
+            found += [(r["seq"], r["record_id"], r["quote"]) for r in rows]
+        return [(record_id, quote) for _, record_id, quote in sorted(found)]
+
+    def last_trust(self, kind: str, record_id: str, field: str) -> str | None:
+        """The trust of the last ledger entry that wrote one field of a record, or the record's making, or None when
+        none did. Taking a record away or bringing it back writes none of its words, and an Undo that puts a value
+        back leaves it as trusted as the entry that first wrote it there, whoever pressed Undo. Only the entries'
+        trust is read: nothing of the history is parsed."""
+        args = (kind, record_id, field)
+
+        def read() -> Any:
+            wrote = "FROM ledger INDEXED BY ledger_record WHERE kind=? AND record_id=? AND (field=? OR version=1)"
+            row = self._c.execute(f"SELECT seq, op, trust, after {wrote} ORDER BY seq DESC LIMIT 1", args).fetchone()
+            if row is None or row["op"] != "undo":
+                return row
+            earlier = f"SELECT trust {wrote} AND seq<? AND (after IS ? OR version=1) ORDER BY seq DESC LIMIT 1"
+            return self._c.execute(earlier, (*args, row["seq"], row["after"])).fetchone() or row
+
+        row = self._remembered(("last trust", *args), read)
+        return None if row is None else str(row["trust"])
 
     def changes_of(self, changeset: str) -> list[dict[str, Any]]:
         """The ledger entries a change wrote, oldest first."""
@@ -1908,16 +2319,50 @@ class Tx:
 
         return self.derived(("creators", kind), build)
 
+    def created_untrusted(self, kind: str) -> frozenset[str]:
+        """The ids of the records of a kind whose first ledger entry (the one that created each) was written as outside
+        content. Read once for a read scope and shared by everyone in it."""
+
+        def build() -> frozenset[str]:
+            rows = self._remembered(
+                ("created untrusted", kind),
+                lambda: _rows(
+                    self._c,
+                    "SELECT record_id FROM ledger WHERE kind=? AND trust='untrusted' AND seq IN "
+                    "(SELECT MIN(seq) FROM ledger WHERE kind=? GROUP BY record_id)",
+                    (kind, kind),
+                ),
+            )
+            return frozenset(r["record_id"] for r in rows)
+
+        return self.derived(("created untrusted", kind), build)
+
+    def last_writers(self, kind: str, fields: Iterable[str]) -> dict[tuple[str, str], str]:
+        """Who wrote each of these fields of every record of a kind last (`pm`, `assistant`, `engine`), by the record's
+        id and the field."""
+        names = tuple(fields)
+        marks = ",".join("?" for _ in names)
+        rows = self._remembered(
+            ("last writers", kind, names),
+            lambda: self._c.execute(
+                f"SELECT record_id, field, actor, MAX(seq) FROM ledger WHERE kind=? AND field IN ({marks}) "
+                "GROUP BY record_id, field",
+                [kind, *names],
+            ).fetchall(),
+        )
+        return {(r["record_id"], r["field"]): str(r["actor"]) for r in rows}
+
     def field_changes(self, kind: str, fields: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
         """The ledger's changes to these fields of every record of a kind, oldest first, keyed by record id. Each is
-        the record's version, the field, its value before and after, and when it changed (`at`)."""
+        the record's version, the field, its value before and after, when it changed (`at`), and the op and changeset
+        that wrote it (an Undo's own rows are written by `undo`, under the changeset it took back)."""
         names = list(fields)
         marks = ",".join("?" for _ in names)
         rows = self._remembered(
             ("field changes", kind, tuple(names)),
             lambda: self._c.execute(
-                f"SELECT record_id, version, field, before, after, at FROM ledger WHERE kind=? AND field IN ({marks}) "
-                "ORDER BY seq",
+                "SELECT record_id, version, field, before, after, at, op, changeset FROM ledger "
+                f"WHERE kind=? AND field IN ({marks}) ORDER BY seq",
                 [kind, *names],
             ).fetchall(),
         )
@@ -1928,7 +2373,9 @@ class Tx:
                 "field": row["field"],
                 "before": json.loads(row["before"]) if row["before"] is not None else None,
                 "after": json.loads(row["after"]) if row["after"] is not None else None,
+                "op": str(row["op"]),
                 "at": str(row["at"]),
+                "changeset": row["changeset"],
             }
             out.setdefault(row["record_id"], []).append(entry)
         return out
@@ -1960,12 +2407,47 @@ class Tx:
         this, not for the kinds changed since the beginning."""
         return int(self._c.execute("SELECT COALESCE(MAX(seq), 0) AS n FROM ledger").fetchone()["n"])
 
+    def last_change_of(self, kinds: Iterable[str]) -> int:
+        """The position of the last entry about a record of one of these kinds; 0 when there is none."""
+        wanted = sorted(set(kinds))
+        row = self._c.execute(
+            f"SELECT COALESCE(MAX(seq), 0) AS n FROM ledger WHERE kind IN ({','.join('?' for _ in wanted)})", wanted
+        ).fetchone()
+        return int(row["n"])
+
+    def changed_records(self, after: int, kinds: Iterable[str]) -> tuple[int, dict[str, list[str]]]:
+        """The ids of the records of these kinds written after position `after`, by kind, and the position of the last
+        of those entries (`after` when there is none)."""
+        wanted = sorted(set(kinds))
+        rows = self._c.execute(
+            "SELECT MAX(seq) AS seq, kind, record_id FROM ledger NOT INDEXED WHERE seq > ? "
+            f"AND kind IN ({','.join('?' for _ in wanted)}) GROUP BY kind, record_id",
+            (after, *wanted),
+        ).fetchall()
+        out: dict[str, list[str]] = {}
+        for row in rows:
+            out.setdefault(row["kind"], []).append(row["record_id"])
+        return max((int(r["seq"]) for r in rows), default=after), out
+
     def changed_ids(self, after: int, kind: str) -> list[str]:
         """The ids of the records of one kind written after position `after`."""
         rows = self._c.execute(
             "SELECT DISTINCT record_id FROM ledger WHERE seq > ? AND kind = ? ORDER BY record_id", (after, kind)
         ).fetchall()
         return [r["record_id"] for r in rows]
+
+    def changed_fields(self, after: int, kinds: Iterable[str]) -> list[tuple[str, str, str | None, str, str]]:
+        """What was written to the records of these kinds after position `after`, one entry for each field: the kind,
+        the id, the field and its value before and after as the ledger keeps them (JSON text, empty for none). A new
+        record has an entry for each field it was made with; a removed or restored one has a single entry whose field
+        is None."""
+        wanted = sorted(set(kinds))
+        rows = self._c.execute(
+            "SELECT kind, record_id, field, before, after FROM ledger NOT INDEXED WHERE seq > ? "
+            f"AND kind IN ({','.join('?' for _ in wanted)}) ORDER BY seq",
+            (after, *wanted),
+        ).fetchall()
+        return [(r["kind"], r["record_id"], r["field"], r["before"] or "", r["after"] or "") for r in rows]
 
     # ---- ids ---------------------------------------------------------------------------------------------------------
 
@@ -2018,8 +2500,15 @@ class Tx:
             (kind, record_id, dumps(clean)),
         )
         at = self._clock()
-        for field in sorted(k for k in clean if k != "id"):
-            self._log(at, ctx, kind, record_id, 1, field, None, clean[field])
+        fields = sorted(k for k in clean if k != "id")
+        # The app's own running records have no entry for a field made empty; one entry always says who made the record.
+        # Everything else keeps them: who left an item with no project or no date decides what a later change teaches.
+        if kind in _RUNNING_KINDS:
+            filled = {k for k in fields if clean[k] not in _EMPTY} or set(fields[:1])
+        else:
+            filled = set(fields)
+        for field in fields:
+            self._log(at, ctx, kind, record_id, 1, field, None, clean[field], kept=field in filled)
         return Stored(kind, record_id, 1, False, clean)
 
     def update(
@@ -2028,13 +2517,13 @@ class Tx:
         """Change fields of a record, stating the version that was read before deciding on the change."""
         current = self.get(kind, record_id)
         if current is None:
-            raise StoreError(f"{kind} {record_id} doesn't exist")
+            raise StoreError(f"{kind} {record_id} doesn't exist", code="missing_record")
         if "id" in changes and changes["id"] != record_id:
             raise StoreError("a record's id can't change")
         if read_version > current.version or read_version < 1:
-            raise StoreError(f"{kind} {record_id} has no version {read_version}")
+            raise StoreError(f"{kind} {record_id} has no version {read_version}", code="stale_version")
         if read_version < current.version:
-            changed_since = self._fields_changed_since(kind, record_id, read_version)
+            changed_since = self.fields_changed_since(kind, record_id, read_version)
             clash = sorted(changed_since & set(changes))
             if clash:
                 raise ConflictError(kind, record_id, clash)
@@ -2099,7 +2588,7 @@ class Tx:
         """Mark a record deleted. Its id stays retired and its history stays in the ledger."""
         current = self.get(kind, record_id)
         if current is None:
-            raise StoreError(f"{kind} {record_id} doesn't exist")
+            raise StoreError(f"{kind} {record_id} doesn't exist", code="missing_record")
         if read_version != current.version:
             raise ConflictError(kind, record_id, ["(record changed since it was read)"])
         version = current.version + 1
@@ -2202,12 +2691,25 @@ class Tx:
 
     # ---- internals ---------------------------------------------------------------------------------------------------
 
-    def _fields_changed_since(self, kind: str, record_id: str, version: int) -> set[str]:
+    def fields_changed_since(self, kind: str, record_id: str, version: int) -> set[str]:
+        """The fields of a record changed after `version`: a change resting on that version conflicts only on these."""
         rows = self._c.execute(
             "SELECT field FROM ledger WHERE kind=? AND record_id=? AND version>? AND field IS NOT NULL",
             (kind, record_id, version),
         ).fetchall()
         return {r["field"] for r in rows}
+
+    def value_at(self, kind: str, record_id: str, field: str, version: int) -> Any:
+        """What a field of a record held at `version`: what the first change after it says it was before, else what it
+        holds now."""
+        row = self._c.execute(
+            "SELECT before FROM ledger WHERE kind=? AND record_id=? AND field=? AND version>? ORDER BY seq LIMIT 1",
+            (kind, record_id, field, version),
+        ).fetchone()
+        if row is not None:
+            return json.loads(row["before"]) if row["before"] is not None else None
+        current = self.get(kind, record_id)
+        return current.data.get(field) if current else None
 
     def _log(
         self,
@@ -2219,10 +2721,14 @@ class Tx:
         field: str | None,
         before: Any,
         after: Any,
+        *,
+        kept: bool = True,
     ) -> None:
         self.pending.append((kind, record_id, version, field, before, after, ctx.op))
         if ctx.changeset and self.changeset is None:
             self.changeset = ctx.changeset
+        if not kept:
+            return
         self._c.execute(
             "INSERT INTO ledger(at, changeset, request, op, kind, record_id, version, field, before, after, actor, "
             "trust, evidence) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -2289,6 +2795,15 @@ def _text_accepted(version: Stored, view: Any) -> dict[str, Any]:
     }
 
 
+#: What a field holds when it was made with nothing in it.
+_EMPTY: tuple[Any, ...] = (None, "", [], {})
+
+#: What the app writes about its own running, many times a day. Nobody asks who left one of their fields empty.
+_RUNNING_KINDS = frozenset(
+    {"run", "changeset", "request", "watch_run", "snapshot", "source", "mail_header", "signal", "job_run", "tool_run"}
+)
+
+
 def _validate(model: type, data: dict[str, Any]) -> dict[str, Any]:
     kind = model.record_kind
     try:
@@ -2314,6 +2829,7 @@ _FIND_INDEXES = {
     ("request", frozenset({"intake"})): "request_intake_state",
     ("request", frozenset({"intake", "state"})): "request_intake_state",
     ("watch_run", frozenset({"source"})): "watch_run_source_started",
+    ("act", frozenset({"status"})): "act_status",
     ("action", frozenset({"status"})): "action_status",
     ("question", frozenset({"status"})): "question_status",
 }

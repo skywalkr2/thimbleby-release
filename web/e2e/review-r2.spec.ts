@@ -5,6 +5,7 @@
 // S-0373 search · S-0374 a folder connection · S-0362 money fields · S-0375 the accent.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
+import { openAccountsFold } from "./accounts-fold";
 import { collectProblems, fakeAddress, pressStart, type Info, pickFolder, turnOnAndGoOn, continueBackups, answerHowFarBack } from "./journey-helpers";
 
 const FAKE = fakeAddress("JOURNEY_R2_FAKE_PORT", 8735);
@@ -72,7 +73,7 @@ test.describe.serial("review R2: setup and Settings", () => {
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`?token=${info.token}`);
-      await expect(page.getByRole("heading", { level: 2, name: "Welcome", exact: true })).toBeVisible(LOADED);
+      await expect(page.getByRole("heading", { level: 2, name: "You", exact: true })).toBeVisible(LOADED);
       const brand = page.locator("[data-wizard] header [data-setup-header-brand]");
       await expect(brand).toBeVisible();
       // The name is the configured one, as every other screen's header says it, and the mark beside it is drawn.
@@ -95,7 +96,7 @@ test.describe.serial("review R2: setup and Settings", () => {
     test.setTimeout(240_000);
     collectProblems(page, problems);
     await page.goto(`?token=${info.token}`);
-    await expect(page.getByRole("heading", { level: 2, name: "Welcome", exact: true })).toBeVisible(LOADED);
+    await expect(page.getByRole("heading", { level: 2, name: "You", exact: true })).toBeVisible(LOADED);
     await pressStart(page);
     const main = page.locator("main#main");
     await expect(main.getByRole("heading", { level: 2, name: "You" })).toBeVisible(LOADED);
@@ -108,7 +109,7 @@ test.describe.serial("review R2: setup and Settings", () => {
     await expect(main.getByRole("heading", { level: 2, name: "Your AI account" })).toBeVisible(LOADED);
     await main.getByRole("radio", { name: /Something else/ }).click();
     await main.getByRole("button", { name: /^Another service/ }).click();
-    await main.getByLabel(/^Another service/).check();
+    await main.getByLabel(/^Another service/).click();
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
@@ -181,16 +182,23 @@ test.describe.serial("review R2: setup and Settings", () => {
     // After Mail and calendar the first reading is waited for, then People follows by itself.
     await expect(main.getByRole("heading", { level: 2, name: "People" })).toBeVisible({ timeout: 120_000 });
 
-    // S-0370: a full name is asked for. One word, and a company's name in capitals, are refused in words and not added.
+    // S-2405: one name typed on purpose is taken as it is, so only text with no letter in it is refused, in words; a word that can name
+    // a company gets a hint. The strict rule (S-0370) is a pasted list's, below.
     const name = main.getByRole("textbox", { name: "Name", exact: true });
-    for (const wrong of ["J", "Alex", "Bob", "THE BIG COMPANY LTD", "Acme Holdings Ltd"]) {
+    for (const wrong of ["555 0100", "!!!"]) {
       await name.fill(wrong);
       await main.getByRole("button", { name: "Add", exact: true }).click();
-      await expect(main.getByRole("alert").filter({ hasText: /first and a last name/ })).toBeVisible(LOADED);
+      await expect(main.getByRole("alert").filter({ hasText: /no letters in it/ })).toBeVisible(LOADED);
       // Nothing was added, and the cursor is where the next try is typed.
       await expect(main.getByRole("heading", { level: 3, name: "People in your own life" })).toHaveCount(0);
       await expect(name).toBeFocused();
     }
+    await name.fill("Acme Holdings Ltd");
+    await expect(main.locator("[data-reads-as-company]")).toBeVisible();
+    await name.fill("Alex");
+    await expect(main.locator("[data-reads-as-company]")).toHaveCount(0);
+    await main.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(main.getByRole("button", { name: "Remove Alex", exact: true })).toBeVisible(LOADED);
     // A long real name is a name, and the cursor stays in the box after Add.
     const long = "Maria Fernanda Gonzalez de la Cruz Alvarez";
     await name.fill(long);
@@ -202,7 +210,7 @@ test.describe.serial("review R2: setup and Settings", () => {
     await main.getByRole("button", { name: "Add", exact: true }).click();
     await expect(main.getByText("Bob Stone", { exact: true })).toBeVisible(LOADED);
     await expect(name).toBeFocused();
-    // The same rule for a pasted list: the long name is kept, the one-word lines and the company are left out and said.
+    // The strict rule for a pasted list: the long name is kept, the one-word lines and the company are left out and said.
     await main.getByRole("button", { name: /Paste a list/ }).click();
     await main.getByLabel(/one name per line|Paste/i).first().fill("Ann Marie Lee\nJ\nTHE BIG COMPANY LTD\nMaria Fernanda Gonzalez de la Cruz Alvarez Pereira");
     await main.getByRole("button", { name: /^Show/ }).click();
@@ -226,13 +234,13 @@ test.describe.serial("review R2: setup and Settings", () => {
     expect(listed.length).toBeLessThanOrEqual(1);
   });
 
-  test("S-0358. Delete this workspace lists plain groups with their counts and none of the app's file names", async ({ page }) => {
+  test("S-0358. Delete everything lists plain groups with their counts and none of the app's file names", async ({ page }) => {
     test.setTimeout(120_000);
     collectProblems(page, problems);
     await page.goto(`?token=${info.token}`);
     await go(page, "settings/advanced");
-    await page.getByRole("button", { name: /^Delete this workspace/ }).click();
-    const dialog = page.getByRole("dialog", { name: /Delete this workspace/ });
+    await page.getByRole("button", { name: /^Delete everything/ }).click();
+    const dialog = page.getByRole("dialog", { name: /Delete everything/ });
     const list = dialog.getByRole("list", { name: "This will be deleted" });
     await expect(list.getByRole("listitem").first()).toBeVisible(LOADED);
     const text = (await dialog.innerText()).replace(/\s+/g, " ");
@@ -320,7 +328,7 @@ test.describe.serial("review R2: setup and Settings", () => {
     await expect(address).toHaveValue("example.com/next");
   });
 
-  test("S-0373. searching Settings for delete, erase or workspace finds Delete this workspace, which opens its page", async ({ page }) => {
+  test("S-0373. searching Settings for delete, erase or workspace finds Delete everything, which opens its page", async ({ page }) => {
     test.setTimeout(120_000);
     collectProblems(page, problems);
     await page.goto(`?token=${info.token}`);
@@ -329,11 +337,11 @@ test.describe.serial("review R2: setup and Settings", () => {
     for (const word of ["delete", "erase", "workspace"]) {
       const box = page.getByRole("searchbox", { name: /Search settings/ }).or(page.getByLabel("Search settings"));
       await box.first().fill(word);
-      const hit = main.getByRole("link", { name: /Delete this workspace/ });
+      const hit = main.getByRole("link", { name: /Delete everything/ });
       await expect(hit.first(), `searching "${word}"`).toBeVisible(LOADED);
     }
-    await main.getByRole("link", { name: /Delete this workspace/ }).first().click();
-    await expect(page.getByRole("button", { name: /^Delete this workspace/ })).toBeVisible(LOADED);
+    await main.getByRole("link", { name: /Delete everything/ }).first().click();
+    await expect(page.getByRole("button", { name: /^Delete everything/ })).toBeVisible(LOADED);
   });
 
   test("S-0374. a folder connection refuses the computer's own folders and a missing folder is named without its path", async ({ page }) => {
@@ -343,8 +351,9 @@ test.describe.serial("review R2: setup and Settings", () => {
     await go(page, "settings/connections");
     await page.getByRole("button", { name: "Add mail, calendar or folder" }).click();
     const drawer = page.getByRole("dialog");
-    await drawer.getByRole("radio", { name: /A folder/ }).check();
-    await drawer.getByRole("button", { name: "Continue" }).click();
+    await drawer.getByRole("radio", { name: /A folder/ }).click();
+    // Choosing a card is the step; Continue is only there for a kind that was already chosen.
+    if ((await drawer.getByRole("button", { name: "Continue" }).count()) > 0) await drawer.getByRole("button", { name: "Continue" }).click();
     const folder = drawer.getByLabel("Folder", { exact: true });
     await folder.fill("/etc");
     await drawer.getByRole("button", { name: /Add connection/ }).click();
@@ -368,8 +377,9 @@ test.describe.serial("review R2: setup and Settings", () => {
     await go(page, "settings/connections");
     await page.getByRole("button", { name: "Add mail, calendar or folder" }).click();
     const drawer = page.getByRole("dialog");
-    await drawer.getByRole("radio", { name: /A calendar/ }).check();
-    await drawer.getByRole("button", { name: "Continue" }).click();
+    await drawer.getByRole("radio", { name: /A calendar/ }).click();
+    // Choosing a card is the step; Continue is only there for a kind that was already chosen.
+    if ((await drawer.getByRole("button", { name: "Continue" }).count()) > 0) await drawer.getByRole("button", { name: "Continue" }).click();
     await expect(drawer.getByLabel("Name")).toBeFocused();
     // The kinds were chosen on the step before: they are not listed again above the form.
     await expect(drawer.getByRole("radio")).toHaveCount(0);
@@ -471,10 +481,16 @@ test.describe.serial("review R2: setup and Settings", () => {
   }) => {
     test.setTimeout(120_000);
     collectProblems(page, problems);
+    // The counts are in the email a person sends themselves, which an app with no form to send to offers.
+    await page.route("**/api/runtime-config", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...(await response.json()), report_enabled: false } });
+    });
     await page.goto(`?token=${info.token}#today`);
     await page.getByRole("button", { name: "Help", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Write feedback" }).click();
-    const dialog = page.getByRole("dialog", { name: "Write feedback" });
+    await page.getByRole("menuitem", { name: "Send feedback" }).click();
+    await page.getByRole("button", { name: "An idea or a comment" }).click();
+    const dialog = page.getByRole("dialog", { name: "Your idea or comment" });
     await expect(dialog).toBeVisible(LOADED);
     const missed = dialog.getByRole("checkbox", { name: /how often I used/ });
     if (await missed.count()) await missed.check();
@@ -490,15 +506,16 @@ test.describe.serial("review R2: setup and Settings", () => {
     await go(page, "settings/connections");
     // A second account, signed in through the service's own page, so there are two accounts with an inbox and a calendar each.
     const section = page.locator("section", { has: page.locator("#sign-ins-title") }).first();
+    await openAccountsFold(section);
     const [popup] = await Promise.all([page.waitForEvent("popup"), section.getByRole("button", { name: "Add another account to Example mail", exact: true }).click()]);
     await popup.getByRole("link", { name: addresses[1], exact: true }).click();
     await popup.waitForEvent("close", { timeout: 30_000 }).catch(() => undefined);
     await expect(page.getByRole("region", { name: addresses[1], exact: true })).toBeVisible(LOADED);
     await go(page, "settings/business");
-    await page.getByRole("button", { name: "Add a business" }).click();
+    await page.getByRole("button", { name: "Add a job or business" }).click();
     const drawer = page.getByRole("dialog");
     await drawer.getByLabel("Business name").fill("Lantern Row Studio");
-    await drawer.getByRole("button", { name: "Add the business" }).click();
+    await drawer.getByRole("button", { name: "Add" }).click();
     await expect(drawer.getByRole("heading", { name: "Which of your connections serve Lantern Row Studio?" })).toBeVisible(LOADED);
     // One card for each account, headed by its address, with its own inbox and calendar under it.
     const cards = drawer.locator("[data-served-account]");
@@ -515,18 +532,22 @@ test.describe.serial("review R2: setup and Settings", () => {
     await drawer.getByRole("button", { name: "Done" }).click();
   });
 
-  test("S-0362 (clash page). a clash of two meetings opens with an Open the event button to each, never filled", async ({ page }) => {
+  test("S-0362 (clash page). a clash of two meetings opens as one panel: the fix is its one action, and Open each meeting is in its menu, never filled", async ({ page }) => {
     test.setTimeout(180_000);
     collectProblems(page, problems);
     await page.goto(`?token=${info.token}#today`);
     const line = page.locator('[data-queue-line="clash"]').first();
     await expect(line).toBeVisible({ timeout: 120_000 });
-    await line.getByRole("button", { name: /^Open / }).first().click();
-    // The clash opens with each of its two meetings and one Open the event to each; neither is a filled button.
-    const open = page.getByRole("link", { name: "Open the event" }).or(page.getByRole("button", { name: "Open the event" }));
-    await expect(open.first()).toBeVisible(LOADED);
-    expect(await open.count()).toBeGreaterThanOrEqual(2);
-    for (const one of await open.all()) await expect(one).toHaveAttribute("data-weight", "outline");
+    // The row's action is the fix (Today draws only its first line filled); each meeting's way in is in the menu, never filled.
+    await expect(line.getByRole("button", { name: "Draft a note that I'll be late" })).toBeVisible();
+    await line.getByRole("button", { name: /More|menu/i }).click();
+    await page.getByRole("menuitem", { name: "Look closer" }).click();
+    const panel = page.locator("[data-clash-panel]");
+    await expect(panel).toBeVisible(LOADED);
+    await expect(panel.getByRole("group")).toHaveCount(2);
+    await panel.getByRole("button", { name: "More actions for The clash" }).click();
+    expect(await page.getByRole("menuitem", { name: /^Open / }).count()).toBeGreaterThanOrEqual(2);
+    await page.keyboard.press("Escape");
     expect(await page.locator('main [data-weight="filled"]').count()).toBeLessThanOrEqual(1);
   });
 });

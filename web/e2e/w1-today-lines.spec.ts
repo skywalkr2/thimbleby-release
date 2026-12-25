@@ -20,19 +20,18 @@ async function check1(page: Page, size: { width: number; height: number }) {
     await page.route("**/api/today/queue", (route) =>
       route.fulfill({ json: [line({ key: "away", kind: "away", count: 2, at: "2026-11-17T22:30:00+00:00", since: "2026-11-18T08:00:00+00:00" })] }),
     );
-    await page.route("**/api/today/arrived", (route) =>
-      route.fulfill({
-        json: {
-          items: [
-            mail("S1", "Parcel to collect", "2026-11-17T23:10:00+00:00"),
-            mail("S2", "Invoice for May", "2026-11-18T06:00:00+00:00"),
-            mail("S3", "Lunch on Friday", "2026-11-18T09:30:00+00:00"),
-          ],
-          left_out: 0,
-          set_aside: 0,
-        },
-      }),
-    );
+    const all = [
+      mail("S1", "Parcel to collect", "2026-11-17T23:10:00+00:00"),
+      mail("S2", "Invoice for May", "2026-11-18T06:00:00+00:00"),
+      mail("S3", "Lunch on Friday", "2026-11-18T09:30:00+00:00"),
+    ];
+    // As the server does: with a stretch of time asked for, only what came in during it.
+    await page.route("**/api/today/arrived*", (route) => {
+      const asked = new URL(route.request().url()).searchParams;
+      const [from, to] = [asked.get("from"), asked.get("to")];
+      const items = all.filter((m) => (!from || Date.parse(m.received) >= Date.parse(from)) && (!to || Date.parse(m.received) <= Date.parse(to)));
+      return route.fulfill({ json: { items, total: items.length, mailboxes: [], left_out: 0, set_aside: 0 } });
+    });
     await openScreen(page);
     const row = page.getByRole("group", { name: "Look over the 2 things that came in while you were away" });
     await expect(row).toBeVisible(LOADED);
@@ -91,13 +90,13 @@ async function check2(page: Page, size: { width: number; height: number }) {
       }),
     );
     await openScreen(page, "work/since");
-    await expect(page.getByRole("heading", { level: 1, name: "Since yesterday" })).toBeVisible(LOADED);
+    await expect(page.getByRole("heading", { level: 2, name: "Since yesterday" })).toBeVisible(LOADED);
     const list = page.getByRole("group", { name: "What changed since yesterday" });
     await expect(list.getByRole("listitem")).toHaveCount(1);
     const summary = page.locator("[data-since-set-aside]");
     await expect(summary).toContainText("24 messages set aside since yesterday");
     await expect(page.locator("[data-since-count]")).toContainText("1 change");
-    await summary.getByRole("link", { name: "Open Handled for you" }).click();
+    await summary.getByRole("link", { name: "See what was taken care of" }).click();
     await expect(page).toHaveURL(/#work\/handled/);
 }
 

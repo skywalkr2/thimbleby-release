@@ -9,7 +9,7 @@ that writes a title holding the id of a record that exists is refused. Reads onl
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 #: An id as the store writes it: capital letters, a hyphen and a number, standing alone (not inside a longer word).
@@ -37,7 +37,11 @@ KIND_WORDS = {
     "snapshot": "the mail item",
     "text_version": "the text",
     "week_plan": "this week's plan",
+    "kept_secret": "the password or code",
 }
+#: The kinds whose ids are the app's own bookkeeping (a change, a request, a run, a saved input). An outside tracker's
+#: keys share their shape (CS-142, REQ-12), so one of these counts as the app's id only where the reader was shown it.
+BOOKKEEPING_KINDS = frozenset({"changeset", "request", "run", "source"})
 #: The kinds an op that retires "an entry" may mean.
 KNOWLEDGE_KINDS = ("lesson", "glossary_entry", "routing_entry", "style_note")
 
@@ -66,14 +70,23 @@ def kind_words(kind: str) -> str:
     return KIND_WORDS.get(kind) or "the " + kind.rsplit("/", 1)[-1].replace("-", " ").replace("_", " ")
 
 
+def short(words: str) -> str:
+    """A title cut to the length a label has room for."""
+    return words if len(words) <= TITLE_LENGTH else words[: TITLE_LENGTH - 1].rstrip() + "…"
+
+
 def title_of(data: Mapping[str, Any]) -> str | None:
     """A record's title in one line, cut when long: the first of its title fields that holds words."""
+    title = whole_title(data)
+    return short(title) if title is not None else None
+
+
+def whole_title(data: Mapping[str, Any]) -> str | None:
+    """The same title before it is cut, for what must be left out of it whole."""
     for key in TITLE_KEYS:
         value = data.get(key)
         words = " ".join(str(value).split()) if isinstance(value, str) else ""
         if words:
-            if len(words) > TITLE_LENGTH:
-                words = words[: TITLE_LENGTH - 1].rstrip() + "…"
             return words
     return None
 
@@ -109,32 +122,74 @@ def prefixes(models: Mapping[str, Any]) -> dict[str, str]:
     return {m.prefix: kind for kind, m in models.items() if getattr(m, "prefix", None)}
 
 
-def ids_in(text: Any, view: Any, by_prefix: Mapping[str, str]) -> list[tuple[str, str]]:
-    """The ids in `text` that belong to a record that exists, as (kind, id), in the order they are written."""
+def _counts(
+    record_id: str, view: Any, by_prefix: Mapping[str, str], shown: Collection[tuple[str, str]] | None
+) -> str | None:
+    """The kind of the record an id-shaped word names, when it counts as the app's id: with `shown` (what the reader
+    was shown), only a record in it; without, any record that exists but those of the bookkeeping kinds. None when the
+    word is only words."""
+    kind = by_prefix.get(record_id.rsplit("-", 1)[0])
+    if kind is None:
+        return None
+    if shown is not None:
+        if (kind, record_id) not in shown:
+            return None
+    elif kind in BOOKKEEPING_KINDS:
+        return None
+    return kind if view.get(kind, record_id) is not None else None
+
+
+def ids_in(
+    text: Any,
+    view: Any,
+    by_prefix: Mapping[str, str],
+    shown: Collection[tuple[str, str]] | None = None,
+    skip: Iterable[str] = (),
+) -> list[tuple[str, str]]:
+    """The ids in `text` that belong to a record that exists, as (kind, id), in the order they are written. `shown`:
+    the records the reader was shown, the only ones that count when given; without it, the ids of changes, requests,
+    runs and saved inputs never count (an outside tracker's keys look the same). Words in `skip` (ones the input itself
+    holds) never count."""
     found: list[tuple[str, str]] = []
     if not isinstance(text, str):
         return found
+    left = set(skip)
     for match in ID.finditer(text):
         record_id = match.group(1)
-        kind = by_prefix.get(record_id.rsplit("-", 1)[0])
-        if kind is not None and view.get(kind, record_id) is not None and (kind, record_id) not in found:
+        kind = None if record_id in left else _counts(record_id, view, by_prefix, shown)
+        if kind is not None and (kind, record_id) not in found:
             found.append((kind, record_id))
     return found
 
 
 def reword(text: str, view: Any, by_prefix: Mapping[str, str], skip: Iterable[str] = ()) -> str:
     """`text` with the id of each record that exists replaced by the record's name as a label gives it; the ids in
-    `skip` (the record's own) are left as they are."""
+    `skip` (the record's own, or words the input itself holds) and the ids of changes, requests, runs and saved inputs
+    are left as they are."""
     left = set(skip)
 
     def swap(match: re.Match[str]) -> str:
         record_id = match.group(1)
-        kind = by_prefix.get(record_id.rsplit("-", 1)[0])
-        if record_id in left or kind is None or view.get(kind, record_id) is None:
-            return record_id
-        return named(view, kind, record_id)
+        kind = None if record_id in left else _counts(record_id, view, by_prefix, None)
+        return record_id if kind is None else named(view, kind, record_id)
 
     return ID.sub(swap, text)
+
+
+def given_ids(*texts: Any) -> set[str]:
+    """The id-shaped words that stand in these texts (an input, an evidence quote): the input's own words, never one
+    of the app's ids written by the assistant."""
+    return {m for t in texts if isinstance(t, str) for m in ID.findall(t)}
+
+
+def quotes_in(value: Any) -> list[str]:
+    """Every evidence quote in an op as stored (a `quote` anywhere in it)."""
+    if isinstance(value, dict):
+        own = [value["quote"]] if isinstance(value.get("quote"), str) else []
+        return own + [q for k, v in value.items() if k != "quote" for q in quotes_in(v)]
+    if isinstance(value, list):
+        return [q for v in value for q in quotes_in(v)]
+    return []
 
 
 def title_texts(op: Any) -> list[tuple[str, Any]]:
@@ -153,11 +208,21 @@ def title_texts(op: Any) -> list[tuple[str, Any]]:
     return found
 
 
-def id_problem(op: Any, view: Any, by_prefix: Mapping[str, str]) -> str | None:
-    """Why an op may not be applied: it writes a title that holds the id of a record that exists. The reason says which
-    id and where it sits, in plain words. None when it is clean."""
+def id_problem(
+    op: Any,
+    view: Any,
+    by_prefix: Mapping[str, str],
+    shown: Collection[tuple[str, str]] | None = None,
+    given: Iterable[str] = (),
+) -> str | None:
+    """Why an op may not be applied: it writes a title that holds the id of a record that exists. `shown`: the records
+    the run's packet showed it, the only ids it is refused for (None when no packet says: any record but a change,
+    request, run or saved input). A word that stands in the input or the op's own evidence quote (`given`, with the
+    quotes added here) is the input's words, never refused. The reason says which id and where it sits, in plain
+    words. None when it is clean."""
+    skip = set(given) | given_ids(*quotes_in(op.model_dump(mode="json")))
     for field, value in title_texts(op):
-        found = ids_in(value, view, by_prefix)
+        found = ids_in(value, view, by_prefix, shown, skip)
         if found:
             what = named(view, *found[0])
             return (

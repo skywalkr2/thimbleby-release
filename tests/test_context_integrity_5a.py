@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine import day_clashes, followups, organizations, provenance, sides
+from engine import cross_side, day_clashes, followups, organizations, provenance, sides
 from engine import packet as packets_module
 from engine.ai.adapters.stub import set_responder
 from engine.applier import Context, Inputs, apply_as_person, check
@@ -103,15 +103,15 @@ def test_before_a_meeting_a_job_to_do_is_tied_to_the_jobs_entry_never_a_sooner_b
 def test_a_named_meeting_of_another_side_is_never_a_candidate_even_when_it_is_the_only_one(four):
     from engine.due_phrases import named_entry
     from engine.provenance import kept_to
+    from engine.today import zone
 
     entry(four, "biza", "2026-11-19T10:00:00+00:00")
     view = four.store.read()
     entries = view.list("event")
     mine = frozenset({four.ids["job"]})
-    assert named_entry(entries, "before the Launch sync", TODAY_TEXT) is not None  # by title alone it would be named
-    assert (
-        named_entry(entries, "before the Launch sync", TODAY_TEXT, None, kept_to(view, four.cfg, mine, "event")) is None
-    )
+    here, own_side = zone(four.cfg), kept_to(view, four.cfg, mine, "event")
+    assert named_entry(entries, "before the Launch sync", TODAY_TEXT, here) is not None  # by title alone it would be
+    assert named_entry(entries, "before the Launch sync", TODAY_TEXT, here, own_side) is None
     # An entry on no known side, and an item with no known side, are not narrowed.
     open_entry = make(four.store, "event", title="Open sync", start="2026-11-21T10:00:00+00:00", trust="trusted")
     view = four.store.read()
@@ -782,32 +782,42 @@ def todos(f) -> list:
     return [a for a in f.store.read().list("action") if a.data["text"] == TODO]
 
 
-def test_a_bare_note_that_files_to_a_business_project_holds_the_filing_and_asks_the_side_once(four):
+def test_a_bare_note_that_files_to_a_business_project_makes_the_to_do_unfiled_and_asks_the_side_once(four):
     launch = launch_projects(four)[four.ids["biza"]]
     request = hand(four)
     extra = [{"op": "note", "text": "The timesheet is Friday's", "evidence": {"quote": QUOTE}}]
     run(four, request, files_to(four, launch, extra))
-    assert todos(four) == [], "no similar-name guess applies without the pick"
+    (made,) = todos(four)
+    assert made.data.get("project") is None, "no similar-name guess applies without the pick"
     (line,) = lines(four)
     assert line.request == request and TODO in line.text.replace("a to-do", TODO) or line.text
     held = four.store.read().get("request", request).data["needs_side"]
     assert held["wants"] == "" and len(held["proposed"]) == 1
     cs = four.store.read().get("changeset", held["proposed"][0]["changeset"]).data["ops"]
-    assert [o["status"] for o in cs] == ["held", "applied"], "the run's other ops apply as now"
-    assert any(o["problems"] and o["problems"][0]["check"] == "side-needed" for o in cs)
+    assert [o["status"] for o in cs] == ["applied", "applied"]
     from engine.today_queue import queue
 
     held_lines = [x for x in queue(four.ws, four.store, four.cfg, NOW) if x.kind == "held"]
-    assert held_lines == [], "one line asks for the side; the held step has none of its own"
+    assert held_lines == [], "one line asks for the side"
 
 
-def test_picking_the_job_drops_the_filing_to_the_business_project_with_a_note_in_what_changed(four):
+def test_picking_the_job_leaves_the_to_do_off_the_business_project_and_keeps_it(four):
     launch = launch_projects(four)[four.ids["biza"]]
     request = hand(four)
     run(four, request, files_to(four, launch))
-    changeset = four.store.read().get("request", request).data["needs_side"]["proposed"][0]["changeset"]
     pick(four, request, four.ids["job"])
-    assert todos(four) == [] and lines(four) == []
+    (made,) = todos(four)
+    assert made.data.get("project") is None and lines(four) == []
+
+
+def test_picking_the_job_drops_a_note_for_the_business_project_with_a_note_in_what_changed(four):
+    launch = launch_projects(four)[four.ids["biza"]]
+    request = hand(four)
+    kept = {"op": "note", "text": "The timesheet is Friday's", "project": launch, "evidence": {"quote": QUOTE}}
+    run(four, request, lambda task: json.dumps({"summary": "Kept.", "ops": [kept]}))
+    changeset = four.store.read().get("request", request).data["needs_side"]["proposed"][0]["changeset"]
+    assert [o["status"] for o in four.store.read().get("changeset", changeset).data["ops"]] == ["held"]
+    pick(four, request, four.ids["job"])
     outcome = four.store.read().get("changeset", changeset).data["ops"][0]
     assert outcome["status"] == "refused" and "another side than the one you picked" in outcome["reason"]
     assert four.store.read().get("changeset", changeset).data["status"] == "applied"
@@ -825,14 +835,13 @@ def test_picking_that_business_applies_the_filing_to_its_project(four):
     assert drafts_of(four) == [], "nothing outward was asked, so nothing is drafted"
 
 
-def test_leaving_it_for_no_side_drops_the_held_filing(four):
+def test_leaving_it_for_no_side_keeps_the_to_do_with_no_project(four):
     launch = launch_projects(four)[four.ids["biza"]]
     request = hand(four)
     run(four, request, files_to(four, launch))
-    changeset = four.store.read().get("request", request).data["needs_side"]["proposed"][0]["changeset"]
     pick(four, request, None)
-    assert todos(four) == [] and lines(four) == []
-    assert four.store.read().get("changeset", changeset).data["ops"][0]["status"] == "refused"
+    (made,) = todos(four)
+    assert made.data.get("project") is None and lines(four) == []
 
 
 def test_a_note_that_files_nothing_to_an_existing_record_is_asked_nothing(four):
@@ -1018,6 +1027,21 @@ def test_a_packet_on_a_side_reads_a_persons_details_only_when_they_hold_for_it(f
     assert "Team lead" in line and "only watches" in line
 
 
+def test_a_packet_shows_how_someone_relates_to_the_user_only_on_the_personal_side(four):
+    """S-1272: the people list of a personal-side run carries the relation the user set up, so the assistant records no
+    second fact saying it; a work side's run, and a run on no side, never read it."""
+    person = shared_person(four, relation="my daughter", sides=[four.ids["personal"], four.ids["job"]])
+    seen = {}
+    for side in ("personal", "job"):
+        scope = provenance.scope_for(four.store, four.cfg, frozenset({four.ids[side]}))
+        with provenance.bound_to(scope):
+            seen[side] = packets_module._people(four.store, four.cfg)
+    line = next(x for x in seen["personal"].splitlines() if x.startswith(f"- {person}"))
+    assert "relation: " in line and "my daughter" in line
+    assert "my daughter" not in seen["job"]
+    assert "my daughter" not in packets_module._people(four.store, four.cfg), "a run on no side never reads it"
+
+
 def test_the_search_tells_projects_of_one_name_apart_by_their_side(four):
     from engine.header_search import search
 
@@ -1148,3 +1172,69 @@ def sender_link_offer(f, raw: str) -> list[dict]:
     people = People(f.store, f.cfg)
     offered = sender_link.proposals(raw, f.store.read(), f.cfg, people, "email", [])
     return [o.model_dump(exclude_none=True) for o in offered]
+
+
+# ---- An item on another side is never changed by itself (S-1286) ----------------------------------------------------
+
+
+def _waits_across(f, ops, **kw) -> list:
+    return [p for p in checked(f, ops, **kw) if p.check == cross_side.CHANGE_WAITS]
+
+
+def test_a_mail_on_one_side_closing_a_to_do_on_another_waits_for_the_persons_yes_and_is_not_refused(four):
+    op = {"op": "action.close", "id": four.held["biza"].action}
+    kw = {"request": job_run(four), "source": four.held["job"].source}
+    waits = _waits_across(four, [op], **kw)
+    assert len(waits) == 1 and waits[0].severity == "hold"
+    names = sides.side_names(four.store.read(), four.cfg)
+    assert names[four.ids["job"]] in waits[0].message and names[four.ids["biza"]] in waits[0].message
+    assert four.held["biza"].action not in waits[0].message  # said in words, not by id
+    assert [p for p in checked(four, [op], **kw) if p.check == "cross-side"] == []
+
+
+def test_every_kind_of_change_to_another_sides_item_waits(four):
+    there = four.held["biza"].action
+    ops = [
+        {"op": "action.drop", "id": there, "reason": "not needed"},
+        {"op": "record.set", "kind": "action", "id": there, "field": "due", "value": "2026-11-30"},
+    ]
+    for op in ops:
+        assert _waits_across(four, [op], request=job_run(four), source=four.held["job"].source), op["op"]
+
+
+def test_a_change_to_an_item_on_the_runs_own_side_does_not_wait(four):
+    op = {"op": "action.close", "id": four.held["job"].action}
+    assert _waits_across(four, [op], request=job_run(four), source=four.held["job"].source) == []
+
+
+def test_the_persons_own_note_on_one_side_asking_to_close_anothers_to_do_is_their_yes(four):
+    own = request_of(four, "pm", project=four.ids["job"])
+    op = {"op": "action.close", "id": four.held["biza"].action}
+    assert _waits_across(four, [op], request=own) == []
+    assert _waits_across(four, [op], request=own, actor="pm") == []
+    assert _waits_across(four, [op], request=job_run(four), confirmed=True) == []
+
+
+def test_a_change_waiting_across_sides_applies_nothing_until_the_person_says_yes(four):
+    from engine.applier import apply_changeset, release
+
+    store, cfg = four.store, four.cfg
+    there = four.held["biza"].action
+    cs = CHANGESET.validate_python(
+        {"ops": [{"op": "action.close", "id": there, "evidence": {"quote": "the words"}}]},
+        context={"op_models": store.plugins.ops},
+    )
+    ctx = Context(
+        store,
+        cfg,
+        People(store, cfg),
+        ("action.close",),
+        Inputs(job_run(four), four.held["job"].source, "the words", "", "trusted"),
+        actor="assistant",
+    )
+    cid = apply_changeset(cs, check(cs, ctx), ctx, run=None)
+    outcome = store.read().get("changeset", cid).data["ops"][0]
+    assert outcome["status"] == "held" and "waits for your yes" in outcome["reason"]
+    assert store.read().get("action", there).data["status"] == "open"
+    release(store, cfg, cid, 0)
+    assert store.read().get("action", there).data["status"] != "open"

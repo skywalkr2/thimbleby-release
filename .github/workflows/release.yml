@@ -1,8 +1,9 @@
 name: release
 
 # A tag like v0.2.0 builds the package (web screens included) and attaches it, with the install scripts, to a release;
-# it also builds the unsigned Windows and macOS installers (the Intel Mac one only for a tag) and keeps them as
-# downloads of the run. For a tag they also join the release, which starts as a draft that the person who makes the release publishes.
+# it also builds the unsigned Windows and Apple-chip Mac installers and keeps them as downloads of the run. For a tag
+# they also join the release, which starts as a draft that the person who makes the release publishes. An installer
+# whose build fails is left out and named in the run; the others still join it.
 # Starting it by hand from the Actions tab builds the same, with no release: the version is the package's own. A run by
 # hand skips the checks, which a tag runs first.
 on:
@@ -37,6 +38,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read # a tag asks how its commit's checks ended
     outputs:
       targets: ${{ steps.targets.outputs.matrix }}
     steps:
@@ -45,13 +47,14 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
-          python-version: "3.12"
+          # The Checks below run on the interpreter the installers embed, so the tests run where testers' apps do.
+          python-version: ${{ env.PYTHON_VERSION }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: uv sync
+      - run: uv sync --locked
       - name: A tag needs the key that signs the release's list of files
         # Before anything is built: the app offers and installs only a release whose list of files is signed, so a tag
         # with no key would make a release nobody is offered. The key is the repository secret RELEASE_SIGNING_KEY.
@@ -63,27 +66,25 @@ jobs:
             echo "::error::The secret RELEASE_SIGNING_KEY is not set, so this release's list of files can't be signed."
             exit 1
           fi
+      - name: A tag needs its commit's own checks green, the speed check among them
+        # The checks run when the commit reaches the main branch. A tag on a commit whose checks are red, still running
+        # or never ran stops here; once they are green, this job is started again.
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/commit_checks.py
       - name: Read this version's notes from the change log
         # Before anything is built, so a tag whose version has no section in CHANGELOG.md stops here.
         if: github.ref_type == 'tag'
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: uv run python deploy/desktop/build_support/release_tools.py notes --out "$RUNNER_TEMP/release-notes.md"
-      - name: Choose the installers to build (the Intel Mac only for a tag)
+      - name: Choose the installers to build (a run by hand may name one)
         id: targets
         env:
           TAGGED: ${{ github.ref_type == 'tag' }}
           ONLY: ${{ inputs.only || 'all' }}
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
-          wanted = json.load(open("deploy/desktop/build_support/targets.json"))
-          tagged = os.environ["TAGGED"] == "true"
-          chosen = [t for t in wanted["include"] if tagged or not t.get("tag_only")]
-          only = "all" if tagged else os.environ["ONLY"]
-          chosen = [t for t in chosen if only == "all" or t["target"] == only]
-          print("matrix=" + json.dumps({"include": chosen}))
-          PY
+        run: python3 deploy/desktop/build_support/choose_targets.py >> "$GITHUB_OUTPUT"
       - run: npm --prefix web ci
       - name: Build the web screens
         run: npm --prefix web run build
@@ -104,6 +105,12 @@ jobs:
           if [ -n "$FEEDBACK_TO" ]; then sed -i "s|^feedback_to:.*|feedback_to: \"$FEEDBACK_TO\"|" catalog/product.yaml; fi
           if [ -n "$PACK_CATALOG" ]; then sed -i "s|^pack_catalog:.*|pack_catalog: \"$PACK_CATALOG\"|" catalog/product.yaml; fi
           if [ -n "$PACK_CATALOG_KEY" ]; then sed -i "s|^pack_catalog_key:.*|pack_catalog_key: \"$PACK_CATALOG_KEY\"|" catalog/product.yaml; fi
+      - name: Check that the build carries the key its add-on catalog is signed with (a tag stops without it)
+        env:
+          TAGGED: ${{ github.ref_type == 'tag' }}
+        run: uv run python deploy/desktop/build_support/release_tools.py catalog-key
+      - name: Check that the AI prices the app ships were looked at in the last 30 days
+        run: uv run python deploy/desktop/build_support/release_tools.py ai-prices
       - name: Build the package
         run: uv build --wheel -o dist
       - name: Write the exact library versions the tests ran on, from the lock
@@ -253,6 +260,7 @@ jobs:
         run: python deploy/desktop/build_support/release_tools.py hashes
 
       - name: Upload the installer and checksums
+        id: kept
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Thimbleby-${{ env.APP_VERSION }}-${{ matrix.target }}-unsigned
@@ -360,12 +368,90 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # The failure paths, after every check of the way a person normally goes, so a red one never hides those. Each
+      # runs once the installer is kept, whichever of the others failed before it.
+      - name: Start the frozen app twice with a git that can't run
+        # S-1505: on the Mac the system's git with its developer folder pointing nowhere (or a stand-in that exits 1);
+        # on Windows no git on the path. Each start must leave a whole workspace, or nothing a later start would take
+        # for one.
+        if: ${{ !cancelled() && steps.kept.outcome == 'success' }}
+        shell: bash
+        run: python deploy/desktop/build_support/smoke_frozen.py --git-fails "${{ matrix.frozen }}"
+
+      - name: Use the frozen app, from the first note to a restored copy
+        # S-0805, S-1044: the app opens with its own port already taken, is set up with a stand-in AI service on this
+        # computer, takes a note, is used once in a real page, makes copies, restores the first, restarts and is opened
+        # again: the work must be that copy's. A page that is served but doesn't work fails here.
+        if: ${{ !cancelled() && steps.kept.outcome == 'success' }}
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
+        shell: bash
+        run: python deploy/desktop/build_support/use_check.py "${{ matrix.frozen }}" "$RUNNER_TEMP/failure-path-pictures/use"
+
+      - name: Make an update fail on purpose and require the old version back
+        # The feed lists the built installer under a version it is not, so its checksum and signed list pass but the
+        # version that opens never says it is the one expected: the hand-over must put the old version back and write
+        # the failed result, the old version must run again, and the work must be kept.
+        if: ${{ !cancelled() && steps.kept.outcome == 'success' }}
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then INSTALLER="$(ls "$PWD"/dist/*.dmg | head -n 1)"; else INSTALLER="$(cygpath -w "$(ls "$PWD"/dist/*-setup.exe | head -n 1)")"; fi
+          python deploy/desktop/build_support/update_check.py --rollback "$INSTALLER" "$RUNNER_TEMP/failure-path-pictures/rollback"
+
+      - name: Stop the app with no warning mid-run and start it again
+        # Windows: the app's process is ended by its id, as a crash or End task does; the workspace's lock must be free,
+        # and the app started again must draw itself on the same work.
+        if: ${{ !cancelled() && steps.kept.outcome == 'success' && runner.os == 'Windows' }}
+        shell: bash
+        run: |
+          APP="$(cygpath -w "$PWD/dist/Thimbleby/Thimbleby.exe")"
+          python deploy/desktop/build_support/session_check.py --stop-and-reopen "$APP" "$RUNNER_TEMP/failure-path-pictures/stop-and-reopen"
+
+      - name: Tell the app that the Windows session is ending
+        # S-1825: the app must not refuse the end of the session, and must stop its work and exit as Quit does.
+        if: ${{ !cancelled() && steps.kept.outcome == 'success' && runner.os == 'Windows' }}
+        shell: bash
+        run: |
+          APP="$(cygpath -w "$PWD/dist/Thimbleby/Thimbleby.exe")"
+          python deploy/desktop/build_support/session_check.py --log-out "$APP" "$RUNNER_TEMP/failure-path-pictures/log-out"
+
+      - name: Press Copy message in the Mac window and compare the clipboard
+        # S-1423: Follow-ups, the person's line and Copy message are pressed through the system's accessibility, and the
+        # clipboard, read with pbpaste, must hold the message shown.
+        if: ${{ !cancelled() && steps.kept.outcome == 'success' && runner.os == 'macOS' }}
+        run: python deploy/desktop/build_support/session_check.py --copy "$PWD/dist/Thimbleby.app" "$RUNNER_TEMP/failure-path-pictures/copy"
+
+      - name: Note that this installer's whole build passed
+        # Only an installer whose every check passed joins the release; one whose build stopped is named as missing.
+        if: success()
+        shell: bash
+        run: mkdir -p passed && touch "passed/${{ matrix.target }}"
+      - name: Keep the note that this installer passed
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Thimbleby-passed-${{ matrix.target }}
+          path: passed
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Keep the pictures and logs of the failure paths
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Thimbleby-failure-path-pictures-${{ matrix.target }}
+          path: ${{ runner.temp }}/failure-path-pictures
+          if-no-files-found: warn
+          retention-days: 14
+
   # The release's list of files (each installer's name, size and SHA-256), made once every installer is built, and
   # signed with the key kept as the repository secret RELEASE_SIGNING_KEY. The app carries the public key and offers or
   # installs an update only when this signature verifies. A tag with no key fails here; a run by hand with no key
   # makes the list unsigned and says so.
+  # It goes ahead with the installers that passed when another failed, and names the missing ones in the run.
   manifest:
     needs: [package, desktop]
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -374,7 +460,7 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.12"
-      - run: uv sync
+      - run: uv sync --locked
       - name: Fetch the installers the builds kept
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -385,6 +471,26 @@ jobs:
         with:
           name: desktop-build-inputs
           path: build-inputs
+      - name: Fetch the notes of the installers that passed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Thimbleby-passed-*
+          merge-multiple: true
+          path: passed
+      - name: Keep only the installers whose build passed, and name the missing ones
+        env:
+          EXPECTED: ${{ needs.package.outputs.targets }}
+        run: uv run python deploy/desktop/build_support/release_tools.py passed --installers installers --passed passed
+      - name: Keep the installers the release lists
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Thimbleby-release-installers
+          path: |
+            installers
+            missing.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: List the installers with their sizes and checksums
         env:
           TAGGED: ${{ github.ref_type == 'tag' }}
@@ -408,7 +514,7 @@ jobs:
             echo "::notice::No signing key (the secret RELEASE_SIGNING_KEY) and no tag: the list of files is not signed. The app would not offer these installers as an update."
             exit 0
           fi
-          PUBLIC="$(sed -n 's/^release_key: *"\(.*\)" *$/\1/p' build-inputs/catalog/product.yaml)"
+          PUBLIC="$(uv run python deploy/desktop/build_support/release_manifest.py shipped-key --facts build-inputs/catalog/product.yaml)"
           if [ -z "$PUBLIC" ] && [ "$TAGGED" = "true" ]; then
             echo "::error::The build carries no public key (release_key in catalog/product.yaml, or the variable RELEASE_KEY), so the app could not check this release."
             exit 1
@@ -426,7 +532,7 @@ jobs:
   # with the release.
   attach:
     needs: [package, desktop, manifest]
-    if: github.ref_type == 'tag'
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.manifest.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -436,16 +542,20 @@ jobs:
         with:
           name: Thimbleby-release-manifest
           path: manifest
-      - name: Fetch the installers the builds kept
+      - name: Fetch the installers the signed list names
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: Thimbleby-*-unsigned
-          path: installers
+          name: Thimbleby-release-installers
+          path: release
       - name: Attach them to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
+          if [ -s release/missing.txt ]; then
+            echo "::warning::Not in this release, because their build didn't pass: $(paste -sd, release/missing.txt)"
+          fi
+          mv release/installers installers
           files=()
           for dir in installers/*/; do
             target="$(basename "$dir")"

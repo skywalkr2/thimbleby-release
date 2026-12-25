@@ -14,7 +14,7 @@ from engine import sides
 from engine.ai.adapters.stub import set_responder
 from engine.ai.catalog import Catalogs
 from engine.config.schema import Price
-from engine.storage import Store
+from engine.storage import Store, WriteContext
 from engine.submit_disclosure import disclose
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_A, DEMO_B, fixture_records
@@ -231,5 +231,36 @@ def test_a_hand_in_on_the_only_side_is_private_because_it_is_on_that_side_and_th
         )
         chosen = disclose(store, cfg, catalogs, "hand_in", sensitivity="restricted")
         assert (chosen.level, chosen.level_because) == ("restricted", "chosen")
+    finally:
+        store.close()
+
+
+def test_a_question_on_a_person_or_a_business_names_the_sides_it_reads(tmp_path):
+    """What the line under the message says is read is what the packet reads: the sides the person is on, never every
+    side for someone who is on one."""
+    ws = init_workspace(tmp_path / "ws", template=DEMO_A, git=False)
+    cfg = ws.config(env={})
+    store = Store(ws.db_path, cfg=cfg)
+    try:
+        catalogs = Catalogs(tmp_path / "catalog.json", 24)
+        (one, first), (two, second) = list(sides.side_names(store.read(), cfg).items())[:2]
+        context = WriteContext(actor="pm", trust="trusted", op="test")
+        with store.transaction() as tx:
+            on = {
+                name: tx.create("person", {"full_name": f"Pat {name}", "sides": held}, context).id
+                for name, held in {"One": [one], "Both": [one, two], "Nowhere": []}.items()
+            }
+            shop = tx.create("organization", {"name": "Shop", "side": two}, context).id
+            loose = tx.create("action", {"text": "Loose", "owners": [{"person": on["One"]}]}, context).id
+
+        def said(kind: str, record: str):
+            found = disclose(store, cfg, catalogs, "conversation", record=(kind, record))
+            return found.side, found.side_name, found.spans_every_side
+
+        assert said("person", on["One"]) == (one, first, False)
+        assert said("person", on["Both"]) == (None, f"{first}, {second}", False)
+        assert said("person", on["Nowhere"]) == (None, None, True)
+        assert said("organization", shop) == (two, second, False)
+        assert said("action", loose) == (None, sides.word(cfg, "disclosure.off_every_side"), False)
     finally:
         store.close()

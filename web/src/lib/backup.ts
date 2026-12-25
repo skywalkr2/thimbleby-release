@@ -16,41 +16,56 @@ function copyAge(b: S["BackupStatus"]): number | null {
   return b.configured && b.problem !== "folder_missing" ? b.age_hours : (b.newest_hours ?? null);
 }
 
-/** The backup in one phrase: what it protects (this computer only, or the folder's name), then how it stands; a failed or old
- * copy says so instead. */
-export function backupText(b: S["BackupStatus"], t: T): string {
-  // A key made at setup that waits to be saved: the one thing to say, whatever else the last try found.
-  if (b.place_asked) return t("backup.place_asked");
-  if (b.key_pending) return t("backup.key_pending");
-  const age = backupAge({ age_hours: copyAge(b) }, t);
-  const where = b.configured ? t("backup.folder", { folder: folderName(b.folder) }) : t("backup.local_only");
-  let text: string;
-  if (b.problem === "folder_missing") {
-    // One state with one set of words: the copy kept here is named, the folder is named by its label, never its path.
-    const folder = folderName(b.folder);
-    text = age === null ? t("backup.folder_missing.none", { folder }) : t("backup.folder_missing", { folder });
-  } else if (b.configured) {
-    text = age === null ? (b.last_error ? t("backup.failed") : t("backup.never")) : b.needs_attention ? t("backup.overdue", { age }) : `${where} · ${t("backup.ok", { age })}`;
-  } else if (b.needs_attention) {
-    text = b.problem === "never" && age === null ? t("backup.local_never") : b.last_error || age === null ? t("backup.failed") : t("backup.overdue", { age });
-  } else {
-    text = age === null ? where : `${where} · ${t("backup.ok", { age })}`;
-  }
-  // Copies off this computer say whether they are locked, so a copy with no key is never taken for a protected one.
-  return b.encrypted ? `${text} · ${t("backup.encrypted")}` : b.configured && b.problem !== "folder_missing" ? `${text} · ${t("backup.not_locked")}` : text;
-}
+export type BackupState = "unset" | "place_asked" | "key_pending" | "never" | "failed" | "overdue" | "smaller" | "settings" | "folder_missing" | "ok";
 
-export type BackupState = "unset" | "place_asked" | "key_pending" | "never" | "failed" | "overdue" | "smaller" | "folder_missing" | "ok";
+/** The problems the engine names (`engine/backup.py`). */
+const NAMED: readonly BackupState[] = ["failed", "overdue", "never", "smaller", "settings", "folder_missing"];
 
-/** The backup's one state ("unset" is the quiet one: copies kept on this computer only), named the same in the header chip, Today's line and the popover. */
+/** The backup's one state ("unset" is the quiet one: copies kept on this computer only), named the same in the header chip, Today's line and
+ * the popover. The problem the engine names is the state; it is worked out here only when it names none. */
 export function backupState(b: S["BackupStatus"]): BackupState {
   if (b.place_asked) return "place_asked";
   if (b.key_pending) return "key_pending";
-  if (b.problem === "folder_missing") return "folder_missing";
-  if (!b.configured) return b.needs_attention ? (b.problem === "never" ? "never" : b.last_error ? "failed" : "overdue") : "unset";
+  const named = NAMED.find((p) => p === b.problem);
+  if (named) return named;
+  if (!b.configured) return b.needs_attention ? (b.last_error ? "failed" : "overdue") : "unset";
   if (b.age_hours === null) return b.last_error ? "failed" : "never";
-  if (b.last_error && b.needs_attention) return "failed";
-  return b.needs_attention ? "overdue" : "ok";
+  if (!b.needs_attention) return "ok";
+  return b.last_error ? "failed" : "overdue";
+}
+
+/** What the state says, with the age of the newest copy the status speaks of. */
+function stateText(state: BackupState, b: S["BackupStatus"], t: T): string {
+  const age = backupAge({ age_hours: copyAge(b) }, t);
+  const where = b.configured ? t("backup.folder", { folder: folderName(b.folder) }) : t("backup.local_only");
+  switch (state) {
+    case "place_asked":
+    case "key_pending":
+    case "failed":
+      return t(`backup.${state}`);
+    case "folder_missing":
+      // One state with one set of words: the copy kept here is named, the folder is named by its label, never its path.
+      return t(age === null ? "backup.folder_missing.none" : "backup.folder_missing", { folder: folderName(b.folder) });
+    case "never":
+      return t(b.configured ? "backup.never" : "backup.local_never");
+    case "overdue":
+    case "smaller":
+    case "settings":
+      return age === null ? t("backup.failed") : t(`backup.${state}`, { age });
+    default:
+      return age === null ? where : `${where} · ${t("backup.ok", { age })}`;
+  }
+}
+
+/** The backup in one phrase: what it protects (this computer only, or the folder's name), then how it stands; one with a problem
+ * says the problem instead. */
+export function backupText(b: S["BackupStatus"], t: T): string {
+  const state = backupState(b);
+  const text = stateText(state, b, t);
+  // A key made at setup that waits to be saved, or a workspace that was moved: the one thing to say, whatever else the last try found.
+  if (state === "place_asked" || state === "key_pending") return text;
+  // Copies off this computer say whether they are locked, so a copy with no key is never taken for a protected one.
+  return b.encrypted ? `${text} · ${t("backup.encrypted")}` : b.configured && state !== "folder_missing" ? `${text} · ${t("backup.not_locked")}` : text;
 }
 
 /** The one word for a backup state (wording `backup.word.<state>`): "Backup failed", "Backup overdue". */
@@ -58,14 +73,11 @@ export function backupWord(state: BackupState | string, t: T): string {
   return t(`backup.word.${state}`);
 }
 
-/** How the backup stands, for the state mark: a danger when the last try failed, a warning when one is due, fine when it is
+/** How the backup stands, for the state mark: a danger when the last try failed, a warning for any other problem, fine when it is
  * recent, and quiet when none is set up. */
 export function backupTone(b: S["BackupStatus"]): "ok" | "warn" | "danger" | "neutral" {
-  if (b.key_pending || b.place_asked) return "warn";
-  if (!b.configured && !b.needs_attention) return "neutral";
-  if (b.problem === "folder_missing") return "warn";
-  if (b.last_error) return "danger";
-  return b.needs_attention ? "warn" : "ok";
+  const state = backupState(b);
+  return state === "unset" ? "neutral" : state === "ok" ? "ok" : state === "failed" ? "danger" : "warn";
 }
 
 /** A folder by its own name, the last part of its path (a trailing separator ignored), for where a full path would crowd the page. */

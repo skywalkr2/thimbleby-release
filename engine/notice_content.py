@@ -12,6 +12,7 @@ from typing import Any
 
 from engine import notice_template, reminder_content
 from engine.contacts import reach_lists
+from engine.secrets_kept import found_in
 
 #: The kind of way of reaching a person the notice goes to.
 ADDRESS_KIND = reminder_content.ADDRESS_KIND
@@ -41,9 +42,9 @@ def title_allowed(cfg: Any, level: str) -> bool:
     return allowed in SHOWN and level in SHOWN and LEVELS.index(level) <= LEVELS.index(allowed)
 
 
-def titles_for(view: Any, cfg: Any, lines: list[Any]) -> list[dict[str, str]]:
+def titles_for(store: Any, view: Any, cfg: Any, lines: list[Any]) -> list[dict[str, str]]:
     """The titles a notice may show for the lines of Today's Decide group: only a question's, and only at a level the
-    person allowed. Empty for a count only."""
+    person allowed, and never one with a password or a code in it. Empty for a count only."""
     found = []
     for line in lines:
         asked = getattr(line, "question", None) if getattr(line, "kind", None) in ("question", "decision") else None
@@ -51,9 +52,12 @@ def titles_for(view: Any, cfg: Any, lines: list[Any]) -> list[dict[str, str]]:
         if question is None or not str(question.data.get("title") or "").strip():
             continue
         level = level_of(view, question)
+        title = " ".join(str(question.data["title"]).split())
         if title_allowed(cfg, level):
-            found.append({"text": " ".join(str(question.data["title"]).split()), "level": level})
-    return found
+            found.append({"text": title, "level": level})
+    # The titles go out together, so each is looked at beside the others, as the yes looks at them.
+    around = "\n".join([cfg.workspace.name, *(t["text"] for t in found)])
+    return [t for t in found if not found_in(store, cfg, t["text"], around)]
 
 
 @dataclass(frozen=True)

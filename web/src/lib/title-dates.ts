@@ -1,27 +1,38 @@
 // A to-do's title as the screen shows it: a date written out in the title as year-month-day is not shown raw. When the row's
 // own meta line already says the due day, the title drops the phrase; otherwise the date reads as a day ("by Mon, Nov 2").
 // This is a display rule only: the stored text is never changed.
-import { clockDay, day } from "./dates";
+import { clockDay } from "./dates";
 import { isData, plainDates } from "./read";
+import sheet from "../wording/en.json";
 
-const ISO = /\b\d{4}-\d{2}-\d{2}\b/;
-const LEAD = /\s*\b(?:by|on|before|until)\s*$/i;
-const ONLY_END = /^[\s.!?]*$/;
+/** A date at the very end of a title, with the word that led to it: what the row's own meta line may already say. */
+const ENDS_ON = /(?:^|\s)(?:(?:by|on|before|until)\s+)?(\d{4}-\d{2}-\d{2})([\s.!?]*)$/i;
 
 /** The text of a title for the screen. `due` is the due day the row's meta line already shows, when it shows one. */
 export function plainTitle(text: string, due?: string | null): string {
   // A title that is only data (a list or a map written where words belong) is no title: nothing is shown in its place.
   if (isData(text)) return "";
-  const found = ISO.exec(text);
-  if (!found) return text;
-  const iso = found[0];
-  const before = text.slice(0, found.index);
-  const after = text.slice(found.index + iso.length);
-  if (due && clockDay(due) === iso && ONLY_END.test(after)) {
-    const kept = before.replace(LEAD, "").trimEnd();
-    if (kept) return plainDates(`${kept}${after.trim()}`);
+  const last = due ? ENDS_ON.exec(text) : null;
+  if (last && clockDay(due!) === last[1]) {
+    const kept = text.slice(0, last.index).trimEnd();
+    if (kept) return plainDates(`${kept}${last[2].trim()}`);
   }
-  return `${plainDates(before)}${day(iso)}${plainDates(after)}`;
+  return plainDates(text);
+}
+
+/** The short forms a full stop follows without ending a sentence ("Dr.", "St.", "No."), from the wording sheet. */
+const SHORT_FORMS = new Set(sheet["title.short_forms"].split("|").map((w) => w.toLowerCase()));
+
+/** The first sentence of a text: up to the first stop that ends one. A stop after a short form ("Dr.") or a single letter ("P.O.")
+ * doesn't. The whole text when nothing ends before it does. */
+function firstSentence(text: string): string {
+  for (const stop of text.matchAll(/[.!?](?=\s+[\p{Lu}“"'(])/gu)) {
+    const before = /([\p{L}.]+)$/u.exec(text.slice(0, stop.index))?.[1] ?? "";
+    const word = before.slice(before.lastIndexOf(".") + 1);
+    if (stop[0] === "." && (/^\p{L}$/u.test(word) || SHORT_FORMS.has(word.toLowerCase()) || SHORT_FORMS.has(before.toLowerCase()))) continue;
+    return text.slice(0, stop.index + 1);
+  }
+  return text;
 }
 
 // How many words a title holds before it is cut (`ui.title_words`); set from the runtime configuration when the app starts.
@@ -42,9 +53,9 @@ function tidy(text: string): string {
 }
 
 /** A title for a row (design 7.7, "Titles are short"): a to-do's words as `plainTitle` writes them, then the first sentence
- * when it fits, else the first words cut at a word with an ellipsis, never in the middle of a word. A date the row's own meta
- * already says (`due`) is left out of the words, so a day is said once. The stored text is never changed. */
-/** `lines` is how many lines the row gives the title: it holds that many times `ui.title_words` words. */
+ * when it fits and says enough, else the first words cut at a word, never in the middle of one. An ellipsis says that words were
+ * left out. A date the row's own meta already says (`due`) is left out of the words, so a day is said once. The stored text is
+ * never changed. `lines` is how many lines the row gives the title: it holds that many times `ui.title_words` words. */
 export function shortTitle(text: string, due?: string | null, lines = 1): string {
   const titleWords = baseWords * lines;
   let whole = tidy(plainTitle(text, due));
@@ -56,24 +67,40 @@ export function shortTitle(text: string, due?: string | null, lines = 1): string
   }
   if (count(whole) <= titleWords) return whole;
   whole = whole.length > maxChars * 3 ? whole.slice(0, maxChars * 3) : whole;
-  // The first sentence, when it stands on its own within the limit.
-  const first = /^.+?(?<!\b[A-Z])[.!?](?=\s+[A-Z“"'(]|$)/.exec(whole)?.[0];
-  if (first && count(first) <= titleWords && count(first) >= 2) return first;
+  // The first sentence, when it fits and says enough on its own to know the item by: at least half the words a title holds.
+  const first = firstSentence(whole);
+  if (first !== whole && count(first) <= titleWords && count(first) >= titleWords / 2) return `${first.replace(/[\s.,;:!?-]+$/, "")}…`;
   let cut = whole.split(/\s+/).slice(0, titleWords).join(" ");
   if (cut.length > maxChars) cut = cut.slice(0, maxChars);
   return `${cut.replace(/[\s.,;:!?-]+$/, "")}…`;
 }
 
-/** A decision's or a question's own words on its row, the words the person answers: whole and wrapped up to a character bound (20
+/** The words the person answers on a row (a decision, a question, the item they are asked to drop, close, move or give an owner): whole and wrapped up to a character bound (20
  * characters for each of `ui.title_words`, 240 by default; how many lines that takes depends on the window's width), else cut as a
  * short title, so a pasted wall of text never takes the screen. The whole title is on the line's opened view. */
-export function answerTitle(text: string): string {
-  const whole = fullTitle(text);
-  return whole.length <= baseWords * 20 ? whole : shortTitle(text);
+export function answerTitle(text: string, due?: string | null): string {
+  const whole = fullTitle(text, due);
+  return whole.length <= baseWords * 20 ? whole : shortTitle(text, due);
 }
 
 /** A title for a row that is cut by its own box and not by counting words (the reviewer's rule: two lines, then an ellipsis, the
  * whole text on hover and focus). Its words are as `plainTitle` writes them, with doubled punctuation tidied; nothing is dropped. */
 export function fullTitle(text: string, due?: string | null): string {
   return tidy(plainTitle(text, due));
+}
+
+/** A short title that isn't stopped halfway: when `shortTitle` had to cut the words, the title keeps whole what comes before the
+ * last break the text itself makes. Before a dash or a bar stands a name, and it reads as one ("Shipped: Wizards of The Coast -
+ * Magic: …" is "Shipped: Wizards of The Coast"); after a comma the sentence went on, so an ellipsis says so. A comma inside a date
+ * ("Mon, Nov 2") is no break. With no break to stop at, the cut stays. */
+export function wholeShortTitle(text: string, due?: string | null): string {
+  const short = shortTitle(text, due);
+  if (!short.endsWith("…")) return short;
+  const kept = short.slice(0, -1).trimEnd();
+  // A whole sentence is no cut to move back from.
+  if (firstSentence(fullTitle(text, due)).replace(/[\s.,;:!?-]+$/, "") === kept) return short;
+  const breaks = [...kept.matchAll(/\s[-–—|]\s|,\s(?!\p{Lu}\p{L}+ \d|\d)/gu)];
+  const last = breaks[breaks.length - 1];
+  if (!last || last.index === undefined || last.index < 10) return short;
+  return `${kept.slice(0, last.index).replace(/[\s.,;:!?-]+$/, "")}${last[0].startsWith(",") ? "…" : ""}`;
 }

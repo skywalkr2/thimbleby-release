@@ -3,8 +3,9 @@
 When the person has chosen "My calendar", each open to-do with a reminder time still ahead gets an entry on the app's
 own calendar (a `CalendarEntry` with `reminder` naming the to-do and an alarm at its start). The entry is local data:
 nothing is published outside the workspace, so it is no act and needs no yes. The engine keeps it true: a snooze moves
-the same entry, and a reminder cleared, or a to-do that is done, dropped or put on hold, removes it. Each is the
-engine's own `reminder.entry` op, so it is in the ledger and Undo takes it back. A to-do never gets two entries."""
+the same entry, a to-do worded another way rewords it, whatever is chosen for new reminders since, and a reminder
+cleared, or a to-do that is done, dropped or put on hold, removes it. Each is the engine's own `reminder.entry` op, so
+it is in the ledger and Undo takes it back. A to-do never gets two entries."""
 
 from __future__ import annotations
 
@@ -42,7 +43,7 @@ def apply(tx: Tx, op: ReminderEntryOp, ctx: Any, w: WriteContext) -> list[dict[s
     minutes = int(reminder_template.load(reminder_content.root_of(ctx.store))["event_minutes"])
     start = op.at.astimezone(UTC)
     fields = {
-        "title": " ".join(str(action.data["text"]).split()),
+        "title": reminder_content.title_of(action),
         "start": start.isoformat(),
         "end": (start + timedelta(minutes=minutes)).isoformat(),
         "project": action.data.get("project"),

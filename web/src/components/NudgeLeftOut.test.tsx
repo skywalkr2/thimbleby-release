@@ -47,7 +47,7 @@ test("what went in the same message and was answered or done since is in the lis
     { kind: "question", id: "Q-3", text: "Do we have written permission for the epigraph?", on: "2026-10-12" },
     { kind: "action", id: "ACT-3", text: "Agree on the back-cover copy", on: "2026-10-13" },
   ]);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
   const list = (await screen.findByText("In this message")).parentElement!.querySelector("ul")!;
   const items = within(list).getAllByRole("listitem");
@@ -63,7 +63,7 @@ test("what went in the same message and was answered or done since is in the lis
 test("with nothing left out the list holds only what the message lists", async () => {
   const user = userEvent.setup();
   show([]);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
   expect(document.querySelectorAll("[data-left-out]")).toHaveLength(0);
 });

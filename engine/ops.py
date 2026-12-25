@@ -19,6 +19,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    SecretStr,
     TypeAdapter,
     ValidationInfo,
     field_validator,
@@ -89,6 +90,12 @@ class LinkIn(BaseModel):
     url: str = Field(description="The address to open; a question to someone else needs one the recipient can open.")
 
 
+#: The version of the record the person was looking at when they made the change; the assistant is never offered it.
+ReadVersionField = Annotated[
+    SkipJsonSchema[int | None],
+    Field(ge=1, description="The version the person saw: a change made to the same thing since is never written over."),
+]
+
 #: Why the engine filed an item under a project (`engine/sides.py`). Set by the engine only, so the assistant's own
 #: answer never sees it and anything it writes there is cleared; the applier keeps it on the record.
 FiledByField = Annotated[
@@ -98,10 +105,12 @@ FiledByField = Annotated[
 
 
 class NoteOp(OpModel):
-    """Keep something from the input that isn't a fact, action or question. Creates a note record."""
+    """Keep something the input says that the person will want to read again and that isn't a fact, action or question.
+    Never a remark about the reading itself (what was missing, cut off or left unchanged): that goes in the summary.
+    Creates a note record."""
 
     op: Literal["note"]
-    text: str = Field(min_length=1, description="What to keep.")
+    text: str = Field(min_length=1, description="What to keep, in the words of the thing itself.")
     project: str | None = Field(None, description="Project id, if the note is about one.")
     filed_by: FiledByField = None
     question: Annotated[str | None, RefTo("question")] = Field(
@@ -116,7 +125,8 @@ class NoteOp(OpModel):
 
 
 class FactOp(OpModel):
-    """Record something the input states as true. Creates a fact record; evidence is required."""
+    """Record something the input states as true. Creates a fact record; evidence is required. "on" never goes without
+    "on_kind", nor "on_kind" without "on": give both or neither."""
 
     op: Literal["fact"]
     text: str = Field(min_length=1, description="The fact, as a statement.")
@@ -232,7 +242,7 @@ class EventAddOp(OpModel):
     entry (a new window, out for delivery, arrived) instead of adding another."""
 
     op: Literal["event.add"]
-    title: str = Field(min_length=1, description="What happens on that date, in a few words.")
+    title: str = Field(min_length=1, max_length=200, description="What happens on that date, in a few words.")
     start: str | None = Field(
         None,
         description="The day it starts (for a deadline or any one day, that day), written YYYY-MM-DD, or "
@@ -295,6 +305,8 @@ class EventAddOp(OpModel):
             raise ValueError("give the day it starts")
         if self.start is None and self.end is not None:
             raise ValueError("give the day it starts as well as the day it ends")
+        if self.delivery is not None and self.delivery.status == "arrived":
+            self.past = True  # a parcel delivered on a day with no year was delivered on its latest such day
         return self
 
 
@@ -322,6 +334,10 @@ class EventSetOp(OpModel):
         description="True only when the input says the new time already happened, so a day with no year takes the "
         "latest such day before the input came, not the next one.",
     )
+    #: For an entry that repeats, moved as a whole by the person: which of its dates the new start stands for.
+    moves: SkipJsonSchema[str | None] = None
+    #: Whether that date is an earlier one than the person moved, so a change made to it alone stays with it.
+    moves_earlier: SkipJsonSchema[bool] = False
     evidence: EvidenceIn = Field(description="The exact words from the input that give the new time.")
 
     @field_validator("start", "end")
@@ -378,7 +394,7 @@ class SeriesAddOp(OpModel):
     that are instances of it. Never add one that is already in the lists. Evidence is required."""
 
     op: Literal["series.add"]
-    title: str = Field(min_length=1, description="What the series is, in a few words.")
+    title: str = Field(min_length=1, max_length=200, description="What the series is, in a few words.")
     repeats: str | None = Field(None, description="How often, in the input's words.")
     project: str | None = Field(None, description="Project id, if the series belongs to one.")
     events: list[Annotated[str, RefTo("event")]] = Field(
@@ -447,14 +463,16 @@ class AgendaAddOp(OpModel):
 
 class RecordSetOp(OpModel):
     """Change one field of an existing record. Allowed fields: project status, phase, target, priority, summary, parent
-    (the id of the project it belongs to), language (a tag such as en-US) and owner (a person's id);
-    action text, due, notes, effort_minutes (about how long it takes, in whole minutes; it waits for the person's
-    yes) and remind_at (when to remind the person of a to-do or a dated fact, an ISO 8601 date-time with its offset;
-    it waits for the person's yes); the entry (event) or series an action, question or fact belongs to (an id, or null);
-    question title, text and needed_by (when it is needed: YYYY-MM-DD, or YYYY-MM-DDTHH:MM only when the words give a
-    time; a vague time is left unset); person role, org, why_they_matter, side (personal, business or both) and relation
-    (how they relate to the person, such as "my sister"). The new value must be valid for the field. Evidence is
-    required for due, status, owners, target, owner, effort_minutes, remind_at and needed_by."""
+    (the id of the project it belongs to), language (a tag such as en-US) and owner (a person's id); action text, due,
+    notes, effort_minutes (about how long it takes, in whole minutes; set at once when the words quoted say it plainly
+    and nobody set one, else asked) and remind_at (when to remind the person of a to-do or a dated fact, an ISO 8601
+    date-time with its offset; set at once when the quoted words hold the day); the entry (event) or series an action,
+    question or fact belongs to (an id, or null); question title, text and needed_by (when it is needed: YYYY-MM-DD, or
+    YYYY-MM-DDTHH:MM only when the words give a time; a vague time is left unset); person role, org, why_they_matter,
+    side (personal, business or both) and relation (how they relate to the person, such as "my sister"). The new value
+    must be valid for the field. Evidence is required for due, status, owners, target, owner, effort_minutes, remind_at
+    and needed_by, and, when the input is someone else's (a mail, a page), for text, notes, role and why_they_matter
+    too."""
 
     op: Literal["record.set"]
     kind: Literal["project", "action", "question", "person", "fact"] = Field(
@@ -492,7 +510,7 @@ class DraftOfferIn(BaseModel):
 
 class ActionAddOp(OpModel):
     """A new action: something a person will do. Owners are people (name or id); leave empty if nobody is named.
-    With no owner the action is held and the user is asked to pick one. Evidence is required."""
+    With no owner the action is made and the user is asked who does it. Evidence is required."""
 
     op: Literal["action.add"]
     text: str = Field(
@@ -501,7 +519,8 @@ class ActionAddOp(OpModel):
     owners: list[str] = Field(
         default_factory=list,
         description="The people who do it, each by name or id; empty if nobody is named. A name that isn't one "
-        "known person waits for the user to say who. Only people: a shop, a company or a service never goes here.",
+        "known person is left open and the user is asked who it is. Only people: a shop, a company or a service "
+        "never goes here.",
     )
     due: DayOrMonthDay | None = Field(
         None, description="The day it is due, if one is stated: YYYY-MM-DD, or --MM-DD when it has no year."
@@ -755,8 +774,8 @@ class ActionRepeatOp(OpModel):
     can't read repeat nothing and refuse only this op. `id` may be `@<n>`: the action made by op `n` of the same
     answer (counting from 0), which must be an `action.add` earlier in the list. When the action has no due day it is
     due on the first day of the repeat. Refused if the action doesn't exist or isn't open. From the person it applies
-    at once; read from an input, it waits for the person's yes. Evidence is required from the assistant: the exact
-    words from the input that say it repeats."""
+    at once, and so does one an input's words say plainly; words that aren't sure are asked about. Evidence is
+    required from the assistant: the exact words from the input that say it repeats."""
 
     op: Literal["action.repeat"] = "action.repeat"
     id: str = Field(description='The id of the open action, or "@<n>" for the action made by op n of this answer.')
@@ -984,6 +1003,7 @@ class QuestionUpdateOp(OpModel):
     id: str = Field(description="The id of the question.")
     title: str | None = Field(None, min_length=1, description="The new title.")
     text: str | None = Field(None, description="The new text.")
+    read_version: ReadVersionField = None
 
     @model_validator(mode="after")
     def _changes_something(self) -> QuestionUpdateOp:
@@ -1082,7 +1102,8 @@ class QuestionDoneOp(OpModel):
 
 
 class PersonAddOp(OpModel):
-    """Someone the input names who isn't on file yet. From outside content it waits for the user to confirm."""
+    """Someone the input names who isn't on file yet. From outside content they are added when the person has written to
+    them; anyone else is left out and nobody is asked, though a to-do that names them asks who they are."""
 
     op: Literal["person.add"]
     full_name: str = Field(min_length=1, description="The person's full name.")
@@ -1092,13 +1113,17 @@ class PersonAddOp(OpModel):
     first_name: str | None = Field(
         None, description="The name a greeting to them uses, if the input shows how they sign it."
     )
+    #: The people on file with the same name whom the person said they are not; from anyone else it is not kept.
+    not_same_as: SkipJsonSchema[list[str]] = Field(default_factory=list)
 
 
 class PersonContactOp(OpModel):
-    """A way to reach a person that the input gives, such as a phone number or an address in their signature. It always
-    waits for the person to confirm it, whoever proposes it: a detail from outside content would otherwise become a way
-    to reach someone. Confirming adds the detail to those of that kind the person already has (one they already have is
-    left as it is). The kind is one of the contact kinds the workspace offers; evidence is required."""
+    """A way to reach a person that the input gives, such as a phone number or an address in their signature. It is
+    added at once when they have none of that kind, nobody else on file has it, and it comes in the person's own words
+    or from a sender on file whose mail was proved to be theirs, about nobody else. Anything else is asked: a detail
+    from outside content would otherwise become a way to reach someone. Confirming adds the detail to those of that kind
+    the person already has (one they already have is left as it is). The kind is one of the contact kinds the workspace
+    offers; evidence is required."""
 
     op: Literal["person.contact"] = "person.contact"
     person: str = Field(description="The id of the person the detail belongs to.")
@@ -1348,6 +1373,7 @@ class PersonMembershipOp(OpModel):
         description="The fields to set: roles (a list of {name, note}), org, team, stance, why_they_matter, "
         "track_only, since."
     )
+    read_version: ReadVersionField = None
 
     def describe(self, view: Any = None) -> str | None:
         return f"Change what {named(view, 'person', self.id)} is on {named(view, 'project', self.side)}"
@@ -1468,8 +1494,8 @@ class PersonOfferOp(OpModel):
     """The assistant's offer of people to add, read from the contact tally: each is an address the packet listed that is
     not on file and was not offered or left out before, with the reason. It is for someone who is a person to the
     user (a colleague, a client, a tradesperson, a relative, a recruiter), whatever shape their address or the name
-    they write under has; it is never for a list, a service or a machine. Offers wait for the person's yes; nobody is
-    added until they keep one."""
+    they write under has; it is never for a list, a service or a machine. Those the person has written to are added
+    at once, with Undo; anyone else is left out."""
 
     op: Literal["person.offer"] = "person.offer"
     people: list[PersonOfferIn] = Field(default_factory=list, description="The people offered; none when none stands.")
@@ -1514,7 +1540,8 @@ class RecordRef(BaseModel):
 
 
 class StageMoveOp(OpModel):
-    """Propose entering a configured stage. Always waits for the person's confirmation."""
+    """Enter a configured stage. From the person's own note it applies at once when their words name the stage and the
+    record, and Undo takes it back; from anything else it is asked."""
 
     op: Literal["stage.move"] = "stage.move"
     record: RecordRef = Field(description="The record to move.")
@@ -1562,9 +1589,63 @@ class PersonForgetOp(OpModel):
     read_version: int = Field(
         ge=1, description="The version of the person that was read; the forget fails if it changed."
     )
+    with_named_mail: bool = Field(
+        False,
+        description="Also forget what shows only one of their names, which may be someone else with the same name "
+        "or an ordinary word: mail that shows one of their names but none of their addresses, and their first name "
+        "and other names in every record, not only in what is about them. Without it, only mail from their own "
+        "addresses is forgotten, and their first name and other names only in what is about them.",
+    )
 
     def describe(self) -> str | None:
         return "Forget a person"
+
+
+class RuleNamed(BaseModel):
+    """A sorting rule in the settings that named an entry a join removed, so Undo can name it there again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="What the rule is called.")
+    both: bool = Field(False, description="True when it named the entry that stayed as well.")
+
+
+class PersonSameOp(OpModel):
+    """The person's own word that two entries are one person (design 6.11): everything that names `other` names
+    `person` instead, `person` gets the ways to reach them, names, sides and details it has none of, and `other` is
+    removed. Where both have a value, `person`'s stays. Undo puts both entries, and every record the join changed, back
+    as they were, leaving what was changed since. Only the person makes it; never the person themselves joined into
+    someone else, and never someone forgotten."""
+
+    op: Literal["person.same"] = "person.same"
+    person: str = Field(pattern=r"^PER-[0-9]+$", description="The entry that stays.")
+    other: str = Field(pattern=r"^PER-[0-9]+$", description="The second entry for the same person, which is removed.")
+    read_version: int = Field(ge=1, description="The version of the entry that stays that was read.")
+    other_read_version: int = Field(ge=1, description="The version of the second entry that was read.")
+    rules: list[RuleNamed] = Field(
+        default_factory=list, description="The sorting rules in the settings that named the second entry."
+    )
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Make one entry of {named(view, 'person', self.person)} and {named(view, 'person', self.other)}"
+
+
+class AreaReaderOp(OpModel):
+    """The person's choice that one AI account may, or may not, read an area of life (design 6.32), as the picker on
+    the area's page makes it. The settings that carry it out are saved with it; `content_levels` are the area's own
+    levels when the choice gave it one of its own. Undo gives back only this account's reading and leaves the area its
+    level, so a choice made since about another account holds. Only the person makes it."""
+
+    op: Literal["area.reader"] = "area.reader"
+    project: str = Field(pattern=r"^PRJ-[0-9]+$", description="The area.")
+    account: str = Field(min_length=1, description="The account's short name.")
+    may_read: bool = Field(description="Whether the account may read the area from now on.")
+    content_levels: list[str] | None = Field(None, description="The area's own levels, when the choice changes them.")
+    read_version: int = Field(ge=1, description="The version of the area that was read.")
+
+    def describe(self, view: Any = None) -> str | None:
+        area = named(view, "project", self.project)
+        return f"Let {self.account} read {area}" if self.may_read else f"Stop {self.account} reading {area}"
 
 
 class FileAddOp(OpModel):
@@ -1598,9 +1679,9 @@ class ProjectRoleIn(BaseModel):
 
 
 class ProjectAddOp(OpModel):
-    """Start a new project, optionally inside another (a book in its series). A system op: from the assistant it waits
-    for the person. The name must not be another live project's on the same side: the same name may exist on two
-    sides."""
+    """Start a new project, optionally inside another (a book in its series). A system op: from the assistant it
+    waits for the person, while the work read for it is made at once and goes under it with their yes. The name must
+    not be another live project's on the same side: the same name may exist on two sides."""
 
     op: Literal["project.add"] = "project.add"
     name: str = Field(min_length=1, description="The project's name.")
@@ -1678,14 +1759,19 @@ class ProjectRoleOp(OpModel):
 
 
 class RecordEditOp(OpModel):
-    """The person's own change to fields of any record (core or a plugin's), such as an edit made to the record's
-    file in the synced folder: it waits for the person's review there, and applies as theirs. Long text, the stage,
-    the id and plugin extension fields aren't changed this way. Only the person uses it."""
+    """The person's own change to fields of any record (core or a plugin's), such as an edit made to the record's file
+    in the synced folder: it applies at once as theirs, unless the record changed meanwhile, a field they emptied can't
+    be told from one left out, or others write the folder too, which are asked about. Long text, the stage, the id and
+    plugin extension fields aren't changed this way. Only the person uses it."""
 
     op: Literal["record.edit"] = "record.edit"
     record: RecordRef = Field(description="The record to change.")
     fields: dict[str, Any] = Field(description="The new values, by field name.")
     read_version: int = Field(ge=1, description="The record's version the edit was made from.")
+    #: For a calendar entry that repeats: which of its dates the new start stands for, and whether that is an earlier
+    #: one than the person was shown, so a change made to it alone stays with it.
+    moves: SkipJsonSchema[str | None] = None
+    moves_earlier: SkipJsonSchema[bool] = False
 
     def describe(self, view: Any = None) -> str | None:
         return f"Change {', '.join(sorted(self.fields))} of {named(view, self.record.kind, self.record.id)}"
@@ -1699,6 +1785,16 @@ class TextEditOp(OpModel):
     record: RecordRef = Field(description="The record whose field it is.")
     field: str = Field(description="The long text field.")
     text: str = Field(description="The whole new text.")
+    occurrence: str | None = Field(
+        None,
+        description="For a text of a calendar entry that repeats: which date of it the text is for, as when its rule "
+        "had it. Left out, it is for the date that is coming.",
+    )
+
+    @field_validator("occurrence")
+    @classmethod
+    def _date(cls, value: str | None) -> str | None:
+        return canonical_time(value) if value is not None else None
 
     def describe(self, view: Any = None) -> str | None:
         return f"Change the text of {named(view, self.record.kind, self.record.id)}"
@@ -2003,6 +2099,43 @@ class ViewRemoveOp(OpModel):
         return f"Remove {named(view, 'view', self.id)}"
 
 
+class SecretKeepOp(OpModel):
+    """Remember a password or a code the person said is one, or change one they keep (design 6.7). Only the person makes
+    it, on their own screen; it applies at once, and Undo takes back all of it. The value is never in the change's own
+    record of what was done."""
+
+    op: Literal["secret.keep"] = "secret.keep"
+    name: str = Field(min_length=1, max_length=80, description="What it is for.")
+    value: SecretStr = Field(min_length=1, max_length=300, description="The password or the code itself.")
+    record: RecordRef | None = Field(
+        None, description="The fact, note or to-do it stands in, when it was picked there."
+    )
+    fact: bool = Field(False, description="True to write it down as a fact too, when it stands in nothing yet.")
+    id: Annotated[str | None, RefTo("kept_secret")] = Field(
+        None, description="The one it takes the place of, when the person changes one they said themselves."
+    )
+    was: SecretStr | None = Field(
+        None, max_length=300, description="The value it takes the place of, when the app told that one by itself."
+    )
+    read_version: int | None = Field(None, description="The version of the one it changes, as the person read it.")
+
+    def describe(self) -> str | None:
+        done = "Remember" if self.id is None and self.was is None else "Change"
+        return f"{done} a password or code: {' '.join(self.name.split())}"
+
+
+class SecretNotOneOp(OpModel):
+    """Say that a value is no password or code: it is treated as none anywhere until the person says it is one again.
+    Only the person makes it; Undo puts it back."""
+
+    op: Literal["secret.not_one"] = "secret.not_one"
+    name: str = Field(min_length=1, max_length=80, description="What it was listed as.")
+    value: SecretStr = Field(min_length=1, max_length=300, description="The value that is none.")
+
+    def describe(self) -> str | None:
+        return f"Not a password or code: {' '.join(self.name.split())}"
+
+
 class ListRetireOp(OpModel):
     """Stop offering a value; records that hold it keep it."""
 
@@ -2051,9 +2184,14 @@ class RuleAddOp(OpModel):
         default_factory=list,
         description="The active rules this rule contradicts in meaning, each by its id (such as RULE-3) or its name. "
         "Name one only when the two cannot both be followed; a rule that merely overlaps another names nothing. A rule "
-        "that names an active one waits for the person to say which wins, even when the person typed it.",
+        "that names an active one takes its place when the person states it in their own words, with Undo; one that is "
+        "narrower than the rule it names, or that comes from anywhere else, waits for the person to say which wins.",
     )
     evidence: EvidenceIn | None = Field(None, description="The words from the input that justify the rule, if any.")
+    #: Whose mail the rule is about and the side it goes to, which the person's answer or move says; from anyone else
+    #: neither is kept.
+    sender: SkipJsonSchema[str | None] = None
+    side: SkipJsonSchema[str | None] = None
 
     @field_validator("name", mode="before")
     @classmethod
@@ -2206,7 +2344,7 @@ class GlossaryUpdateOp(OpModel):
 class RoutingAddOp(OpModel):
     """Keep a routing entry: who answers a kind of question, or who doesn't (`negative`), and where to look it up
     instead. Name the person or the team by id. From the person's own words it is active at once; from anything
-    else it is a proposal the person keeps or discards."""
+    else it stays on record as where it came from, and is offered only when an item in hand needs an owner."""
 
     op: Literal["routing.add"] = "routing.add"
     text: str = Field(min_length=1, description="The entry in plain words.")
@@ -2463,6 +2601,11 @@ class ActDraftOp(OpModel):
         description="Set only by the engine's own notices, which draft a notice to the person's own address; from "
         "anyone else it is refused.",
     )
+    week: str | None = Field(
+        None,
+        description="Set only when the person drafts the week's message from the Monday briefing: the week's record it "
+        "is for; from anyone else it is refused.",
+    )
 
     @model_validator(mode="after")
     def _complete(self) -> ActDraftOp:
@@ -2500,20 +2643,26 @@ class ActEditOp(OpModel):
 
 class ActApproveOp(OpModel):
     """The person's yes on one exact act: the fingerprint their screen showed, and the recipients called out that they
-    acknowledged. Refused when what the yes covers is different now, or when a recipient called out isn't
-    acknowledged. Only the person's own click makes it; nothing else may. Undo takes the yes back while nothing has been
-    sent."""
+    acknowledged. Refused when what the yes covers is different now, or when a recipient called out, or a password, a
+    code or an account number it holds, isn't acknowledged. Only the person's own click makes it; nothing else may.
+    Undo takes the yes back while nothing has been sent."""
 
     op: Literal["act.approve"] = "act.approve"
     id: str = Field(description="The id of the act.")
     fingerprint: str = Field(min_length=1, description="The fingerprint the person's screen showed.")
     acknowledged: list[str] = Field(
-        default_factory=list, description="The recipients called out that the person acknowledged, by key."
+        default_factory=list,
+        description="The recipients called out, and the passwords, codes and account numbers it holds, that the person "
+        "ticked, by key.",
     )
     by_standing: str | None = Field(
         None,
         description="The id of the person's standing yes for reminders, when the engine approves a reminder act that "
         "matches it exactly. Only the engine's reminders write it; a person's click on an act never carries it.",
+    )
+    in_turn: bool = Field(
+        False,
+        description="The person said yes to several at once: the act is carried out in its turn, in the background.",
     )
 
     def describe(self, view: Any = None) -> str | None:
@@ -2582,6 +2731,9 @@ class ActUndoOp(OpModel):
 
     op: Literal["act.undo"] = "act.undo"
     id: str = Field(description="The id of the act.")
+    in_turn: bool = Field(
+        False, description="The person took several back at once: the act is taken back in its turn, in the background."
+    )
 
     def describe(self, view: Any = None) -> str | None:
         return f"Take back what {named(view, 'act', self.id)} did"
@@ -2617,7 +2769,9 @@ class ActFailedOp(OpModel):
     op: Literal["act.failed"] = "act.failed"
     id: str = Field(description="The id of the act.")
     attempt_key: str = Field(min_length=1, description="The key of the attempt.")
-    kind: Literal["auth", "refused", "outage", "offline"] = Field(description="How the channel classified it.")
+    kind: Literal["auth", "refused", "outage", "offline", "no_folder"] = Field(
+        description="How the channel classified it."
+    )
     reason: str = Field(description="Why, in plain words for the person.")
     at: AwareDatetime = Field(description="When it failed.")
 
@@ -2644,7 +2798,10 @@ class ActStaleOp(OpModel):
 
     op: Literal["act.stale"] = "act.stale"
     id: str = Field(description="The id of the act.")
-    why: list[str] = Field(description="What changed: content, recipients, template or channel.")
+    why: list[str] = Field(
+        description="What changed: content, recipients, template or channel, or code (it holds a password or a code "
+        "that the yes didn't tick)."
+    )
 
 
 class ActReopenOp(OpModel):
@@ -2670,27 +2827,60 @@ class ActUndoFailedOp(OpModel):
 
     op: Literal["act.undo_failed"] = "act.undo_failed"
     id: str = Field(description="The id of the act.")
-    kind: Literal["auth", "refused", "outage", "offline"] = Field(description="How the channel classified it.")
+    kind: Literal["auth", "refused", "outage", "offline", "no_folder"] = Field(
+        description="How the channel classified it."
+    )
     reason: str = Field(description="Why, in plain words for the person.")
+    unclear: bool = Field(
+        False, description="Its service gave no clear answer to taking it back, so it may have come back all the same."
+    )
     at: AwareDatetime = Field(description="When it failed.")
 
 
 class ActReminderWithdrawnOp(OpModel):
-    """A reminder act that had not gone out is withdrawn because its to-do was snoozed, cleared, finished or dropped.
-    Only the publisher writes it."""
+    """A reminder act that had not gone out is withdrawn because its to-do was snoozed, cleared, reworded, finished or
+    dropped. Only the publisher writes it."""
 
     op: Literal["act.reminder_withdrawn"] = "act.reminder_withdrawn"
     id: str = Field(description="The id of the act.")
-    why: Literal["moved", "ended"] = Field(
-        description="moved: the reminder time changed or was cleared. ended: the to-do is finished, dropped or on hold."
+    why: Literal["moved", "reworded", "ended"] = Field(
+        description="moved: the reminder time changed or was cleared. reworded: the to-do's words changed. ended: the "
+        "to-do is finished, dropped or on hold."
     )
     at: AwareDatetime = Field(description="When it was withdrawn.")
 
 
+class ActPassedOverOp(OpModel):
+    """An act waiting for its turn among several couldn't be carried out, or its service gave no clear answer,
+    and why. It leaves the line, so it is never tried again by itself; one still `sending` is asked about as any other.
+    Only the publisher writes it."""
+
+    op: Literal["act.passed_over"] = "act.passed_over"
+    id: str = Field(description="The id of the act.")
+    reason: str = Field(description="Why, in plain words for the person.")
+    unclear: bool = Field(
+        False, description="For one asked back: nobody knows how far taking it back got, so it may have come back."
+    )
+    at: AwareDatetime = Field(description="When it was passed over.")
+
+
+class ActReminderUndoOp(OpModel):
+    """A reminder's event is asked back from the calendar it went to, because its to-do was snoozed, cleared, finished,
+    dropped or put on hold before the alarm. Only for an event the engine's own reminder made, whose time is still
+    ahead; the service's answer is recorded as for any act taken back. Only the publisher writes it."""
+
+    op: Literal["act.reminder_undo"] = "act.reminder_undo"
+    id: str = Field(description="The id of the act.")
+    why: Literal["moved", "ended"] = Field(
+        description="moved: the reminder time changed or was cleared. ended: the to-do is finished, dropped or on hold."
+    )
+    at: AwareDatetime = Field(description="When it was asked back.")
+
+
 class ReminderEntryOp(OpModel):
     """The engine keeps a to-do's reminder on the app's own calendar: with a time it makes the entry (an alarm at that
-    time) or moves the one it made; with no time it removes it. Local data: nothing leaves the workspace, so it is no
-    act and needs no yes. Only the engine's own reminders use it; Undo takes the change back."""
+    time), or moves and rewords the one it made; with no time it removes it. Local data: nothing leaves the workspace,
+    so it is no act and needs no yes. Only the engine's own reminders use it; Undo takes the change back."""
 
     op: Literal["reminder.entry"] = "reminder.entry"
     action: str = Field(min_length=1, description="The id of the to-do.")
@@ -2792,6 +2982,8 @@ Op = Annotated[
     | RecordDeleteOp
     | FileForgetOp
     | PersonForgetOp
+    | PersonSameOp
+    | AreaReaderOp
     | FileAddOp
     | ProjectAddOp
     | ProjectRoleOp
@@ -2813,6 +3005,8 @@ Op = Annotated[
     | SourceLimitOp
     | SourceWidenOp
     | WatchAcceptCopyOp
+    | SecretKeepOp
+    | SecretNotOneOp
     | ViewAddOp
     | ViewSetOp
     | ViewRemoveOp
@@ -2843,6 +3037,8 @@ Op = Annotated[
     | ActUndoneOp
     | ActUndoFailedOp
     | ActReminderWithdrawnOp
+    | ActReminderUndoOp
+    | ActPassedOverOp
     | ReminderEntryOp
     | StandingYesGiveOp
     | StandingYesEndOp,
@@ -2904,6 +3100,8 @@ OP_MODELS: dict[str, type[OpModel]] = {
     "record.delete": RecordDeleteOp,
     "file.forget": FileForgetOp,
     "person.forget": PersonForgetOp,
+    "person.same": PersonSameOp,
+    "area.reader": AreaReaderOp,
     "file.add": FileAddOp,
     "project.add": ProjectAddOp,
     "project.role": ProjectRoleOp,
@@ -2925,6 +3123,8 @@ OP_MODELS: dict[str, type[OpModel]] = {
     "source.limit": SourceLimitOp,
     "source.widen": SourceWidenOp,
     "watch.accept_copy": WatchAcceptCopyOp,
+    "secret.keep": SecretKeepOp,
+    "secret.not_one": SecretNotOneOp,
     "view.add": ViewAddOp,
     "view.set": ViewSetOp,
     "view.remove": ViewRemoveOp,
@@ -2955,6 +3155,8 @@ OP_MODELS: dict[str, type[OpModel]] = {
     "act.undone": ActUndoneOp,
     "act.undo_failed": ActUndoFailedOp,
     "act.reminder_withdrawn": ActReminderWithdrawnOp,
+    "act.reminder_undo": ActReminderUndoOp,
+    "act.passed_over": ActPassedOverOp,
     "reminder.entry": ReminderEntryOp,
     "standing_yes.give": StandingYesGiveOp,
     "standing_yes.end": StandingYesEndOp,
@@ -3025,6 +3227,8 @@ NON_OVERWRITING_OPS: frozenset[str] = frozenset(
         "record.delete",
         "file.forget",
         "person.forget",
+        "person.same",
+        "area.reader",
         "file.add",
         "project.add",
         "project.role",
@@ -3046,6 +3250,8 @@ NON_OVERWRITING_OPS: frozenset[str] = frozenset(
         "source.limit",
         "source.widen",
         "watch.accept_copy",
+        "secret.keep",
+        "secret.not_one",
         "view.add",
         "view.set",
         "view.remove",
@@ -3076,6 +3282,8 @@ NON_OVERWRITING_OPS: frozenset[str] = frozenset(
         "act.undone",
         "act.undo_failed",
         "act.reminder_withdrawn",
+        "act.reminder_undo",
+        "act.passed_over",
         "reminder.entry",
         "standing_yes.give",
         "standing_yes.end",
@@ -3111,6 +3319,8 @@ ACT_PUBLISHER_OPS = frozenset(
         "act.undone",
         "act.undo_failed",
         "act.reminder_withdrawn",
+        "act.reminder_undo",
+        "act.passed_over",
     }
 )
 #: The outward act's ops only the person makes: their yes, a change, a take-back and their answers about what went out.
@@ -3162,6 +3372,8 @@ PERSON_ONLY_OPS = {
     "question.allow_sides",
     "file.forget",
     "person.forget",
+    "person.same",
+    "area.reader",
     "text.edit",
     "text.copy",
     "text.accept",
@@ -3175,6 +3387,8 @@ PERSON_ONLY_OPS = {
     "question.mark_sent",
     "source.widen",
     "watch.accept_copy",
+    "secret.keep",
+    "secret.not_one",
     "view.add",
     "view.set",
     "view.remove",
@@ -3195,6 +3409,8 @@ TIERS: dict[str, Tier] = (
         "rule.add": "system",
         "rule.retire": "system",
         "person.stance": "system",
+        "person.same": "system",
+        "area.reader": "system",
         "agenda.add": "system",
     }
     | {name: "system" for name in KNOWLEDGE_OPS}
@@ -3453,13 +3669,15 @@ def _shape(annotation: Any, depth: int = 0) -> str | None:
 
 def reach_choices(plugins: Any = None) -> dict[str, list[str]]:
     """The values a reach (`applies_to`) may name: the kinds of work and the record types there are, the plugins' own
-    included when `plugins` (the workspace's plugin host) is given."""
+    included when `plugins` (the workspace's plugin host) is given. What the person said is a password or a code is not
+    one: no lesson or rule is about it, and the assistant is never told of the kind."""
     from engine.records import REGISTRY
+    from engine.secret_marks import KIND
     from engine.tasks import TASKS
 
     tasks = plugins.tasks if plugins is not None else TASKS
     records = plugins.records if plugins is not None else REGISTRY
-    return {"task_kinds": sorted(tasks), "records": sorted(records)}
+    return {"task_kinds": sorted(tasks), "records": sorted(set(records) - {KIND})}
 
 
 def reach_problem(scope: Any, choices: dict[str, list[str]], records: dict[str, Any] | None = None) -> str | None:

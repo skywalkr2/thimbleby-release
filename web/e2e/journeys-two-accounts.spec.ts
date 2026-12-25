@@ -3,7 +3,7 @@
 // and the person walking setup from its first screen: the first account signed in and two weeks read in full on it, then, while that read
 // is busy and the service has refused it, the second account signed in (H5-34: its "Read in full from" choice is on screen within
 // seconds and its answer, given at once, is applied when its first read lands), then Continue and nothing else. What the person sees is
-// checked (no line said twice on a card or in a message, First reading ends, People offers people, the older read ends by itself), and
+// checked (no line said twice on a card or in a message, First reading ends, People says what the look did, the older read ends by itself), and
 // what the service was asked is read from its own log: no request for an account inside its penalty window, and no more fetches than
 // messages.
 // Names come from the fictional workspace the fake services serve, never written out here.
@@ -81,14 +81,14 @@ test.describe.serial("journey: two accounts under a rate limit", () => {
   const watch = async (page: Page) => (await (await page.request.get("api/watch", { headers: auth(info) })).json()) as WatchSource[];
   const asked = async () => ((await (await fetch(`${FAKE}/__e2e/requests`)).json()) as { requests: Asked[] }).requests;
 
-  test("S-0668. two accounts, a real-sized mailbox each and a limit that refuses: no request inside a penalty window, First reading ends, People offers people, the older read ends by itself", async ({ page }) => {
+  test("S-0668. two accounts, a real-sized mailbox each and a limit that refuses: no request inside a penalty window, First reading ends, People says what the look did, the older read ends by itself", async ({ page }) => {
     test.setTimeout(1_500_000);
     const began = Date.now();
     collectProblems(page, problems);
     // The service refuses like a real one: the stand-in was started with its limit on.
     expect(PENALTY).toBeGreaterThan(0);
     await page.goto(`?token=${info.token}`);
-    await expect(page.getByRole("heading", { level: 2, name: "Welcome", exact: true })).toBeVisible(LOADED);
+    await expect(page.getByRole("heading", { level: 2, name: "You", exact: true })).toBeVisible(LOADED);
     await pressStart(page);
     const main = page.locator("main#main");
 
@@ -101,7 +101,7 @@ test.describe.serial("journey: two accounts under a rate limit", () => {
     await expect(main.getByRole("heading", { level: 2, name: "Your AI account" })).toBeVisible(LOADED);
     await main.getByRole("radio", { name: /Something else/ }).check();
     await main.getByRole("button", { name: /^Another service/ }).click();
-    await main.getByLabel(/^Another service/).check();
+    await main.getByLabel(/^Another service/).click();
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
@@ -243,20 +243,20 @@ test.describe.serial("journey: two accounts under a rate limit", () => {
     const reading = (await setup(page)).reading;
     expect(reading.sources).toBeGreaterThan(0);
 
-    // 5. People: never empty. It offers people, or says what it is waiting for (with a time when the mail service asked to wait), and then offers.
+    // 5. People: never empty. It says what it is waiting for (with a time when the mail service asked to wait), and then what the look
+    // did: this mailbox shows the person writing back to nobody, so nobody is added and nobody is asked about (S-1975).
     const offers = main.locator("[data-people-suggestions]");
-    await expect(offers.getByRole("checkbox").or(offers.locator("[data-people-look-state]")).first()).toBeVisible(LOADED);
     const saying = offers.locator("[data-people-look-state]");
-    if (await saying.count()) {
-      const words = (await saying.first().innerText()).trim();
-      expect(words.length).toBeGreaterThan(0);
-      if (/waiting for the mail service/.test(words)) expect(words).toMatch(/\d{1,2}:\d{2}/);
-    }
-    await expect(offers.getByRole("checkbox").first()).toBeVisible({ timeout: 240_000 });
+    await expect(saying).toBeVisible(LOADED);
+    const words = (await saying.innerText()).trim();
+    expect(words.length).toBeGreaterThan(0);
+    if (/waiting for the mail service/.test(words)) expect(words).toMatch(/\d{1,2}:\d{2}/);
+    await expect(offers.locator('[data-people-look-state="looked"], [data-people-look-state="reading_more"]')).toBeVisible({ timeout: 240_000 });
+    await expect(offers.getByRole("checkbox")).toHaveCount(0);
     const offersSeconds = Math.round((Date.now() - continued) / 1000);
     // H5-40: the times a person waits, whatever the older mail costs; the older read's work carries on in the background.
-    console.log(`H5-40 times: Continue to First reading done ${readingSeconds} s, Continue to People offers ${offersSeconds} s; First reading stages (seconds from Continue): ${JSON.stringify(stages)}`);
-    expect(offersSeconds, "People shows the assistant's offers within 3 minutes of Continue").toBeLessThanOrEqual(180);
+    console.log(`H5-40 times: Continue to First reading done ${readingSeconds} s, Continue to the end of the look at people ${offersSeconds} s; First reading stages (seconds from Continue): ${JSON.stringify(stages)}`);
+    expect(offersSeconds, "People says what the look did within 3 minutes of Continue").toBeLessThanOrEqual(180);
     expect(await offers.innerText()).not.toMatch(INTERNAL);
 
     // 6. The older read ends by itself, with no click: its line is gone and the inbox looks back as far as the two weeks.

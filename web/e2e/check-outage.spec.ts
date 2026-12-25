@@ -1,11 +1,12 @@
 // A check never says "Nothing new" for a source it couldn't read (S-0930, the C4 outage evidence). One account of a made-up mail
 // and calendar service is signed in through the service's own page; then the service asks to wait on its reads (a 503 with a
-// retry time, /__e2e/failing). Came in's Check now, its toast and the line it keeps are read in two states: both sources held,
+// retry time, /__e2e/failing). The status menu's one control (it checks the connections now), its toast and the line it keeps are read in two states: both sources held,
 // and the answer coming back before the retry time (the mail add-on holds both reads of an account when its service asks to wait, so "one held", and recovery after the retry time, are proved in
 // CameInCard.test.tsx). Addresses come from the fake services, never written out here.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { collectProblems, toToday, type Info } from "./journey-helpers";
+import { pressRefresh } from "./check-now";
 
 const FAKE = `http://127.0.0.1:${process.env.JOURNEY_OUTAGE_FAKE_PORT ?? 8607}`;
 const LOADED = { timeout: 60_000 };
@@ -28,7 +29,7 @@ const go = (page: Page, hash: string) => page.evaluate((to) => void (window.loca
 async function checkNow(page: Page) {
   await go(page, "today");
   const cameIn = page.getByRole("region", { name: "Came in" });
-  await cameIn.getByRole("button", { name: "Check now" }).click();
+  await pressRefresh(page, { checked: true });
   await expect(page.locator("[data-last-check]")).toBeVisible(LOADED);
   return cameIn;
 }

@@ -21,9 +21,9 @@ from __future__ import annotations
 
 import fnmatch
 from collections.abc import Callable
-from email.utils import parseaddr
 from typing import Any
 
+from engine.mail_addresses import name_and_address
 from engine.mail_kinds import kind_of_change
 from engine.references import names_for
 
@@ -93,7 +93,7 @@ def sender_address(change: dict[str, Any]) -> str:
     candidates = [_message(change).get("sender"), change.get("author")]
     candidates += [line[5:] for line in str(change.get("now") or "").splitlines()[:6] if line[:5].lower() == "from:"]
     for candidate in candidates:
-        address = parseaddr(str(candidate or ""))[1].strip().lower()
+        address = name_and_address(str(candidate or ""))[1].strip().lower()
         if "@" in address:
             return address
     return ""
@@ -181,7 +181,7 @@ def addressed_to_one(change: dict[str, Any]) -> bool:
     and Cc, as the mail add-on contract says), so none means no one but the person, and one other address is read the
     same, for services that list the person too. Two or more other addresses is a list."""
     found = {
-        parseaddr(str(p))[1].strip().lower() or str(p).strip().lower()
+        name_and_address(str(p))[1].strip().lower() or str(p).strip().lower()
         for p in _message(change).get("participants") or []
     }
     return len({f for f in found if f}) <= 1

@@ -1,0 +1,3 @@
+.fold { min-width: 0; margin: 0; padding: 0; }
+/* The rows under the row that holds them: set in by one step, with a line down their side, so where they end is seen. */
+.rows { list-style: none; min-width: 0; margin: 0; margin-inline-start: var(--space-4); padding: 0; border-inline-start: 1px solid var(--border); }

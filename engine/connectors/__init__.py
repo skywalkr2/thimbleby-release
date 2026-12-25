@@ -3,30 +3,42 @@
 
 The core ships a folder connector and a stand-in for tests; plugins add others (`registrar.connector`). A connector
 returns plain data and raises `ConnectorError` with a kind: `auth` (sign in again), `no_access`, `not_found`,
-`outage` (the service is failing) or `offline` (no network here, which is never an outage and files nothing).
+`outage` (the service is failing), `offline` (no network here, which is never an outage and files nothing) or
+`certificate` (this computer doesn't trust the service's certificate: the person or whoever looks after the computer
+acts, and it is never taken for a lost network).
 """
 
 from __future__ import annotations
 
 import base64
+import errno
 import fnmatch
 import logging
+import mimetypes
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
+from stat import FILE_ATTRIBUTE_HIDDEN, S_ISREG, UF_HIDDEN
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from engine.automatic_mail import AUTOMATIC_KINDS
 from engine.extract import media_type_of, reader_for
+from engine.extract.decoding import declared_in, decoded
 
-ErrorKind = Literal["auth", "no_access", "not_found", "outage", "offline", "throttled"]
+ErrorKind = Literal["auth", "no_access", "not_found", "outage", "offline", "throttled", "certificate"]
 #: What a connector can say it reads, for the screens that offer mail and calendar services.
 ReadKind = Literal["mail", "calendar"]
 
 log = logging.getLogger(__name__)
+
+
+#: Errors that say this computer couldn't do its part (a full disk, too many open files, no memory left), whatever was
+#: being read.
+COMPUTER_FAULTS = (OSError, MemoryError)
 
 
 @dataclass(frozen=True)
@@ -46,7 +58,8 @@ class EventOccurrence:
     start it had in the series before it was moved, set only for a moved date (the series' own date is the date's
     identity, so a moved date is still the same one). `cancelled`: this date was called off. `title`, `where`: what
     differs from the series for a changed date; None for the series' own. `sequence`: the revision number the
-    organizer gave a changed date (its iCalendar SEQUENCE); None for a date the series' own revision covers."""
+    organizer gave a changed date (its iCalendar SEQUENCE); None for a date the series' own revision covers. `free`:
+    as on `EventDetails`, for a date that says it itself; None for the series' own."""
 
     start: str
     end: str | None = None
@@ -55,6 +68,7 @@ class EventOccurrence:
     title: str | None = None
     where: str | None = None
     sequence: int | None = None
+    free: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -76,7 +90,10 @@ class EventDetails:
     gives it the same (each calendar's own id for it differs). Two accounts that hold one invitation then show it once.
     Left out, an item is never taken for the same as another. `sequence`: the revision number the organizer gave the
     event (its iCalendar SEQUENCE), which rises each time they change it; an answer to the invitation echoes it, and
-    a newer revision ends a yes given to an answer to the older one. None when the source doesn't say, never a guess."""
+    a newer revision ends a yes given to an answer to the older one. None when the source doesn't say, never a guess.
+    `free`: whether the calendar shows the person as free during the event (its iCalendar TRANSP says TRANSPARENT, say):
+    True leaves it on the schedule and out of the clashes, the time left in the day and the times offered. False or
+    None (the source doesn't say) takes the person's time."""
 
     start: str
     end: str | None = None
@@ -93,6 +110,7 @@ class EventDetails:
     described: bool | None = None
     uid: str | None = None
     sequence: int | None = None
+    free: bool | None = None
 
     @staticmethod
     def from_dict(data: dict[str, Any]) -> EventDetails:
@@ -130,7 +148,23 @@ class MessageDetails:
     message is never taken for the same as another. `where`: where the message was when it was read, `"inbox"`,
     `"archived"` or `"deleted"` (None when the connector doesn't say). A deleted or archived message is read in full
     like any other: the core never skips it, sets it aside or lowers it for that reason, and its packets only tell the
-    assistant, as context about the person's habits."""
+    assistant, as context about the person's habits. `sender_verified`: whether the receiving mail service checked that
+    the message really comes from its sender's domain (its own authentication result, such as DMARC): True when it
+    passed for the domain of the From address, False when it failed, None when the connector can't tell or nothing
+    proves it. `in_sent`: whether a copy of the message, with the same `Message-ID`, is in the sent mail of the account
+    it was read from: True when the connector found one, and the item's title, text and participants are then that
+    copy's, so its words are the ones the account sent; False when it looked and found none; None when it didn't look
+    or can't tell. A message from one of the person's addresses is their own words (capture to their capture address,
+    their own work in a watched source) only when both are True; anything else it says is outside content. Mail read
+    from a source in the sent role is the person's own work whatever these say. `reply_to`: where the message asks for
+    replies (its `Reply-To` header), each as the service names them, with the address in angle brackets when it has one;
+    empty when it doesn't ask or the service doesn't say. A reply goes there instead of to its sender, and the person is
+    shown that address before their yes. `automatic`: the kind of automatic mail its headers say it is, `"auto_reply"`
+    (an out-of-office message, say), `"generated"` (a program wrote it) or `"bounce"` (a delivery report), and None when
+    they say none of these or the connector didn't look. Nobody waits for a reply to one, so none is ever owed; a
+    generated message that asks for replies at another address than its sender's (what a form on a website sends on) is
+    left to the assistant to judge. Never decide it from the subject or the text. A name written "Last, First" is read
+    with or without quotes in every field that names people."""
 
     sender: str | None = None
     received: str | None = None
@@ -141,14 +175,19 @@ class MessageDetails:
     message_id: str | None = None
     references: tuple[str, ...] = ()
     where: str | None = None
+    sender_verified: bool | None = None
+    in_sent: bool | None = None
+    reply_to: tuple[str, ...] = ()
+    automatic: str | None = None
 
 
 @dataclass(frozen=True)
 class ItemFile:
     """A file an item carries (a mail's attachment, a document in a folder). `name`: its file name. `media_type`: its
-    type as the service says it; when that is missing or generic, the name's ending decides. `data`: its bytes. The
-    core reads it as text with its readers (a plugin's reader for the type first), cuts the text at the configured
-    size and adds it to the item's text, so a connector never parses a file and hands over what it has."""
+    type as the service says it, with its `charset` when one is said; when that is missing or generic, the name's
+    ending decides. `data`: its bytes. The core reads it as text with its readers (a plugin's reader for the type
+    first), cuts the text at the configured size and adds it to the item's text, so a connector never parses a file and
+    hands over what it has."""
 
     name: str
     media_type: str
@@ -186,6 +225,16 @@ class Unreadable:
     key: str
     reason: str
     kind: str | None = None
+
+
+@dataclass(frozen=True)
+class UnreadFile(Unreadable):
+    """A file of a folder that wasn't read. `size`: how large it is, so a file put in its place under the same name is
+    another one. `mark`: for a document no reader could read, what its bytes and the limits it was read under come to,
+    so the same file isn't opened again at every read. Neither is part of a plugin's contract."""
+
+    size: int | None = None
+    mark: str = ""
 
 
 #: The kinds of skipped item the core counts apart; any other reason is counted as `OTHER_SKIPPED`.
@@ -226,7 +275,8 @@ class Poll:
     the read. `stopped`: for the `older` and `headers` functions only, a `ConnectorError` that cut the read short after
     `items` were read: the core keeps the items, notes the stop (a throttled one carries on after its `retry_after`
     seconds, other kinds after the setting's wait) and asks again for what is older than the oldest item it holds,
-    where raising would throw the items away. A `Poll` from `poll` that carries it is refused."""
+    where raising would throw the items away. An add-on's `Poll` from `poll` that
+    carries it is refused."""
 
     items: list[SourceItem]
     state: dict[str, Any] = field(default_factory=dict)
@@ -258,15 +308,16 @@ def _reason_code(reason: str | None) -> str | None:
 
 
 class ConnectorError(Exception):
-    """Why a read failed. `kind`: auth (sign in again), no_access, not_found, outage (the service is failing),
-    offline (no network here: never counted as a failure), or throttled (the service asked to wait: `retry_after`
-    seconds; the source isn't read again before then, and it isn't counted as a failure). When the web client raised
-    it from an answer, `status`, `headers` and `body` (its text, at most 20 KB) are the service's own, and `json()`
-    parses the body, so a connector can read the service's error code and raise a better kind itself. `advice_key`
-    names, in the screen's wording sheet, a sentence that says what the person should do about it (it replaces the
-    kind's usual advice); leave it out to use the kind's. `reason` is the service's short error code, if the connector
-    read one (letters, digits, `_`, `-` and `.`, at most 40; anything else is dropped, never the service's free text);
-    it is kept on the run record beside the status and the wait."""
+    """Why a read failed. `kind`: auth (sign in again), no_access, not_found, outage (the service is failing), offline
+    (no network here: never counted as a failure), throttled (the service asked to wait: `retry_after` seconds; the
+    source isn't read again before then, and it isn't counted as a failure), or certificate (this computer doesn't trust
+    the service's certificate; counted as a failure, never as no network). When the web client raised it from an answer,
+    `status`, `headers` and `body` (its text, at most 20 KB) are the service's own, and `json()` parses the body, so a
+    connector can read the service's error code and raise a better kind itself. `advice_key` names, in the screen's
+    wording sheet, a sentence that says what the person should do about it (it replaces the kind's usual advice); leave
+    it out to use the kind's. `reason` is the service's short error code, if the connector read one (letters, digits,
+    `_`, `-` and `.`, at most 40; anything else is dropped, never the service's free text); it is kept on the run record
+    beside the status and the wait."""
 
     def __init__(
         self,
@@ -298,6 +349,29 @@ class ConnectorError(Exception):
             return json.loads(self.body) if self.body else None
         except ValueError:
             return None
+
+
+class ReadTimeUp(ConnectorError):
+    """A core connector's read of older items ran out of the time one read may take (`fetch_deadline_seconds`), not of
+    the service: nothing failed, so the read carries on at once. `resume` says where it got to, in the connector's own
+    terms, and is given back as the next read's `context.resume`. For the `stopped` of a `Poll`, never raised."""
+
+    def __init__(self, resume: dict[str, Any]):
+        super().__init__("outage", "the read ran past its time")
+        self.resume = resume
+
+
+def certificate_error(err: BaseException) -> ConnectorError:
+    """The error for a secure connection whose certificate this computer doesn't trust (`engine.tls`): its own kind,
+    with the check's short reason, never a lost network."""
+    from engine.tls import certificate_problem, why
+
+    failed = certificate_problem(err)
+    reason = why(failed) if failed is not None else ""
+    return ConnectorError(
+        "certificate",
+        "this computer doesn't trust the service's security certificate" + (f" ({reason})" if reason else ""),
+    )
 
 
 def checked_poll(poll: Any) -> Poll:
@@ -360,6 +434,34 @@ def _aware(value: str) -> datetime:
     return when
 
 
+#: How many marks a key can carry after an id: the date a change is for, its number when a calendar gives that date
+#: twice, and the date of an entry kept from it.
+_KEY_MARKS = 3
+
+
+def _is_date(text: str) -> bool:
+    if text == "None":  # a date the calendar gave as something else, which its key says this way
+        return True
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+def ids_of_date(key: str) -> list[str]:
+    """A key, and each id it may be a date of, longest first. A date's key is the id, `#` and the date, with `#2` after
+    it for the second of one date. An id may hold `#` too, so only what ends a key that way is taken off, a few marks
+    at most: the cost is in step with the key's length, whatever it holds."""
+    found = [key]
+    while len(found) <= _KEY_MARKS:
+        head, sign, mark = found[-1].rpartition("#")
+        if not sign or not (_is_date(mark) or (mark.isdecimal() and _is_date(head.rpartition("#")[2]))):
+            break
+        found.append(head)
+    return found
+
+
 def _check_event_people(key: str, event: EventDetails) -> None:
     people = [*event.attendees, *([event.organizer] if event.organizer is not None else [])]
     if not isinstance(event.attendees, (tuple, list)) or not all(isinstance(p, EventPerson) for p in people):
@@ -410,6 +512,13 @@ def _check_details(item: SourceItem) -> None:
         participants = item.message.participants
         if not isinstance(participants, (tuple, list)) or not all(isinstance(p, str) for p in participants):
             raise ValueError(f"message {item.key!r}: participants is a list of text")
+        reply_to = item.message.reply_to
+        if not isinstance(reply_to, (tuple, list)) or not all(isinstance(a, str) for a in reply_to):
+            raise ValueError(f"message {item.key!r}: reply_to is a list of text")
+        if item.message.automatic is not None and item.message.automatic not in AUTOMATIC_KINDS:
+            raise ValueError(
+                f"message {item.key!r}: automatic is one of {', '.join(sorted(AUTOMATIC_KINDS))}, or left out"
+            )
 
 
 @dataclass(frozen=True)
@@ -447,9 +556,16 @@ class ConnectorContext:
     hosted: bool = False
     #: How long a core connector may spend fetching one batch before it stops and leaves the rest for the next read.
     fetch_deadline_seconds: float | None = None
+    #: Where the earlier part of the same read of older items got to when its time ran out (`ReadTimeUp`), for the
+    #: core's own connectors; None when it didn't. Not given to a plugin's connector.
+    resume: dict[str, Any] | None = None
     #: The window of a source's first read, when this read is that first one and the source takes in quietly
     #: (`first_run: intake`); None on every later read and for any other first-read mode.
     first_window: FirstWindow | None = None
+    #: The largest file whose text the core reads, in bytes, for the core's own connectors: a document over it is
+    #: listed as too large instead of handed over. None leaves the limit to the reader alone. Not given to a plugin's
+    #: connector.
+    file_max_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -527,14 +643,17 @@ class FolderSettings(BaseModel):
     patterns: list[str] = Field(
         default_factory=lambda: list(READ_PATTERNS),
         description="Which files to read, as name patterns. Documents, spreadsheets, presentations and PDFs are read "
-        "as text too. A document of a kind that can't be read is listed with why, never skipped quietly.",
+        "as text too. Any other visible file is named with why it isn't read, never skipped quietly; with some of "
+        "these kinds taken out, only documents that can't be read are.",
         json_schema_extra={"advanced": True},
     )
     subfolders: bool = Field(True, description="Read the folders inside it too.", json_schema_extra={"advanced": True})
     max_kb: int = Field(
         512,
         ge=1,
-        description="Files larger than this many kilobytes are listed as too large and not read.",
+        description="Plain text files larger than this many kilobytes are listed as too large and not read. "
+        "Documents, spreadsheets, presentations and PDFs are read up to the largest file whose text is read (Settings, "
+        "Files).",
         json_schema_extra={"advanced": True},
     )
     max_audio_mb: float = Field(
@@ -548,29 +667,16 @@ class FolderSettings(BaseModel):
 class CaptureFolderSettings(FolderSettings):
     patterns: list[str] = Field(
         default_factory=lambda: [*READ_PATTERNS, "*.m4a", "*.mp3", "*.wav", "*.ogg", "*.webm", "*.flac", "*.aac"],
-        description="Which files to take in, as name patterns. Notes and documents are read as your own words; a "
-        "sound file is a voice note, turned into text by an account that takes speech.",
+        description="Which files to take in, as name patterns. Notes are read as your own words; so is a document "
+        "you wrote, and you are asked when a document doesn't make clear who wrote it. A sound file is a voice note, "
+        "turned into text by an account that takes speech. Any other visible file is named with why it isn't read.",
         json_schema_extra={"advanced": True},
     )
 
 
-#: The connector whose items are the person's own: what lands in a capture folder is handed in as their words.
+#: The connector whose items are the person's own: what lands in a capture folder is
+#: handed in as their words, except a document that isn't known to be theirs (`engine/document_author.py`).
 CAPTURE = "capture"
-
-
-def _unread_documents(folder: Path, settings: FolderSettings) -> list[Unreadable]:
-    """The documents in the folder of a kind that can't be read, each with why, so none is skipped quietly."""
-    paths = folder.rglob("*") if settings.subfolders else folder.glob("*")
-    return [
-        Unreadable(
-            path.relative_to(folder).as_posix(),
-            "this kind of document can't be read here; save it as a .docx, .xlsx, .pptx or .pdf file",
-        )
-        for path in sorted(paths)
-        if path.suffix.lower() in UNREAD_DOCUMENT_ENDINGS
-        and path.is_file()
-        and not any(part.startswith(".") for part in path.parts[-3:])
-    ]
 
 
 def _list_folder(folder: Path, subfolders: bool) -> tuple[list[Path], bool]:
@@ -585,7 +691,136 @@ def _list_folder(folder: Path, subfolders: bool) -> tuple[list[Path], bool]:
     cut: list[OSError] = []
     for root, dirs, files in os.walk(folder, onerror=cut.append):
         found.extend(Path(root) / name for name in (*dirs, *files))
+        dirs[:] = [name for name in dirs if not _is_link(Path(root) / name)]  # a link is listed, never walked into
     return sorted(found), not cut
+
+
+def folder_marks(settings: FolderSettings, workspace_root: Path) -> dict[str, tuple[int, int]] | None:
+    """The size and the time of change of each visible file in a folder, by its place there; none of them is opened.
+    None when the folder isn't there or can't be listed whole. A look this small can be made every few seconds, to
+    notice a file that was put there."""
+    folder = Path(settings.path).expanduser()
+    folder = folder if folder.is_absolute() else workspace_root / folder
+    if not folder.is_dir():
+        return None
+    listed, whole = _list_folder(folder, settings.subfolders)
+    marks: dict[str, tuple[int, int]] = {}
+    for path in listed:
+        key = path.relative_to(folder).as_posix()
+        if _is_hidden(key) or _is_link(path):
+            continue
+        try:
+            stat = path.stat()
+        except OSError:  # taken away since, or not to be opened: the read itself says so
+            continue
+        if S_ISREG(stat.st_mode) and not _kept_by_the_system(path, stat):
+            marks[key] = (stat.st_size, stat.st_mtime_ns)
+    return marks if whole else None
+
+
+def _why(key: str, **values: str) -> str:
+    """Why a folder's file wasn't read, in plain words from the advice sheet, never any of its content."""
+    from engine.watch import advice_sentence
+
+    return advice_sentence(f"sources.file.{key}").format(**values)
+
+
+def _limit(value: float) -> str:
+    return f"{value:g}"
+
+
+#: Files the system or a program keeps in a folder for itself, which no person put there.
+_SYSTEM_FILES = frozenset({"desktop.ini", "thumbs.db", "icon\r"})
+#: Endings of pictures the system may not know the type of.
+_PICTURES = frozenset({".heic", ".heif", ".webp", ".avif", ".raw", ".dng"})
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _is_hidden(key: str) -> bool:
+    """Whether a file is one a person doesn't see as theirs, by its place in the folder: its own name or a folder it is
+    in starts with a dot, or it is the lock file an office program keeps beside an open document."""
+    return any(part.startswith(".") for part in key.split("/")) or key.rsplit("/", 1)[-1].startswith("~$")
+
+
+def _kept_by_the_system(path: Path, stat: os.stat_result) -> bool:
+    """Whether the system hides the file, or keeps it there for itself."""
+    hidden = getattr(stat, "st_file_attributes", 0) & FILE_ATTRIBUTE_HIDDEN or getattr(stat, "st_flags", 0) & UF_HIDDEN
+    return path.name.lower() in _SYSTEM_FILES or bool(hidden)
+
+
+def _leads_out(path: Path, home: Path) -> bool:
+    """Whether a path is a link whose end is outside the folder (`home`, resolved)."""
+    try:
+        return _is_link(path) and not path.resolve().is_relative_to(home)
+    except (OSError, RuntimeError):  # a link that leads round in a circle: it can't be opened, and is named as that
+        return False
+
+
+def _why_not_taken(path: Path) -> str:
+    """Why a visible file none of the source's patterns takes isn't read, by the kind of file it is."""
+    ending = path.suffix.lower()
+    media = media_type_of(path.name, None) or mimetypes.guess_type(path.name)[0] or ""
+    if ending in UNREAD_DOCUMENT_ENDINGS:
+        return _why("document")
+    if media.startswith("image/") or ending in _PICTURES:
+        return _why("picture")
+    if media.startswith("audio/"):
+        return _why("sound")
+    return _why("not_chosen") if reader_for(media) is not None else _why("other")
+
+
+def _reads_the_defaults(settings: FolderSettings) -> bool:
+    """Whether the source still reads every kind of file it does by default. One set to fewer was narrowed by the
+    person, who knows of the rest."""
+    usual = type(settings).model_fields["patterns"].get_default(call_default_factory=True)
+    return {p.lower() for p in usual} <= {p.lower() for p in settings.patterns}
+
+
+#: What the operating system says when it is the computer that has nothing left (disk space, open files, memory),
+#: whichever file was being opened.
+_COMPUTER_SHORT = frozenset(
+    getattr(errno, name)
+    for name in ("ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "ENOMEM", "ENOBUFS")
+    if hasattr(errno, name)
+)
+
+
+def _files_own(err: OSError) -> None:
+    """Pass an error met on opening a folder's file when it is about that file (not allowed, a link to nothing, a file
+    another program holds). One that says the computer is short of something is raised again: it stops the read, which
+    is tried again, so no file is named as one that can't be opened because of it."""
+    if err.errno in _COMPUTER_SHORT:
+        raise err
+
+
+def _not_taken(folder: Path, home: Path, settings: FolderSettings, left: Sequence[Path]) -> list[UnreadFile]:
+    """The visible files of the folder that nothing took, each named with why, so none disappears without a word: every
+    one, or for a source the person set to fewer kinds of file than usual, the documents that can't be read here. A link
+    that leads out of the folder, to a file or to a folder, is named and never followed."""
+    usual = _reads_the_defaults(settings)
+    named: list[UnreadFile] = []
+    for path in left:
+        key = path.relative_to(folder).as_posix()
+        if _is_hidden(key) or not (usual or path.suffix.lower() in UNREAD_DOCUMENT_ENDINGS or _is_link(path)):
+            continue
+        if _leads_out(path, home):
+            taken = any(fnmatch.fnmatchcase(path.name.lower(), p.lower()) for p in settings.patterns)
+            if usual or taken:
+                named.append(UnreadFile(key, _why("link")))
+            continue
+        try:
+            stat = path.stat()
+        except OSError as err:
+            _files_own(err)
+            if path.is_symlink() or not isinstance(err, FileNotFoundError):
+                named.append(UnreadFile(key, _why("not_opened")))
+            continue
+        if S_ISREG(stat.st_mode) and not _kept_by_the_system(path, stat):
+            named.append(UnreadFile(key, _why_not_taken(path), size=stat.st_size))
+    return named
 
 
 def _read_folder(settings: FolderSettings, state: dict[str, Any], context: ConnectorContext) -> Poll:
@@ -596,7 +831,8 @@ def _read_folder(settings: FolderSettings, state: dict[str, Any], context: Conne
         raise ConnectorError("not_found", f"the folder {folder} isn't there")
     items = []
     found = set()
-    unreadable = _unread_documents(folder, settings)
+    unreadable: list[Unreadable] = []
+    home = folder.resolve()
     # A pattern matches whatever the case of a file's name ("*.pdf" finds "Scan.PDF"), which a glob does not on every
     # system, so the names are listed and matched here.
     listed, whole = _list_folder(folder, settings.subfolders)
@@ -607,60 +843,71 @@ def _read_folder(settings: FolderSettings, state: dict[str, Any], context: Conne
             for p in listed
             if fnmatch.fnmatchcase((p.relative_to(folder).as_posix() if "/" in wanted else p.name).lower(), wanted)
         ):
-            if not path.is_file() or path in found or any(part.startswith(".") for part in path.parts[-3:]):
+            key = path.relative_to(folder).as_posix()
+            if path in found or _is_hidden(key):
+                continue
+            if _leads_out(path, home):
+                continue  # named below, never followed
+            try:
+                stat = path.stat()
+            except OSError as err:
+                _files_own(err)
+                found.add(path)
+                if path.is_symlink() or not isinstance(err, FileNotFoundError):
+                    unreadable.append(UnreadFile(key, _why("not_opened")))
+                continue  # a file taken away since the folder was listed is only gone
+            if not S_ISREG(stat.st_mode):
                 continue
             found.add(path)
-            key = path.relative_to(folder).as_posix()
-            stat = path.stat()
             modified = datetime.fromtimestamp(stat.st_mtime, UTC).isoformat()
             media = media_type_of(path.name, None)
             sound = media.startswith("audio/")
+            reader = None if sound else reader_for(media)
+            document = reader is not None and reader.kind != "text"
+            # What is found but can't be read is listed with why (a file too large is counted apart), never handed on
+            # as an item: the person is asked about it once, and no assistant run is spent on it.
             if sound and stat.st_size > settings.max_audio_mb * 1024 * 1024:
-                items.append(
-                    SourceItem(
-                        key, path.name, f"(not read: larger than {settings.max_audio_mb:g} MB)", changed_at=modified
-                    )
-                )
+                why = _why("too_large_sound", limit=_limit(settings.max_audio_mb))
+                unreadable.append(UnreadFile(key, why, kind="too_large", size=stat.st_size))
                 continue
-            if not sound and stat.st_size > settings.max_kb * 1024:
-                items.append(
-                    SourceItem(key, path.name, f"(not read: larger than {settings.max_kb} KB)", changed_at=modified)
-                )
+            if document and context.file_max_bytes is not None and stat.st_size > context.file_max_bytes:
+                why = _why("too_large_document", limit=_limit(context.file_max_bytes / (1024 * 1024)))
+                unreadable.append(UnreadFile(key, why, kind="too_large", size=stat.st_size))
                 continue
-            if media.startswith("audio/"):
-                # A voice note: handed over as bytes. It is not text, so it is turned into words by an account that
-                # takes speech when it is handed in, never read here.
+            if not sound and not document and stat.st_size > settings.max_kb * 1024:
+                why = _why("too_large_text", limit=_limit(settings.max_kb))
+                unreadable.append(UnreadFile(key, why, kind="too_large", size=stat.st_size))
+                continue
+            if sound or document:
+                # A voice note is handed over as bytes and turned into words by an account that takes speech when it is
+                # handed in; a document, spreadsheet, presentation or PDF is handed over as bytes and read by the core.
                 try:
                     data = path.read_bytes()
-                except OSError:
-                    items.append(
-                        SourceItem(key, path.name, "(not read: the file can't be opened)", changed_at=modified)
-                    )
+                except FileNotFoundError:
                     continue
-                items.append(
-                    SourceItem(key, path.name, "", changed_at=modified, files=(ItemFile(path.name, media, data),))
-                )
-                continue
-            reader = reader_for(media)
-            if reader is not None and reader.kind != "text":
-                # A document, spreadsheet, presentation or PDF: handed over as bytes, read by the core.
-                try:
-                    data = path.read_bytes()
-                except OSError:
-                    items.append(
-                        SourceItem(key, path.name, "(not read: the file can't be opened)", changed_at=modified)
-                    )
+                except OSError as err:
+                    _files_own(err)
+                    unreadable.append(UnreadFile(key, _why("not_opened"), size=stat.st_size))
                     continue
                 items.append(
                     SourceItem(key, path.name, "", changed_at=modified, files=(ItemFile(path.name, media, data),))
                 )
                 continue
             try:
-                text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                items.append(SourceItem(key, path.name, "(not read: not plain text)", changed_at=modified))
+                written = path.read_bytes()
+            except FileNotFoundError:
                 continue
+            except OSError as err:
+                _files_own(err)
+                unreadable.append(UnreadFile(key, _why("not_opened"), size=stat.st_size))
+                continue
+            text = decoded(written, declared_in(written) if media in ("text/html", "text/xml") else "")
+            if text is None:
+                unreadable.append(UnreadFile(key, _why("not_text"), size=stat.st_size))
+                continue
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
             items.append(SourceItem(key, path.name, text, changed_at=modified))
+    unreadable += _not_taken(folder, home, settings, [p for p in listed if p not in found])
     # A listing that was cut off (a part of the folder that stopped answering or can't be opened) is not everything the
     # folder holds, so what it lacks is never taken as removed.
     return Poll(items, state, complete=whole, unreadable=unreadable)
@@ -686,6 +933,11 @@ class FakeSettings(BaseModel):
     )
     crash: bool = Field(False, description="Stop every read with an error nothing expected.")
     generated_at: str | None = Field(None, description="When the source's own data was made, as the source says it.")
+    complete: bool = Field(
+        True,
+        description="The read lists everything the source holds; off, it lists only what changed, as a mail "
+        "connector's later reads do.",
+    )
 
 
 def _read_fake(settings: FakeSettings, state: dict[str, Any], context: ConnectorContext) -> Poll:
@@ -712,6 +964,7 @@ def _read_fake(settings: FakeSettings, state: dict[str, Any], context: Connector
                         "categories": tuple(message.get("categories", ())),
                         "participants": tuple(message.get("participants", ())),
                         "references": tuple(message.get("references", ())),
+                        "reply_to": tuple(message.get("reply_to", ())),
                     }
                 )
                 if message
@@ -721,7 +974,7 @@ def _read_fake(settings: FakeSettings, state: dict[str, Any], context: Connector
     return Poll(
         items,
         {"reads": reads},
-        complete=True,
+        complete=settings.complete,
         unreadable=[Unreadable(u["key"], u["reason"], u.get("kind")) for u in settings.unreadable],
         capped=settings.capped,
         generated_at=settings.generated_at,

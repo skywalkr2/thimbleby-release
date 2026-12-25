@@ -47,7 +47,7 @@ async function open(page: Page, hash: string) {
 const SCREENS = [
   { name: "What changed", hash: "work/changed" },
   { name: "Since yesterday", hash: "work/since" },
-  { name: "Handled for you", hash: "work/handled" },
+  { name: "Taken care of", hash: "work/handled" },
   { name: "Follow-ups", hash: "work/followups" },
   { name: "Stages", hash: "work/stages" },
   { name: "Projects", hash: "records/projects" },
@@ -145,8 +145,8 @@ for (const scheme of ["light", "dark"] as const) {
         await page.setViewportSize({ width, height: HEIGHT });
         await open(page, "today");
         await openAsk(page);
-        // A pane from 1440px, a dialog below it.
-        const asking = width >= 1440 ? page.getByRole("complementary", { name: /^Ask / }) : page.getByRole("dialog", { name: /^Ask / });
+        // A pane from 1024px, a dialog below it.
+        const asking = width >= 1024 ? page.getByRole("complementary", { name: /^Ask / }) : page.getByRole("dialog", { name: /^Ask / });
         await expect(asking).toBeVisible();
         // The cursor lands in the question once Ask has drawn; Escape closes the pane only from inside it, as a person's does.
         await expect(asking.getByLabel("Your question")).toBeFocused();

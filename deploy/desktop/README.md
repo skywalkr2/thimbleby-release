@@ -15,7 +15,6 @@ A `v*` tag, or **Run workflow** on the workflow's page in the repository's Actio
 | Runner | Python architecture | Output |
 | --- | --- | --- |
 | `macos-15` | arm64 | `Thimbleby-VERSION-macos-arm64.dmg` containing `Thimbleby.app` |
-| `macos-15-intel` | x64 | `Thimbleby-VERSION-macos-x86_64.dmg` containing `Thimbleby.app` |
 | `windows-2022` | x64 | `Thimbleby-VERSION-windows-x64-setup.exe` |
 
 Each job installs its hashed lock, installs the source package (`--no-deps --no-build-isolation`), freezes the app with
@@ -47,6 +46,10 @@ Both follow the product's installer design and its mockups; the pictures are dra
   sign-in not ticked, the folder as text, the button reads Install) and Installed ("Open Thimbleby now" ticked). No licence, folder,
   Start-menu-group or ready page. "Start at sign-in" writes the same run key and value as the app's own switch
   (`engine/login_item.py`). The uninstaller says what stays and how to delete it too, and never deletes the work.
+  Before either touches the app's files it asks a running copy to quit (`Thimbleby.exe --quit`, the menu's own Quit) and
+  waits for the mark that copy holds (`ThimblebyRunning`) to go; one that doesn't close is said, and nothing is changed. There
+  is no `AppMutex` line: with it Setup would stop at its first screen while the app is open, before it could ask. A computer
+  without the WebView2 Runtime is told so with a link before the first page.
 - **Pictures:** each desktop job adds pictures to the run's downloads beside the window pictures: the Mac's `dmg-window.png`
   (`build_support/dmg_picture.py`) and the Windows setup's pages and the uninstaller's (`build_support/setup_pictures.ps1`, which sends
   Enter between pages). These steps do not fail the build; a page the runner could not reach is missing from the folder.
@@ -98,7 +101,7 @@ the checkout. Nothing else of `tests/workspaces/` ships. A missing folder, or mi
 | Python | **3.13.17** | the hosted runners' Python manifest (`actions/python-versions`): it has macOS (arm64, x64) and Windows (x64) builds of 3.13.17. **The draft's 3.12.15 was wrong:** 3.12.11 and later have no macOS or Windows build there (3.12.10 is the last), so the draft would have failed to install it |
 | pip | 25.2 | PyPI: the release exists (2025-07-30); `setup-python` takes it through `pip-version` |
 | PyInstaller | 6.22.3 | PyPI: the release exists (2026-09-12) and is the latest; the freeze runs on it (below) |
-| Runner labels | `macos-15` (arm64), `macos-15-intel` (x64), `windows-2022` (x64) | the runner images' own README table |
+| Runner labels | `macos-15` (arm64), `windows-2022` (x64) | the runner images' own README table |
 | Inno Setup | 6.4.3, `https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe`, SHA-256 `f3c42116542c4cc57263c5ba6c4feabfc49fe771f2f98a79d2f7628b8762723b` | downloaded: the address answers, and `sha256sum` of the file is that value. Newer releases exist (6.7.x); 6.4.3 is kept as pinned |
 
 ## Proving the frozen start on Linux
@@ -128,7 +131,8 @@ The app opens in its own window (pywebview: WebKit on the Mac, WebView2 on Windo
 `engine/appwindow_backends.py`). Mac: one loop, the window's, on the main thread, and the menu-bar item is a native status item
 made on that thread through PyObjC (pystray's Mac backend builds its menu once, draws no template picture and touches AppKit
 from any caller's thread). Windows: pystray's tray in its own thread. Every window or item call goes through `MainThread`.
-The icon pictures are drawn when the app starts from the brand's SVG (`web/src/assets/brand/`, bundled) by
+The Windows window's icon file is drawn by the build and shipped (`engine/_shipped`), since drawing it takes seconds. The
+menu-bar and tray pictures are drawn when the app starts from the brand's SVG (`web/src/assets/brand/`, bundled) by
 `engine/brandmark.py`; nothing about the shape is in code. Not in the menu yet: "Check for a new version" (S-0152) and
 "Hand something in...".
 
@@ -136,15 +140,34 @@ After the smoke start, the workflow runs `build_support/session_check.py` on eac
 (`open` on the Mac under Apple's main-thread checker with `MTC_CRASH_ON_REPORT=1`; `Start-Process` on Windows), waits for it to
 answer, takes `window.png` (and, on the Mac when the session lets the script click the item, `menu-open.png`), checks the app
 is still running after a minute and that no crash report was written, then quits it through the menu's code path (the
-loopback quit) and checks that it exits. The pictures are the run's `Thimbleby-window-pictures-<target>` downloads. The Linux
+loopback quit) and checks that it exits. It names the engine that draws the window, and on Windows fails on any but WebView2.
+`--log-out` (Windows) tells the app's windows that the session is ending, as a log-out does: none may refuse, and the work must
+stop before the app exits. On a Mac Log Out, Restart and Shut Down are tried by hand. `fresh_install_check.py` installs over the
+app, and removes it, while it runs in the tray. The pictures are the run's `Thimbleby-window-pictures-<target>` downloads. The Linux
 proof's `deploy/desktop/proof/stub/` also stands in for `webview`.
+
+After the installer is kept, `build_support/use_check.py` uses the frozen app on each runner, on an empty home folder, and fails
+the build when the app starts but can't be used. It holds the app's own port, so the app must open on another and say so in its
+log; sets the app up through its own routes with a stand-in AI service that the check runs; hands in a note and waits for its
+to-do; marks the to-do done with one press in a real page (`web/e2e-install/use.spec.ts`); makes two copies, restores the first
+with its key and asks for Restart now; then quits and opens the app again. The to-dos must be the first copy's both times. Every
+answer of the service carries a pretend tool call that names the service's own folder, which must stay empty. It works on Linux
+too, on the app `deploy/desktop/proof/build_linux.sh` freezes:
+
+```
+PLAYWRIGHT_CHROMIUM_EXECUTABLE=<a Chromium> \
+  uv run python deploy/desktop/build_support/use_check.py <folder>/dist/Thimbleby/Thimbleby <pictures folder> [port]
+```
+
+The pictures and the app's log are in the run's `Thimbleby-failure-path-pictures-<target>` download.
 
 ## Not done here
 
 - **The fresh-install test from the built app** (S-0459) and the target's captures by day and at night with a cold score
   (S-0460).
 - **The Windows uninstaller's "Remove the app" button and its folder link** (S-0456), and the Mac's "Removing" card (S-0457).
-- **The Intel Mac build** runs only at a tag (`targets.json`, `tag_only`).
+- **No Intel Mac build:** the alpha's Mac installer is for an Apple chip only (S-1875; a library the app needs no longer
+  ships for an Intel Mac).
 - **Signing and notarizing** (S-0461): unsigned through 1.0.
 - **The identifiers are permanent:** bundle id `app.thimbleby.desktop` (`thimbleby_macos.spec`) and Windows AppId
   `{8B79A062-067C-46D5-94D7-A27CBAA00C33}` (`windows.iss`).

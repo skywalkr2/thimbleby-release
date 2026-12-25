@@ -65,6 +65,48 @@ def test_the_main_account_with_a_failed_check_runs_nothing_and_the_work_stays_qu
     assert "can't be used safely yet" in waiting["waiting"] and WHY in waiting["waiting"]
 
 
+def test_an_agent_that_names_no_way_to_stop_its_tools_is_held_until_a_check_shows_it_cant(env):  # noqa: F811
+    """S-1487: a shipped kind whose program documents no option that stops it reading files or opening pages runs
+    nothing, however long it was set up, until a check with those probes passed for the way it is started now."""
+    from engine.ai.checked import remember, unproven_agents
+    from engine.ai.pauses import UNPROVEN
+    from engine.config.schema import ProviderSettings
+    from engine.setup import known_endpoints
+
+    ws, cfg, store, clock = env
+    kinds = [e for e in known_endpoints() if e["prove_lockdown"]]
+    assert kinds and all(e["adapter"] == "cli-agent" for e in kinds)
+    other = next(e for e in known_endpoints() if e["adapter"] == "cli-agent" and not e["prove_lockdown"])
+    for name, kind in (("held", kinds[0]), ("other", other)):
+        made = {**kind["settings"], "adapter": kind["adapter"], "kind": kind["id"], "models": {"default": "default"}}
+        cfg.ai.providers[name] = ProviderSettings.model_validate(made)
+    worker = worker_of(env)
+    private = private_dir(store.path.parent)
+    worker._release_for({"ai.providers.held"})  # noqa: SLF001 - what a change of accounts does
+    assert held_unsafe(private) == {"held": UNPROVEN}
+    assert Pauses(pauses_path(store), clock).until("held") == NO_RESET
+
+    def checked(*passed):
+        probes = [
+            SmokeResult("routine", f"held/default (lockdown: {p})", True, p in passed, "x", provider="held")
+            for p in ("outside", "shell", "read", "fetch")
+        ]
+        for probe in probes:
+            probe.ref, probe.part = "held/default", "lockdown"
+        remember(ws, cfg, probes)
+        return lift_pauses(ws, probes)
+
+    # A check that still finds it reading keeps it held, with that as the reason; one that passes lets it go for good.
+    assert checked("outside", "shell", "fetch") == set() and unproven_agents(ws, cfg) == ["held"]
+    assert checked("outside", "shell", "read", "fetch") == {"held"}
+    worker._release_for({"ai.providers.held"})  # noqa: SLF001
+    assert held_unsafe(private) == {} and unproven_agents(ws, cfg) == []
+    # Started another way, it has to show it again.
+    cfg.ai.providers["held"].agent.command.append("--another-option")
+    worker._release_for({"ai.providers.held"})  # noqa: SLF001
+    assert held_unsafe(private) == {"held": UNPROVEN}
+
+
 def test_today_shows_one_line_with_the_reason_and_the_way_out(env):  # noqa: F811
     ws, cfg, store, clock = env
     set_responder(Scripted(ANSWER))

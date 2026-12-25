@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { day } from "../lib/dates";
-import { fakeApi, renderApp, type Routes, snapshotOf } from "../test-utils";
+import { fakeApi, Refuse, renderApp, type Routes, snapshotOf } from "../test-utils";
 import { PromiseWhy } from "./PromiseWhy";
 
 // Every promise shows why, and each part of it is one click to correct from a list (design 6.33).
@@ -33,7 +33,7 @@ const view = (over: Partial<S["PromiseView"]> = {}): S["PromiseView"] => ({
   ...over,
 });
 
-function show(found: S["PromiseView"], extra: Routes = {}, props: { quiet?: boolean; omitQuote?: boolean } = {}) {
+function show(found: S["PromiseView"], extra: Routes = {}, props: { quiet?: boolean; omitQuote?: boolean; line?: boolean } = {}) {
   const calls = fakeApi({
     "GET promises/ACT-1": () => found,
     "GET people": () => people,
@@ -139,4 +139,65 @@ test("a plain to-do has no why to show when quiet, and the words are left out wh
   show(view(), {}, { quiet: true, omitQuote: true });
   await screen.findByRole("region", { name: "Why this is here" });
   expect(screen.queryByText("I will send the floor plan by Tuesday.")).toBeNull();
+});
+
+test("a day changed elsewhere while the date is being picked is not written over: it is said, the day picked stays, and Save again keeps it (S-2050)", async () => {
+  const user = userEvent.setup();
+  let now = view();
+  const { calls, client } = show(view(), {
+    "GET promises/ACT-1": () => now,
+    "POST promises/ACT-1/correct": (body) =>
+      (body as S["PromiseCorrection"]).read_version < now.version ? new Refuse(409, "That changed since you last looked. It is up to date now, so look again and choose again.", { "X-Cockpit-Needs": "look-again" }) : { changeset: "CS-9" },
+  });
+  await screen.findByText("I will send the floor plan by Tuesday.");
+  await user.click(within(row("due")).getByRole("button", { name: /Change/ }));
+  const picker = within(row("due")).getByLabelText("Due");
+  fireEvent.change(picker, { target: { value: "2026-10-20" } });
+  now = view({ version: 5, due: "2026-10-15", due_words: null });
+  await client.invalidateQueries();
+  await waitFor(() => expect(calls.filter((c) => c.route === "GET promises/ACT-1").length).toBeGreaterThan(1));
+  await user.click(within(row("due")).getByRole("button", { name: "Save" }));
+  expect(await screen.findByText(/so nothing was saved/)).toBeInTheDocument();
+  const sent = () => calls.filter((c) => c.route.endsWith("/correct")).map((c) => c.body);
+  expect(sent()).toEqual([{ due: "2026-10-20", read_version: 4 }]);
+  await user.click(within(row("due")).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(sent()).toHaveLength(2));
+  expect(sent()[1]).toEqual({ due: "2026-10-20", read_version: 5 });
+});
+
+const TWO_OWE = [{ id: "PER-1", name: "Ana Person" }, { id: "PER-2", name: "Robin Sample" }];
+
+for (const line of [false, true]) {
+  test(`a new owner of a promise two people owe is asked whose part they take, and the other is never taken off${line ? ", on the one-line form too" : ""} (S-2055)`, async () => {
+    const user = userEvent.setup();
+    const { calls } = show(view({ owners: TWO_OWE }), {}, { line });
+    await user.click(await screen.findByRole("button", { name: line ? /Who owes it/ : "Change: Who owes it" }));
+    const part = await screen.findByRole("combobox", { name: "Whose part" });
+    await waitFor(() => expect(part).toHaveFocus());
+    await user.selectOptions(screen.getByRole("combobox", { name: "Who owes it" }), "PER-3");
+    expect(part).toHaveAccessibleDescription("Whose part does Casey Moor take? Everyone else stays.");
+    expect(calls.some((c) => c.route.endsWith("/correct"))).toBe(false);
+    await user.selectOptions(part, "PER-2");
+    await waitFor(() => expect(calls.find((c) => c.route === "POST promises/ACT-1/correct")?.body).toEqual({ read_version: 4, owner: "PER-3", part: "PER-2" }));
+  });
+}
+
+test("a promise made to two people keeps the other when one of them is changed (S-2055)", async () => {
+  const user = userEvent.setup();
+  const { calls } = show(view({ promised_to: TWO_OWE }));
+  await user.click(await screen.findByRole("button", { name: "Change: Promised to" }));
+  await user.selectOptions(await screen.findByRole("combobox", { name: "In place of" }), "PER-1");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Promised to" }), "PER-3");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST promises/ACT-1/correct")?.body).toEqual({ read_version: 4, promised_to: ["PER-3", "PER-2"] }));
+});
+
+test("one of two people a promise was made to can be taken off with nobody in their place (S-2055)", async () => {
+  const user = userEvent.setup();
+  const { calls } = show(view({ promised_to: TWO_OWE }));
+  await user.click(await screen.findByRole("button", { name: "Change: Promised to" }));
+  await user.selectOptions(screen.getByRole("combobox", { name: "Promised to" }), "No one in particular");
+  const from = screen.getByRole("combobox", { name: "In place of" });
+  expect(from).toHaveAccessibleDescription("Who comes off? Everyone else stays.");
+  await user.selectOptions(from, "PER-1");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST promises/ACT-1/correct")?.body).toEqual({ read_version: 4, promised_to: ["PER-2"] }));
 });

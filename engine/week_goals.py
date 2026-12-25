@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from engine import sides, week_ahead, week_plan
+from engine import asked_again, sides, week_ahead, week_plan
 from engine.action_reads import open_only
 from engine.blocked import standing_hold
 from engine.firm_due import firm_due
@@ -35,8 +35,6 @@ from engine.untrusted import neutralize
 TASK = "monday-goals"
 _QUEUE = WriteContext(actor="pm", trust="trusted", op="week_goals.ask")
 _ENGINE = WriteContext(actor="engine", trust="trusted", op="week_goals.queue")
-#: The request states in which the assistant still has the offer, or the person has to act before it can go on.
-IN_HAND = ("queued", "running", "needs_you")
 #: How the week's records and the person's earlier goals are marked in the packet.
 ITEMS_BLOCK = "week-items"
 KEPT_BLOCK = "goals-kept"
@@ -216,7 +214,8 @@ def make_request(store: Any, cfg: Any, now: datetime, origin: str) -> str:
             if found is not None
             else tx.create("week_plan", {"person": person, "week": first.isoformat()}, context).id
         )
-        if any(r.data["state"] in IN_HAND for r in _requests(tx, plan_id)):
+        earlier = _requests(tx, plan_id)
+        if any(asked_again.in_hand(r.data) for r in earlier):
             raise StoreError("The assistant already has this week's goals in hand.")
         if week_plan.goals_of(tx, person, first):
             raise StoreError("This week's goals are already confirmed.")
@@ -232,6 +231,7 @@ def make_request(store: Any, cfg: Any, now: datetime, origin: str) -> str:
             },
             context,
         )
+        asked_again.replace(tx, earlier, made.id)
     return made.id
 
 

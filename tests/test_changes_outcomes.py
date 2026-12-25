@@ -43,23 +43,23 @@ def served(tmp_path):
 
 def test_each_view_is_read_from_the_records_and_agrees_with_the_count(served):
     client, store, _cfg = served
-    unchecked = _request(store)
-    _changeset(store, unchecked, [("action.add", "applied")], state="review")
-    checked = _request(store)
-    _changeset(store, checked, [("action.add", "applied")], state="done", reviewed=True)
+    new = _request(store)
+    _changeset(store, new, [("action.add", "applied")], state="review")
+    shown = _request(store)
+    _changeset(store, shown, [("action.add", "applied")], state="done", reviewed=True)
     filed = _request(store)
     _changeset(store, filed, [("note", "applied")], state="done")
     held = _request(store)
     _changeset(store, held, [("action.drop", "held")], state="done")
     stopped = _request(store, state="needs_you")
     rows = _rows(client)
-    assert rows[unchecked]["views"] == ["unchecked"]
-    assert rows[checked]["views"] == ["checked"]
+    assert rows[new]["views"] == ["new"]
+    assert rows[shown]["views"] == [], "what was shown is under All only"
     assert rows[filed]["views"] == [], "what needed no look shows under All only"
     assert "decision" in rows[held]["views"]
     assert rows[stopped]["views"] == ["decision"]
     counted = client.get("/api/waiting").json()["changed"]["total"]
-    assert counted == len([r for r in rows.values() if "unchecked" in r["views"]])
+    assert counted == len([r for r in rows.values() if "new" in r["views"]])
 
 
 def test_views_of_leaves_a_dismissed_hold_out_of_decisions():
@@ -73,8 +73,21 @@ def test_before_comes_from_the_ledger_not_the_browser(served):
     who = client.post("/api/people", json={"full_name": "Dana Lark"}).json()["id"]
     assert client.post(f"/api/people/{who}", json={"role": "Designer"}).status_code == 200
     sid = source(store)
-    op = {"op": "record.set", "kind": "person", "id": who, "field": "role", "value": "Editor"}
-    cs_id, _ = apply(store, cfg, [op], origin="input", trust="untrusted", source_id=sid, raw="x")
+    # A mail that sets a contact's role quotes its own words for it, and the person kept the change to a contact they
+    # made.
+    said = "Dana is the Editor now."
+    op = {
+        "op": "record.set",
+        "kind": "person",
+        "id": who,
+        "field": "role",
+        "value": "Editor",
+        "evidence": {"quote": said},
+    }
+    cs_id, statuses = apply(
+        store, cfg, [op], origin="input", trust="untrusted", source_id=sid, raw=said, confirmed=True
+    )
+    assert statuses == ["applied"]
     rid = _listed(store, cs_id)
     row = client.get(f"/api/changes/{rid}").json()
     (view,) = row["changeset"]["ops"]
@@ -84,6 +97,7 @@ def test_before_comes_from_the_ledger_not_the_browser(served):
     assert view["meta"]["after"] == "Editor"
 
 
+@pytest.mark.usefixtures("in_november")
 def test_a_field_that_held_nothing_has_no_before(served):
     client, store, cfg = served
     who = client.post("/api/people", json={"full_name": "Dana Lark"}).json()["id"]
@@ -114,11 +128,16 @@ def test_a_change_with_several_ops_reads_the_ledger_once_and_each_op_has_its_own
     second = client.post("/api/people", json={"full_name": "Sam Reed"}).json()["id"]
     assert client.post(f"/api/people/{first}", json={"role": "Designer"}).status_code == 200
     assert client.post(f"/api/people/{second}", json={"role": "Printer"}).status_code == 200
+    said = "Dana is the Editor and Sam the Publisher."
+    quote = {"quote": said}
     ops = [
-        {"op": "record.set", "kind": "person", "id": first, "field": "role", "value": "Editor"},
-        {"op": "record.set", "kind": "person", "id": second, "field": "role", "value": "Publisher"},
+        {"op": "record.set", "kind": "person", "id": first, "field": "role", "value": "Editor", "evidence": quote},
+        {"op": "record.set", "kind": "person", "id": second, "field": "role", "value": "Publisher", "evidence": quote},
     ]
-    cs_id, _ = apply(store, cfg, ops, origin="input", trust="untrusted", source_id=source(store), raw="x")
+    cs_id, statuses = apply(
+        store, cfg, ops, origin="input", trust="untrusted", source_id=source(store), raw=said, confirmed=True
+    )
+    assert statuses == ["applied", "applied"]
     rid = _listed(store, cs_id)
     from engine.storage.store import Tx
 

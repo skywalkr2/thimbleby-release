@@ -1,12 +1,12 @@
 // The key to the sides' colors on the Schedule (design 7.13): one line above the calendar with "● Name" for each side that has an entry in
 // the range on screen, the name cut at 16 with the whole of it on hover and in its accessible name. When the chips do not fit the line,
-// as many as fit are shown and "+N more" opens the side menu (every side with its color, which is also the filter). The line never wraps.
+// as many as fit are shown and "+N more" opens "Filter by side" (every side with its color, which is also the filter). The line never wraps.
 import { useLayoutEffect, useRef, useState } from "react";
 import { chipsThatFit, KEY_CHIP_NAME } from "../lib/calendar";
 import { useWords } from "../lib/wording";
 import { MarkDot } from "../ui/MarkDot";
 import { cutName } from "../ui/SideMark";
-import { SideSheet, useSideOptions } from "./SideFilter";
+import { openSideControl } from "../shell/SideControl";
 import styles from "./Schedule.module.css";
 
 export interface KeySide {
@@ -18,10 +18,8 @@ export interface KeySide {
 export function ScheduleSides(props: { sides: KeySide[] }) {
   const { t, tn } = useWords();
   const { sides } = props;
-  const options = useSideOptions();
   const row = useRef<HTMLUListElement>(null);
   const [shown, setShown] = useState(sides.length);
-  const [open, setOpen] = useState(false);
   const names = sides.map((s) => `${s.id}:${s.name}`).join("|");
   useLayoutEffect(() => {
     const list = row.current;
@@ -56,12 +54,11 @@ export function ScheduleSides(props: { sides: KeySide[] }) {
           </li>
         ))}
         <li className={styles.sideKeyMore} data-key-more="" hidden>
-          <button type="button" className={styles.sideKeyButton} aria-haspopup="dialog" aria-label={tn("schedule.sides.more_sr", Math.max(left, 1))} onClick={() => setOpen(true)}>
+          <button type="button" className={styles.sideKeyButton} aria-haspopup="dialog" aria-label={tn("schedule.sides.more_sr", Math.max(left, 1))} onClick={() => openSideControl()}>
             {t("schedule.group.more_short", { n: Math.max(left, 1) })}
           </button>
         </li>
       </ul>
-      {open && <SideSheet options={options} onClose={() => setOpen(false)} />}
     </>
   );
 }

@@ -6,7 +6,12 @@ acts and settings. Built on the calendar tests' workspace."""
 
 from __future__ import annotations
 
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
+from engine import meeting_dates
 from engine.channels import ChannelRegistration
+from engine.records import entry_time
 from engine.storage import WriteContext
 from tests.test_act_calendar import (  # noqa: F401, F811  (fixtures and helpers)
     CALENDAR,
@@ -18,7 +23,7 @@ from tests.test_act_calendar import (  # noqa: F401, F811  (fixtures and helpers
     calendar,
     own_entry,
 )
-from tests.test_act_draft_api import client  # noqa: F401
+from tests.test_act_draft_api import client, message  # noqa: F401
 from tests.test_publisher import api  # noqa: F401
 
 _ENGINE = WriteContext(actor="engine", trust="trusted", op="test.own_event")
@@ -121,3 +126,64 @@ def test_a_connected_event_says_why_it_cant_be_changed_there(calendar):  # noqa:
         **{**narrow.__dict__, "accounts": ("demo-service",), "actions": {"calendar": ("create", "answer")}}
     )
     assert why(connected) == "app_only"
+
+
+# ---- an appointment read from a mail is the app's own (S-2170) -------------------------------------------------------
+
+
+def mailed_entry(calendar, **more) -> str:  # noqa: F811
+    """An appointment the app read from a mail: it names the message and no connected calendar holds it."""
+    return local_entry(calendar, source=message(calendar, "appointment"), trust="untrusted", **more)
+
+
+def test_the_options_offer_move_call_off_and_remove_for_an_entry_read_from_a_mail(calendar):  # noqa: F811
+    shown = calendar.get("/api/acts/options", params={"record": mailed_entry(calendar)}).json()
+    assert shown["event_own"] is True and shown["event_actions"] == [] and shown["event_why"] is None
+
+
+def test_an_entry_read_from_a_mail_moves_is_called_off_and_is_removed_each_with_undo(calendar):  # noqa: F811
+    entry = mailed_entry(calendar)
+
+    def shown() -> dict:
+        return calendar.store.read().get("event", entry).data
+
+    def undone(answer) -> None:
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["refused"] is None
+        back = calendar.post(f"/api/changesets/{answer.json()['changeset']}/undo", json={"ops": None})
+        assert back.status_code == 200, back.text
+
+    moved = calendar.post(
+        f"/api/events/{entry}/move",
+        json={"start": NEW_START, "end": NEW_END, "read_version": version(calendar, entry)},
+    )
+    assert moved.status_code == 200, moved.text
+    assert shown()["start"] == NEW_START
+    undone(moved)
+    assert shown()["start"] == START
+
+    off = calendar.post(f"/api/events/{entry}/call-off")
+    assert off.status_code == 200, off.text
+    assert shown()["cancelled"] is True
+    undone(off)
+    assert not shown()["cancelled"]
+
+    gone = calendar.post(f"/api/events/{entry}/cancel", json={"read_version": version(calendar, entry)})
+    assert gone.status_code == 200, gone.text
+    assert calendar.store.read().get("event", entry) is None
+    undone(gone)
+    assert shown()["source"]
+
+
+def test_an_entry_read_from_a_mail_can_be_edited_and_repeat_and_each_date_is_read_as_one(calendar):  # noqa: F811
+    entry = mailed_entry(calendar)
+    edited = calendar.post(
+        f"/api/events/{entry}/edit",
+        json={"read_version": version(calendar, entry), "where": "Room 2", "repeat": "week"},
+    )
+    assert edited.status_code == 200, edited.text
+    data = calendar.store.read().get("event", entry).data
+    assert data["where"] == "Room 2" and data["repeat"]["every"] == "week"
+    first = entry_time(START).date()
+    dates = meeting_dates.occurrences(data, ZoneInfo("America/New_York"), first, first + timedelta(days=15))
+    assert len(dates) == 3

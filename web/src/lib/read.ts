@@ -1,12 +1,16 @@
-// The one place text a person reads is made readable. Whatever a record, an input or the assistant wrote is shown as words:
-// a date or a moment written as numbers is a day (and a time on the person's own clock), and a text that is only data (a
-// list or a map the assistant wrote instead of a sentence) is never shown as it is. The wording sheet's own `{name}` values
-// pass through here too (`format` in wording.ts), so a label built from a title is as plain as the title. Display only:
-// the stored text is never changed, and an edit box keeps the words as they were written.
+// The one place text a person reads is made readable. Three kinds of text are treated apart (design 7.0):
+// - what the app or the assistant wrote: a date or a moment written as numbers is a day (and a time on the person's own clock), a
+//   record id is the record's name, and a text that is only data (a list or a map instead of a sentence) is never shown as it is;
+// - what a person or a message wrote: shown as written;
+// - the exact words quoted from a message: shown as written, so they can be checked against it.
+// A to-do's title is of the first kind for its dates (title-dates.ts). The wording sheet's own `{name}` values pass through here too
+// (`format` in wording.tsx), all but the ones that hold somebody's own words. Display only: the stored text is never changed, and an
+// edit box keeps the words as they were written.
 import { day, wallTime, whenText } from "./dates";
 
-/** A date, or a date with a time of day, written as year-month-day: "2026-11-02", "2026-10-28T15:07:36Z", "2026-10-29 10:00". */
-const ISO = /\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?(?![\d-])/g;
+/** A date, or a date with a time of day, written as year-month-day: "2026-11-02", "2026-10-28T15:07:36Z", "2026-10-29 10:00". It
+ * stands alone: one inside a file's name, an order number or an address ("scan-2026-11-02.pdf", "NL-2026-03-04") is part of a name. */
+const ISO = /(?<![\p{L}\p{N}_/\\-]|[\p{L}\p{N}][.:#])(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?(?![\p{L}\p{N}_/\\-]|\.[\p{L}\p{N}])/gu;
 
 /** Every date and moment in a text written as words: "Mon, Nov 2", "Wed, Oct 28, 8:07 AM". A time with a zone is moved to the
  * person's own clock; one without is already on it. A date that isn't a real day is left as written. */
@@ -42,21 +46,26 @@ export function plain(text: string | null | undefined): string {
   return isData(text) ? "" : plainDates(text);
 }
 
-/** The app's own record ids inside a text: capital letters, a hyphen and a number, standing alone ("ACT-6", "PER-1"). */
-const ID_IN_TEXT = /(?<![\w-])([A-Z][A-Z0-9]*)-[1-9][0-9]*(?![\w-])/g;
+/** The letters the app's own record ids start with (a to-do, a person, a project and the like). Any other capitals with a hyphen and
+ * a number (an invoice, a gate, "COVID-19") are somebody's own words. */
+export const RECORD_PREFIXES = "PRJ|PER|ORG|TEAM|ACT|SRC|REQ|CS|FACT|RULE|EVT|FILE|NOTE|LES|RUN|SER|LIST|ROUTE|GLOSS|STYLE|WEEK|TXT|Q";
+const ID_IN_TEXT = new RegExp(`(?<![\\w-])(?:${RECORD_PREFIXES})-[1-9][0-9]*(?![\\w-])`, "g");
+
+/** The words of a text that are shaped as one of the app's own record ids, each once: what a screen looks up before it names them. */
+export function idsIn(text: string): string[] {
+  return [...new Set(text.match(ID_IN_TEXT) ?? [])];
+}
 
 /** A line that is a piece of a data dump: a bracket or brace, a quoted key, or the dump's own "(none)". */
 const DUMP_LINE = /^\s*(?:[}\]],?\s*$|[[{]\s*$|[[{]\s*["{[]|"[^"]*"\s*:|\(none\)\s*$)/;
 
-/** A text the assistant wrote, as words: a record id is its name (`name` finds it from the id) or, with none, the kind of
- * thing it is (`kind` says it for the id's letters) or nothing; a line of a data dump is left out; dates are words. The
- * stored text is never changed. */
-export function plainText(text: string | null | undefined, name: (id: string) => string | undefined, kind: (prefix: string) => string): string {
+/** A text the assistant wrote, as words: the id of a record that is found is its name (`name` finds it from the id) and an id of none
+ * is left as written; a line of a data dump is left out; dates are words. Never for what a person or a message wrote. The stored
+ * text is never changed. */
+export function plainText(text: string | null | undefined, name: (id: string) => string | undefined): string {
   if (!text) return "";
   const lines = text.split("\n").filter((line) => !DUMP_LINE.test(line));
   const joined = lines.join("\n").trim();
   if (!joined || isData(joined)) return "";
-  const named = joined.replace(ID_IN_TEXT, (found, prefix: string) => name(found) ?? kind(prefix));
-  // An id with nothing to say in its place leaves a stray colon or bracket pair behind.
-  return plainDates(named.replace(/\(\s*\)/g, "").replace(/\s{2,}/g, " ").replace(/^[\s:;,-]+/, "").trim());
+  return plainDates(joined.replace(ID_IN_TEXT, (found) => name(found) ?? found));
 }

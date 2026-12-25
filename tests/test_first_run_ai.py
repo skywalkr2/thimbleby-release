@@ -21,6 +21,7 @@ from tests.test_setup import COMMON, client, make
 
 #: Made-up addresses are built from this, so no address is written out whole.
 WEB = "https" + "://"
+PLAIN = "http" + "://"  # an address that protects nothing
 HOSTED = [e for e in known_endpoints() if e["needs_key"] and e["base_url"] and not e["local"]]
 
 
@@ -47,6 +48,19 @@ def test_nothing_else_is_marked_and_the_rest_are_offered_under_something_else():
     assert rest and not any(e["recommended"] or e["alternative"] for e in rest)
     # Command-line agents, local servers and custom services are all in the rest.
     assert {e["id"] for e in rest if e["adapter"] == "cli-agent"} and {e["id"] for e in rest if e["local"]}
+
+
+def test_the_two_ways_that_cost_nothing_are_one_service_and_one_on_this_computer_each_with_its_limits(tmp_path):
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    free = [k for k in c.get(f"{api}/ai/endpoints").json() if k["free_way"]]
+    assert [bool(k["local"]) for k in free] == [False, True]
+    hosted, here = free
+    # The free tier says its limit and what the service may do with what it gets; the local model says its speed.
+    assert "limit" in hosted["free_way"] and "keep what you send" in hosted["free_way"]
+    assert "slower" in here["free_way"] and "nothing leaves this computer" in here["free_way"]
+    # Each opens with what it needs: a page to make the free key, a page to get the program.
+    assert hosted["key_url"].startswith("https://") and here["install_url"].startswith("https://")
 
 
 def test_the_endpoints_route_carries_the_recommendation_and_the_step_links(tmp_path):
@@ -77,6 +91,7 @@ def test_every_kind_on_offer_declares_where_its_data_goes_and_only_local_ones_sa
 # ---- the data question: a new account reads only open material ------------------------------------------------------
 
 
+@pytest.mark.usefixtures("services_out_of_reach")
 def test_a_new_account_reads_only_open_material_until_the_person_allows_more(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
@@ -204,7 +219,7 @@ def test_a_key_the_service_refuses_says_so_in_words_that_fit_a_hosted_service(tm
     c, api = client(ws, cfg, store)
     got = c.post(f"{api}/ai/account-check", json=check_body(HOSTED[0])).json()
     assert got["ok"] is False and got["reason"] == "key_refused"
-    assert "key" in got["message"] and "accept" in got["message"]
+    assert "key" in got["message"] and "wasn't recognized" in got["message"]
     assert "bad" not in got["message"]  # the service's own words aren't the explanation
 
 
@@ -375,3 +390,147 @@ def test_the_catalog_gives_the_generic_service_a_short_name_and_a_server_on_this
         assert "common chat format" not in entry["note"] and "Test also checks" not in entry["note"]
         if entry["local"]:
             assert entry["install_url"].startswith("https://")
+
+
+# ---- an address that isn't protected (S-1489) ----
+
+
+def _added(c, api, address, **more):
+    kind = next(e for e in known_endpoints() if e["id"] == "other")
+    return c.post(
+        f"{api}/ai/accounts",
+        json={
+            "name": "mine",
+            "adapter": kind["adapter"],
+            "endpoint": "other",
+            "base_url": address,
+            "key": "a-made-up-key",
+            "models": {"everyday": "m"},
+            "fingerprint": c.get(f"{api}/settings").json()["fingerprint"],
+            **more,
+        },
+    )
+
+
+def _checks(c, api, address, **more):
+    asked = {"endpoint": "other", "base_url": address, "key": "a-made-up-key", **more}
+    listed = c.post(f"{api}/ai/models", json=asked).json()
+    tried = c.post(
+        f"{api}/ai/account-check", json={**asked, "models": {"everyday": "m"}, "use": {"routine": "everyday"}}
+    ).json()
+    return listed, tried
+
+
+@pytest.mark.parametrize(
+    ("address", "far"),
+    [
+        (f"{WEB}models.example.com/v1", None),
+        ("http://localhost:1234/v1", None),
+        ("http://127.0.0.1:1234/v1", None),
+        ("http://[::1]:1234/v1", None),
+        (f"{PLAIN}box.localhost/v1", None),
+        ("http://192.168.1.20:8000/v1", "network"),
+        ("http://100.64.0.9/v1", "network"),
+        ("http://[fd00::2]/v1", "network"),
+        ("http://model-host:8080/v1", "network"),
+        (f"{PLAIN}box.local/v1", "network"),
+        ("HTTP://BOX.LAN/v1", "network"),
+        (f"{PLAIN}models.example.com/v1", "service"),
+        ("http://8.8.8.8/v1", "service"),
+        (f"{PLAIN}localhost.example.com/v1", "service"),
+        (f"{PLAIN}127.0.0.1@models.example.com/v1", "service"),
+        ("", None),
+    ],
+)
+def test_how_far_an_address_carries_a_key_unprotected(address, far):
+    from engine.ai.data_path import unprotected
+
+    assert unprotected(address) == far
+
+
+def test_a_plain_address_on_the_internet_is_refused_wherever_it_is_typed_and_nothing_is_sent(tmp_path, services_answer):
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    before = (ws.config_dir / "ai.yaml").read_text()
+    for accepted in ({}, {"accept_unencrypted": True}):
+        listed, tried = _checks(c, api, f"{PLAIN}models.example.com/v1", **accepted)
+        assert "Use the service's https:// address" in listed["problem"] and listed["models"] == []
+        assert tried["ok"] is False and "https:// address" in tried["message"]
+        refused = _added(c, api, f"{PLAIN}models.example.com/v1", **accepted)
+        assert refused.status_code == 400 and "https:// address" in refused.json()["detail"]
+    saved = c.post(
+        f"{api}/settings",
+        json={
+            "changes": {
+                "ai.providers.typed": {
+                    "adapter": COMMON,
+                    "base_url": f"{PLAIN}models.example.com/v1",
+                    "models": {"everyday": "m"},
+                }
+            },
+            "reset": [],
+            "fingerprint": c.get(f"{api}/settings").json()["fingerprint"],
+        },
+    )
+    assert saved.status_code == 400 and "https:// address" in saved.json()["detail"]
+    assert services_answer.asked == [] and (ws.config_dir / "ai.yaml").read_text() == before
+    assert not (ws.private_dir / "keys").exists()
+
+
+def test_a_plain_address_on_the_persons_own_network_works_once_they_accept_it(tmp_path, monkeypatch):
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    reached = []
+    from engine import setup
+
+    monkeypatch.setattr(setup, "list_models_kind", lambda kind, url, key: reached.append(url) or ([], None, None))
+    address = "http://192.168.1.20:8000/v1"
+    listed = c.post(f"{api}/ai/models", json={"endpoint": "other", "base_url": address}).json()
+    assert listed["problem_kind"] == "own_network" and "anyone on your network" in listed["problem"] and not reached
+    tried = c.post(
+        f"{api}/ai/account-check", json={"endpoint": "other", "base_url": address, "models": {"everyday": "m"}}
+    ).json()
+    assert tried["ok"] is False and tried["reason"] == "own_network"
+    refused = _added(c, api, address)
+    assert refused.status_code == 400 and refused.headers["X-Cockpit-Needs"] == "accept-unencrypted"
+    yes = {"endpoint": "other", "base_url": address, "accept_unencrypted": True}
+    assert c.post(f"{api}/ai/models", json=yes).json()["problem"] is None and reached == [address]
+    done = _added(c, api, address, accept_unencrypted=True)
+    assert done.status_code == 200, done.text
+    assert load_config(ws.config_dir, env={}).ai.providers["mine"].accepted_unencrypted is True
+    (row,) = [a for a in c.get(f"{api}/ai/accounts").json() if a["name"] == "mine"]
+    assert row["unprotected"] is None
+
+
+def test_an_account_that_already_has_a_plain_address_keeps_working_and_its_row_says_so(tmp_path, services_answer):
+    from engine.config.yaml_edit import set_key
+
+    ws, cfg, store = make(tmp_path)
+    path = ws.config_dir / "ai.yaml"
+    text = path.read_text(encoding="utf-8")
+    for name, address in (("far", f"{PLAIN}models.example.com/v1"), ("near", "http://192.168.1.20:8000/v1")):
+        account = {"adapter": COMMON, "base_url": address, "models": {"everyday": "m"}}
+        text = set_key(text, ["providers", name], account)
+    path.write_text(text, encoding="utf-8")
+    c, api = client(ws, load_config(ws.config_dir, env={}), store)
+
+    def rows():
+        return {a["name"]: a["unprotected"] for a in c.get(f"{api}/ai/accounts").json()}
+
+    assert rows()["far"] == "service" and rows()["near"] == "network"
+
+    def fingerprint():
+        return c.get(f"{api}/settings").json()["fingerprint"]
+
+    # Any other change to it is saved, and taking it away can be undone.
+    renamed = c.post(f"{api}/ai/accounts/far", json={"label": "Far one", "fingerprint": fingerprint()})
+    assert renamed.status_code == 200, renamed.text
+    removed = c.post(f"{api}/ai/accounts/far/remove", json={"fingerprint": fingerprint()}).json()
+    undo = {x["key"]: x["before"] for x in removed["changes"]}
+    back = c.post(f"{api}/settings", json={"changes": undo, "reset": [], "fingerprint": fingerprint()})
+    assert back.status_code == 200, back.text
+    # Accepting the one on their own network ends its line; the one on the internet can't be accepted away.
+    accept = {f"ai.providers.{n}.accepted_unencrypted": True for n in ("near", "far")}
+    took = c.post(f"{api}/settings", json={"changes": accept, "reset": [], "fingerprint": fingerprint()})
+    assert took.status_code == 200, took.text
+    assert rows()["near"] is None and rows()["far"] == "service"

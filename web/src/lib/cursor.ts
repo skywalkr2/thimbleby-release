@@ -22,6 +22,31 @@ export function cursorInField(root: HTMLElement): boolean {
   return !!at && root.contains(at) && /^(INPUT|SELECT|TEXTAREA)$/.test(at.tagName);
 }
 
+/** Runs `place`, which puts the cursor somewhere, on the next frame, unless the person has gone somewhere themselves by then: they pressed a
+ * key or a button since, and the cursor is on something they can use. On a busy computer their press is handled before the frame is drawn, and
+ * a cursor moved after it would leave the field they are typing in, or close the menu they just opened. Returns a function that calls it off. */
+export function placeCursorNextFrame(place: () => void): () => void {
+  let pressed = false;
+  const press = () => {
+    pressed = true;
+  };
+  const kinds = ["pointerdown", "keydown"] as const;
+  for (const kind of kinds) window.addEventListener(kind, press, true);
+  const stop = () => {
+    for (const kind of kinds) window.removeEventListener(kind, press, true);
+  };
+  const frame = window.requestAnimationFrame(() => {
+    stop();
+    const at = document.activeElement;
+    if (pressed && at && at !== document.body && !at.closest("[inert], [aria-hidden=true]")) return;
+    place();
+  });
+  return () => {
+    stop();
+    window.cancelAnimationFrame(frame);
+  };
+}
+
 /** Starts the cursor in `root`: its first field, else the heading with id `titleId`. Returns a function that stops
  * watching for late fields. */
 export function startCursor(root: HTMLElement, titleId?: string): () => void {

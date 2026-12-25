@@ -27,6 +27,8 @@ export function Drawer(props: {
   footer?: ReactNode;
   /** About 640px instead of 480px. */
   wide?: boolean;
+  /** The page behind is not dimmed, so what lies under the drawer's edge can still be read while the form is filled in. */
+  clear?: boolean;
   children: ReactNode;
 }) {
   const { t } = useWords();
@@ -96,6 +98,7 @@ export function Drawer(props: {
       }}
       dismissable
       wide={props.wide}
+      clear={props.clear}
     >
         <Dialog ref={cursor} className={styles.dialog} aria-labelledby={titleId}>
           <div className={styles.head}>

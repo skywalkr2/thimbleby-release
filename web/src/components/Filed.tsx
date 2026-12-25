@@ -14,7 +14,9 @@ type Filed = S["FiledView"];
 /** "Filed under <project>: it names <word>", or "it's from <domain>" when the sender's domain, or the source it was read
  * from, placed it. A side is a group, not a project, so an item filed on one reads "Filed in <side>, not in a project". */
 export function filedWords(filed: Filed, t: T): string {
-  const from = filed.by === "domain" || filed.by === "source";
+  if (filed.by === "judgment") return t("filed.by_judgment", { side: filed.side_name ?? filed.project_name });
+  if (filed.by === "thread") return t("filed.thread", { side: filed.side_name ?? filed.project_name });
+  const from = filed.by === "sender" || filed.by === "domain" || filed.by === "source";
   if (filed.side_name) {
     const vars = { side: filed.side_name, word: filed.word ?? "" };
     return from ? t("filed.from_side", vars) : t("filed.names_side", vars);
@@ -26,6 +28,7 @@ export function filedWords(filed: Filed, t: T): string {
 /** The sides an item can move to: a side to pick when there are several, none to pick from when there is one (it moves in a
  * single step, to `move_to`) or none. */
 export function movesToPick(filed: Filed): S["FiledMove"][] {
+  if (filed.by === "judgment") return [];
   return (filed.move_options ?? []).length > 1 ? (filed.move_options ?? []) : [];
 }
 
@@ -43,13 +46,45 @@ export function useMoveFiled() {
       (done) => ({
         // Moving to a side of work says what that changes, as every other way of moving something does.
         message: to === personal ? t("filed.moved", { project: name }) : tn("filing.moved", 1, { side: name }),
-        undo: async () => {
-          const report = await api.undo(done.changeset);
-          if (!report.restored.length) throw new Error("not undone");
-        },
+        undo: () => api.undo(done.changeset),
       }),
     );
   };
+}
+
+/** One way out of "Wrong side?": the side to move to, and whether the item's message or thread goes with it. */
+export type WrongChoice = { key: string; label: string; side: S["FiledMove"]; all: boolean };
+
+/** What "Wrong side?" offers on an item the assistant filed by its own judgment: a choice for each other side, and one
+ * for moving the rest of its message or thread there with it. None for an item filed by a rule. */
+export function wrongSideChoices(filed: Filed, tn: (key: string, n: number, vars?: Record<string, string | number>) => string, t: T): WrongChoice[] {
+  if (filed.by !== "judgment") return [];
+  const together = filed.same_message ?? 0;
+  return (filed.move_options ?? []).flatMap((side) => [
+    { key: side.project, label: t("filed.wrong_to", { side: side.name }), side, all: false },
+    ...(together > 0 ? [{ key: `${side.project}:all`, label: tn("filed.wrong_all", together + 1, { side: side.name }), side, all: true }] : []),
+  ]);
+}
+
+/** Says an item is on the wrong side: it moves (with its message or thread when chosen), the toast says so and has Undo,
+ * and says what was learned. */
+export function useWrongSide() {
+  const act = useAct();
+  const { t, tn } = useWords();
+  const { personal } = useSides();
+  return (kind: string, id: string, filed: { version: number }, choice: WrongChoice) =>
+    act(
+      () => api.filingWrongSide({ kind: kind as S["FilingWrongSide"]["kind"], id, side: choice.side.project, read_version: filed.version, with_message: choice.all }),
+      (done) => ({
+        message: [
+          choice.side.project === personal && done.count === 1 ? t("filed.moved", { project: choice.side.name }) : tn("filing.moved", done.count, { side: choice.side.name }),
+          done.lesson ? t("filed.wrong_learned", { side: choice.side.name }) : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        undo: () => api.undo(done.changeset),
+      }),
+    );
 }
 
 /** The line on an item's page: why it is where it is, and the button that moves it to the other side. */
@@ -59,7 +94,10 @@ export function FiledLine(props: { kind: string; id: string; filed: Filed }) {
   const move = useMoveFiled();
   const { filed } = props;
   const options = movesToPick(filed);
+  const wrongSide = useWrongSide();
+  const wrong = wrongSideChoices(filed, tn, t);
   const pick = useId();
+  const wrongPick = useId();
   return (
     <p className="filed-line" data-filed-by={filed.by}>
       <span>{filedWords(filed, t)}</span>
@@ -70,6 +108,31 @@ export function FiledLine(props: { kind: string; id: string; filed: Filed }) {
             {t("filed.move", { project: filed.move_to_name ?? "" })}
           </Button>
           {filed.move_to !== personal && <span className="hint"> {tn("filing.visible", 1, { side: filed.move_to_name ?? "" })}</span>}
+        </>
+      )}
+      {wrong.length > 0 && (
+        <>
+          {" "}
+          {/* Filed by the assistant's own judgment: a list of the other sides, which moves the item (and its message) as soon as one is chosen. */}
+          <label className="sr" htmlFor={wrongPick}>
+            {t("filed.wrong_side")}
+          </label>
+          <Select
+            id={wrongPick}
+            className="small"
+            value=""
+            onChange={(e) => {
+              const choice = wrong.find((c) => c.key === e.target.value);
+              if (choice) void wrongSide(props.kind, props.id, filed, choice);
+            }}
+          >
+            <option value="">{t("filed.wrong_side")}</option>
+            {wrong.map((c) => (
+              <option key={c.key} value={c.key}>
+                {c.label}
+              </option>
+            ))}
+          </Select>
         </>
       )}
       {options.length > 0 && (

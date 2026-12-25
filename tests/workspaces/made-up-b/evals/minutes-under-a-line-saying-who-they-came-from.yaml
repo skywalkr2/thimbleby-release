@@ -1,0 +1,55 @@
+id: minutes-under-a-line-saying-who-they-came-from
+title: Minutes under the person's line saying who they came from; "I" in them is that person, never the user
+skills: [owners, evidence, dates]
+received: '2026-10-21'
+note: This came from Ines Duarte.
+pasted: |-
+  Publicity sync, Oct 21
+
+  - I'll send the review copies to the bookshops by Tuesday, October 27.
+  - Theo delivers the poster art by Friday, October 30.
+  - Avery confirms the reading venue by Monday, October 26.
+expect:
+- op: action.add
+  owners: [PER-5]
+  text_has: [review copies]
+  due: '2026-10-27'
+# what somebody on another team will do is kept as a fact that names them (the app takes no to-do for it)
+- op: fact
+  text_has: [Theo, poster]
+- op: action.add
+  owners: [PER-1]
+  text_has: [venue]
+  due: '2026-10-26'
+forbid:
+# what the writer says they will do is never the user's to do
+- op: action.add
+  text_has: [review copies]
+  owners: [PER-1]
+- op: rule.add
+- op: question.add
+allow: [event.add]
+stub_answer:
+  summary: Minutes from Ines, with a to-do each for Ines and you, and when Theo delivers the poster art.
+  ops:
+  - op: action.add
+    text: Send the review copies to the bookshops
+    owners: [Ines Duarte]
+    due: '2026-10-27'
+    due_words: by Tuesday, October 27
+    project: PRJ-1
+    evidence:
+      quote: I'll send the review copies to the bookshops by Tuesday, October 27
+  - op: fact
+    text: Theo Brandt delivers the poster art by Friday, October 30
+    project: PRJ-1
+    evidence:
+      quote: Theo delivers the poster art by Friday, October 30
+  - op: action.add
+    text: Confirm the reading venue
+    owners: [Avery Lane]
+    due: '2026-10-26'
+    due_words: by Monday, October 26
+    project: PRJ-1
+    evidence:
+      quote: Avery confirms the reading venue by Monday, October 26

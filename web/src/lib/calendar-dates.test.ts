@@ -17,10 +17,10 @@ it("a due day made at Eastern is the same day when the computer moves to Central
   const made = { due: "2030-03-23" };
   for (const zone of ZONES) {
     process.env.TZ = zone;
-    expect(monthDay(made.due), zone).toBe("Mar 23");
+    expect(monthDay(made.due), zone).toBe("Mar 23, 2030");
     expect(day(made.due), zone).toMatch(/Mar 23/);
     expect(shortDay(made.due), zone).toMatch(/23/);
-    expect(shortRange("2030-03-23", "2030-03-25"), zone).toEqual({ start: "Mar 23", end: "25" });
+    expect(shortRange("2030-03-23", "2030-03-25"), zone).toEqual({ start: "Mar 23", end: "Mar 25, 2030" });
   }
 });
 

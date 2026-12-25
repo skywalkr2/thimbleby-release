@@ -152,6 +152,6 @@ def test_what_the_answer_should_change_is_kept_and_given_to_the_run_that_handles
     from types import SimpleNamespace
 
     request = SimpleNamespace(data={"about": {"kind": "question", "id": question.id}})
-    note = SimpleNamespace(data={"kind": "note:answered"})
+    note = SimpleNamespace(data={"kind": "note:answered", "trust": "trusted"})
     block = packet._item_block(None, store, cfg, request, note, date.today())  # noqa: SLF001 - the block the answer's run is given
     assert '"would_change": {"setting": "ui.today.stale_after_days", "what": "setting"}' in block

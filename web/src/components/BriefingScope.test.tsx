@@ -99,7 +99,8 @@ test("under a side only that side's brief is drawn, even when the older Everythi
 test("a brief kept on screen under Everything is dropped when the person picks a side, and the side's own brief takes its place", async () => {
   let releaseSide: (b: Brief) => void = () => undefined;
   const slowSide = new Promise<Brief>((resolve) => (releaseSide = resolve));
-  page({ "GET brief": () => EVERYTHING, [`GET brief?side=${SIDE.project}`]: () => slowSide });
+  // The page keeps the form it opened with, so the side's brief is asked for in that form.
+  page({ "GET brief": () => EVERYTHING, [`GET brief?form=morning&side=${SIDE.project}`]: () => slowSide });
   // Under Everything the whole picture shows, the other side's change and its waiting calendar included.
   expect(await screen.findByText(/Everything-only change/)).toBeInTheDocument();
   expect(screen.getAllByText(/Home calendar/).length).toBeGreaterThan(0);
@@ -109,4 +110,22 @@ test("a brief kept on screen under Everything is dropped when the person picks a
   await act(async () => releaseSide(OWN));
   expect(await screen.findByText(/Own change/)).toBeInTheDocument();
   nothingFromEverything();
+});
+
+test("the Monday briefing of a side with no goals shows its week ahead and never says nothing is due", async () => {
+  const week: S["WeekAheadView"] = {
+    first: "2026-10-19",
+    last: "2026-10-25",
+    state: "rules",
+    sentence: null,
+    rows: [{ from_day: "2026-10-21", to_day: null, words: "The own parcel arrives", kind: "delivery", link: { kind: "event", id: "EVT-1" }, side: SIDE.project }],
+    read_again: true,
+    days_off: [],
+    working_days: 4,
+  };
+  const monday: Brief = { ...OWN, form: "monday", sections: [], goals: null, message: null };
+  page({ "GET brief": () => monday, [`GET brief?side=${SIDE.project}`]: () => monday, "GET week-ahead": () => week, "GET today/agenda": () => [] });
+  await act(async () => setSideChoice(SIDE.project));
+  expect(await screen.findByText("The own parcel arrives")).toBeInTheDocument();
+  expect(document.querySelector("[data-briefing-quiet]")).toBeNull();
 });

@@ -61,7 +61,7 @@ def imap_problem(error: str | bytes, host: str, *, rules: list[dict] | None = No
             domain = None
         return (domain or "[invalid address]") + trailing
 
-    cleaned = re.sub(r"(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>\"']+", redact, text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?:[a-z][a-z0-9+.-]{0,30}://|www\.)[^\s<>\"']+", redact, text, flags=re.IGNORECASE)
     # Bare domains with paths or queries are addresses too; email addresses are excluded.
     cleaned = re.sub(
         r"(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?[/?#][^\s<>\"']*",

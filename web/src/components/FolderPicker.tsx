@@ -1,5 +1,6 @@
 // Picking a folder, or a file, on this computer from a list (design 7.8): open a folder to look inside, go up, use the one
-// shown; to pick a file, choose it from the list. Only offered when the app runs on the person's own computer; the server
+// shown; to pick a file, choose it from the list. Above the home folder is the computer's top level, which lists the home
+// folder and the other drives (a USB drive, a second disk, a network share) to start down from. Only offered when the app runs on the person's own computer; the server
 // refuses to list folders otherwise.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
@@ -41,13 +42,20 @@ export function FolderPicker(props: { start?: string; files?: string[]; onPick: 
   const titleId = useId();
   const picksFile = props.files !== undefined;
   // A file already chosen starts the list in the folder it is in.
-  const [path, setPath] = useState<string | undefined>(startFolder(props.start, picksFile));
+  const [path, setPathOnly] = useState<string | undefined>(startFolder(props.start, picksFile));
+  // The top level: the home folder and the other drives. Opening any folder leaves it.
+  const [top, setTop] = useState(false);
+  const setPath = (next: string | undefined) => {
+    setTop(false);
+    setPathOnly(next);
+  };
   const folders = useQuery({
-    queryKey: ["folders", path ?? "", picksFile ? (props.files ?? []).join(",") : ""],
-    queryFn: () => api.folders(path, props.files),
+    queryKey: ["folders", top ? "" : (path ?? ""), picksFile ? (props.files ?? []).join(",") : "", top ? "top" : ""],
+    queryFn: () => api.folders(top ? undefined : path, props.files, top),
     retry: false,
   });
-  const here = folders.data?.path;
+  const atTop = !!folders.data?.top;
+  const here = folders.data ? (atTop ? ":top" : folders.data.path) : undefined;
   const heading = useRef<HTMLParagraphElement>(null);
   const moved = useRef(false);
   // After opening a folder, focus goes to the line naming where you are, so it is read out and the list is next.
@@ -103,7 +111,16 @@ export function FolderPicker(props: { start?: string; files?: string[]; onPick: 
           <div className="path" ref={heading} tabIndex={-1} data-folder-here="">
             <nav aria-label={t("folders.crumbs")}>
               <ol className="crumbs">
-                {(folders.data.trail ?? []).map((step, i, all) => (
+                <li key=":top">
+                  {atTop ? (
+                    <span aria-current="location">{t("folders.computer")}</span>
+                  ) : (
+                    <button type="button" className="link-button" onClick={() => setTop(true)}>
+                      {t("folders.computer")}
+                    </button>
+                  )}
+                </li>
+                {(atTop ? [] : (folders.data.trail ?? [])).map((step, i, all) => (
                   <li key={step.path}>
                     {i === all.length - 1 ? (
                       <span aria-current="location">{step.home ? t("folders.home") : step.name}</span>
@@ -118,11 +135,12 @@ export function FolderPicker(props: { start?: string; files?: string[]; onPick: 
             </nav>
           </div>
           <Actions align="end">
-            <Button disabled={!folders.data.parent} onClick={() => setPath(folders.data?.parent ?? undefined)}>
+            {/* Up from the first step of the way down is the top level, where the other drives are. */}
+            <Button disabled={atTop} onClick={() => (folders.data?.parent ? setPath(folders.data.parent) : setTop(true))}>
               {t("folders.up")}
             </Button>
             {!picksFile && (
-              <Button onClick={() => setNaming(true)} disabled={naming}>
+              <Button onClick={() => setNaming(true)} disabled={naming || atTop}>
                 {t("folders.new")}
               </Button>
             )}
@@ -156,7 +174,17 @@ export function FolderPicker(props: { start?: string; files?: string[]; onPick: 
               )}
             </form>
           )}
-          {folders.data.folders.length === 0 && (!picksFile || (folders.data.files ?? []).length === 0) ? (
+          {atTop ? (
+            <ul className="folder-list" aria-label={t("folders.places")} data-folder-places="">
+              {(folders.data.places ?? []).map((place) => (
+                <li key={`place:${place.path}`}>
+                  <button type="button" className="link-button" onClick={() => setPath(place.path)}>
+                    {place.home ? t("folders.home") : place.name}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : folders.data.folders.length === 0 && (!picksFile || (folders.data.files ?? []).length === 0) ? (
             <EmptyState text={t(picksFile ? "folders.no_files" : "folders.none")} />
           ) : (
             <ul className="folder-list">
@@ -184,7 +212,7 @@ export function FolderPicker(props: { start?: string; files?: string[]; onPick: 
           {t("action.cancel")}
         </Button>
         {!picksFile && (
-          <Button variant="primary" disabled={!folders.data} onClick={() => folders.data && props.onPick(folders.data.path)}>
+          <Button variant="primary" disabled={!folders.data || atTop} onClick={() => folders.data && !atTop && props.onPick(folders.data.path)}>
             {t("folders.use")}
           </Button>
         )}

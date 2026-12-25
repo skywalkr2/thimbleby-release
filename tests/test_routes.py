@@ -81,18 +81,6 @@ def test_an_empty_hand_in_is_refused(api):
     assert client.post(f"{base}/handin", json={"note": "", "pasted": "  "}).status_code == 409
 
 
-def test_looks_good_then_reopen(api):
-    client, base, worker = api
-    item = hand_in_case(client, base, worker, "close-action")
-    cs = item["changeset"]["id"]
-    assert client.post(f"{base}/changesets/{cs}/looks-good").status_code == 200
-    after = next(i for i in client.get(f"{base}/changes").json() if i["id"] == item["id"])
-    assert after["state"] == "done" and after["changeset"]["reviewed"]
-    client.post(f"{base}/changesets/{cs}/reopen")
-    again = next(i for i in client.get(f"{base}/changes").json() if i["id"] == item["id"])
-    assert again["state"] == "review" and not again["changeset"]["reviewed"]
-
-
 def test_undo_restores_the_records(api):
     client, base, worker = api
     item = hand_in_case(client, base, worker, "close-action")
@@ -225,7 +213,6 @@ def test_answering_a_question(api):
     stored = client.app.state.store.read().get("question", q["id"])
     assert stored.data["status"] == "answered"
     assert client.post(f"{base}/questions/Q-999/answer", json={"text": "x"}).status_code == 404
-    assert client.post(f"{base}/changesets/CS-999/looks-good").status_code == 404
 
 
 def test_people_lists_everyone_by_id(api):
@@ -245,17 +232,21 @@ def test_the_openapi_schema_lists_the_routes(api):
     assert {"/api/handin", "/api/changes", "/api/followups", "/api/status"} <= set(paths)
 
 
-def test_a_shared_first_name_asks_who_and_releases_with_the_choice(api):
+def owners_of(client, action):
+    return [o["person"] for o in client.app.state.store.read().get("action", action).data["owners"]]
+
+
+def test_a_shared_first_name_asks_who_and_the_choice_goes_on_the_to_do(api):
     client, base, worker = api
     item = hand_in_case(client, base, worker, "shared-first-name")
-    held = next(o for o in item["changeset"]["ops"] if o["status"] == "held")
-    ask = held["ask"]
+    asking = next(o for o in item["changeset"]["ops"] if o["ask"])
+    assert asking["status"] == "applied"  # the to-do is made, with who does it left open
+    ask = asking["ask"]
     assert ask["about"] == "held-op" and ask["name"] and len(ask["options"]) == 2
     choice = ask["options"][0]["id"]
-    url = f"{base}/changesets/{item['changeset']['id']}/ops/{held['index']}/release"
+    url = f"{base}/changesets/{item['changeset']['id']}/ops/{asking['index']}/release"
     assert client.post(url, json={"person": choice}).status_code == 200
-    after = client.get(f"{base}/changes/{item['id']}").json()
-    assert after["changeset"]["ops"][held["index"]]["status"] == "applied"
+    assert owners_of(client, asking["record"]["id"]) == [choice]
 
 
 def test_a_source_shows_the_pasted_text(api):
@@ -287,15 +278,15 @@ def test_mark_sent_can_be_undone(api):
     assert after["to_send"] == before["to_send"] and after["message"] == before["message"]
 
 
-def test_answering_a_who_question_releases_the_item(api):
+def test_answering_a_who_question_fills_the_item(api):
     client, base, worker = api
     item = hand_in_case(client, base, worker, "shared-first-name")
-    held = next(o for o in item["changeset"]["ops"] if o["status"] == "held")
-    url = f"{base}/questions/{held['ask']['id']}/answer"
+    asking = next(o for o in item["changeset"]["ops"] if o["ask"])
+    choice = asking["ask"]["options"][1]["id"]
+    url = f"{base}/questions/{asking['ask']['id']}/answer"
     assert client.post(url, json={"text": "no"}).status_code == 422
-    assert client.post(url, json={"person": held["ask"]["options"][1]["id"]}).status_code == 200
-    after = client.get(f"{base}/changes/{item['id']}").json()
-    assert after["changeset"]["ops"][held["index"]]["status"] == "applied"
+    assert client.post(url, json={"person": choice}).status_code == 200
+    assert owners_of(client, asking["record"]["id"]) == [choice]
 
 
 def test_the_pm_marks_an_action_done_and_back(api):
@@ -312,7 +303,7 @@ def test_a_stopped_request_can_be_tried_again(api):
     from engine.ai.task import AiError
 
     def fail(task):
-        raise AiError("auth", "the key was refused")
+        raise AiError("timeout", "nothing came from the service for 90 seconds")  # stops at once, never retried
 
     set_responder(fail)
     req = client.post(f"{base}/handin", json={"note": "file this"}).json()["request"]
@@ -330,7 +321,7 @@ def _stopped_request(client, base, worker):
     from engine.ai.task import AiError
 
     def fail(task):
-        raise AiError("auth", "the key was refused")
+        raise AiError("timeout", "nothing came from the service for 90 seconds")  # stops at once, never retried
 
     set_responder(fail)
     req = client.post(f"{base}/handin", json={"note": "file this"}).json()["request"]
@@ -373,13 +364,22 @@ def test_a_stopped_request_can_be_dismissed_and_put_back(api):
     assert client.post(f"{base}/requests/{req}/retry").status_code == 200
 
 
-def test_a_request_that_is_not_stopped_cannot_be_dismissed(api):
+def test_a_queued_request_can_be_dismissed_and_one_the_assistant_is_running_cannot(api):
+    from engine.dispatcher import _set
+
     client, base, worker = api
     req = client.post(f"{base}/handin", json={"note": "file this"}).json()["request"]
     # Work in progress is not listed on What changed, so the version is read from the record.
     assert req not in [i["id"] for i in client.get(f"{base}/changes").json()]
     record = worker.store.read().get("request", req)
     assert record.data["state"] == "queued"
+    # Still waiting its turn: it can be set aside before it runs (S-1545), and put back.
+    gone = client.post(f"{base}/requests/{req}/dismiss", json={"read_version": record.version})
+    assert gone.status_code == 200
+    back = client.post(f"{base}/requests/{req}/undismiss", json={"read_version": gone.json()["version"]})
+    assert back.status_code == 200 and worker.store.read().get("request", req).data["state"] == "queued"
+    _set(worker.store, req, state="running")
+    record = worker.store.read().get("request", req)
     assert client.post(f"{base}/requests/{req}/dismiss", json={"read_version": record.version}).status_code == 409
     assert client.post(f"{base}/requests/NOPE-1/dismiss", json={"read_version": 1}).status_code == 404
 
@@ -401,7 +401,8 @@ def test_a_reply_is_handed_in_against_its_question_and_closes_it(api):
 def test_people_can_be_added_renamed_and_removed_when_unused(api):
     client, base, _ = api
     new = client.post(f"{base}/people", json={"full_name": "Pat Example", "role": "Proofreader"}).json()["id"]
-    twin = client.post(f"{base}/people", json={"full_name": "pat example"})
+    assert client.post(f"{base}/people", json={"full_name": "pat example"}).status_code == 409  # said, not added
+    twin = client.post(f"{base}/people", json={"full_name": "pat example", "distinct": True})
     assert twin.status_code == 200 and twin.json()["id"] != new  # a name never settles who someone is
     assert client.post(f"{base}/people/{twin.json()['id']}/remove").status_code == 200
     assert client.post(f"{base}/people/{new}", json={"full_name": "Pat Sample"}).status_code == 200

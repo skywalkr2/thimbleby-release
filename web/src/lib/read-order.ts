@@ -8,6 +8,7 @@ export const FIRST_SCREEN_PATHS: ReadonlySet<string> = new Set([
   "today/queue",
   "plugin-today",
   "watch/account-health",
+  "reminders/where",
   "stages/records",
   "stages/ready",
   "stages/requests",

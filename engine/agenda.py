@@ -82,7 +82,7 @@ def add(tx: Any, op: Any, w: Any, *, by: str | None, at: str) -> tuple[str, str]
 
 
 def named_meeting(
-    view: Any, phrase: str, today: date, here: Any = None, sides: frozenset[str] | None = None, cfg: Any = None
+    view: Any, phrase: str, today: date, here: Any, sides: frozenset[str] | None = None, cfg: Any = None
 ) -> tuple[str, str] | None:
     """The one meeting the words name, as its kind and id: a calendar entry still ahead whose title they hold, else a
     series whose title they hold (and no calendar entry did). None when they name none or several. With the item's

@@ -71,7 +71,9 @@ def test_an_answer_that_merely_mentions_a_limit_is_still_an_answer(tmp_path):
     assert result.text.startswith("The vendor's usage limit")
 
 
-def test_three_runs_of_a_job_with_no_network_leave_the_add_on_on(tmp_path):
+@pytest.mark.parametrize("kind", ["offline", "certificate"])
+def test_three_runs_of_a_job_with_no_network_leave_the_add_on_on(tmp_path, kind):
+    """Nor does a certificate this computer doesn't trust, which is what a hotel or cafe's sign-in page shows."""
     from dataclasses import replace
 
     from engine.connectors import ConnectorError
@@ -82,7 +84,7 @@ def test_three_runs_of_a_job_with_no_network_leave_the_add_on_on(tmp_path):
         registrar = store.plugins.registrars["p18"]
 
         def no_network(context):
-            raise ConnectorError("offline", "couldn't connect")
+            raise ConnectorError(kind, "couldn't connect")
 
         registrar.jobs["p18/tidy"] = replace(registrar.jobs["p18/tidy"], run=no_network)
         limit = store.plugins.cfg.workspace.plugins.failures_before_off

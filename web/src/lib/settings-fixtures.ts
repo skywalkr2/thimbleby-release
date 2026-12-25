@@ -25,13 +25,16 @@ export function settingItem(key: string, extra: Partial<S["SettingItem"]> = {}):
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? "") === JSON.stringify(b ?? "");
 
-export function fakeSettings(items: S["SettingItem"][], extra: Record<string, (body: unknown) => unknown> = {}) {
+/** `hold`, when given, is waited for before a save is answered, so a test can act while one is on its way. `calls.elsewhere` changes a
+ * setting as another window would: the value and the fingerprint move on, and this screen isn't told. */
+export function fakeSettings(items: S["SettingItem"][], extra: Record<string, (body: unknown) => unknown> = {}, hold?: () => Promise<unknown>) {
   let n = 1;
   const state = items.map((i) => ({ ...i }));
-  return fakeApi({
-    "GET settings": () => ({ fingerprint: `fp-${n}`, items: state }),
+  const calls = fakeApi({
+    "GET settings": () => ({ fingerprint: `fp-${n}`, items: state.map((i) => ({ ...i })) }),
     ...extra,
-    "POST settings": (body) => {
+    "POST settings": async (body) => {
+      if (hold) await hold();
       const sent = body as S["SettingsSave"];
       if (sent.fingerprint !== `fp-${n}`) return new Refuse(409, "The settings changed since you opened them. Look again, then save.");
       const changes: S["SettingChangeView"][] = [];
@@ -46,5 +49,12 @@ export function fakeSettings(items: S["SettingItem"][], extra: Record<string, (b
       n += 1;
       return { changes, fingerprint: `fp-${n}`, needs_restart: false };
     },
+  });
+  return Object.assign(calls, {
+    elsewhere: (key: string, value: unknown) => {
+      state.find((i) => i.key === key)!.value = value;
+      n += 1;
+    },
+    value: (key: string) => state.find((i) => i.key === key)!.value,
   });
 }

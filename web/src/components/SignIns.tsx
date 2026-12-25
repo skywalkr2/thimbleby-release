@@ -6,7 +6,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Heading } from "react-aria-components";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
-import { SIGNED_OUT_READS, NO_RECORD_ACTS, useAct } from "../lib/act";
+import { NO_RECORD_ACTS, useAct } from "../lib/act";
+import { useSignOut } from "../lib/sign-out";
 import { problemText } from "../lib/problem";
 import { useSignInWindow } from "../lib/sign-in-window";
 import { useToasts } from "../lib/toasts";
@@ -16,6 +17,7 @@ import { LoadFailed } from "../ui/LoadFailed";
 import { ModalPanel, DialogFooter, restoreFocus } from "./ModalPanel";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { SafeLink } from "./SafeText";
+import { SignInWaiting } from "./SignInWaiting";
 import { useFocusAfterRender } from "../lib/focus-after-render";
 import { Button } from "../ui/Button";
 import { FormField } from "../ui/FormField";
@@ -29,6 +31,7 @@ import { Skeleton } from "../ui/Skeleton";
 import { ItemList, Item } from "../ui/ItemList";
 import { StateMark, needsYou, type StateTone } from "../ui/StateMark";
 import { refreshEverything, useWrite } from "../lib/write";
+import { undone } from "../lib/undo-outcome";
 type SignIn = S["SignInView"];
 type Account = S["SignInAccount"];
 
@@ -38,6 +41,8 @@ export const addonOfSignIn = (name: string): string | null => (name.includes("/"
 export function SignIns(props: {
   /** Where an account's own line is drawn: in this row (the default), or not at all because the screen draws each account as a card. */
   accountsIn?: "row" | "cards";
+  /** The accounts are already shown as cards, so this block (to sign in to another) is one closed line that opens. */
+  folded?: boolean;
   onOpenAddons: () => void;
   /** Opens the form that adds a source, on the kinds of this add-on (null: all kinds). */
   onChooseSource: (plugin: string | null, kind?: string, account?: string) => void;
@@ -64,17 +69,33 @@ export function SignIns(props: {
       </section>
     );
   }
-  return (
-    <section className={["panel-section", props.accountsIn === "cards" ? "connections-accounts" : ""].filter(Boolean).join(" ")} aria-labelledby="sign-ins-title">
-      <div className="heading">
-        <h3 id="sign-ins-title">{t("sign_in.title")}</h3>
-      </div>
+  const list = (
+    <>
       <p className="hint">{t("sign_in.intro")}</p>
       <RowList>
         {signIns.data.map((item) => (
           <SignInRow key={item.name} item={item} accountsIn={props.accountsIn} onChooseSource={props.onChooseSource} />
         ))}
       </RowList>
+    </>
+  );
+  const classes = ["panel-section", props.accountsIn === "cards" ? "connections-accounts" : ""].filter(Boolean).join(" ");
+  if (props.folded) {
+    return (
+      <section className={classes} aria-labelledby="sign-ins-title">
+        <details className="more-options">
+          <summary id="sign-ins-title">{t("sign_in.folded")}</summary>
+          {list}
+        </details>
+      </section>
+    );
+  }
+  return (
+    <section className={classes} aria-labelledby="sign-ins-title">
+      <div className="heading">
+        <h3 id="sign-ins-title">{t("sign_in.title")}</h3>
+      </div>
+      {list}
     </section>
   );
 }
@@ -84,6 +105,7 @@ export function SignIns(props: {
 export function SignInRow(props: { item: SignIn; accountsIn?: "row" | "cards"; onChooseSource: (plugin: string | null, kind?: string, account?: string) => void }) {
   const { t } = useWords();
   const act = useAct();
+  const leave = useSignOut();
   const [signingOut, setSigningOut] = useState(false);
   const [outProblem, setOutProblem] = useState("");
   // Signing out is asked about first: it ends reading and acting, and nothing can bring it back but signing in again.
@@ -98,7 +120,8 @@ export function SignInRow(props: { item: SignIn; accountsIn?: "row" | "cards"; o
   const base = `sign-in-${item.name.replace(/[^A-Za-z0-9_-]/g, "-")}`;
   const signedIn = item.status === "signed_in";
 
-  const { start, phase, busy: starting, problem: startProblem, refreshed } = useSignInWindow(item.name);
+  const flow = useSignInWindow(item.name);
+  const { start, phase, busy: starting, problem: startProblem, refreshed } = flow;
   // The window that was opened says how it went: every list of what is signed in reads again, and the person is told, so a
   // window that closes itself (a service that signs in at once) is never left without a word.
   useEffect(() => {
@@ -115,28 +138,21 @@ export function SignInRow(props: { item: SignIn; accountsIn?: "row" | "cards"; o
   const signOut = async () => {
     setSigningOut(true);
     setOutProblem("");
-    await act(
-      () => api.signOut(item.name),
-      () => ({ message: t("sign_in.signed_out_toast", { label: item.label }) }),
-      undefined,
-      SIGNED_OUT_READS,
-    );
+    await leave({ name: item.name, service: item.label });
     setSigningOut(false);
   };
 
   // A service that names its accounts lists each one with its own Sign out; signing in again adds another.
   const several = Boolean(item.several);
   const accounts = several ? (item.accounts ?? []) : [];
+  // Signing in again to the one account a sign-in holds names its address, so the service is asked for what that account
+  // had (sending, while acting is on for it) and another account answering is refused rather than kept.
+  const only = (item.accounts ?? []).length === 1 ? ((item.accounts ?? [])[0].address ?? undefined) : undefined;
   const signOutAccount = async (a: Account) => {
     setSigningOut(true);
     setOutProblem("");
     const who = a.address ?? t("sign_in.account_unnamed");
-    await act(
-      () => api.signOut(item.name, a.key),
-      () => ({ message: t("sign_in.signed_out_account_toast", { account: who, label: item.label }) }),
-      undefined,
-      SIGNED_OUT_READS,
-    );
+    await leave({ name: item.name, service: item.label, key: a.key, account: who });
     setSigningOut(false);
   };
 
@@ -187,7 +203,7 @@ export function SignInRow(props: { item: SignIn; accountsIn?: "row" | "cards"; o
       () => api.setAsideSignInApp(item.name),
       () => ({
         message: t("sign_in.own.stopped_toast", { label: item.label }),
-        undo: () => api.bringBackSignInApp(item.name),
+        undo: () => undone(api.bringBackSignInApp(item.name)),
       }),
     );
   const bringBack = () =>
@@ -195,7 +211,7 @@ export function SignInRow(props: { item: SignIn; accountsIn?: "row" | "cards"; o
       () => api.bringBackSignInApp(item.name),
       () => ({
         message: t("sign_in.own.brought_back_toast", { label: item.label }),
-        undo: () => api.setAsideSignInApp(item.name),
+        undo: () => undone(api.setAsideSignInApp(item.name)),
       }),
     );
 
@@ -215,7 +231,7 @@ export function SignInRow(props: { item: SignIn; accountsIn?: "row" | "cards"; o
   }
   if (signedIn && !several) {
     actions.push({ id: "sign-out", label: t("sign_in.sign_out"), run: () => askToSignOut(null), disabled: held });
-    actions.push({ id: "sign-in-again", label: t("sign_in.sign_in_again"), run: () => void start(), disabled: held || !item.ready });
+    actions.push({ id: "sign-in-again", label: t("sign_in.sign_in_again"), run: () => void start(only), disabled: held || !item.ready });
   }
   if (item.can_paste && !formOpen && !pasted && (item.app === "add-on" || item.app === "none")) {
     actions.push({ id: "use-own", label: t("sign_in.own.use"), run: openForm, disabled: held });
@@ -270,7 +286,7 @@ export function SignInRow(props: { item: SignIn; accountsIn?: "row" | "cards"; o
               ? startReading()
               : signedIn
                 ? props.onChooseSource(addonOfSignIn(item.name), undefined, chooseAt)
-                : void start()
+                : void start(again ? only : undefined)
           }
         >
           {label}
@@ -278,6 +294,7 @@ export function SignInRow(props: { item: SignIn; accountsIn?: "row" | "cards"; o
       }
       menu={<RowMenu label={item.label} actions={actions} buttonId={menuId} />}
     >
+          <SignInWaiting flow={flow} label={item.label} />
           {accounts.length > 0 && props.accountsIn !== "cards" && (
             <ItemList aria-label={t("sign_in.accounts")}>
               {accounts.map((a) => {
@@ -295,7 +312,7 @@ export function SignInRow(props: { item: SignIn; accountsIn?: "row" | "cards"; o
                         <Button variant="quiet"
                           disabled={held || !item.ready}
                           aria-label={t("sign_in.sign_in_again_account", { account: who })}
-                          onClick={() => void start()}
+                          onClick={() => void start(a.address ?? undefined)}
                         >
                           {t("sign_in.sign_in_again")}
                         </Button>
@@ -351,7 +368,7 @@ export function SignInRow(props: { item: SignIn; accountsIn?: "row" | "cards"; o
                   disabled={held || !item.ready}
                   aria-label={t("sign_in.sign_in_again_named", { label: item.label })}
                   aria-describedby={`${base}-missing`}
-                  onClick={() => void start()}
+                  onClick={() => void start(only)}
                 >
                   {t("sign_in.sign_in_again")}
                 </Button>

@@ -86,11 +86,16 @@ def world(tmp_path, monkeypatch):
     def service(request):
         if request.url.path == "/me":
             token = request.headers["authorization"].removeprefix("Bearer tok-")
+            if token == "nameless":
+                return httpx.Response(401, json={"error": "invalid_token"})
             return httpx.Response(200, json={"mail": address_of(token)})
         form = parse_qs(request.content.decode())
         if form["grant_type"] == ["authorization_code"]:
             code = form["code"][0]
-            return httpx.Response(200, json={"access_token": f"tok-{code}", "expires_in": 3600, "refresh_token": "r"})
+            answer = {"access_token": f"tok-{code}", "expires_in": 3600, "refresh_token": "r"}
+            if code.endswith("7"):  # the service sends no renewal credential when the person already allowed the app
+                del answer["refresh_token"]
+            return httpx.Response(200, json=answer)
         return httpx.Response(400, json={"error": "invalid_grant"})
 
     monkeypatch.setattr(engine.net, "TRANSPORT", httpx.MockTransport(service))
@@ -388,3 +393,70 @@ def test_every_client_built_for_one_account_shares_its_gate_and_another_account_
     finally:
         store.close()
         gate.reset()
+
+
+def test_a_sign_in_whose_account_name_cant_be_read_is_not_kept_and_never_replaces_another_account(world):
+    ws, c, api = world
+    sign_in(c, api, "alice")
+    before = sorted(p.name for p in KEYS(ws).glob("*.json"))
+    answer = landing_of(c, api, "nameless")
+    assert "sign_in=failed" in answer and "error=unnamed" in answer
+    assert sorted(p.name for p in KEYS(ws).glob("*.json")) == before, "nothing was kept for the unnamed sign-in"
+
+
+def test_an_unnamed_account_already_kept_is_not_deleted_by_a_named_one(world):
+    ws, c, api = world
+    folder = KEYS(ws)
+    sign_in(c, api, "alice")
+    unnamed = folder / (next(folder.glob("*--*.json")).name.split("--")[0] + ".json")
+    unnamed.write_text(json.dumps({"access_token": "tok-old", "expires_at": 9e9, "refresh_token": "other"}))
+    sign_in(c, api, "bob")
+    assert unnamed.exists(), "a named account never deletes a different unnamed one"
+
+
+def test_signing_in_again_with_no_new_renewal_credential_keeps_the_earlier_one_of_the_same_app(world):
+    ws, c, api = world
+    sign_in(c, api, "alice")
+    (path,) = KEYS(ws).glob("*--*.json")
+    first = json.loads(path.read_text())
+    first["refresh_expires_at"] = 5e9
+    path.write_text(json.dumps(first))
+    sign_in(c, api, "alice7")
+    again = json.loads(path.read_text())
+    assert again["access_token"] == "tok-alice7"
+    assert again["refresh_token"] == "r" and again["refresh_expires_at"] == 5e9
+
+
+def test_a_renewal_credential_made_for_another_app_registration_is_not_carried_over(world):
+    ws, c, api = world
+    sign_in(c, api, "alice")
+    (path,) = KEYS(ws).glob("*--*.json")
+    other = json.loads(path.read_text())
+    other["client_id"] = "some-other-app"
+    path.write_text(json.dumps(other))
+    sign_in(c, api, "alice7")
+    assert json.loads(path.read_text())["refresh_token"] is None
+
+
+def test_signing_in_again_after_a_renewal_keeps_the_renewal_credential(world):
+    """Re-check 5, item 5: the account renews once (the service rotates its renewal credential to "r1"), then the
+    person signs in again and the service sends no new renewal credential; "r1" is kept, so it still renews an hour
+    later."""
+    ws, c, api = world
+    sign_in(c, api, "alice")
+    s = flow.SignIn("p18", "p18/service", "The service", f"{AUTH}/authorize", f"{AUTH}/token", ("read",), "client-id")
+    (path,) = KEYS(ws).glob("*--*.json")
+    first = json.loads(path.read_text())
+
+    class Renewing:
+        def post(self, url, data):
+            assert data["refresh_token"] == "r" and data["client_id"] == "app-123"
+            return httpx.Response(200, json={"access_token": "renewed", "expires_in": 3600, "refresh_token": "r1"})
+
+    later = float(first["expires_at"]) + 1
+    assert flow.access_token(KEYS(ws), s, Renewing(), "app-123", None, now=later, account=ALICE) == "renewed"
+    renewed = json.loads(path.read_text())
+    assert renewed["refresh_token"] == "r1" and renewed["client_id"] == "app-123"
+    sign_in(c, api, "alice7")
+    again = json.loads(path.read_text())
+    assert again["access_token"] == "tok-alice7" and again["refresh_token"] == "r1"

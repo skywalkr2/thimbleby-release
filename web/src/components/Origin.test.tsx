@@ -66,7 +66,7 @@ test("an action whose input has an address links to the page, with its real doma
     "GET people": () => [],
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = (await screen.findByText("Approve the proof")).closest("li") as HTMLElement;
   const link = within(row).getByRole("link", { name: "Where it came from" });
   expect(link).toHaveAttribute("href", PAGE);
@@ -101,7 +101,7 @@ test("an item with only a change opens What changed on that change when this scr
     "GET people": () => [],
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = (await screen.findByText("Approve the proof")).closest("li") as HTMLElement;
   await user.click(within(row).getByRole("button", { name: "Where it came from" }));
   expect(window.location.hash).toBe("#work/changed");
@@ -111,7 +111,7 @@ test("an item with no origin shows no link", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET followups": () => theirs([sentAction()]), "GET people": () => [] });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await screen.findByText("Approve the proof");
   expect(screen.queryByText("Where it came from")).toBeNull();
 });

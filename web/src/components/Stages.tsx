@@ -20,7 +20,7 @@ import { useActionReview } from "./ActionReview";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { SafeText } from "./SafeText";
 import { StagesBoard } from "./StagesBoard";
-import { History, WaitingLine } from "./StageParts";
+import { BlockingReason, History, WaitingLine } from "./StageParts";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Skeleton } from "../ui/Skeleton";
 import { Button } from "../ui/Button";
@@ -103,7 +103,8 @@ export function Stages() {
       ) : (
         [...groups].map(([kind, views]) => (
           <section key={kind} className="panel-section" aria-labelledby={`stages-${kind}`}>
-            <div className="heading">
+            {/* A lone group with no name of its own ("Other items") would head the whole page with nothing to tell it from: it is kept for a screen reader only. */}
+            <div className={groups.size === 1 && kindWords(kind) === t("stages.group.other") ? "sr" : "heading"}>
               <h2 id={`stages-${kind}`}>{kindWords(kind)}</h2>
             </div>
             {shown === "board" ? (
@@ -195,7 +196,7 @@ function StageRow(props: { view: StageView; waiting: StageRequest[] }) {
               <ItemList>
                 {failed.map((c) => (
                   <Item single key={c.id}>
-                    <SafeText text={c.reason} />
+                    <BlockingReason reason={c.reason} view={view} />
                   </Item>
                 ))}
               </ItemList>

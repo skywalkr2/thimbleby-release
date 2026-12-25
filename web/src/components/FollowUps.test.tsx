@@ -7,6 +7,7 @@ import { nextMonday } from "../lib/dates";
 import { FILTER_BAR_MIN, setFilterBarMin } from "../lib/filterbar";
 import { besidePane, fakeApi, Refuse, renderApp, snapshotOf } from "../test-utils";
 import { reveal } from "../lib/reveal";
+import { setSideChoice } from "../lib/sides";
 import { onPasteIt, type PasteIt } from "../lib/paste-it";
 import { DecisionRow, FollowUps } from "./FollowUps";
 
@@ -24,20 +25,12 @@ const findInPlace = async () => {
   await screen.findByRole("heading", { name: /./, level: 2 });
   return document.querySelector<HTMLElement>("[data-in-place]")!;
 };
-/** The exact-send check: every recipient and address read before Mark sent. */
-const tickCheck = async (user: ReturnType<typeof userEvent.setup>, within_?: HTMLElement) => {
-  const boxes = within_ ? within(within_).getAllByRole("checkbox", { name: "I checked every recipient and address" }) : await screen.findAllByRole("checkbox", { name: "I checked every recipient and address" });
-  // Idempotent: a message that is already checked stays checked.
-  if (!(boxes[0] as HTMLInputElement).checked) await user.click(boxes[0]);
-};
-
-const OWN = "Open your own commitments, decisions and questions";
+const OWN = "See your own to-dos";
 
 /** The Copy under the message box: the last of the identical buttons on the screen (the line's and the detail's come first). */
 const underBox = () => screen.getAllByRole("button", { name: "Copy message" }).at(-1)!;
-/** Copy waits for the exact-send check (S-0956): tick it for the words on screen, then press the Copy under the box. */
+/** Press the Copy under the box. */
 const copyChecked = async (user: ReturnType<typeof userEvent.setup>) => {
-  await tickCheck(user);
   await user.click(underBox());
 };
 
@@ -178,7 +171,6 @@ test("a message whose questions use another side's information is withheld until
   await waitFor(() => expect(calls.filter((c) => c.route === "POST followups/PER-2/allow-sides")).toHaveLength(1));
   // Allowing it does not copy it: the recipient-and-address check is still the person's to tick (S-0956).
   await waitFor(async () => {
-    await tickCheck(user);
     expect(underBox()).toBeEnabled();
   });
 });
@@ -190,7 +182,6 @@ test("a message that only mentions the assistant's name shows a warning and can 
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   expect((await screen.findByText(warning)).closest('[role="alert"]')).toBeNull();
-  await tickCheck(user);
   expect(underBox()).toBeEnabled();
   expect(posts(calls)).toHaveLength(0);
 });
@@ -205,7 +196,7 @@ test("a to-do the person is outside the limit of is left out of their message, a
   expect(within(pane).getByText("Left out of every message to Robin Sample: Check the print run. It is limited to Pat Example, Lee Sample.")).toBeInTheDocument();
 });
 
-test("a message with many items lists the first six above its box and says Show N more for the rest; the box has no resize handle", async () => {
+test("a message with many items is its box and its menu; the items are listed once, in the box, and the list above it is for a screen reader only (S-1440)", async () => {
   const user = userEvent.setup();
   const many = Array.from({ length: 9 }, (_, i) => ({ ...sections[1].actions[0], id: `ACT-M${i}`, text: `Item number ${i}`, due: null }));
   fakeApi({ ...markSentRoutes, "GET followups": () => [sections[0], { ...sections[1], actions: many }, sections[2]] });
@@ -213,13 +204,12 @@ test("a message with many items lists the first six above its box and says Show 
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   const pane = await findPane();
   const list = within(pane).getByRole("list", { name: "In this message" });
-  // One question and nine to-dos are in the message: five to-dos fill the six places, four more are one press away.
-  expect(within(list).getAllByRole("listitem")).toHaveLength(6);
-  const more = within(pane).getByRole("button", { name: "Show 4 more" });
-  await user.click(more);
+  expect(list).toHaveClass("visually-hidden");
+  // Nobody sees this list, so nothing in it takes the cursor: a title long enough to be cut would (S-1985).
+  expect(list.querySelector("a, button, input, [tabindex], [data-clamp]")).toBeNull();
+  // One question and nine to-dos, none left behind a "Show more".
   expect(within(list).getAllByRole("listitem")).toHaveLength(10);
   expect(within(pane).queryByRole("button", { name: /^Show \d+ more$/ })).toBeNull();
-  // The label of the list is for a screen reader only.
   expect(within(pane).queryByText("In this message")).toBeNull();
 });
 
@@ -265,52 +255,32 @@ test("the menu's Copy as plain text puts only the plain text on the clipboard, a
   const user = userEvent.setup();
   fakeApi(markSentRoutes);
   const rich = (await richCopies()) as unknown as { read: () => Promise<Record<string, string>[]> };
-  const plain = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
-  await tickCheck(user);
   await user.click(screen.getByRole("button", { name: "More actions for Robin Sample" }));
   await user.click(await screen.findByRole("menuitem", { name: "Copy as plain text" }));
-  await waitFor(() => expect(plain).toHaveBeenCalledWith(sections[1].message));
-  expect(await rich.read()).toHaveLength(0);
+  // The copy waits for the server's check, so it is one clipboard item started inside the click, with the plain text alone.
   expect(await screen.findByText("Copied as plain text")).toBeInTheDocument();
+  expect(await rich.read()).toEqual([{ "text/plain": sections[1].message }]);
   expect(screen.getAllByRole("button", { name: "I've sent it" }).length).toBeGreaterThan(0);
 });
 
 
-test("the person's own to-dos are one plain line under Waiting on them that opens To-dos, with no You group and no list of them", async () => {
+test("Waiting on them holds only what the person waits for from others: their own to-dos are not there, not as a link and not as a count (S-1440)", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET followups": () => sections, "GET people": () => [] });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
-  const link = await screen.findByRole("link", { name: OWN });
-  const line = link.closest("[data-own-todos]")!;
-  expect(line).toHaveTextContent("1 to-do of yours");
-  expect(link).toHaveAttribute("href", expect.stringMatching(/#work\/open$/));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
+  expect(await screen.findByText(/You're not waiting for any replies/)).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: OWN })).toBeNull();
+  expect(screen.queryByText(/to-dos? of yours/)).toBeNull();
   // Follow-ups lists other people only: no You group, the to-do itself is not listed here, with no button or menu either.
   expect(screen.queryByRole("listitem", { name: "You" })).toBeNull();
   expect(screen.queryByRole("button", { name: /^You/ })).toBeNull();
   expect(screen.queryByText("Approve the proof")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "To send" }));
+  await user.click(screen.getByRole("button", { name: /^To send/ }));
   // The list holds only the other people, and the pane opens on the first of them.
   expect(screen.getByRole("listitem", { name: "Robin Sample" })).toHaveAttribute("aria-current", "true");
-});
-
-test("the own to-dos line counts decisions and questions put to the person too, and is left out when there is nothing of theirs", async () => {
-  const withAsks = structuredClone(sections);
-  const ask = (id: string, title: string, kind: string): S["FollowupQuestion"] => ({ id, title, text: "", links: [], kind, status: "open", sent: null, waiting_days: null, chase_due: false, chases: 0, about: null, options: [] });
-  withAsks[0].questions = [ask("Q-7", "Ship the proof now?", "decision"), ask("Q-8", "Which cover do you prefer?", "question")];
-  fakeApi({ "GET followups": () => withAsks, "GET people": () => [] });
-  const first = renderApp(<FollowUps />);
-  await userEvent.click(await screen.findByRole("button", { name: "Waiting on them" }));
-  expect((await screen.findByRole("link", { name: OWN })).closest("[data-own-todos]")).toHaveTextContent("1 decision · 1 question · 1 to-do of yours");
-  expect(screen.queryByText("Ship the proof now?")).toBeNull();
-  first.unmount();
-  fakeApi({ "GET followups": () => [sections[1], sections[2]], "GET people": () => [] });
-  renderApp(<FollowUps />);
-  await userEvent.click(await screen.findByRole("button", { name: "Waiting on them" }));
-  expect(screen.queryByRole("link", { name: OWN })).toBeNull();
 });
 
 test("what waits to go out is the first row chosen even when the messages are here before it", async () => {
@@ -352,7 +322,6 @@ test("after copying, the button under the box becomes Mark sent, and the line ha
   fakeApi(markSentRoutes);
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
-  await tickCheck(user);
   await user.click(within(await findPane()).getAllByRole("button", { name: "Copy message" })[0]);
   // The button under the box says it now; the line holds none and the detail's top holds only its menu.
   expect(await screen.findAllByRole("button", { name: "I've sent it" })).toHaveLength(1);
@@ -375,7 +344,6 @@ test("Mark sent records the box's text and offers Undo", async () => {
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   await user.type(screen.getByRole("textbox", { name: /Message to Robin Sample/ }), " PS");
   await copyChecked(user);
-  await tickCheck(user);
   await user.click((await screen.findAllByRole("button", { name: "I've sent it" }))[0]);
   await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(true));
   expect(calls.find((c) => c.route === "POST followups/PER-2/mark-sent")!.body).toEqual({ text: sections[1].message + " PS", held: heldCopying(sections[1].message + " PS") });
@@ -395,15 +363,72 @@ test("a double click on Copy copies once and never marks the message sent", asyn
   const calls = fakeApi(markSentRoutes);
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
-  await tickCheck(user);
   await user.dblClick(underBox());
   expect(await screen.findAllByRole("button", { name: "I've sent it" })).toHaveLength(1);
   expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(false);
   expect(screen.queryByText("Marked as sent to Robin Sample")).toBeNull();
   // A later, deliberate press is the next step.
-  await tickCheck(user);
   await user.click(screen.getAllByRole("button", { name: "I've sent it" })[0]);
   await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(true));
+});
+
+test("words typed for one person are not carried to the next person chosen", async () => {
+  const user = userEvent.setup();
+  fakeApi(markSentRoutes);
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+  await user.click(await screen.findByRole("button", { name: "More actions for Robin Sample" }));
+  await user.click(await screen.findByRole("menuitem", { name: "I've sent it" }));
+  const sent = await screen.findByRole("textbox", { name: /What you actually sent to Robin Sample/ });
+  await user.type(sent, " (typed for Robin)");
+  await user.click(screen.getByRole("button", { name: /^Tess Example/ }));
+  // Tess's own message shows, with nothing of Robin's under her name.
+  expect(await screen.findByRole("textbox", { name: /Message to Tess Example/ })).toHaveValue(sections[2].message);
+  expect(screen.queryByRole("textbox", { name: /What you actually sent/ })).toBeNull();
+  expect(screen.queryByDisplayValue(/typed for Robin/)).toBeNull();
+});
+
+test("switching the side with I've sent it open for the one person shown clears the box for the next person (S-1708)", async () => {
+  const user = userEvent.setup();
+  const onSideOf = (s: S["FollowupSection"], side: string) => ({
+    ...s,
+    questions: [],
+    actions: s.actions.length ? s.actions.map((a) => ({ ...a, side, side_name: side })) : [{ ...sections[1].actions[0], id: `ACT-${side}`, side, side_name: side }],
+  });
+  const robin = onSideOf(sections[1], "SIDE-A");
+  const tess = onSideOf(sections[2], "SIDE-B");
+  fakeApi({
+    ...markSentRoutes,
+    "GET followups": () => [robin, tess],
+    "GET setup/business": () => ({
+      business: true,
+      name: "Side A",
+      personal: "PRJ-personal",
+      sides: [
+        { project: "SIDE-A", kind: "business", name: "Side A" },
+        { project: "SIDE-B", kind: "business", name: "Side B" },
+      ],
+      chosen: "work",
+    }),
+    "GET views": () => [],
+  });
+  setSideChoice("SIDE-A");
+  try {
+    renderApp(<FollowUps />);
+    expect(await screen.findByRole("heading", { name: robin.name, level: 2 })).toBeInTheDocument();
+    expect(document.querySelector("[data-in-place]")).not.toBeNull();
+    await user.click(await screen.findByRole("button", { name: `More actions for ${robin.name}` }));
+    await user.click(await screen.findByRole("menuitem", { name: "I've sent it" }));
+    const sent = await screen.findByRole("textbox", { name: new RegExp(`What you actually sent to ${robin.name}`) });
+    await user.type(sent, " (typed for Robin)");
+    act(() => setSideChoice("SIDE-B"));
+    expect(await screen.findByRole("heading", { name: tess.name, level: 2 })).toBeInTheDocument();
+    // Nothing typed for Robin sits under Tess's name, so a Confirm can't mark Tess's items sent with Robin's words.
+    expect(screen.queryByDisplayValue(/typed for Robin/)).toBeNull();
+    expect(screen.queryByRole("textbox", { name: /What you actually sent/ })).toBeNull();
+  } finally {
+    setSideChoice("all");
+  }
 });
 
 test("the row menu's Mark sent without a copy asks what was actually sent, and marks nothing until the person confirms those words", async () => {
@@ -444,7 +469,6 @@ test("after Copy, an edit to the message returns the primary to Copy and marks n
   expect(posts(calls)).toHaveLength(0);
   // Copying again binds the new words, and Mark sent hands back exactly those.
   await copyChecked(user);
-  await tickCheck(user);
   await user.click(screen.getAllByRole("button", { name: "I've sent it" })[0]);
   await waitFor(() => expect(calls.find((c) => c.route === "POST followups/PER-2/mark-sent")?.body).toEqual({ text: sections[1].message + " PS", held: heldCopying(sections[1].message + " PS") }));
 });
@@ -456,7 +480,6 @@ test("a refused Mark sent says the message changed since it was copied and offer
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   await copyChecked(user);
-  await tickCheck(user);
   await user.click((await screen.findAllByRole("button", { name: "I've sent it" }))[0]);
   const note = await waitFor(() => {
     const found = document.querySelector<HTMLElement>("[data-copy-voided]");
@@ -488,7 +511,6 @@ test("Mark sent hands back what the message held when it was copied, not what it
   now = [versioned[0], { ...versioned[1], questions: [reworded, later], message: "Hi Robin,\n\nTwo things now.", to_send: 3 }, versioned[2]];
   await act(() => client.invalidateQueries());
   await screen.findByText("Who signs off the cover?");
-  await tickCheck(user);
   await user.click(screen.getAllByRole("button", { name: "I've sent it" })[0]);
   await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(true));
   expect(calls.find((c) => c.route === "POST followups/PER-2/mark-sent")!.body).toEqual({
@@ -507,7 +529,6 @@ test("an item that changed after the copy is asked about, and the answer marks i
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   await copyChecked(user);
-  await tickCheck(user);
   await user.click((await screen.findAllByRole("button", { name: "I've sent it" }))[0]);
   const asked = await waitFor(() => {
     const note = document.querySelector<HTMLElement>("[data-changed-since-copy]");
@@ -588,7 +609,7 @@ test("the default view hides what was already sent; Waiting on them shows it, on
   expect(await screen.findByText("Nothing left to send.")).toBeInTheDocument();
   expect(screen.queryByText("Is the index final?")).toBeNull();
   expect(screen.queryByRole("button", { name: /Copy/ })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Waiting on them" }));
+  await user.click(screen.getByRole("button", { name: /^Waiting on them/ }));
   // With one person waiting there is nothing to choose between: their name heads one line for each, in place.
   expect(await screen.findByRole("heading", { name: "Robin Sample", level: 2 })).toBeInTheDocument();
   expect(screen.queryByRole("complementary")).toBeNull();
@@ -610,27 +631,30 @@ test("with nothing on any tab, By person, By project, To send, Later and Waiting
   fakeApi({ "GET followups": () => [], "GET people": () => [], "GET acts": () => [] });
   const empty = renderApp(<FollowUps />);
   // One line says what a follow-up is for and where to go: the people, whom a follow-up is for.
-  expect(await screen.findByText("No follow-ups yet. They appear when someone else owes you an answer.")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Go to People" })).toHaveAttribute("href", expect.stringMatching(/#records\/people$/));
+  expect(await screen.findByText("A follow-up starts when you hand in a message or add a to-do for someone. It shows here until they answer.")).toBeInTheDocument();
+  // The button starts it: Hand in opens, from this page, with no trip to another screen.
+  const opened = vi.fn();
+  window.addEventListener("open-hand-in", opened);
+  await userEvent.click(screen.getByRole("button", { name: "Hand something in" }));
+  window.removeEventListener("open-hand-in", opened);
+  expect(opened).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("link", { name: OWN })).toBeNull();
-  for (const name of ["By person", "By project", "To send", "Later", "Waiting on them"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  for (const name of ["By person", "By project", "To send", "Put off", "Waiting on them"]) expect(screen.queryByRole("button", { name })).toBeNull();
   empty.unmount();
   fakeApi({ "GET followups": () => sections, "GET people": () => [], "GET acts": () => [] });
   renderApp(<FollowUps />);
   await screen.findByRole("listitem", { name: "Robin Sample" });
-  for (const name of ["To send", "Later", "Waiting on them"]) expect(screen.getByRole("button", { name })).toBeInTheDocument();
+  for (const name of ["To send", "Put off", "Waiting on them"]) expect(screen.getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
 });
 
-test("Waiting on them has its own empty state, and the own to-dos line sits under it, not under To send", async () => {
+test("Waiting on them has its own empty state, and no line about the person's own to-dos on any tab", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET followups": () => sections, "GET people": () => [] });
   renderApp(<FollowUps />);
   await screen.findByRole("listitem", { name: "Robin Sample" });
   expect(screen.queryByRole("link", { name: OWN })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Waiting on them" }));
+  await user.click(screen.getByRole("button", { name: /^Waiting on them/ }));
   expect(screen.getByText(/You're not waiting for any replies/)).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: OWN })).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "To send" }));
   expect(screen.queryByRole("link", { name: OWN })).toBeNull();
 });
 
@@ -642,7 +666,7 @@ test("a waiting question takes its reply right on its line", async () => {
     "POST questions/Q-1/reply": () => ({ request: "REQ-5", source: "SRC-5" }),
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(screen.getByRole("button", { name: "Record reply" }));
   await user.type(screen.getByRole("textbox", { name: /Robin's reply/ }), "Yes, the index is final.");
   await user.click(screen.getByRole("button", { name: "Add reply" }));
@@ -660,7 +684,7 @@ test("a reply handed in while Today waits for Start says it waits until the pers
     "POST questions/Q-1/reply": () => ({ request: "REQ-5", source: "SRC-5" }),
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(screen.getByRole("button", { name: "Record reply" }));
   await user.type(screen.getByRole("textbox", { name: /Robin's reply/ }), "Yes, the index is final.");
   await user.click(screen.getByRole("button", { name: "Add reply" }));
@@ -686,7 +710,7 @@ test("Mark their work done closes the action as the person's work and offers Und
   const user = userEvent.setup();
   const calls = fakeApi({ "GET followups": () => waitingSections(), "GET people": () => [], ...finishRoutes });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   expect(screen.queryByRole("button", { name: "Followed up" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Mark their work done" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/actions/ACT-1/finished")).toBe(true));
@@ -698,7 +722,7 @@ test("once the follow-up rule says it is time, Followed up is the primary and Ma
   const user = userEvent.setup();
   fakeApi({ "GET followups": () => chaseSections(), "GET people": () => [], ...finishRoutes });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = screen.getByText("Send the index").closest("li") as HTMLElement;
   expect(within(row).getByRole("button", { name: "Followed up" })).toBeInTheDocument();
   expect(within(row).queryByRole("button", { name: "Mark their work done" })).toBeNull();
@@ -710,7 +734,7 @@ test("Followed up records the chase, says so on the row and can be undone", asyn
   const user = userEvent.setup();
   const calls = fakeApi({ "GET followups": () => chaseSections(), "GET people": () => [], ...finishRoutes });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(screen.getByRole("button", { name: "Followed up" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/actions/ACT-1/followed-up")).toBe(true));
   expect(calls.some((c) => c.route === "POST actions/ACT-1/status")).toBe(false);
@@ -729,7 +753,7 @@ test("Followed up pressed twice fast records the chase once", async () => {
   const user = userEvent.setup();
   const calls = fakeApi({ "GET followups": () => chaseSections(), "GET people": () => [], ...finishRoutes });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const button = screen.getByRole("button", { name: "Followed up" });
   await user.dblClick(button);
   await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/actions/ACT-1/followed-up")).toBe(true));
@@ -744,7 +768,7 @@ test("a followed-up row shows when, and the menu can chase again", async () => {
   chased[0].actions[0].chase_due = false;
   const calls = fakeApi({ "GET followups": () => chased, "GET people": () => [], ...finishRoutes });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = screen.getByText("Send the index").closest("li") as HTMLElement;
   expect(row).toHaveTextContent(/followed up .*/);
   expect(row).not.toHaveTextContent(/sent .*\(/);
@@ -761,7 +785,7 @@ test("a waiting pill says how long, and says follow up in words as well as color
   waiting[0].questions[0].chase_due = true;
   fakeApi({ "GET followups": () => waiting, "GET people": () => [] });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const pane = await findInPlace();
   const calm = within(pane).getByText("waiting 3 days");
   expect(calm).toHaveAttribute("data-tone", "need");
@@ -777,7 +801,7 @@ test("one day of waiting is singular, in the pill and with follow up", async () 
   waiting[0].questions[0].chase_due = true;
   fakeApi({ "GET followups": () => waiting, "GET people": () => [] });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const pane = await findInPlace();
   expect(within(pane).getByText("waiting 1 day")).toHaveAttribute("data-tone", "need");
   expect(within(pane).getByText("waiting 1 day · follow up")).toHaveAttribute("data-tone", "danger");
@@ -791,7 +815,7 @@ test("an action on hold shows what it waits for with its old due date in the too
   waiting[0].actions[0].on_hold = "the printer's quote";
   fakeApi({ "GET followups": () => waiting, "GET people": () => [] });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = screen.getByText("Send the index").closest("li") as HTMLElement;
   const pill = within(row).getByText("Paused: the printer's quote");
   expect(pill).toHaveAttribute("title", expect.stringMatching(/^Was due .*16/));
@@ -810,7 +834,7 @@ test("Pause asks what it waits for with the cursor in the field, acts at once an
     "POST actions/ACT-1/hold/restore": () => ({ ok: "ACT-1" }),
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = screen.getByText("Send the index").closest("li") as HTMLElement;
   await user.click(within(row).getByRole("button", { name: "More actions for Send the index" }));
   await user.click(await screen.findByRole("menuitem", { name: "Pause" }));
@@ -833,7 +857,7 @@ test("Pause can take the day it comes back on, and sends it with the words", asy
     "POST actions/ACT-1/hold": () => ({ ok: "ACT-1", previous: null }),
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = screen.getByText("Send the index").closest("li") as HTMLElement;
   await user.click(within(row).getByRole("button", { name: "More actions for Send the index" }));
   await user.click(await screen.findByRole("menuitem", { name: "Pause" }));
@@ -852,7 +876,7 @@ test("Drop on an action row asks why with the cursor in the field, acts at once 
     "POST changesets/CS-9/undo": () => ({ restored: [0], skipped: [] }),
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = screen.getByText("Send the index").closest("li") as HTMLElement;
   await user.click(within(row).getByRole("button", { name: "More actions for Send the index" }));
   await user.click(await screen.findByRole("menuitem", { name: "Drop" }));
@@ -871,7 +895,7 @@ test("Escape closes the Drop form and sends nothing", async () => {
   const user = userEvent.setup();
   const calls = fakeApi({ "GET followups": () => waitingSections(), "GET people": () => [] });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(await screen.findByRole("button", { name: "More actions for Send the index" }));
   await user.click(await screen.findByRole("menuitem", { name: "Drop" }));
   const field = await screen.findByRole("textbox", { name: "Why isn't it needed?" });
@@ -892,7 +916,7 @@ test("Resume acts at once and Undo puts the old hold back", async () => {
     "POST actions/ACT-1/hold/restore": () => ({ ok: "ACT-1" }),
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = screen.getByText("Send the index").closest("li") as HTMLElement;
   await user.click(within(row).getByRole("button", { name: "More actions for Send the index" }));
   await user.click(await screen.findByRole("menuitem", { name: "Resume" }));
@@ -921,7 +945,11 @@ const tableSections: S["FollowupSection"][] = [
     to_send: 4,
   },
   sections[2],
-] as S["FollowupSection"][];
+].map((s) => ({
+  ...s,
+  questions: s.questions.map((q) => ({ ...q, outgoing: { text: q.title, project_name: q.project_name ?? "", links: q.links } })),
+  actions: s.actions.map((a) => ({ ...a, outgoing: { text: a.text, project_name: a.project_name, links: a.links ?? [] } })),
+})) as S["FollowupSection"][];
 
 const tableRoutes = { ...markSentRoutes, "GET followups": () => tableSections };
 
@@ -944,14 +972,25 @@ test("the message is what shows first; the table is one choice in the person's m
   expect(screen.queryByRole("menuitem", { name: "Show as a message" })).toBeNull();
 });
 
+test("the table says when a value was left out, and a message held back is not copied as a table either", async () => {
+  const user = userEvent.setup();
+  const held = "This names another client.";
+  fakeApi({ ...tableRoutes, "GET followups": () => tableSections.map((s) => ({ ...s, secret_left_out: true, withheld: s.is_pm ? null : held })) });
+  renderApp(<FollowUps />);
+  await showTable(user);
+  expect(screen.getByText(/was left out of this draft/)).toBeInTheDocument();
+  expect(screen.getByText(held)).toHaveAttribute("role", "alert");
+  expect(screen.getByRole("button", { name: "Copy as table" })).toBeDisabled();
+});
+
 test("the table is on screen before anything is copied: actions by due date with overdue first, questions by first asked", async () => {
   const user = userEvent.setup();
   const calls = fakeApi(tableRoutes);
   renderApp(<FollowUps />);
   await showTable(user);
   const [actions, questions] = screen.getAllByRole("table");
-  expect(within(actions).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Project", "To-do", "Due", "Link", "Your update"]);
-  expect(within(questions).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Project", "Question", "First asked", "Link", "Your answer"]);
+  expect(within(actions).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Side or project", "To-do", "Due", "Link", "Your update"]);
+  expect(within(questions).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Side or project", "Question", "First asked", "Link", "Your answer"]);
   const bodyRows = (table: HTMLElement) => within(table).getAllByRole("row").slice(1);
   const a = bodyRows(actions).map((r) => within(r).getAllByRole("cell").map((c) => c.textContent));
   expect(a.map((r) => r[1])).toEqual(["Send the index", "Send the acknowledgments page"]);
@@ -1002,10 +1041,9 @@ test("Copy as table puts an HTML table on the clipboard and Copy for a spreadshe
   const calls = fakeApi(tableRoutes);
   renderApp(<FollowUps />);
   await showTable(user);
-  await tickCheck(user);
   await user.click(screen.getByRole("button", { name: "Copy for a spreadsheet" }));
   const sheet = await navigator.clipboard.readText();
-  expect(sheet.split("\n")[0]).toBe("Project\tTo-do\tDue\tLink\tYour update");
+  expect(sheet.split("\n")[0]).toBe("Side or project\tTo-do\tDue\tLink\tYour update");
   expect(sheet).toContain("Send the index");
   expect(sheet).toContain(`${WEB}example.com/book`);
   expect(sheet).not.toContain("Book page");
@@ -1037,7 +1075,6 @@ test("when the browser can't copy a table the person is told, and nothing is mar
   const calls = fakeApi(tableRoutes);
   renderApp(<FollowUps />);
   await showTable(user);
-  await tickCheck(user);
   await user.click(screen.getByRole("button", { name: "Copy as table" }));
   expect(await screen.findByText(/Copying was blocked/)).toBeInTheDocument();
   // The table is selected, so the toast is true: it can be copied by hand.
@@ -1055,9 +1092,7 @@ test("the two copy buttons are named for where the table goes, with one hint, an
   expect(buttons.slice(at, at + 3)).toEqual(["Copy as table", "Copy for a spreadsheet", "I've sent it"]);
   expect(screen.getByText(/Copy for a spreadsheet to paste into cells/)).toBeInTheDocument();
   // Mark sent without a copy asks what was sent; after a copy of the table it marks the message as copied.
-  await tickCheck(user);
   await user.click(screen.getByRole("button", { name: "Copy for a spreadsheet" }));
-  await tickCheck(user);
   await user.click(screen.getAllByRole("button", { name: "I've sent it" })[0]);
   await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(true));
   expect(await screen.findByText("Marked as sent to Robin Sample")).toBeInTheDocument();
@@ -1079,13 +1114,13 @@ test("a link to a person's group opens the list that shows them, with the cursor
   fakeApi({ "GET followups": () => [...sections, waiting, alsoWaiting], "GET people": () => [] });
   renderApp(<FollowUps />);
   await screen.findByRole("button", { name: /^Robin Sample/ });
-  expect(screen.getByRole("button", { name: "To send" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: /^To send/ })).toHaveAttribute("aria-pressed", "true");
   const { reveal } = await import("../lib/reveal");
   act(() => {
     expect(reveal("person", "PER-3")).toBe(true);
   });
   const row = await screen.findByRole("listitem", { name: "Quinn Sample" });
-  expect(screen.getByRole("button", { name: "Waiting on them" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: /^Waiting on them/ })).toHaveAttribute("aria-pressed", "true");
   // Their line has the cursor and is the one chosen, so their detail stands beside the list.
   await waitFor(() => expect(row).toHaveFocus());
   expect(await screen.findByRole("complementary", { name: "Quinn Sample" })).toBeInTheDocument();
@@ -1132,7 +1167,7 @@ test("a person who hasn't answered gets a drafted nudge: the items, the box with
   const user = userEvent.setup();
   const calls = fakeApi(nudgeRoutes);
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
   // The cursor is in the message, and what it lists is above it.
   const box = screen.getByRole("textbox", { name: /Message to Quinn Sample/ });
@@ -1143,11 +1178,9 @@ test("a person who hasn't answered gets a drafted nudge: the items, the box with
   expect(within(card).getByText("1st follow-up")).toBeInTheDocument();
   // Copy puts the edited text on the clipboard and records nothing; Mark sent records the text as sent, with Undo.
   await user.type(box, " PS");
-  await tickCheck(user, card);
   await user.click(within(card).getByRole("button", { name: "Copy" }));
   expect(await navigator.clipboard.readText()).toBe(nudgeText + " PS");
   expect(calls.filter((c) => c.route.startsWith("POST"))).toHaveLength(0);
-  await tickCheck(user, card);
   await user.click(within(card).getByRole("button", { name: "I've sent it" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST followups/PER-4/followed-up")?.body).toEqual({
     text: nudgeText + " PS",
@@ -1173,7 +1206,7 @@ test("a nudge edited after Copy goes back to Copy and records nothing, and sayin
   const user = userEvent.setup();
   const calls = fakeApi(nudgeRoutes);
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
   const box = screen.getByRole("textbox", { name: /Message to Quinn Sample/ });
   const card = box.closest("[data-nudge]") as HTMLElement;
@@ -1184,7 +1217,6 @@ test("a nudge edited after Copy goes back to Copy and records nothing, and sayin
   expect(await within(card).findByRole("button", { name: "Copy" })).toBeInTheDocument();
   expect(calls.filter((c) => c.route.startsWith("POST"))).toHaveLength(0);
   // Marking it sent anyway asks what was actually sent, prefilled with the box, and records those words as reconciled.
-  await tickCheck(user, card);
   await user.click(within(card).getByRole("button", { name: "I've sent it" }));
   const sent = await within(card).findByRole("textbox", { name: /What you actually sent to Quinn Sample/ });
   expect(sent).toHaveValue(nudgeText + " PS");
@@ -1217,7 +1249,7 @@ test("a nudge whose question changed since it was allowed is withheld until the 
     },
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
   expect(await screen.findByText(reason)).toBeInTheDocument();
   const card = screen.getByRole("button", { name: "I've sent it" }).closest("[data-nudge]") as HTMLElement;
@@ -1239,7 +1271,7 @@ test("a second nudge says which follow-up it is, and an item chased before shows
     ],
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
   expect(screen.getByText("2nd follow-up")).toBeInTheDocument();
   expect(screen.getByText(/first asked/)).toBeInTheDocument();
@@ -1249,7 +1281,7 @@ test("nothing is offered to draft while nothing has waited long enough", async (
   const user = userEvent.setup();
   fakeApi({ ...nudgeRoutes, "GET followups": () => [nudgeSection({ nudge: null, questions: [waitingQuestion({ chase_due: false, chases: 0, waiting_days: 1 })] })] });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await screen.findByRole("heading", { name: "Quinn Sample" });
   expect(screen.queryByRole("button", { name: "Draft a nudge" })).toBeNull();
 });
@@ -1274,7 +1306,7 @@ test("Later lists the questions held for a meeting or a day, per person, and To 
   renderApp(<FollowUps />);
   expect((await screen.findByRole("button", { name: /^Robin Sample/ })).closest("li")!).toHaveTextContent("1 to send");
   expect(screen.queryByText("Is the index final?")).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Later" }));
+  await user.click(screen.getByRole("button", { name: /^Put off/ }));
   // One person holds all that is for later, so their items stand in place.
   const rows = within(await findInPlace())
     .getAllByRole("listitem")
@@ -1290,7 +1322,7 @@ test("Later says so when nothing is held, and Bring back to send brings a questi
   const user = userEvent.setup();
   fakeApi({ "GET followups": () => sections, "GET people": () => [] });
   const { unmount } = renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Later" }));
+  await user.click(await screen.findByRole("button", { name: /^Put off/ }));
   expect(screen.getByText(/Nothing is put off until later\./)).toBeInTheDocument();
   unmount();
   const previous = { on: "2026-10-20", since: "2026-10-14" };
@@ -1300,7 +1332,7 @@ test("Later says so when nothing is held, and Bring back to send brings a questi
     "POST questions/Q-1/held-for": () => ({ ok: "Q-1", previous }),
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Later" }));
+  await user.click(await screen.findByRole("button", { name: /^Put off/ }));
   await user.click(await screen.findByRole("button", { name: "More actions for Is the index final?" }));
   await user.click(await screen.findByRole("menuitem", { name: "Bring back to send" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-1/held-for")?.body).toEqual({ held_for: null }));
@@ -1425,6 +1457,48 @@ test("a message with several questions can be held whole: one choice, with the c
   await waitFor(() => expect(calls.find((c) => c.route === "POST followups/PER-2/held-for/restore")?.body).toEqual({ holds: previous }));
 });
 
+test("the message for one side is held for that side alone (S-2127)", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "GET followups": () => twoQuestions.map((s) => ({ ...s, side: "PRJ-9", side_name: "Harbor Works" })),
+    "GET people": () => [],
+    "GET today/agenda": () => [],
+    "POST followups/PER-2/held-for": () => ({ ok: "PER-2", previous: [] }),
+  });
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+  await user.click((await screen.findAllByRole("button", { name: "More actions for Robin Sample" }))[0]);
+  await user.click(await screen.findByRole("menuitem", { name: "Hold this message for later…" }));
+  await user.type(screen.getByLabelText("On this day"), "2099-01-05");
+  await user.click(screen.getByRole("button", { name: "Hold for later" }));
+  await waitFor(() =>
+    expect(calls.find((c) => c.route === "POST followups/PER-2/held-for")?.body).toEqual({ held_for: { on: "2099-01-05" }, scope: { side: "PRJ-9" } }),
+  );
+});
+
+test("a to-do paused before it was ever sent says so, with nothing to follow up or put off (S-2125)", async () => {
+  const user = userEvent.setup();
+  const paused = waitingSections();
+  Object.assign(paused[0].actions[0], { told: null, told_days: null, to_send: false, out: false, on_hold: "the venue" });
+  fakeApi({ "GET followups": () => paused, "GET people": () => [] });
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
+  expect(await screen.findByText("Paused: the venue")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: `More actions for ${paused[0].actions[0].text}` }));
+  expect(await screen.findByRole("menuitem", { name: "Resume" })).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Followed up" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Put off follow-up…" })).toBeNull();
+});
+
+test("each tab says how many people it holds, and Later is called Put off (S-1328)", async () => {
+  fakeApi({ "GET followups": () => sections, "GET people": () => [], "GET acts": () => [] });
+  renderApp(<FollowUps />);
+  await screen.findByRole("listitem", { name: "Robin Sample" });
+  const tabs = within(screen.getByRole("group", { name: "Show" })).getAllByRole("button").map((b) => b.textContent?.replace(/\s+/g, " ").trim());
+  expect(tabs).toEqual([expect.stringMatching(/^To send \d+$/), expect.stringMatching(/^Put off \d+$/), expect.stringMatching(/^Waiting on them \d+$/)]);
+  expect(screen.queryByRole("button", { name: /^Later/ })).toBeNull();
+});
+
 test("a message with one question offers only the one hold, not a second choice for the whole message", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET followups": () => sections, "GET people": () => [], "GET today/agenda": () => [] });
@@ -1475,18 +1549,34 @@ test("by project the To send, Later and Waiting on them switch stays and picks t
   fakeApi({ "GET followups": () => waiting, "GET people": () => [] });
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("radio", { name: "By project" }));
-  expect(screen.getByRole("button", { name: "To send" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: /^To send/ })).toHaveAttribute("aria-pressed", "true");
   // Only Book holds anything to send: with one group its items are shown in place.
   expect(await screen.findByRole("heading", { name: "Book", level: 2 })).toBeInTheDocument();
   expect(screen.queryByRole("list", { name: "Open follow-ups by project" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Waiting on them" }));
+  await user.click(screen.getByRole("button", { name: /^Waiting on them/ }));
   const cover = await screen.findByRole("heading", { name: "Cover", level: 2 });
   expect(cover).toBeInTheDocument();
   expect(document.body).toHaveTextContent("Robin Sample · Question · waiting 5 days · follow up");
-  await user.click(screen.getByRole("button", { name: "Later" }));
+  await user.click(screen.getByRole("button", { name: /^Put off/ }));
   expect(await screen.findByRole("heading", { name: "Jacket", level: 2 })).toBeInTheDocument();
   expect(document.body).toHaveTextContent("Robin Sample · Question · Later");
   expect(screen.getByRole("radio", { name: "By project" })).toBeChecked();
+});
+
+test("an item on no side has a heading of its own, never sitting under the side above it (S-1314)", async () => {
+  const user = userEvent.setup();
+  const onASide = { ...sections[1], questions: [], actions: [{ ...sections[1].actions[0], project_name: "Book", side: "SIDE-A", side_name: "Northfield" }] };
+  const onNone = { ...sections[2], questions: [], actions: [{ ...sections[1].actions[0], id: "ACT-99", text: "Loose end", project_name: "", side: null, side_name: null }] };
+  fakeApi({ "GET followups": () => [onASide, onNone], "GET people": () => [] });
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("radio", { name: "By project" }));
+  const headings = (await screen.findAllByRole("heading", { level: 2 })).map((h) => h.textContent);
+  expect(headings).toEqual(expect.arrayContaining(["Northfield", "No side"]));
+  // The no-side line is the one under its own heading, after the side's.
+  const noSide = screen.getByRole("heading", { name: "No side", level: 2 }).closest("section")!;
+  expect(within(noSide).getAllByRole("listitem").map((li) => li.getAttribute("aria-label"))).toEqual(["Not in a project"]);
+  const north = screen.getByRole("heading", { name: "Northfield", level: 2 }).closest("section")!;
+  expect(within(north).queryByRole("listitem", { name: "Not in a project" })).toBeNull();
 });
 
 test("an item with no project is gathered under Not in a project, after the projects, never under No project", async () => {
@@ -1580,11 +1670,11 @@ test("a row's Open goes to that person's group, on the list that holds what is w
   fakeApi({ "GET followups": () => sent, "GET people": () => [] });
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("radio", { name: "By project" }));
-  await user.click(screen.getByRole("button", { name: "Waiting on them" }));
+  await user.click(screen.getByRole("button", { name: /^Waiting on them/ }));
   await user.click((await screen.findAllByRole("button", { name: "Open Robin Sample's follow-ups" }))[0]);
   expect(screen.getByRole("radio", { name: "By person" })).toBeChecked();
   expect(await screen.findByRole("heading", { name: "Robin Sample" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Waiting on them" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: /^Waiting on them/ })).toHaveAttribute("aria-pressed", "true");
   expect(screen.queryByRole("list", { name: "Open follow-ups by project" })).toBeNull();
 });
 
@@ -1638,7 +1728,7 @@ test("a waiting ask that is an action names its project with the project it is p
   const user = userEvent.setup();
   fakeApi({ "GET followups": () => detailedSections(), ...reassignRoutes });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = screen.getByText("Send the index").closest("li") as HTMLElement;
   expect(within(row).getByText("Upper Shelf › Book")).toBeInTheDocument();
   // Its date is said in words with the day it was sent; whether that date is past depends on the day the test runs.
@@ -1651,7 +1741,7 @@ test("an ask's notes are on hover, on focus and to a screen reader; an ask with 
   found[0].actions.push({ ...found[0].actions[0], id: "ACT-2", text: "Order the copies", notes: null });
   fakeApi({ "GET followups": () => found, ...reassignRoutes });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = screen.getByText("Send the index").closest("li") as HTMLElement;
   const title = within(row).getByText("Send the index");
   expect(title.closest("[title]")).toHaveAttribute("title", "Ask about the paper too");
@@ -1668,7 +1758,7 @@ test("on a phone the notes are a second line, as there is no hover", async () =>
     const user = userEvent.setup();
     fakeApi({ "GET followups": () => detailedSections(), ...reassignRoutes });
     renderApp(<FollowUps />);
-    await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+    await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
     const line = await screen.findByText("Ask about the paper too");
     expect(line).toBeVisible();
     expect(line.closest("[title]")).toBeNull();
@@ -1681,7 +1771,7 @@ test("Reassign on a waiting ask picks a person from a list, changes the owner an
   const user = userEvent.setup();
   const calls = fakeApi({ "GET followups": () => detailedSections(), ...reassignRoutes });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = screen.getByText("Send the index").closest("li") as HTMLElement;
   await user.click(within(row).getByRole("button", { name: "More actions for Send the index" }));
   await user.click(await screen.findByRole("menuitem", { name: "Reassign…" }));
@@ -1710,7 +1800,7 @@ test("on a shared ask, Reassign changes the part of the person whose message it 
   ];
   const calls = fakeApi({ "GET followups": () => found, ...reassignRoutes });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const row = screen.getByText("Send the index").closest("li") as HTMLElement;
   await user.click(within(row).getByRole("button", { name: "More actions for Send the index" }));
   await user.click(await screen.findByRole("menuitem", { name: "Reassign…" }));
@@ -1794,11 +1884,11 @@ test("a to-do that is not sent yet and is due soon is listed while Waiting on th
   robin.actions = [{ ...robin.actions[0], id: "ACT-2", text: "Order the signs", due: "2020-10-14", to_send: true, due_soon: true }];
   fakeApi({ "GET followups": () => [robin], "GET people": () => [] });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   const band = (await screen.findByRole("heading", { name: "1 due soon" })).closest("[data-due-soon]") as HTMLElement;
   expect(within(band).getByText("Order the signs")).toBeInTheDocument();
   await user.click(within(band).getByRole("button", { name: "Show message to Robin Sample" }));
-  expect(screen.getByRole("button", { name: "To send" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: /^To send/ })).toHaveAttribute("aria-pressed", "true");
   expect(await screen.findByRole("textbox", { name: /Message to Robin Sample/ })).toBeInTheDocument();
   // On its own tab it is in the message, not in a band.
   expect(screen.queryByRole("heading", { name: /due soon/ })).toBeNull();
@@ -1820,7 +1910,7 @@ test("a to-do already listed on the open tab is not repeated in the band, and wi
   waiting[0].actions[0].due_soon = true;
   fakeApi({ "GET followups": () => waiting, "GET people": () => [] });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await findInPlace();
   expect(screen.queryByRole("heading", { name: /due soon/ })).toBeNull();
   cleanup();
@@ -1843,7 +1933,7 @@ test("by project, what is due soon on another tab opens the project's detail, wi
   expect(band).toHaveTextContent(/Robin Sample · (To-do|Question) · overdue since/);
   expect(within(band).getByRole("button", { name: "Open Robin Sample's follow-ups" })).toHaveTextContent("Robin Sample");
   // Its own tab is Waiting on them: there it is listed once, in the project's items.
-  await user.click(screen.getByRole("button", { name: "Waiting on them" }));
+  await user.click(screen.getByRole("button", { name: /^Waiting on them/ }));
   await screen.findByRole("heading", { name: "Book", level: 2 });
   expect(screen.queryByRole("heading", { name: /due soon/ })).toBeNull();
 });
@@ -1894,14 +1984,14 @@ test("a tab that holds nothing shows no side counts and no grouping switch, and 
   // The few follow-ups on the first tab are fewer than the bar's minimum, so no side counts and no grouping switch are drawn.
   expect(screen.queryByRole("radio", { name: /Orchard Press/ })).toBeNull();
   expect(screen.queryByRole("radio", { name: "By project" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: /^Later/ }));
+  await user.click(screen.getByRole("button", { name: /^Put off/ }));
   expect(screen.queryByRole("radio", { name: /waiting/ })).toBeNull();
 });
 
 test("a to-do's Nudge opens the person's group with the drafted message, ready to copy and not sent", async () => {
   const calls = fakeApi(nudgeRoutes);
   renderApp(<FollowUps />);
-  await screen.findByRole("button", { name: "Waiting on them" });
+  await screen.findByRole("button", { name: /^Waiting on them/ });
   await waitFor(() => expect(reveal("nudge", "PER-4")).toBe(true));
   const box = await screen.findByRole("textbox", { name: /Message to Quinn Sample/ });
   expect(box).toHaveValue(nudgeText);
@@ -1957,7 +2047,7 @@ describe("a waiting row names person and side, and keeps the waiting age and the
   const goWaiting = async (user: ReturnType<typeof userEvent.setup>, q: Partial<S["FollowupQuestion"]>, extra: Partial<S["FollowupSection"]> = {}) => {
     fakeApi({ "GET followups": () => [nudgeSection({ nudge: undefined, questions: [waitingQuestion(q)], ...extra })], "GET people": () => [] });
     renderApp(<FollowUps />);
-    await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+    await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
     return (await screen.findByText("Do we have written permission for the epigraph?")).closest("li") as HTMLElement;
   };
 
@@ -2003,22 +2093,19 @@ describe("the exact-send check on a Follow-ups message", () => {
     return calls;
   };
 
-  test("it names the recipient, the address and the side, says there are no attachments, and Copy and Mark sent wait for the tick", async () => {
+  test("it names the recipient, the address and the side, says there are no attachments, and has no tick: Copy works at once and Mark sent follows it (S-1380)", async () => {
     const user = userEvent.setup();
     const calls = show();
     await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
     const pane = await findPane();
-    expect(within(pane).getByText("robin@example.com", { exact: false })).toBeInTheDocument();
-    expect(within(pane).getByText("For the side: Example Works")).toBeInTheDocument();
-    expect(within(pane).getByText("Attachments: none")).toBeInTheDocument();
-    // Copy waits for the check (S-0956); once it has copied, Mark sent holds for the check too.
-    expect(underBox()).toBeDisabled();
+    // Who it is to, the address and the side are one line; there is nothing to say about attachments when there are none.
+    expect(within(pane).getByText("To Robin Sample · robin@example.com · About: Example Works")).toBeInTheDocument();
+    expect(within(pane).queryByText(/Attachments/)).toBeNull();
+    // The person sends it themselves, so nothing is ticked first: Copy is enabled at once, and Mark sent follows the copy.
+    expect(screen.queryByRole("checkbox", { name: "I checked every recipient and address" })).toBeNull();
+    expect(underBox()).toBeEnabled();
     await copyChecked(user);
     const sent = within(pane).getAllByRole("button", { name: "I've sent it" })[0];
-    expect(sent).toBeEnabled();
-    await user.click(screen.getByRole("checkbox", { name: "I checked every recipient and address" }));
-    expect(sent).toBeDisabled();
-    await tickCheck(user);
     expect(sent).toBeEnabled();
     await user.click(sent);
     await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(true));
@@ -2026,49 +2113,31 @@ describe("the exact-send check on a Follow-ups message", () => {
     expect(calls.find((c) => c.route === "POST followups/PER-2/mark-sent")!.body).toMatchObject({ scope: { side: "SIDE-B" } });
   });
 
-  test("an edit to the words after the tick takes the tick back", async () => {
-    const user = userEvent.setup();
-    show();
-    await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
-    await copyChecked(user);
-    await tickCheck(user);
-    const box = await screen.findByRole("checkbox", { name: "I checked every recipient and address" });
-    expect(box).toBeChecked();
-    await user.type(screen.getByRole("textbox", { name: /Message to Robin Sample/ }), " PS");
-    expect(screen.getByRole("checkbox", { name: "I checked every recipient and address" })).not.toBeChecked();
-  });
-
-  // S-0956: Copy waits for the same recipient-and-address check as Waiting to go out, with the same reason.
-  const REASON = "Tick that you checked every recipient and address first.";
-  test("Copy is blocked before the tick, on the button and in the menu, and copies nothing", async () => {
+  test("Copy needs no address and no tick: it is enabled on the button and in the menu, and a person with no address on file copies too", async () => {
     const user = userEvent.setup();
     const plain = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-    const calls = show();
+    const calls = fakeApi({ ...markSentRoutes, "GET followups": () => [sections[0], { ...sections[1], reach: [], attachments: [] }, sections[2]] });
+    renderApp(<FollowUps />);
     await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
     await findPane();
-    expect(underBox()).toBeDisabled();
-    expect(underBox()).toHaveAccessibleDescription(REASON);
+    expect(underBox()).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "More actions for Robin Sample" }));
-    expect(await screen.findByRole("menuitem", { name: /Copy as plain text/ })).toHaveAttribute("aria-disabled", "true");
+    expect(await screen.findByRole("menuitem", { name: /Copy as plain text/ })).not.toHaveAttribute("aria-disabled", "true");
     expect(plain).not.toHaveBeenCalled();
     expect(posts(calls)).toHaveLength(0);
   });
 
-  test("after the tick Copy copies, and a change to the words takes the tick back and Copy is blocked again", async () => {
+  test("a change to the words still copies exactly the words on screen", async () => {
     const user = userEvent.setup();
     show();
     await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
-    await tickCheck(user);
-    expect(underBox()).toBeEnabled();
     await user.type(screen.getByRole("textbox", { name: /Message to Robin Sample/ }), " PS");
-    expect(underBox()).toBeDisabled();
-    await tickCheck(user);
+    expect(underBox()).toBeEnabled();
     await user.click(underBox());
     expect(await navigator.clipboard.readText()).toBe(sections[1].message + " PS");
   });
 
-  // With the panel left open, Copy holds the tick against the message as the server has it now before it writes to the clipboard.
-  const CHECK = "I checked every recipient and address";
+  // With the panel left open, Copy holds the message as the server has it now before it writes to the clipboard.
   const openRobin = async (user: ReturnType<typeof userEvent.setup>, extra: Record<string, (b: unknown) => unknown> = {}) => {
     let section: S["FollowupSection"] = { ...sections[1], ...person };
     let failing = false;
@@ -2088,10 +2157,9 @@ describe("the exact-send check on a Follow-ups message", () => {
     };
   };
 
-  test("with the panel left open, an address changed elsewhere copies nothing: the panel shows the new address unticked and nothing is recorded", async () => {
+  test("with the panel left open, an address changed elsewhere copies nothing: the panel shows the new address and nothing is recorded", async () => {
     const user = userEvent.setup();
     const robin = await openRobin(user);
-    await tickCheck(user);
     // The address changes on the server; the screen is not read again, reloaded or reopened.
     robin.change({ reach: ["robin.new@example.com"] });
     await user.click(underBox());
@@ -2099,12 +2167,8 @@ describe("the exact-send check on a Follow-ups message", () => {
     expect(await navigator.clipboard.readText()).toBe("");
     const pane = await findPane();
     expect(within(pane).getByText("robin.new@example.com", { exact: false })).toBeInTheDocument();
-    const check = within(pane).getByRole("checkbox", { name: CHECK });
-    expect(check).not.toBeChecked();
-    await waitFor(() => expect(check).toHaveFocus());
     expect(posts(robin.calls)).toHaveLength(0);
-    // A fresh check on the new address, then Copy: the words are copied and the ask stays open.
-    await user.click(check);
+    // Copy again, on the new address: the words are copied and the ask stays open.
     await user.click(underBox());
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(sections[1].message));
     expect(posts(robin.calls)).toHaveLength(0);
@@ -2113,7 +2177,6 @@ describe("the exact-send check on a Follow-ups message", () => {
   test("with the panel left open, a fresh read that fails copies nothing and records nothing", async () => {
     const user = userEvent.setup();
     const robin = await openRobin(user);
-    await tickCheck(user);
     robin.fail();
     await user.click(underBox());
     expect(await screen.findByText("Nothing was copied: the recipient and address couldn't be checked just now. Try Copy again.")).toBeInTheDocument();
@@ -2127,7 +2190,6 @@ describe("the exact-send check on a Follow-ups message", () => {
     const user = userEvent.setup();
     const robin = await openRobin(user);
     await user.type(screen.getByRole("textbox", { name: /Message to Robin Sample/ }), " PS");
-    await tickCheck(user);
     const before = robin.reads();
     await user.click(underBox());
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(`${sections[1].message} PS`));
@@ -2135,65 +2197,28 @@ describe("the exact-send check on a Follow-ups message", () => {
     expect(posts(robin.calls)).toHaveLength(0);
   });
 
-  test("editing the words and restoring them leaves the recipient check cleared, and Copy waits for a fresh tick", async () => {
-    const user = userEvent.setup();
-    await openRobin(user);
-    await tickCheck(user);
-    const box = screen.getByRole("textbox", { name: /Message to Robin Sample/ });
-    await user.type(box, " PS");
-    await user.type(box, "{Backspace}{Backspace}{Backspace}");
-    expect(box).toHaveValue(sections[1].message);
-    expect(screen.getByRole("checkbox", { name: CHECK })).not.toBeChecked();
-    expect(underBox()).toBeDisabled();
-    expect(await navigator.clipboard.readText()).toBe("");
-  });
-
-  test("a different address or side is a different draft: the tick is gone and Copy is blocked", async () => {
-    const user = userEvent.setup();
-    let section = { ...sections[1], ...person };
-    fakeApi({ ...markSentRoutes, "GET followups": () => [sections[0], section, sections[2]] });
-    const view = renderApp(<FollowUps />);
-    await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
-    await tickCheck(user);
-    expect(underBox()).toBeEnabled();
-    section = { ...section, reach: ["other@example.com"] };
-    await act(() => view.client.invalidateQueries());
-    await waitFor(() => expect(underBox()).toBeDisabled());
-    expect(screen.getByRole("checkbox", { name: "I checked every recipient and address" })).not.toBeChecked();
-    await tickCheck(user);
-    expect(underBox()).toBeEnabled();
-    section = { ...section, side: "SIDE-A", side_name: "Another Side" };
-    await act(() => view.client.invalidateQueries());
-    await waitFor(() => expect(underBox()).toBeDisabled());
-  });
-
-  test("a nudge's Copy waits for the tick too, and a change to its words takes the tick back", async () => {
+  test("a nudge's Copy needs no tick either, on the button and in the menu", async () => {
     const user = userEvent.setup();
     const calls = fakeApi({ ...nudgeRoutes, "GET followups": () => [nudgeSection({ reach: ["quinn@example.com"], attachments: [] })] });
     const plain = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     renderApp(<FollowUps />);
-    await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+    await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
     await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
     const card = screen.getByRole("textbox", { name: /Message to Quinn Sample/ }).closest("[data-nudge]") as HTMLElement;
     const copy = () => within(card).getByRole("button", { name: "Copy" });
-    expect(copy()).toBeDisabled();
-    expect(copy()).toHaveAccessibleDescription(REASON);
-    await user.click(within(card).getByRole("button", { name: "More actions for Quinn Sample" }));
-    expect(await screen.findByRole("menuitem", { name: /Copy as plain text/ })).toHaveAttribute("aria-disabled", "true");
-    await user.keyboard("{Escape}");
-    expect(plain).not.toHaveBeenCalled();
-    await tickCheck(user, card);
+    expect(within(card).queryByRole("checkbox", { name: "I checked every recipient and address" })).toBeNull();
     expect(copy()).toBeEnabled();
+    await user.click(within(card).getByRole("button", { name: "More actions for Quinn Sample" }));
+    expect(await screen.findByRole("menuitem", { name: /Copy as plain text/ })).not.toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}");
     await user.type(within(card).getByRole("textbox", { name: /Message to Quinn Sample/ }), " PS");
-    expect(copy()).toBeDisabled();
-    await tickCheck(user, card);
     await user.click(copy());
     await waitFor(() => expect(plain).toHaveBeenCalledWith(nudgeText + " PS"));
     expect(calls.filter((c) => c.route.startsWith("POST"))).toHaveLength(0);
   });
 });
 
-test("a nudge asks for the check too: Mark sent waits for it, and the request carries the side", async () => {
+test("a nudge needs no tick: Copy works at once, Mark sent follows it, and the request carries the side", async () => {
   const user = userEvent.setup();
   const calls = fakeApi({
     ...nudgeRoutes,
@@ -2201,18 +2226,24 @@ test("a nudge asks for the check too: Mark sent waits for it, and the request ca
     "POST followups/PER-4/followed-up": () => ({ questions: 1, actions: 0, question_ids: ["Q-7"], action_ids: [], on: "2026-10-16", previous_told: {}, signal_at: null }),
   });
   renderApp(<FollowUps />);
-  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
   const card = screen.getByRole("textbox", { name: /Message to Quinn Sample/ }).closest("[data-nudge]") as HTMLElement;
-  expect(within(card).getByText("Attachments: none")).toBeInTheDocument();
-  // Copy waits for the check (S-0956), and so does Mark sent.
-  expect(within(card).getByRole("button", { name: "Copy" })).toBeDisabled();
-  await tickCheck(user, card);
+  expect(within(card).getByText("To Quinn Sample · quinn@example.com · About: Example Works")).toBeInTheDocument();
+  expect(within(card).queryByRole("checkbox", { name: "I checked every recipient and address" })).toBeNull();
+  expect(within(card).getByRole("button", { name: "Copy" })).toBeEnabled();
   await user.click(within(card).getByRole("button", { name: "Copy" }));
   expect(within(card).getByRole("button", { name: "I've sent it" })).toBeEnabled();
-  await user.click(within(card).getByRole("checkbox", { name: "I checked every recipient and address" }));
-  expect(within(card).getByRole("button", { name: "I've sent it" })).toBeDisabled();
-  await tickCheck(user, card);
   await user.click(within(card).getByRole("button", { name: "I've sent it" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST followups/PER-4/followed-up")?.body).toMatchObject({ scope: { side: "SIDE-B" } }));
+});
+
+test("the To send tab counts the to-dos and questions to send, the unit of the menu and of each row, never the people (S-1683)", async () => {
+  fakeApi({ "GET followups": () => sections, "GET people": () => [] });
+  renderApp(<FollowUps />);
+  await screen.findByRole("listitem", { name: "Robin Sample" });
+  // Robin has 2 to send and Tess 1: the tab says 3, as the rows' "2 to send" and "1 to send" add up, not the 2 people.
+  expect(screen.getByRole("listitem", { name: "Robin Sample" })).toHaveTextContent("2 to send");
+  const tab = screen.getByRole("button", { name: "To send, 3 to-dos and questions" });
+  expect(tab).toHaveTextContent("3");
 });

@@ -10,11 +10,15 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from fastapi.testclient import TestClient
+
+from api.app import create_app
 from engine.followups import (
     CopyClaim,
     Held,
     mark_followed_up,
     mark_sent,
+    put_on_hold,
     sections,
     sections_by_side,
     unmark_sent,
@@ -333,3 +337,63 @@ def test_a_list_that_mixes_a_note_and_a_promise_says_no_day(env):
     words = cfg.language.messages
     assert nudge.text.splitlines()[2] == words.nudge_promise_intro_undated.format(count=2)
     assert "my note" not in nudge.text
+
+
+def sent_on(store, question: str, days_ago: int) -> None:
+    now = store.read().get("question", question)
+    sent = {"status": "sent", "sent_at": (NOW - timedelta(days=days_ago)).isoformat()}
+    with store.transaction() as tx:
+        tx.update("question", question, sent, _PM, read_version=now.version)
+
+
+def test_a_follow_up_names_a_day_only_when_everything_in_it_went_out_that_day(side_env):
+    """Two questions sent on two days: no day is true of both, so none is named. Sent on one day, that day is."""
+    _, cfg, store = side_env
+    wait = cfg.ui.followups.question_after_days
+    first, second = ask(store, "Which trim size?", BUSINESS_ID), ask(store, "Which paper?", BUSINESS_ID)
+    dates = cfg.language.messages.date_format
+    days = [(NOW - timedelta(days=n)).date() for n in (wait + 1, wait + 9)]
+    sent_on(store, first, wait + 1)
+    sent_on(store, second, wait + 9)
+    nudge = mine(sections_by_side(store, cfg, NOW.date()), BUSINESS_ID).nudge
+    assert set(nudge.question_ids) == {first, second}
+    assert not [d for d in days if day_words(d, dates) in nudge.text]
+    sent_on(store, second, wait + 1)
+    nudge = mine(sections_by_side(store, cfg, NOW.date()), BUSINESS_ID).nudge
+    assert set(nudge.question_ids) == {first, second} and day_words(days[0], dates) in nudge.text
+
+
+def test_holding_one_sides_message_holds_only_that_sides_questions(side_env):
+    ws, cfg, store = side_env
+    _, _, ids = two_sides(side_env)
+    held = lambda q: store.read().get("question", q).data.get("held_for")  # noqa: E731
+    flags = {"server.base_path": "/", "storage.backups.automatic": False}
+    app = create_app(ws, ws.config(env={}, flags=flags), "t", ui_dist=ws.root / "no-ui")
+    route = f"/api/followups/{WHO}/held-for"
+    when = {"held_for": {"on": (datetime.now(UTC).date() + timedelta(days=4)).isoformat()}}
+    with TestClient(app, headers={"Authorization": "Bearer t"}) as client:
+        put = client.post(route, json={**when, "scope": {"side": BUSINESS_ID}})
+        assert put.status_code == 200 and [h["id"] for h in put.json()["previous"]] == [ids["bq"]]
+        assert held(ids["bq"]) and not held(ids["pq"])
+        assert client.post(f"{route}/restore", json={"holds": put.json()["previous"]}).status_code == 200
+        assert not held(ids["bq"])
+        # With no side named it is the person's whole message, on every side, as it was before sides had their own.
+        whole = client.post(route, json=when)
+        assert {h["id"] for h in whole.json()["previous"]} == {ids["bq"], ids["pq"]}
+
+
+def test_a_to_do_paused_after_the_copy_is_asked_about_and_can_still_be_marked_as_sent(side_env):
+    """The person copied the note, paused one to-do in it, then pressed I've sent it: it did go, so it is asked about
+    like anything that changed since the copy, never left out without a word."""
+    cfg, store, ids = two_sides(side_env)
+    section = mine(sections_by_side(store, cfg, NOW.date()), BUSINESS_ID)
+    versions = {k: store.read().get(kind, ids[k]).version for k, kind in (("bq", "question"), ("ba", "action"))}
+    copied = Held(questions={ids["bq"]: versions["bq"]}, actions={ids["ba"]: versions["ba"]}, message=section.message)
+    put_on_hold(store, ids["ba"], "the new price list", now=NOW)
+    to = {"now": NOW, "by_side": True, "side": BUSINESS_ID}
+    counts = mark_sent(store, cfg, WHO, sent_text=section.message, held=copied, **to)
+    assert counts["question_ids"] == [ids["bq"]] and [c["id"] for c in counts["changed"]] == [ids["ba"]]
+    rest = Held(questions={}, actions={ids["ba"]: versions["ba"]}, message=section.message, as_copied=True)
+    counts = mark_sent(store, cfg, WHO, sent_text=section.message, held=rest, **to)
+    assert counts["action_ids"] == [ids["ba"]] and store.read().get("action", ids["ba"]).data["told"]
+    assert store.read().get("action", ids["ba"]).data["on_hold"], "it stays paused"

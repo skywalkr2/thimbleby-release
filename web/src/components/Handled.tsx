@@ -10,12 +10,14 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useReviewTime } from "../lib/review-time";
 import { whenText as when } from "../lib/dates";
+import { useReveal } from "../lib/reveal";
 import { useSetAside } from "../lib/set-aside";
 import { useSideFilter, useSides } from "../lib/sides";
-import { useLookedAt, useWaiting, waitingTabsUnder, waitingTabUnder } from "../lib/waiting";
+import { useLookedAt, useTabCounts, useWaiting, waitingTabsUnder, waitingTabUnder } from "../lib/waiting";
 import { recordView, toHash } from "../lib/views";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
 import { filterBarShown } from "../lib/filterbar";
+import { senderShown } from "../lib/queue-words";
 import { useWords } from "../lib/wording";
 import { SearchField } from "../ui/SearchField";
 import { Icon } from "../ui/Icon";
@@ -23,9 +25,11 @@ import { SegmentedControl } from "../ui/SegmentedControl";
 import styles from "./Handled.module.css";
 import { AssistantCloses } from "./HandledClosed";
 import { HandledWork } from "./HandledWork";
+import { HandledFiled } from "./HandledFiled";
 import { HandledLearned } from "./HandledLearned";
-import { SafeText } from "./SafeText";
-import { SideFilter } from "./SideFilter";
+import { BringChooser, MessagePanel, SenderGroup } from "./HandledSenders";
+import { ListDetail } from "../ui/ListDetail";
+import { useSideCounts } from "../lib/side-counts";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { useVersionActs } from "./SameDocument";
 import { useAct } from "../lib/act";
@@ -40,6 +44,8 @@ import { TabStrip } from "../ui/TabStrip";
 import { Row, RowItem } from "../ui/Row";
 import { RowList } from "../ui/RowList";
 import { Item } from "../ui/ItemList";
+import { requestHandIn } from "../lib/open-hand-in";
+import { undone } from "../lib/undo-outcome";
 type Tab = "work" | S["HandledView"]["tab"];
 type Group = S["HandledView"]["group"];
 type Row = S["HandledRow"];
@@ -48,22 +54,41 @@ const TABS: Tab[] = ["work", "set_aside", "read"];
 const GROUPS: Group[] = ["kind", "reason", "sender", "account"];
 
 /** A sender as a person reads it: the name when there is one, else the address. "Name <address>" is shown as the name. */
-function senderName(sender: string | null | undefined): string {
+export function senderName(sender: string | null | undefined): string {
   const text = (sender ?? "").trim();
   const name = text.replace(/\s*<[^>]*>\s*$/, "").replace(/^"(.*)"$/, "$1").trim();
   return name || text.replace(/^<|>$/g, "");
 }
+/** The sender of a handled message, with the address beside the name when nobody known has it. */
+export function handledSender(item: Row, t: (key: string, vars?: Record<string, string | number>) => string): string {
+  return senderShown(item.sender_name || senderName(item.sender), item.sender_known === false ? item.address : null, t);
+}
+/** A message set aside, which the list shows under its sender: one row per sender, its messages inside. */
+const isAsideMail = (row: Row) => row.item === "mail" && row.tab === "set_aside";
+const asideMail = (rows: Row[]) => rows.filter(isAsideMail);
+
+/** Why a kind's mail was set aside, said once under its heading: as what, and that its words were never sent to the AI. Mail set
+ * aside under more than one section is "mail that needs nothing from you". */
+function kindWhy(rows: Row[], t: (key: string, vars?: Record<string, string>) => string, has: (key: string) => boolean): string {
+  const sections = new Set(rows.map((r) => r.section));
+  const only = sections.size === 1 ? [...sections][0] : "mixed";
+  return t("handled.kind_why", { what: t(has(`setaside.what.${only}`) ? `setaside.what.${only}` : "setaside.what.mixed") });
+}
+/** How many groups a search opens by itself; the rest are listed closed, each a press away. */
+const OPENED_BY_SEARCH = 20;
 /** How long typing waits before the list is asked for again. */
 const TYPING_MS = 250;
 
-/** `start` is the view it opens on (Work taken care of unless a caller asks for another, as a link to one list does). */
+/** `start` is the view it opens on (what the assistant did unless a caller asks for another, as a link to one list does). */
 export function Handled(props: { start?: Tab } = {}) {
-  const { t, tn } = useWords();
+  const { t, tn, has } = useWords();
   const ids = useId();
   const waiting = useWaiting();
   const side = useSideFilter();
+  // The header's "Filter by side" says how many wait here under each choice.
+  useSideCounts(useTabCounts("handled"));
   // Followed from its count, the screen opens on the list that holds the rows counted; with nothing counted, or opened before the
-  // count is known (a page loaded straight onto this screen), on Work taken care of. Chosen once, on the first render, so the
+  // count is known (a page loaded straight onto this screen), on what the assistant did. Chosen once, on the first render, so the
   // list never changes under the person when the count arrives later.
   const landing = useRef<Tab | null>(null);
   if (landing.current === null) landing.current = (waiting ? waitingTabUnder(waiting.handled, side.choice) : null) ?? "work";
@@ -74,10 +99,21 @@ export function Handled(props: { start?: Tab } = {}) {
   const newRows = { current: arrived.current ? waitingTabsUnder(arrived.current, side.choice) : null };
   const [chosen, setChosen] = useState<Tab | null>(props.start ?? null);
   const tab: Tab = chosen ?? landing.current ?? "work";
+  // A link that names the list it means (Since yesterday's set-aside row) opens that one.
+  useReveal("handled_tab", (id) => {
+    if (!(TABS as string[]).includes(id)) return false;
+    setChosen(id as Tab);
+    return true;
+  });
   const setTab = setChosen;
   const [group, setGroup] = useState<Group | null>(null);
   const [item, setItem] = useState<Item | null>(null);
+  // The message open in the side panel, which keeps the list's place.
+  const [viewing, setViewing] = useState<Row | null>(null);
   const [more, setMore] = useState<Record<string, number>>({});
+  // What was asked for past the first page of the list shown: more groups, or more rows of a group. A list narrowed or grouped
+  // another way starts at its first page again.
+  const [asked, setAsked] = useState<{ list: string; groups?: number; rows?: number }>({ list: "" });
   const [typed, setTyped] = useState("");
   const [query, setQuery] = useState("");
   const [opened, setOpened] = useState<Set<string>>(new Set());
@@ -98,12 +134,14 @@ export function Handled(props: { start?: Tab } = {}) {
   }, [typed]);
 
   // With a side beside Personal the lists can be narrowed to one side: what came from a source serving it, or no one side.
-  const { justMe } = useSides();
   const sideId = side.choice === "all" ? null : side.choice;
   const onWork = tab === "work";
+  const listed = JSON.stringify([tab, group, query, item, sideId]);
+  const page = asked.list === listed ? { groups: asked.groups, rows: asked.rows } : {};
+  const askFor = (next: { groups?: number; rows?: number }) => setAsked({ list: listed, ...page, ...next });
   const list = useQuery({
-    queryKey: ["handled", tab, group, query, item, sideId],
-    queryFn: () => api.handled(tab === "work" ? "set_aside" : tab, group, query, item, sideId),
+    queryKey: ["handled", tab, group, query, item, sideId, page.groups ?? 0, page.rows ?? 0],
+    queryFn: () => api.handled(tab === "work" ? "set_aside" : tab, group, query, item, sideId, page),
     placeholderData: keepPreviousData,
     enabled: !onWork,
   });
@@ -136,18 +174,19 @@ export function Handled(props: { start?: Tab } = {}) {
         tabs={
           <TabStrip
             label={t("handled.tabs")}
-            options={TABS.map((name) => ({ value: name, label: t(name === "work" && justMe ? "handled.tab.work.just_me" : `handled.tab.${name}`), count: counts ? counts[name] : undefined, note: name !== "work" && newRows.current?.[name] ? tn("handled.tab.new", newRows.current[name]) : undefined }))}
+            options={TABS.map((name) => ({ value: name, label: t(`handled.tab.${name}`), count: counts ? counts[name] : undefined, note: name !== "work" && newRows.current?.[name] ? tn("handled.tab.new", newRows.current[name]) : undefined }))}
             value={tab}
             onChange={(name) => {
               setTab(name);
               setItem(null);
+              setViewing(null);
               picked.clear();
             }}
           />
         }
-        filters={<SideFilter waiting="handled" />}
       />
       <HandledLearned />
+      <HandledFiled sideId={sideId} />
       {/* With nothing in the list (and nothing typed to narrow it) there is nothing to search or group, so the controls wait. */}
       {/* A short list (fewer than the filter bar's minimum) has nothing worth searching or grouping either, unless something is typed or a
           grouping other than the first is on, so the person can always take it off. */}
@@ -176,7 +215,6 @@ export function Handled(props: { start?: Tab } = {}) {
           {(data) => (
             <HandledWork
               data={data}
-              sideId={sideId}
               query={query}
               onClear={() => {
                 setTyped("");
@@ -188,7 +226,9 @@ export function Handled(props: { start?: Tab } = {}) {
           )}
         </ListState>
       )}
-      {!onWork && <ListState query={list} failed={t("handled.load_failed")}>
+      {!onWork && (
+      <ListDetail title={viewing?.title ?? ""} onClose={() => setViewing(null)} detail={viewing ? <MessagePanel row={viewing} /> : null}>
+      <ListState query={list} failed={t("handled.load_failed")}>
         {(data) =>
           data.groups.length === 0 ? (
             query ? (
@@ -196,16 +236,20 @@ export function Handled(props: { start?: Tab } = {}) {
             ) : side.choice !== "all" ? (
               <FilteredEmpty role="status" text={t("sides.empty.handled", { side: side.named })} label={t("sides.empty.show_all")} onClear={() => side.set("all")} />
             ) : (
-              <EmptyState card role="status" text={t(`handled.empty.${tab}`)} />
+              <EmptyState card role="status" text={t(`handled.empty.${tab}`)} action={{ label: t("handin.open"), onClick: requestHandIn }} />
             )
           ) : (
           <div className={styles.groups}>
             {data.groups.map((g, index) => {
               const key = `${tab}|${shownGroup}|${item ?? ""}|${g.key}`;
               const limit = pageRows + (more[key] ?? 0);
-              // A search shows the mail it found, so its groups are open; so is the only group there is (opening it is a press, not a need).
-              const openByDefault = !!query || data.groups.length === 1;
-              const open = openByDefault ? !!query || !opened.has(key) : opened.has(key);
+              // A search shows the mail it found, so its first groups are open; so is the only group there is (opening it is a press, not a need).
+              const found = !!query && index < OPENED_BY_SEARCH;
+              const openByDefault = found || data.groups.length === 1;
+              const open = openByDefault ? found || !opened.has(key) : opened.has(key);
+              // The rows the group lists on their own (set-aside mail is listed by sender), and how many of them there are in all.
+              const plain = g.items.filter((r) => !isAsideMail(r));
+              const left = g.count - (g.items.length - plain.length) - Math.min(limit, plain.length);
               const name =
                 g.label ??
                 (g.key.startsWith("kind:")
@@ -226,32 +270,72 @@ export function Handled(props: { start?: Tab } = {}) {
                     </button>
                   </h2>
                   {open && (
-                    <RowList id={`${ids}-group-${index}`}>
-                      {g.items.slice(0, limit).map((row) => (
-                        <HandledRow key={row.id} item={row} picked={row.saved && row.item === "mail" && row.tab !== "closed" ? { on: picked.selected.has(row.saved), toggle: () => picked.toggle(row.saved ?? "") } : undefined} />
-                      ))}
-                      {g.items.length > limit && (
-                        <RowItem>
-                          <Button variant="quiet" onClick={() => setMore((now) => ({ ...now, [key]: (now[key] ?? 0) + pageRows }))}>
-                            {t("handled.show_more", { n: g.items.length - limit })}
-                          </Button>
-                        </RowItem>
+                    <div id={`${ids}-group-${index}`}>
+                      {asideMail(g.items).length > 0 && (
+                        <SenderGroup
+                          rows={asideMail(g.items)}
+                          bySender={shownGroup === "sender"}
+                          hint={shownGroup === "kind" ? kindWhy(asideMail(g.items), t, has) : ""}
+                          picked={picked}
+                          renderMessage={(row, compact) => (
+                            <HandledRow
+                              key={row.id}
+                              item={row}
+                              compact={compact}
+                              onOpen={(found) => setViewing((now) => (now?.id === found.id ? null : found))}
+                              opened={viewing?.id === row.id}
+                              picked={row.saved ? { on: picked.selected.has(row.saved), toggle: () => picked.toggle(row.saved ?? "") } : undefined}
+                            />
+                          )}
+                        />
                       )}
-                    </RowList>
+                      {plain.length > 0 && (
+                        <RowList>
+                          {plain.slice(0, limit).map((row) => (
+                            <HandledRow key={row.id} item={row} onOpen={(found) => setViewing((now) => (now?.id === found.id ? null : found))} opened={viewing?.id === row.id} picked={row.saved && row.item === "mail" && row.tab !== "closed" ? { on: picked.selected.has(row.saved), toggle: () => picked.toggle(row.saved ?? "") } : undefined} />
+                          ))}
+                          {left > 0 && (
+                            <RowItem>
+                              <Button
+                                variant="quiet"
+                                onClick={() => {
+                                  const next = limit + pageRows;
+                                  setMore((now) => ({ ...now, [key]: (now[key] ?? 0) + pageRows }));
+                                  // The rows that came with the page are shown at once; past them the next page is asked for.
+                                  if (plain.length < next && g.count > g.items.length) askFor({ rows: Math.max(next, page.rows ?? 0) });
+                                }}
+                              >
+                                {t("handled.show_more", { n: left })}
+                              </Button>
+                            </RowItem>
+                          )}
+                        </RowList>
+                      )}
+                    </div>
                   )}
                 </section>
               );
             })}
+            {(data.more_groups ?? 0) > 0 && (
+              <Button variant="quiet" onClick={() => askFor({ groups: data.groups.length + OPENED_BY_SEARCH })}>
+                {t("handled.show_more_groups", { n: data.more_groups ?? 0 })}
+              </Button>
+            )}
           </div>
           )
         }
-      </ListState>}
+      </ListState>
+      </ListDetail>
+      )}
       {tab === "read" && <AssistantCloses />}
     </section>
   );
 }
 
-function HandledRow(props: { item: Row; picked?: { on: boolean; toggle: () => void } }) {
+/** `compact` is a message of a set-aside list under its sender: `single` is a sender's only message (the sender and the day on its
+ * line), `line` one of several (its subject and day); neither says why it was set aside (the group's heading does) or shows a preview.
+ * The title opens the message in the side panel (`onOpen`). */
+export function HandledRow(props: { item: Row; picked?: { on: boolean; toggle: () => void }; compact?: "single" | "line"; onOpen?: (row: Row) => void; opened?: boolean }) {
   const { t } = useWords();
   const waitsForStart = useWaitsForStart();
   const toast = useHandedToast();
@@ -261,16 +345,16 @@ function HandledRow(props: { item: Row; picked?: { on: boolean; toggle: () => vo
   const [busy, setBusy] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const bringButton = useRef<HTMLButtonElement>(null);
-  const firstPlace = useRef<HTMLButtonElement>(null);
+  const firstPlace = useRef<HTMLElement>(null);
   const { item } = props;
   const titleId = `handled-row-${item.id}`;
   useEffect(() => {
     if (choosing) firstPlace.current?.focus();
   }, [choosing]);
   const mail = { id: item.id, title: item.title, version: item.version, tab: item.tab };
-  const choose = async (treat: typeof isWork) => {
+  const choose = async (treat: typeof isWork, note = "") => {
     setBusy(true);
-    await treat(mail);
+    await treat(note ? { ...mail, note } : mail);
     setBusy(false);
   };
   // Take a closer look on a change a rule closed: handed in after all, one click, Undo closes it again.
@@ -283,7 +367,7 @@ function HandledRow(props: { item: Row; picked?: { on: boolean; toggle: () => vo
         waits = await waitsForStart();
         return made;
       },
-      () => ({ ...toast(waits, t("handled.look_toast", { title: item.title }), t("toast.handed_in_waiting")), undo: () => api.closerLookUndo(item.id) }),
+      () => ({ ...toast(waits, t("handled.look_toast", { title: item.title }), t("toast.handed_in_waiting")), undo: () => undone(api.closerLookUndo(item.id)) }),
     );
     setBusy(false);
   };
@@ -339,7 +423,12 @@ function HandledRow(props: { item: Row; picked?: { on: boolean; toggle: () => vo
   menu.push(...versions.entries);
   if (open) menu.push({ id: "open", label: t(closed ? "handled.open_item" : "setaside.open"), run: open.run });
   // What kind of item it is is said only when it is not the ordinary one (mail), after the sender and the rest.
-  const facts = [item.item === "mail" ? "" : t(`handled.item.${item.item}`), senderName(item.sender), item.received ? when(item.received) : "", item.source, item.change ? t(`sources.closed.change.${item.change}`) : ""].filter(Boolean);
+  const facts =
+    props.compact === "line"
+      ? [item.received ? when(item.received) : ""].filter(Boolean)
+      : props.compact === "single"
+        ? [handledSender(item, t), item.received ? when(item.received) : ""].filter(Boolean)
+        : [item.item === "mail" ? "" : t(`handled.item.${item.item}`), handledSender(item, t), item.received ? when(item.received) : "", item.source, item.change ? t(`sources.closed.change.${item.change}`) : ""].filter(Boolean);
   // The reason is the part of the line that matters, so it is in bold; the rest says where it came from.
   const why: ReactNode = closed ? (
     t("handled.closed_why", { rule: item.rule ?? "", reason: item.reason ?? "" })
@@ -347,15 +436,16 @@ function HandledRow(props: { item: Row; picked?: { on: boolean; toggle: () => vo
     <>
       {t("handled.set_aside_why.lead")} <strong>{item.reason.replace(/[.\s]+$/, "")}</strong>. {t("handled.set_aside_why.tail")}
     </>
+  ) : item.read_part ? (
+    <>
+      {t("handled.read_why")} <span data-read-part="">{item.read_part}</span>
+    </>
   ) : (
     t("handled.read_why")
   );
   // Bring it in on set-aside mail: handed in as the side it belongs to, asked only with more than one side. A mail read with
   // nothing to do, and a change a rule closed, get a closer look.
-  const bring = () => {
-    if (places.length > 1) setChoosing(true);
-    else void choose(places.length === 1 ? isSide(places[0]) : isWork);
-  };
+  const bring = () => setChoosing((open) => !open);
   const stopChoosing = () => {
     setChoosing(false);
     bringButton.current?.focus();
@@ -370,14 +460,16 @@ function HandledRow(props: { item: Row; picked?: { on: boolean; toggle: () => vo
       }
       title={item.title}
       titleId={titleId}
-      metaLines={[facts.join(" · "), why]}
+      oneLine={props.compact ? true : undefined}
+      expand={props.compact && props.onOpen ? { expanded: !!props.opened, onToggle: () => props.onOpen?.(item) } : undefined}
+      metaLines={props.compact ? [facts.join(" · ")] : [facts.join(" · "), why]}
       primary={
         <Button
           variant="primary"
           data-key="primary"
           ref={bringButton}
           disabled={busy}
-          aria-expanded={aside && places.length > 1 ? choosing : undefined}
+          aria-expanded={aside && !closed ? choosing : undefined}
           aria-label={aside ? t("setaside.bring_in_named", { title: item.title }) : t("handled.look_named", { title: item.title })}
           onClick={() => void (closed ? lookCloser() : aside ? bring() : choose(isWork))}
         >
@@ -387,50 +479,29 @@ function HandledRow(props: { item: Row; picked?: { on: boolean; toggle: () => vo
       menu={<RowMenu label={item.title} actions={menu} />}
     >
       {choosing && (
-        <div
-          className={styles.bring}
-          role="group"
-          aria-label={t("setaside.bring_in_as")}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.stopPropagation();
-              stopChoosing();
-            }
+        <BringChooser
+          places={places}
+          busy={busy}
+          title={item.title}
+          titleOf={(side) => t("setaside.bring_in_side_named", { side: side.name, title: item.title })}
+          firstRef={firstPlace}
+          onPick={(side, note) => {
+            setChoosing(false);
+            void choose(side ? isSide(side) : isWork, note);
           }}
-        >
-          <span>{t("setaside.bring_in_as")}</span>
-          {places.map((side, index) => (
-            <Button
-              key={side.id}
-              ref={index === 0 ? firstPlace : undefined}
-              disabled={busy}
-              aria-label={t("setaside.bring_in_side_named", { side: side.name, title: item.title })}
-              onClick={() => {
-                setChoosing(false);
-                void choose(isSide(side));
-              }}
-            >
-              {side.name}
-            </Button>
-          ))}
-          <Button variant="quiet" onClick={stopChoosing}>
-            {t("action.cancel")}
-          </Button>
-        </div>
+          onCancel={stopChoosing}
+        />
       )}
       {versions.form}
-      {item.item === "mail" && !closed && <MessagePreview item={item} />}
+      {item.item === "mail" && !closed && !props.compact && <MessagePreview item={item} onOpen={props.onOpen} opened={props.opened} />}
     </Row>
   );
 }
 
-/** The start of a set-aside or read message from the copy kept on this computer (plain text, untrusted), and Show the message,
- * which opens it whole here. Nothing was sent to the assistant for this: it is read from the file kept. */
-function MessagePreview(props: { item: Row }) {
+/** The start of a read message from the copy kept on this computer (plain text, untrusted), and Show the message, which opens it
+ * whole in the side panel. Nothing was sent to the assistant for this: it is read from the file kept. */
+function MessagePreview(props: { item: Row; onOpen?: (row: Row) => void; opened?: boolean }) {
   const { t } = useWords();
-  const [open, setOpen] = useState(false);
-  const id = useId();
-  const whole = useQuery({ queryKey: ["handled-message", props.item.id], queryFn: () => api.handledMessage(props.item.id), enabled: open, staleTime: Infinity });
   return (
     <div className={styles.message} data-handled-message="">
       {(props.item.preview ?? []).length > 0 && (
@@ -440,16 +511,10 @@ function MessagePreview(props: { item: Row }) {
           ))}
         </div>
       )}
-      <Button variant="quiet" size="sm" aria-expanded={open} aria-controls={open ? id : undefined} aria-label={`${t(open ? "handled.message.hide" : "handled.message.show")}: ${props.item.title}`} onClick={() => setOpen((on) => !on)}>
-        {t(open ? "handled.message.hide" : "handled.message.show")}
-      </Button>
-      {open && (
-        <div id={id} className={styles.whole} data-handled-whole="" role="region" aria-label={props.item.title}>
-          {whole.isPending && <p className="hint">{t("handled.message.loading")}</p>}
-          {whole.isError && <p className="hint">{t("handled.message.gone")}</p>}
-          {whole.data && (whole.data.text.trim() ? <SafeText text={whole.data.text} /> : <p className="hint">{t("handled.message.gone")}</p>)}
-          {whole.data?.empty && whole.data.text.trim() !== "" && <p className="hint">{t("handled.message.empty")}</p>}
-        </div>
+      {props.onOpen && (
+        <Button variant="quiet" size="sm" aria-expanded={!!props.opened} aria-label={`${t("handled.message.show")}: ${props.item.title}`} onClick={() => props.onOpen?.(props.item)}>
+          {t("handled.message.show")}
+        </Button>
       )}
     </div>
   );

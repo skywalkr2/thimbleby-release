@@ -51,6 +51,9 @@ export const test = base.extend<{ restartSaid: void }>({
   context: async ({ context, baseURL }, use) => {
     await followServer(context, baseURL);
     await use(context);
+    // The test is over: an answer one of its routes was still making (`route.fetch`, a read of its own) as the page closes says
+    // nothing of the app, and its "page has been closed" would fail a test that passed.
+    for (const page of context.pages()) await page.unrouteAll({ behavior: "ignoreErrors" });
   },
   // An app whose own files or settings changed while it ran holds its background work for a restart (it reads no source and starts
   // no run), and a test then fails on a wait that never ends. A failed test says so, so the hold is not hunted as a fault of the app.

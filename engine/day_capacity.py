@@ -14,9 +14,9 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from engine import capacity as capacity_rules
-from engine import routines
-from engine.day_calendar import timed
-from engine.free_slots import Busy, free_slots
+from engine import days_off
+from engine.day_calendar import busy
+from engine.free_slots import free_slots
 from engine.lists import value_rank
 from engine.reminder_lines import rules
 from engine.reminders import crosses_midnight
@@ -52,39 +52,43 @@ class DayCapacity:
     moves: list[Move] = field(default_factory=list)
 
 
-def next_workday(cfg: Any, today: date) -> date:
-    """The next working day after `today`, in the person's working week."""
-    days = rules(cfg).working.days
-    found = today + timedelta(days=1)
-    for _ in range(7):
-        if found.weekday() in days:
-            return found
-        found += timedelta(days=1)
-    return today + timedelta(days=1)
+#: How many days ahead the next working day is looked for past holidays and days away.
+_SEARCH_DAYS = 60
+
+
+def next_workday(view: Any, cfg: Any, today: date) -> date:
+    """The next day after `today` the person works: in their working week, and neither a holiday nor a day they are
+    away. With none in sight (they are away with no return date), the next day of their working week."""
+    tomorrow = today + timedelta(days=1)
+    week = [
+        day
+        for day in (tomorrow + timedelta(days=n) for n in range(_SEARCH_DAYS))
+        if day.weekday() in rules(cfg).working.days
+    ]
+    if not week:
+        return tomorrow
+    off = days_off.not_worked(view, cfg, cfg.workspace.user.person, tomorrow, week[-1])
+    return next((day for day in week if day not in off), week[0])
 
 
 def free_minutes(store: Any, cfg: Any, now: datetime) -> int | None:
-    """The working minutes left today that no meeting takes, or None when there are none to count: today isn't a working
-    day, or the working day is over."""
+    """The working minutes left today that nothing takes (`engine.day_calendar.busy`), or None when there are none to
+    count: today isn't a day the person works, or the working day is over."""
     here = zone(cfg)
     local = now.astimezone(here)
     today = local.date()
     working = rules(cfg).working
     if today.weekday() not in working.days or crosses_midnight(working):
         return None
+    if today in days_off.not_worked(store.read(), cfg, cfg.workspace.user.person, today, today):
+        return None
     end = datetime.combine(today, working.end, here)
     if local >= end:
         return None
     settings = cfg.steward.capacity
-    busy = [
-        Busy(t.start, t.end, "tentative" if t.tentative else "busy")
-        for t in timed(store, cfg, now, through=today + timedelta(days=1))
-    ]
     window_end = datetime.combine(today + timedelta(days=1), time(), here)
-    # A routine the person kept is a slot of their day: its time is not free.
-    busy += routines.busy(routines.kept(store.read()), here, now, window_end)
     found = free_slots(
-        busy,
+        busy(store, cfg, now, today, today + timedelta(days=1), all_day=False),
         working.start,
         working.end,
         working.days,
@@ -152,7 +156,7 @@ def check(store: Any, cfg: Any, now: datetime) -> DayCapacity | None:
         plan.total_minutes or 0,
         plan.over_minutes,
         plan.remaining_over_minutes or 0,
-        next_workday(cfg, today),
+        next_workday(view, cfg, today),
         moves,
     )
 

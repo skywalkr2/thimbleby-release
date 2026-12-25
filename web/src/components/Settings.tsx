@@ -17,6 +17,7 @@ import {
 } from "react";
 import { api, ApiError, type S } from "../lib/api";
 import { useBuildLabel } from "../lib/build-label";
+import { lookLine } from "../lib/update-look";
 import { useToasts } from "../lib/toasts";
 import { useListsPage, useValueLists } from "../lib/lists";
 import { problemText } from "../lib/problem";
@@ -42,6 +43,7 @@ import {
 } from "../lib/settings";
 import {
   entriesOf,
+  type Entry,
   isListed,
   navSections,
   sectionItems,
@@ -61,6 +63,7 @@ import { accountName } from "../lib/ai-accounts";
 import { useAddonName } from "../lib/addon-names";
 import { useSides } from "../lib/sides";
 import { applyAppearanceChanges, useAppearance } from "../lib/theme";
+import { notifyState } from "../lib/notify";
 import { useSettingWordsFromCache } from "../lib/setting-words";
 import { SETTINGS_SECTIONS, settingsView, viewHref, type SettingsSection } from "../lib/views";
 import { GroupLabel } from "../ui/GroupLabel";
@@ -70,21 +73,25 @@ import { parseAmount, useWriteAmount } from "../lib/money";
 import { Marked } from "./Marked";
 import { useWords } from "../lib/wording";
 import { AiAccounts } from "./AiAccounts";
+import { ThirdPartyNotices } from "./ThirdPartyNotices";
 import { AiCostsSpending } from "./AiCosts";
 import { ReginaldOn } from "./ReginaldOn";
 import { AiChoices } from "./AiRouting";
 import { MergedRow } from "./MergedRow";
+import { SettingSet } from "./SettingSet";
 import { AddonPage } from "./AddonPage";
 import { DataForms } from "./DataForms";
 import { useFolderListing } from "./FolderPicker";
 import { JobsPanel } from "./JobsPanel";
 import { BusinessSides } from "./BusinessSides";
-import { AddonSecrets, BackupKey } from "./KeptSecrets";
+import { AddonSecrets, BackupKeyFold } from "./KeptSecrets";
 import { DeleteWorkspace } from "./DeleteWorkspace";
+import { LogFiles } from "./LogFiles";
 import { RemovingTheApp } from "./RemovingTheApp";
 import { BackupsPanel } from "./BackupsPanel";
 import { Notifications } from "./Notifications";
 import { PageLinks } from "./PageLinks";
+import { OptionalExtras } from "./OptionalExtras";
 import { ActingAccounts } from "./ActingAccounts";
 import { ReminderWhere } from "./ReminderWhere";
 import { RefreshedLines } from "./RefreshedLines";
@@ -92,6 +99,7 @@ import { SettingRow } from "./SettingRow";
 import { SyncPanel } from "./SyncPanel";
 import { YourName } from "./YourName";
 import { ValueLists } from "./ValueLists";
+import { Passwords } from "./Passwords";
 import { Drawer } from "../ui/Drawer";
 import { Skeleton } from "../ui/Skeleton";
 import { LoadFailed } from "../ui/LoadFailed";
@@ -100,6 +108,7 @@ import { WelcomeAi } from "./WelcomeAi";
 import { restoreFocus } from "./ModalPanel";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
+import { HeldOffline } from "../ui/HeldOffline";
 import { PageHeader } from "../ui/PageHeader";
 import { SearchField } from "../ui/SearchField";
 type Edits = Record<string, Draft>;
@@ -108,9 +117,33 @@ const SEARCH_ID = "settings-search";
 const NAV_GROUPS = [
   { key: "you", label: "settings.nav_group.you", sections: ["you", "business"] },
   { key: "assistant", label: "settings.nav_group.assistant", sections: ["ai", "today"] },
-  { key: "data", label: "settings.nav_group.data", sections: ["connections", "backups", "lists", "files"] },
+  { key: "data", label: "settings.nav_group.data", sections: ["connections", "passwords", "backups", "lists"] },
   { key: "more", label: "settings.nav_group.more", sections: ["appearance", "links", "addons", "advanced"] },
 ] as const;
+
+/** What needs the person, in words beside a section of the menu: an AI account to add, backups that stay on this computer,
+ * notices the person turned on that the browser blocks. A section with nothing to say has no entry. */
+function useSectionMarks(): Partial<Record<SettingsSection, string>> {
+  const { t } = useWords();
+  const accounts = useQuery({ queryKey: ["ai-accounts"], queryFn: api.aiAccounts, retry: false });
+  const backups = useQuery({ queryKey: ["backups"], queryFn: api.backups, retry: false });
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, retry: false });
+  const marks: Partial<Record<SettingsSection, string>> = {};
+  if (accounts.data && !accounts.data.some((a) => a.adapter !== "stub")) marks.ai = t("settings.mark.ai");
+  if (backups.data && !backups.data.copies.some((c) => !c.local)) marks.backups = t("settings.mark.backups");
+  // A browser that refuses notices is a fault only while the person has asked for them.
+  const noticesOn = settings.data?.items.some((i) => i.key === NOTICES_SWITCH && i.value === true) ?? false;
+  if (noticesOn && notifyState() === "denied") marks.today = t("settings.mark.today");
+  return marks;
+}
+
+/** Whether the menu of sections sits above the page rather than beside it, folded to one line: on a phone, and below 1100px. */
+function useMenuAbove(): boolean {
+  // Both are read on every render (a hook is never behind `||`), so the window changing width keeps the hooks in order.
+  const phone = useIsNarrow();
+  const folded = useMediaQuery("(max-width: 1100px)");
+  return phone || folded;
+}
 
 /** The sections listed down the side of Settings (Connections and Add-ons among them). The pages reached from Settings
  * (what each account can do) show it too, so the person can go to any other section from where they are. */
@@ -125,10 +158,7 @@ export function SettingsNav(props: {
   // On a phone the sections are behind one line that names the open one, so the page's own content is not pushed down the
   // screen by a list of every section.
   // Below 1100px of window the list of sections folds too: the page's content has the room, not a column of section names.
-  // Both are read on every render (a hook is never behind `||`), so the window changing width keeps the hooks in order.
-  const phone = useIsNarrow();
-  const folded = useMediaQuery("(max-width: 1100px)");
-  const narrow = phone || folded;
+  const narrow = useMenuAbove();
   const [picking, setPicking] = useState(false);
   const label = (s: SettingsSection) =>
     s.startsWith("addon/")
@@ -151,6 +181,7 @@ export function SettingsNav(props: {
       {label(id)}
     </a>
   );
+  const marks = useSectionMarks();
   const addonSections = props.listed.filter((id) => id.startsWith("addon/"));
   const groups = (
     <>
@@ -165,6 +196,12 @@ export function SettingsNav(props: {
               {sections.map((id) => (
                 <li key={id}>
                   {link(id)}
+                  {marks[id] && (
+                    <span className="settings-nav-mark" data-nav-mark="">
+                      {" "}
+                      {marks[id]}
+                    </span>
+                  )}
                   {id === "addons" && addonSections.length > 0 && (
                     <ul className="settings-nav-sublist" aria-label={t("settings.addon_pages")}>
                       {addonSections.map((addon) => (
@@ -205,13 +242,22 @@ export function useSettingsSections() {
   const forms = useQuery({ queryKey: ["data-forms"], queryFn: api.dataForms });
   // The add-ons that need keys: each gets password boxes in its own section.
   const keyed = useQuery({ queryKey: ["addon-secrets"], queryFn: api.addonSecrets });
+  // An add-on that is signed in shows no keys, so with no settings of its own it has nothing to set: no menu entry.
+  const packs = useQuery({ queryKey: ["packs"], queryFn: api.packs });
+  const signedIn = new Set((packs.data?.installed ?? []).filter((i) => i.signed_in === true).map((i) => i.name));
   // With no side beside Personal, the settings that name which project is whose side are left out: nothing in them can be
   // changed to any use until there is one.
   // The words that mean each side are only to tell one side from another: with no side beside Personal there is nothing to tell.
   // The theme and the spacing show what is in effect on this device: the menu under the initials sets the same two things.
   const device = useAppearance();
   const inEffect = (i: S["SettingItem"]) =>
-    i.key === "ui.theme" ? { ...i, value: device.theme } : i.key === "ui.density" ? { ...i, value: device.density } : i;
+    i.key === "ui.theme"
+      ? { ...i, value: device.theme }
+      : i.key === "ui.density"
+        ? { ...i, value: device.density }
+        : i.key === "ui.text_size"
+          ? { ...i, value: device.textSize }
+          : i;
   const everything = (settings.data?.items ?? [])
     .filter((i) => !(justMe && i.key.startsWith("workspace.project.")) && !(sides.length === 0 && i.key.startsWith("workspace.project.side_words.")))
     .map(inEffect);
@@ -219,8 +265,8 @@ export function useSettingsSections() {
     // Jobs and businesses are added here, so the page is there for a person with only their own life too.
     business: true,
     lists: onListsPage.length > 0,
-    files: (forms.data?.length ?? 0) > 0,
-    keyed: (keyed.data ?? []).filter((a) => a.secrets.length > 0).map((a) => a.plugin),
+    formed: [...new Set((forms.data ?? []).map((f) => f.plugin))],
+    keyed: (keyed.data ?? []).filter((a) => a.secrets.length > 0 && !signedIn.has(a.plugin)).map((a) => a.plugin),
     loading: settings.data === undefined,
   });
   return { settings, forms, keyed, sides, justMe, everything, listed };
@@ -248,6 +294,11 @@ export function SettingsFrame(props: {
   const buildLabel = useBuildLabel();
   const runtime = useQuery({ queryKey: ["runtime-config"], queryFn: api.runtimeConfig, staleTime: Infinity }).data;
   const version = runtime ? buildLabel(runtime) : undefined;
+  const look = useQuery({ queryKey: ["update-look"], queryFn: api.updateLook }).data;
+  // Above the page, a line of the menu pushes the page's own content down, so there the last look is said only where it belongs:
+  // on the first page, which also holds the switch for looking. Beside the page it is under the menu on every page.
+  const menuAbove = useMenuAbove();
+  const looked = look && (!menuAbove || props.under === FIRST_PAGE) ? lookLine(look, t) : null;
   // A search handed on from another page's box: the cursor goes to this page's box as it is drawn, not when the page has
   // loaded, so what the person types next is never lost.
   useLayoutEffect(() => {
@@ -260,33 +311,47 @@ export function SettingsFrame(props: {
   }, []);
   return (
     <section className="panel-section settings-screen" aria-labelledby="settings-title">
-      <PageHeader id="settings-title" title={t("settings.title")} actions={props.acts} />
-      <p className="settings-intro">{t("settings.intro")}</p>
-      {version && (
-        <p className="hint" data-app-version="">
-          {version}
-        </p>
-      )}
-      {version && runtime?.build_maker && (
-        <p className="hint" data-app-maker="">
-          {t("app.made_by", { maker: runtime.build_maker })}
-        </p>
-      )}
+      <PageHeader
+        id="settings-title"
+        title={t("settings.title")}
+        actions={
+          <>
+            <SearchField
+              id={SEARCH_ID}
+              label={t("settings.search")}
+              value={props.search?.query ?? ""}
+              onChange={(value) => {
+                if (props.search) props.search.onQuery(value);
+                else if (value) {
+                  handOffSearch(value);
+                  props.choose("you");
+                }
+              }}
+            />
+            {props.acts}
+          </>
+        }
+      />
       <div className="settings-layout">
         <div className="settings-side">
-          <SearchField
-            id={SEARCH_ID}
-            label={t("settings.search")}
-            value={props.search?.query ?? ""}
-            onChange={(value) => {
-              if (props.search) props.search.onQuery(value);
-              else if (value) {
-                handOffSearch(value);
-                props.choose("you");
-              }
-            }}
-          />
           {!(props.subpage && phone) && <SettingsNav listed={listed} current={props.under ?? null} choose={props.choose} />}
+          {version && (
+            <p className="hint settings-version" data-app-version="">
+              {version}
+              {runtime?.build_maker && (
+                <>
+                  {" · "}
+                  <span data-app-maker="">{t("app.made_by", { maker: runtime.build_maker })}</span>
+                </>
+              )}
+            </p>
+          )}
+          {looked && (
+            <p className="hint" data-update-look="">
+              {looked}
+            </p>
+          )}
+          {version && <ThirdPartyNotices />}
         </div>
         <div className="settings-content" ref={props.contentRef}>
           {props.children}
@@ -296,10 +361,20 @@ export function SettingsFrame(props: {
   );
 }
 
+/** The page Settings opens on. */
+const FIRST_PAGE: SettingsSection = "you";
+
+/** The setting that turns notices on, which the Your day page shows under the Notifications heading. */
+const NOTICES_SWITCH = "ui.notifications.enabled";
+
 export function Settings(props: {
   /** Opens the setup guide, at the step named when one is. */
   onOpenGuide: (step?: string) => void;
   onChooseSource: (plugin: string | null) => void;
+  /** What the optional extras of setup open: the people's page, the add-ons' page and the box that hands something in. */
+  onOpenPeople?: () => void;
+  onOpenAddons?: () => void;
+  onHandIn?: () => void;
   /** Opens the Knowledge screen, where the standing rules are kept and reviewed. */
   onOpenKnowledge?: () => void;
   /** Opens the grid of what each AI account can do. */
@@ -362,7 +437,6 @@ export function Settings(props: {
   editsNow.current = edits;
   // The settings whose saves are waiting or under way, for the "Saving…" cue, and the moment after the last one finished.
   const [saving, setSaving] = useState<string[]>([]);
-  const [justSaved, setJustSaved] = useState(false);
   const content = useRef<HTMLDivElement>(null);
 
   const canList = useFolderListing(everything.some((i) => i.picker));
@@ -372,10 +446,11 @@ export function Settings(props: {
     !lists.isPending &&
     !forms.isPending &&
     !keyed.isPending;
-  // An address naming a section that has nothing to show (an add-on turned off) opens the first one. The older address of
-  // the Lists page, when no list is left on it, opens the business page where the project lists are.
+  // An address naming a section that has nothing to show (an add-on turned off) opens the first one.
+  // The older address of the add-on files page opens the first add-on that has files, where they are a tab.
+  const filesOf = (forms.data ?? [])[0]?.plugin;
   const section: SettingsSection =
-    !loaded || listed.includes(wanted) ? wanted : wanted === "lists" && sides.length > 0 ? "business" : "you";
+    !loaded || listed.includes(wanted) ? wanted : wanted === "files" && filesOf && listed.includes(`addon/${filesOf}`) ? (`addon/${filesOf}` as SettingsSection) : "you";
   const addonName = useAddonName();
   const label = (s: SettingsSection) =>
     s.startsWith("addon/")
@@ -393,9 +468,9 @@ export function Settings(props: {
     settings.isSuccess &&
     (section === "ai"
       ? !accounts.isPending
-      : section === "business" || section === "lists"
+      : section === "lists"
         ? !lists.isPending
-        : section === "files"
+        : section === "files" || section.startsWith("addon/")
           ? !forms.isPending
           : section === "you"
             ? !me.isPending
@@ -433,6 +508,24 @@ export function Settings(props: {
 
   // Typed values the saves have not yet answered are kept for the tab: a reload brings them back and saves them.
   const [kept, setKept] = useState(false);
+  const leaving = useRef(false);
+  useEffect(() => {
+    const go = () => {
+      leaving.current = true;
+    };
+    // A page kept in the browser's back-and-forward cache comes back with its saves still to answer.
+    const back = () => {
+      leaving.current = false;
+    };
+    window.addEventListener("pagehide", go);
+    window.addEventListener("beforeunload", go);
+    window.addEventListener("pageshow", back);
+    return () => {
+      window.removeEventListener("pagehide", go);
+      window.removeEventListener("beforeunload", go);
+      window.removeEventListener("pageshow", back);
+    };
+  }, []);
   useEffect(() => {
     if (!kept) return;
     writeUnsaved(edits);
@@ -448,11 +541,6 @@ export function Settings(props: {
       window.removeEventListener("beforeunload", flush);
     };
   }, [kept]);
-  useEffect(() => {
-    if (!justSaved) return;
-    const timer = window.setTimeout(() => setJustSaved(false), 3000);
-    return () => window.clearTimeout(timer);
-  }, [justSaved]);
 
   const draftOf = (item: Item): Draft =>
     item.key in edits ? edits[item.key] : toDraft(item);
@@ -465,16 +553,14 @@ export function Settings(props: {
   const chain = useRef<Promise<unknown>>(Promise.resolve());
   const enqueue = (run: () => Promise<boolean | void>, keys: string[] = []) => {
     setSaving((all) => [...all, ...keys]);
-    setJustSaved(false);
     const done = async () => {
-      const saved = await run();
+      await run();
       setSaving((all) => {
         const next = [...all];
         for (const k of keys) {
           const at = next.indexOf(k);
           if (at >= 0) next.splice(at, 1);
         }
-        if (next.length === 0 && saved === true) setJustSaved(true);
         return next;
       });
     };
@@ -531,6 +617,9 @@ export function Settings(props: {
       void afterSave(saved);
       return true;
     } catch (err) {
+      // A save cut off because the page is going away (a reload, a closed tab) is not a failed save: the edit is kept for the
+      // tab and sent again when the page comes back, so it is neither dropped nor reported.
+      if (leaving.current) return false;
       if (err instanceof ApiError && err.status === 409) {
         // Out of date: load again. What the person didn't touch takes what is saved now and is listed; what they
         // changed stays as typed, and is marked on its row.
@@ -565,13 +654,20 @@ export function Settings(props: {
         err instanceof ApiError && err.detail && err.field
           ? t("settings.refused", { label: labelForKey(err.field, view.items, t, has), reason: err.detail })
           : null;
-      setProblems((all) => ({
-        ...all,
-        [key]: refused ?? (err instanceof ApiError && err.detail ? err.detail : problemText(err, t)),
-      }));
+      const said = refused ?? (err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
+      const refusedValue = err instanceof ApiError && (err.status === 400 || err.status === 422);
+      setProblems((all) => ({ ...all, [key]: refusedValue ? said : t("settings.not_saved", { reason: said }) }));
       // A refused amount goes back to the amount that is saved (the reason stays beside it): a refused -5 never sits in the box
       // as if it were the value.
       if (err instanceof ApiError && err.status === 400 && view.items.find((i) => i.key === key)?.money === true) drop(key, sent);
+      // A save that could not be made at all (the service is away, or failed) puts the field back to what is stored, and the
+      // device back to the theme or spacing that is stored, so the screen never shows a change that was not kept. A value
+      // the service refused stays as typed, with the reason, so it can be corrected.
+      if (!refusedValue) {
+        const stored = view.items.find((i) => i.key === key);
+        drop(key, sent);
+        if (stored) applyAppearanceChanges([{ key, after: stored.value }]);
+      }
       return false;
     }
   };
@@ -677,7 +773,7 @@ export function Settings(props: {
     const most = run ? parseAmount(String(draftOf(run)), locale) : null;
     return ask !== null && most !== null && ask > most ? t("settings.note.ask_above_run", { most: writeAmount(most) }) : undefined;
   };
-  const row = (item: Item) => {
+  const row = (item: Item, noHelp = false) => {
     const gate = switchOf(item, everything);
     return (
       <SettingRow
@@ -697,27 +793,44 @@ export function Settings(props: {
         depth={depthOf(item, everything)}
         gate={gate && isOff(gate, edits) ? gate : null}
         canList={canList}
+        buttons={section === "appearance"}
+        noHelp={noHelp}
       />
     );
   };
 
-  /** A list of settings as rows: a merged row (the working hours, the brief's times) stands for all of its settings. */
-  const rows = (items: Item[]) =>
-    entriesOf(items).map((entry) =>
-      entry.kind === "item" ? (
-        row(entry.item)
-      ) : (
-        <MergedRow
-          key={entry.id}
-          id={entry.id}
-          items={entry.items}
-          draftOf={draftOf}
-          onChange={edit}
-          commit={commit}
-          onReset={resetMany}
-          problems={problems}
-        />
-      ),
+  /** A list of settings as rows: a merged row (the working hours, the brief's times) stands for all of its settings, a pair of
+   * short ones shares a row, and a set (the hours) is one framed control. */
+  const rows = (items: Item[]) => entriesOf(items).map(entryRow);
+  const entryRow = (entry: Entry): ReactNode =>
+    entry.kind === "item" ? (
+      row(entry.item)
+    ) : entry.kind === "block" ? (
+      <div key={entry.id} className="setting-block" role="group" aria-labelledby={`block-${entry.id}`}>
+        <p className="hint" id={`block-${entry.id}`}>
+          {t(`settings.block.${entry.id}`)}
+        </p>
+        <div className="setting-block-row">{entry.items.map((item) => row(item, true))}</div>
+      </div>
+    ) : entry.kind === "pair" ? (
+      <div key={entry.id} className="setting-pair" data-pair={entry.id}>
+        {entry.items.map((item) => row(item))}
+      </div>
+    ) : entry.kind === "set" ? (
+      <SettingSet key={entry.id} id={entry.id} toBusiness={listed.includes("business") ? (e) => goTo(e, "business") : undefined}>
+        {entry.entries.map(entryRow)}
+      </SettingSet>
+    ) : (
+      <MergedRow
+        key={entry.id}
+        id={entry.id}
+        items={entry.items}
+        draftOf={draftOf}
+        onChange={edit}
+        commit={commit}
+        onReset={resetMany}
+        problems={problems}
+      />
     );
 
   /** The settings of one group, under its heading when there is a heading to show. */
@@ -738,8 +851,8 @@ export function Settings(props: {
 
   /** A page of settings: the rows the app places on it, with a heading for each group only where the page is the AI page
    * or an add-on's own. The rarely changed ones are left for the page's "More settings" fold. */
-  const form = (id: SettingsSection, lead?: ReactNode) => {
-    const byTopic = topics(sectionItems(everything, id).filter((i) => !i.advanced));
+  const form = (id: SettingsSection, lead?: ReactNode, apart: string[] = []) => {
+    const byTopic = topics(sectionItems(everything, id).filter((i) => !i.advanced && !apart.includes(i.key)));
     const headings = id === "ai" || (id.startsWith("addon/") && byTopic.length > 1);
     // A page with no settings of its own and nothing leading it (Quick links) draws no empty block, which would hold a gap open.
     if (byTopic.length === 0 && !lead) return null;
@@ -814,6 +927,17 @@ export function Settings(props: {
       );
     });
 
+  // Your name and your assistant's name are two short boxes on one row of You, each with its own label, help and save.
+  const besideName = sectionItems(everything, "you").find((i) => i.key === "workspace.assistant_name" && !i.advanced);
+  const youLead = besideName ? (
+    <div className="setting-pair" data-pair="names">
+      <YourName />
+      {row(besideName)}
+    </div>
+  ) : (
+    <YourName />
+  );
+
   const heading = (id: SettingsSection) => (
     <h2
       id={`settings-section-${id.replace(/[^A-Za-z0-9_-]/g, "-")}`}
@@ -840,6 +964,10 @@ export function Settings(props: {
       label: label(id),
       about: t(id.startsWith("addon/") ? "settings.about.addon" : `settings.about.${id}`),
     })),
+    // The person's own name is a row of its own, not a setting item, so a search is told where it is.
+    ...(listed.includes("you")
+      ? [{ id: "your-name", section: "you" as SettingsSection, label: t("settings.row.your_name"), about: t("settings.row.your_name.hint") }]
+      : []),
     ...(listed.includes("backups")
       ? [{ id: "backup-key", section: "backups" as SettingsSection, label: t("settings.place.backup_key"), about: t("settings.place.backup_key_about") }]
       : []),
@@ -938,22 +1066,22 @@ export function Settings(props: {
       return (
         <>
           {heading("business")}
-          <BusinessSides />
+          <BusinessSides onOpenDay={(e) => goTo(e, "today")} />
           {form("business")}
-          <ValueLists level={3} place="business" />
         </>
       );
     }
     if (section === "lists") return <ValueLists level={2} />;
-    if (section === "files") return <DataForms level={2} />;
+    if (section === "passwords") return <Passwords />;
     if (section === "advanced") {
       return (
         <>
           {heading("advanced")}
           <p className="hint">{t("settings.advanced_intro")}</p>
           <div className="settings-topics">{advanced()}</div>
-          {setup.data?.local && <DeleteWorkspace />}
+          {setup.data?.local && <LogFiles />}
           {setup.data?.local && <RemovingTheApp />}
+          {setup.data?.local && <DeleteWorkspace />}
         </>
       );
     }
@@ -963,7 +1091,7 @@ export function Settings(props: {
       return (
         <>
           {heading(section)}
-          <AddonPage plugin={plugin} hasContent={own !== null || moreSettings(section) !== null}>
+          <AddonPage plugin={plugin} hasContent={own !== null || moreSettings(section) !== null} files={(forms.data ?? []).some((f) => f.plugin === plugin) ? <DataForms plugin={plugin} /> : undefined}>
             {own}
             <AddonSecrets unlessSignedIn plugin={plugin} name={label(section)} />
             {moreSettings(section)}
@@ -974,18 +1102,33 @@ export function Settings(props: {
     return (
       <>
         {heading(section)}
-        {form(section, section === "you" ? <YourName /> : undefined)}
+        {form(section, section === "you" ? youLead : undefined, section === "today" ? [NOTICES_SWITCH] : section === "you" && besideName ? [besideName.key] : [])}
         {section === "links" && <PageLinks />}
         {section === "you" && <ActingAccounts />}
+        {section === "you" && props.onOpenPeople && props.onOpenAddons && props.onHandIn && (
+          <OptionalExtras onOpenPeople={props.onOpenPeople} onOpenAddons={props.onOpenAddons} onHandIn={props.onHandIn} onChooseSource={props.onChooseSource} />
+        )}
+        {section === "today" && (
+          <h3 className="settings-subhead" data-notifications-head="">
+            {t("settings.today.notifications")}
+          </h3>
+        )}
         {section === "today" && <ReminderWhere />}
+        {section === "today" && (
+          // The switch for notices stands under their heading, so what it turns on and the line saying it is off are together.
+          <div className="settings-groups">{rows(sectionItems(everything, "today").filter((i) => i.key === NOTICES_SWITCH))}</div>
+        )}
         {section === "today" && <Notifications part="browser" />}
         {section === "backups" && (
-          <>
+          <HeldOffline>
             <BackupsPanel local={setup.data?.local ?? false} />
-            <BackupKey />
-            <SyncPanel />
+            <BackupKeyFold />
+            <details className="more-options" data-optional="synced-folder">
+              <summary>{t("backups.optional", { name: t("setup.sync") })}</summary>
+              <SyncPanel bare />
+            </details>
             <JobsPanel />
-          </>
+          </HeldOffline>
         )}
         {moreSettings(section)}
       </>
@@ -1009,9 +1152,7 @@ export function Settings(props: {
       >
         {query.trim() && (
           <p className="hint" role="status">
-            {[placesHit.length ? tn("settings.places_shown", placesHit.length) : "", found.length ? tn("settings.shown", found.length) : ""]
-              .filter(Boolean)
-              .join(" ")}
+            {tn("settings.results", placesHit.length + found.length)}
           </p>
         )}
         {!settingsFailure.failed && settings.isPending ? (
@@ -1039,7 +1180,7 @@ export function Settings(props: {
             {body()}
             {/* At the foot of the page: the line appearing never moves the field being edited above it. */}
             <p className="hint save-status" role="status" data-save-status="">
-              {saving.length > 0 ? t("settings.saving") : justSaved ? t("settings.saved_status") : ""}
+              {saving.length > 0 ? t("settings.saving") : ""}
             </p>
           </>
         )}

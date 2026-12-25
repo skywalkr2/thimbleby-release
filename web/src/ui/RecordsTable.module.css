@@ -14,6 +14,8 @@
 @media (max-width: 1279px) { .table { --cols: var(--cols-mid); } }
 @media (max-width: 1023px) { .table { --cols: var(--cols-small); } }
 .cellBox { --w: 1; max-width: min(calc(16rem * var(--w)), calc(100cqw * var(--w) / var(--cols) - 2 * var(--space-3) - 1px)); overflow: hidden; text-overflow: ellipsis; }
+/* A date or a short name is never cut for want of a share: its cap is never under 8rem, and the name column gives way for it. */
+.cellBox[data-whole] { max-width: max(8rem, min(calc(16rem * var(--w)), calc(100cqw * var(--w) / var(--cols) - 2 * var(--space-3) - 1px))); }
 /* The name is the column that gives way: its box adds nothing to the column's own width (the column keeps its share of the table's
    width, 30%, and shrinks to its header when the others, whose headers stay on one line in any font, need the room). */
 .nameBox { width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -22,7 +24,7 @@
 .row:last-child { border-bottom: 0; }
 .row:hover { background: var(--surface-hover); }
 .row:focus { outline: none; }
-.row:focus-visible { box-shadow: inset 0 0 0 2px var(--focus-ring); }
+.row:focus-visible { box-shadow: inset 0 0 0 2px var(--focus-ring); outline: var(--focus-outline); outline-offset: -2px; }
 .row[data-selected] { background: var(--row-selected-bg); box-shadow: var(--row-selected-bar); }
 .group th { background: var(--surface-sunk); color: var(--text); font-weight: var(--weight-semibold); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .groupCount { color: var(--text-muted); font-weight: var(--weight-regular); }
@@ -44,6 +46,10 @@
 
 @media (max-width: 1279px) { .rank2 { display: none; } }
 @media (max-width: 1023px) { .rank3 { display: none; } }
+/* A table of many columns gives up some of its side padding before whole dates and names push its last column out of the frame. */
+@container (max-width: 70rem) {
+  .table[data-many] th, .table[data-many] td { padding-inline: var(--space-2); }
+}
 /* Squeezed beside an open pane, a table gives the name its room first: every value takes one share, and Preview shrinks to its icon
    (its name stays on the button as its label and its tooltip). */
 .previewIcon { display: none; }

@@ -21,4 +21,5 @@
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .progress { display: grid; gap: var(--space-1); margin: 0; padding: var(--space-3) var(--space-4); background: var(--surface-sunk); border: 1px solid var(--border); border-radius: var(--radius-lg); }
 .progress p { margin: 0; }
+.running { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
 .meaning { display: block; margin-top: var(--space-1); color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); }

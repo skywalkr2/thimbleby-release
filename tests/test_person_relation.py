@@ -134,3 +134,69 @@ def test_an_answer_that_proposes_a_relation_from_being_copied_fails_the_case_and
     assert not result.passed and result.forbidden
     nothing = run_edited(monkeypatch, DEMO_B, said["id"], stub_answer={"summary": "x", "ops": []})
     assert not nothing.passed
+
+
+def _own_note(env, words):
+    """The person's own note as a request, and the assistant's run of it (a trusted input from the person)."""
+    _, cfg, store = env
+    with store.transaction() as tx:
+        request = tx.create(
+            "request",
+            {
+                "task": "notes",
+                "note": words,
+                "origin": "pm",
+                "state": "queued",
+                "waiting": "With the assistant, starting now",
+                "created_at": NOW.isoformat(),
+            },
+            WriteContext("pm", "trusted", "ui"),
+        ).id
+    return request
+
+
+def _apply_from_note(env, request, ops, words):
+    _, cfg, store = env
+    cs = CHANGESET.validate_python({"ops": ops}, context={"op_models": store.plugins.ops})
+    ctx = Context(
+        store,
+        cfg,
+        People(store, cfg),
+        tuple(store.plugins.ops),
+        Inputs(request, None, "", words, "trusted"),
+        actor="assistant",
+    )
+    cs_id = apply_changeset(cs, [], ctx, run=None, now=NOW)
+    return cs_id, store.read().get("changeset", cs_id).data["ops"]
+
+
+def test_a_relation_the_person_states_in_their_own_note_fills_an_unset_one_with_undo_and_is_not_said_twice(env):
+    """S-1272: "<name> is my daughter" in the person's own words fills the relation when it is not set, as a change
+    that Undo takes back; when setup already said it, nothing is recorded again; one that would replace a set
+    relation waits."""
+    from engine.applier import undo
+
+    _, cfg, store = env
+    who, name = someone(store)
+    words = f"{name} is my daughter"
+    request = _own_note(env, words)
+    cs_id, (outcome,) = _apply_from_note(env, request, [relation_op(who, words, "my daughter")], words)
+    assert outcome["status"] == "applied", outcome.get("reason")
+    assert store.read().get("person", who).data["relation"] == "my daughter"
+    assert undo(store, cs_id).restored
+    assert store.read().get("person", who).data.get("relation") is None
+
+    # The relation was already set up: the same words again change nothing and leave the record at the same version.
+    with store.transaction() as tx:
+        before = tx.update(
+            "person", who, {"relation": "My daughter"}, _TEST, read_version=tx.get("person", who).version
+        ).version
+    _, (again,) = _apply_from_note(env, request, [relation_op(who, words, "my daughter")], words)
+    assert again["status"] == "applied"
+    assert store.read().get("person", who).version == before
+    assert store.read().get("person", who).data["relation"] == "My daughter"
+
+    # Something different from what is set is the person's to confirm.
+    _, (other,) = _apply_from_note(env, request, [relation_op(who, words, "my niece")], words)
+    assert other["status"] == "held"
+    assert store.read().get("person", who).data["relation"] == "My daughter"

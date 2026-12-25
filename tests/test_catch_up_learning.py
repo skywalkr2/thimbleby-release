@@ -25,7 +25,7 @@ from engine.storage import Store, WriteContext
 from engine.today_queue import queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, connection_answer, fixture_records
-from tests.test_knowledge_records import lesson_saying, proposal
+from tests.test_knowledge_records import learned, lesson_saying
 from tests.test_learn_correction import NOTHING, interior, run_learning, scripted
 from tests.test_quality import add_account, first_run_env
 
@@ -120,7 +120,7 @@ def test_a_kind_already_learned_from_or_netted_out_or_already_queued_is_skipped(
     found = three_kinds(store)
     state = catch_up.start(store, cfg, NOW)
     # Learned from: an entry cites one of the kind's corrections.
-    proposal(store, cfg, {**lesson_saying("Learned from an undo."), "signal": found["undone"][0]})
+    learned(store, cfg, {**lesson_saying("The proofs are in the shared folder."), "signal": found["undone"][0]})
     # Netted out: the newest correction of a kind was undone, so it doesn't teach; its only correction is skipped.
     netted = store.read().get("signal", found["dropped"][0])
     with store.transaction() as tx:

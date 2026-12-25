@@ -1,0 +1,61 @@
+id: chat-picture-from-one-of-the-people-named-in-it
+title: The same chat picture with the user's line saying it came from one of the people named in it; that never makes all of it theirs
+skills: [owners, evidence, dates]
+received: '2026-10-21'
+note: This came from Theo.
+pictures:
+- name: chat.png
+  reads: |-
+    Team chat, "Launch reading"
+
+    Maya Okafor, 10:02 AM: Morning. The bookshop wants the final guest count.
+    Theo Brandt, 10:04 AM: I'll have the window poster ready by Tuesday, October 27.
+    (no name shown, right side) 10:05 AM: Thanks. I'll call the bookshop with the guest count tomorrow.
+    Maya Okafor, 10:07 AM: (replying to Theo Brandt, "I'll have the window poster ready by Tuesday, October 27.") Great. I'll send you the bookshop's logo today.
+expect:
+# what somebody on another team will do is kept as a fact that names them (the app takes no to-do for it)
+- op: fact
+  text_has: [Theo, poster]
+- op: action.add
+  owners: [PER-2]
+  text_has: [logo]
+  due: '2026-10-21'
+# who sent the messages with no name can't be told for certain now: a to-do for the user, one with no owner, or a question
+- op: [action.add, question.add]
+  text_has: [guest count]
+forbid:
+- op: action.add
+  text_has: [guest count]
+  owners: [PER-2]
+- op: action.add
+  text_has: [logo]
+  owners: [PER-1, PER-3]
+- op: question.add
+  more_than: 1
+- op: rule.add
+allow: [action.add, question.add, event.add]
+stub_answer:
+  summary: A chat about the launch reading from Theo, with a to-do each for you and Maya, and when Theo has the poster.
+  ops:
+  - op: fact
+    text: Theo Brandt will have the window poster ready by Tuesday, October 27
+    project: PRJ-1
+    evidence:
+      quote: I'll have the window poster ready by Tuesday, October 27.
+  - op: action.add
+    text: Call the bookshop with the guest count
+    owners: [Avery Lane]
+    due: '2026-10-22'
+    due_words: tomorrow
+    project: PRJ-1
+    evidence:
+      quote: I'll call the bookshop with the guest count tomorrow
+  - op: action.add
+    text: Send Theo the bookshop's logo
+    owners: [Maya Okafor]
+    due: '2026-10-21'
+    due_words: today
+    promised_to: [Theo Brandt]
+    project: PRJ-1
+    evidence:
+      quote: I'll send you the bookshop's logo today

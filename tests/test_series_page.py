@@ -91,6 +91,27 @@ def test_a_series_with_nothing_open_has_a_next_meeting_and_no_groups(made):
     assert view["next"]["id"] == first and view["next"]["groups"] == [] and view["next"]["open"] == 0
 
 
+def test_a_meeting_that_was_called_off_or_declined_is_neither_the_next_one_nor_a_past_one(made):
+    store, sid, (past, first, second) = made
+    older = meeting(store, "2026-09-29", sid)
+    with store.transaction() as tx:
+        for event, fields in ((first, {"cancelled": True}), (past, {"response": "declined"})):
+            tx.update("event", event, fields, _PM, read_version=tx.get("event", event).version)
+    found = shown(store, sid)
+    assert found["next"]["id"] == second
+    assert [p["id"] for p in found["past"]] == [older]
+
+
+def test_the_label_of_an_item_names_the_meeting_that_stands(made):
+    from engine.record_page import _meeting
+
+    store, sid, (_, first, _second) = made
+    with store.transaction() as tx:
+        tx.update("event", first, {"cancelled": True}, _PM, read_version=tx.get("event", first).version)
+    on = _meeting(store.read(), {"series": sid, "event": first}, TODAY, HERE)
+    assert on["meeting_on"] == SECOND
+
+
 def test_a_series_with_no_later_meeting_says_how_many_wait(env):
     store = env
     with store.transaction() as tx:

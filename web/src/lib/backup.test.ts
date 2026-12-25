@@ -1,4 +1,5 @@
 import type { S } from "./api";
+import words from "../wording/en.json";
 import { backupAge, backupState, backupText, backupTone, backupWord, folderName } from "./backup";
 
 const t = (key: string, vars: Record<string, string | number> = {}) => `${key}${JSON.stringify(vars)}`;
@@ -93,4 +94,41 @@ test("a workspace opened at a new place waits for an answer, said the same on ev
   expect(backupTone(b)).toBe("warn");
   expect(backupText(b, t)).toBe("backup.place_asked{}");
   expect(backupWord(backupState(b), (k) => k)).toBe("backup.word.place_asked");
+});
+
+test("a newest copy whose settings can't be used says that, as something to do", () => {
+  const b: S["BackupStatus"] = { ...status(3), problem: "settings", needs_attention: true };
+  expect(backupState(b)).toBe("settings");
+  expect(backupTone(b)).toBe("warn");
+  expect(backupWord(backupState(b), t)).toBe("backup.word.settings{}");
+  expect(backupText(b, t)).toContain("backup.settings");
+});
+
+test("every problem the engine names is the one the word, the text and the tone tell (S-2433)", () => {
+  const said = (over: Partial<S["BackupStatus"]>) => {
+    const b = { ...status(30), needs_attention: true, ...over };
+    return [backupState(b), backupTone(b), backupText({ ...b, encrypted: false }, t).split(" · ")[0]];
+  };
+  // A last try that failed on a copy that is long overdue is overdue: that is what the engine says and Today tells.
+  expect(said({ problem: "overdue", last_error: "no space", age_hours: 100 })).toEqual(["overdue", "warn", 'backup.overdue{"age":"age.days{\\"n\\":4}"}']);
+  expect(said({ problem: "smaller" })).toEqual(["smaller", "warn", 'backup.smaller{"age":"age.hours.other{\\"n\\":30}"}']);
+  expect(said({ problem: "failed", last_error: "no space" })).toEqual(["failed", "danger", "backup.failed{}"]);
+  // One of several places has never had a copy, after a try that failed: still no backup there, never "failed".
+  expect(said({ problem: "never", last_error: "no space", age_hours: null })).toEqual(["never", "warn", "backup.never{}"]);
+  expect(said({ problem: "settings" })[0]).toBe("settings");
+  expect(said({ problem: "folder_missing", last_error: "gone" }).slice(0, 2)).toEqual(["folder_missing", "warn"]);
+});
+
+test("the same holds for the copies kept on this computer only (S-2433)", () => {
+  const old = local({ needs_attention: true, problem: "overdue", newest_hours: 100, last_error: null });
+  expect([backupState(old), backupTone(old)]).toEqual(["overdue", "warn"]);
+  const failed = local({ needs_attention: true, problem: "failed", last_error: "no space" });
+  expect([backupState(failed), backupTone(failed), backupText(failed, t)]).toEqual(["failed", "danger", "backup.failed{}"]);
+  const unreadable = local({ needs_attention: true, problem: "never", newest_hours: null, last_error: "settings" });
+  expect([backupState(unreadable), backupTone(unreadable), backupText(unreadable, t)]).toEqual(["never", "warn", "backup.local_never{}"]);
+});
+
+test("every state has its word in the wording sheet", () => {
+  for (const state of ["unset", "place_asked", "key_pending", "never", "failed", "overdue", "smaller", "settings", "folder_missing", "ok"]) expect(words).toHaveProperty([`backup.word.${state}`]);
+  expect(words).toHaveProperty(["backup.smaller"]);
 });

@@ -9,13 +9,13 @@ import { NO_RECORD_ACTS, useAct } from "../lib/act";
 import { useConnection } from "../lib/connection";
 import { isShortWait, waitWhen } from "../lib/olderRead";
 import { day, whenText as when } from "../lib/dates";
-import { problemText } from "../lib/problem";
+import { failedText, problemText } from "../lib/problem";
 import { ProblemDetails } from "./ProblemDetails";
 import { startCursor } from "../lib/cursor";
 import { placeOptions } from "./PlaceOptions";
 import { failureText } from "../lib/sources";
+import { everyChoices, everyText, readEveryText } from "../lib/read-every";
 import { changedTime, reconcile, type Refreshed } from "../lib/refreshed";
-import { useAddonName } from "../lib/addon-names";
 import { serverFromAddress } from "../lib/mail-server";
 import { formValues, labelOf, nest, prefill, valueAt, type Draft, type Item } from "../lib/settings";
 import { useSettingWordsFromCache } from "../lib/setting-words";
@@ -39,8 +39,9 @@ import { ConnectionCardView } from "./ConnectionCard";
 import { connectionCards, type ConnectionCard } from "../lib/connection-cards";
 import { partStatus } from "../lib/connection-words";
 import { Icon, type IconName } from "../ui/Icon";
+import { HoldAction } from "./HoldAction";
 import cardStyles from "./ConnectionCard.module.css";
-import { SourceSides } from "./SourceSides";
+import { listOf, SourceSides } from "./SourceSides";
 import { Drawer } from "../ui/Drawer";
 import { Skeleton, SkeletonRegion } from "../ui/Skeleton";
 import { Button } from "../ui/Button";
@@ -121,14 +122,6 @@ export function problemOf(source: Source, t: T, has: (key: string) => boolean): 
 
 type Form = { type: "add"; plugin: string | null; account?: string } | { type: "change"; id: string };
 
-/** How often a source can be read, in minutes. */
-const EVERY_CHOICES = [10, 15, 30, 60, 240];
-
-/** How often, in the person's words: whole hours as hours ("every 4 hours"), anything else as minutes. */
-export function everyText(minutes: number, tn: (key: string, n: number) => string): string {
-  return minutes >= 60 && minutes % 60 === 0 ? tn("sources.every_hours", minutes / 60) : tn("sources.every", minutes);
-}
-
 /** The name the new source was given: the one the person typed, else the one the app made from what it reads (the first
  * source the save added). */
 function addedLabel(saved: S["SettingsSaved"], typed: string, fallback: string): string {
@@ -163,8 +156,7 @@ export function useSourceSave() {
           onRefused();
           return false;
         }
-        const detail = err instanceof ApiError ? err.detail : "";
-        push({ message: err instanceof ApiError && err.status === 401 ? t("error.signed_out") : t("error.failed", { detail }), tone: "warn" });
+        push({ message: failedText(err, t), tone: "warn" });
         return false;
       }
     },
@@ -180,23 +172,31 @@ export function useRemoveSource(): { remove: (source: Removable) => void; dialog
   const { t } = useWords();
   const save = useSourceSave();
   const guard = useSignInGuard();
-  const remove = (source: Removable) =>
+  const client = useQueryClient();
+  // Delete everything is offered where the app runs on the person's own computer.
+  const local = useQuery({ queryKey: ["setup"], queryFn: api.setup }).data?.local ?? false;
+  const remove = (source: Removable) => {
+    // A mailbox goes with its parts (its sent mail), so the words name them all.
+    const parts = (client.getQueryData<Source[]>(["watch"]) ?? []).filter((s) => s.mailbox === source.id).map((s) => s.label);
+    const goes = parts.length > 0 ? `_with_parts` : "";
+    const names = { label: source.label, parts: listOf(parts) };
     guard.remove(
       (yes) =>
         new Promise<RemovalResult>((done) => {
           void save(
             (fingerprint) => api.removeSource(source.id, fingerprint, yes),
-            t("sources.removed_toast", { label: source.label }),
+            t(`sources.removed_toast${goes}`, names),
             () => done("refused"),
           ).then(done);
         }),
       {
         title: t("sources.remove_title", { label: source.label }),
-        text: t("sources.remove_text", { label: source.label }),
+        text: t(`sources.remove_text${goes}`, names) + (local ? ` ${t("sources.remove_text_delete")}` : ""),
         go: t("sources.remove_go"),
       },
       !!source.removal_deletes_sign_in,
     );
+  };
   return { remove, dialog: guard.dialog };
 }
 
@@ -254,7 +254,9 @@ export function Sources(props: {
   const sourcesFailure = useLoadFailure(sources);
   const kinds = useQuery({ queryKey: ["watch-kinds"], queryFn: api.watchKinds });
   const signIns = useQuery({ queryKey: ["sign-ins"], queryFn: api.signIns });
-  const cards = connectionCards(sources.data ?? [], signIns.data ?? []);
+  const cards = connectionCards(sources.data ?? [], signIns.data ?? [], (name, n) => t("sources.name.numbered", { name, n }));
+  // A restart is one act for every account, so Connections says it once above the cards, and each card leaves it out.
+  const restartWaits = (sources.data ?? []).some((s) => s.reading?.phase === "held" && s.reading.why === "restart");
   const [form, setForm] = useState<Form | null>(() => (props.add && !props.add.services ? { type: "add", plugin: props.add.plugin } : null));
   const [addDirty, setAddDirty] = useState(false);
   const [seen, setSeen] = useState(props.add?.n ?? 0);
@@ -388,12 +390,22 @@ export function Sources(props: {
           </EmptyState>
         )
       ) : (
+        <>
+        {restartWaits && (
+          <div className="hint-row" data-restart-once="">
+            <p className="hint" role="status">
+              {t("sources.restart_once")}
+            </p>
+            <HoldAction why="restart" />
+          </div>
+        )}
         <ul className={cardStyles.cards} aria-label={t("sources.title")} data-connection-cards="">
           {cards.map((card) => (
-            <li key={card.key} className={cardStyles.cardItem}>
+            <li key={card.key}>
               <ConnectionCardView
                 card={card}
                 privacy={privacyOnce(card)}
+                openAtFirst={cards.filter((c) => c.kind === "account").length <= 1 ? true : false}
                 onChooseSource={(plugin, _kind, account) => {
                   setAddDirty(false);
                   setForm({ type: "add", plugin, account });
@@ -419,9 +431,11 @@ export function Sources(props: {
             </li>
           ))}
         </ul>
+        </>
       )}
       {!sources.isPending && !sourcesFailure.failed && <SignIns
         accountsIn="cards"
+        folded={cards.some((c) => c.kind === "account")}
         onOpenAddons={() => props.onOpenAddons?.()}
         onChooseSource={(plugin, _kind, account) => {
           setAddDirty(false);
@@ -445,8 +459,7 @@ function PrivacyText(props: { source: Source }) {
   const { t } = useWords();
   return (
     <span className={cardStyles.privacyText} data-privacy="">
-      <span aria-hidden="true">{t(`sources.level.${props.source.data_level ?? "internal"}`)}</span>
-      <span className="sr">{privacyFact(props.source, t)}</span>
+      {privacyFact(props.source, t)}
     </span>
   );
 }
@@ -461,7 +474,7 @@ export function signedOutOf(connector: string, signIns: S["SignInView"][] | unde
 
 /** What kind of part of an account a connection is: its inbox, the mail the person sent, or a calendar; none for a place that is
  * no account (a folder or a feed), which is named by its own label. */
-function partKind(source: Source): "inbox" | "sent" | "calendar" | null {
+export function partKind(source: Source): "inbox" | "sent" | "calendar" | null {
   const reads = source.reads ?? [];
   if (reads.includes("mail")) return source.author ? "sent" : "inbox";
   if (reads.includes("calendar")) return "calendar";
@@ -581,7 +594,7 @@ function SourcePart(props: {
     ...(source.account ? [t("sources.reads_account", { account: source.account })] : []),
   ].filter(Boolean);
   const stopped = !source.enabled ? null : (props.signedOutOf ?? (signInNeed(source) === "signed_out" ? (source.account ?? source.connector_label) : null)) || null;
-  const every = stopped ? t("sources.not_read_signed_out", { label: stopped }) : source.enabled ? tn("sources.read_every", source.every_minutes) : "";
+  const every = stopped ? t("sources.not_read_signed_out", { label: stopped }) : source.enabled ? readEveryText(source.every_minutes, tn) : "";
   const schedule = [every, source.read_at ? t("sources.last_read", { when: lastWhen }) : ""];
   const changed = source.last?.outcome === "ok" && source.last.new + source.last.changed + source.last.removed > 0;
   const found = [
@@ -747,9 +760,9 @@ const CALENDAR_COLORS = ["blue", "teal", "green", "orange", "red", "pink", "purp
 const FOLDER_SETTINGS = ["sent_folder", "archive_folder"];
 
 /** The form that adds a connection, for a screen that isn't Connections (setup's own frame). Kinds are read here. */
-export function AddConnection(props: { plugin: string | null; kind?: string; onClose: () => void }) {
+export function AddConnection(props: { plugin: string | null; kind?: string; onClose: () => void; onDirty?: (dirty: boolean) => void }) {
   const kinds = useQuery({ queryKey: ["watch-kinds"], queryFn: api.watchKinds });
-  return <SourceForm mode={{ type: "add", plugin: props.plugin, kind: props.kind }} kinds={kinds.data} kindsFailed={kinds.isError} onClose={props.onClose} />;
+  return <SourceForm mode={{ type: "add", plugin: props.plugin, kind: props.kind }} kinds={kinds.data} kindsFailed={kinds.isError} onClose={props.onClose} onDirty={props.onDirty} />;
 }
 
 /** `kind` is a kind already chosen (the mailbox of "Another mailbox"): its fields show at once, with no list of kinds. */
@@ -774,7 +787,6 @@ function SourceForm(props: {
   // What a setting changed to is said as the setting says it everywhere, not as the file holds it.
   const settingWords = useSettingWordsFromCache();
   const base = useId();
-  const addonName = useAddonName();
   const heading = useRef<HTMLHeadingElement>(null);
   const { mode } = props;
   const adding = mode.type === "add";
@@ -791,6 +803,9 @@ function SourceForm(props: {
   const authors = useQuery({ queryKey: ["watch-authors"], queryFn: api.watchAuthors });
   // Whether the app can keep a typed secret: a hosted app takes only where it is kept.
   const setup = useQuery({ queryKey: ["setup"], queryFn: api.setup });
+  // With no AI account, once that has been read, what is added waits for one: the toast after adding says so.
+  const aiAccounts = useQuery({ queryKey: ["ai-accounts"], queryFn: api.aiAccounts });
+  const noAiYet = aiAccounts.isSuccess && aiAccounts.data.length === 0;
 
   const available = (props.kinds ?? []).filter((k) => mode.type !== "add" || !mode.plugin || k.plugin === mode.plugin);
   const [picked, setPicked] = useState<string | null>(null);
@@ -798,6 +813,7 @@ function SourceForm(props: {
   const kind = (props.kinds ?? []).find((k) => k.name === chosen);
   // A mailbox connected through one of the mail services by name takes its own two fields, so the full form steps aside.
   const [guide, setGuide] = useState("");
+  const [guideHolds, setGuideHolds] = useState(false);
   const guided = adding && chosen === "mailbox" && guide !== "" && guide !== OTHER_MAILBOX;
   // With mail services on offer, a mailbox added from the list of kinds starts at that list and shows its own fields only
   // once "Another mailbox" is chosen; a mailbox already chosen as "Another mailbox" shows its fields at once.
@@ -817,6 +833,8 @@ function SourceForm(props: {
   // A mail source can hold the person's own capture: a folder or label of it, or mail to an address of theirs.
   const [capture, setCapture] = useState<boolean>(source?.capture ?? false);
   const [captureAddress, setCaptureAddress] = useState<string>(source?.capture_address ?? "");
+  // The mailbox this connection is a part of (its sent mail), when it is one.
+  const mailbox = source?.mailbox ? client.getQueryData<Source[]>(["watch"])?.find((s) => s.id === source.mailbox) : undefined;
   // The privacy the person set for this connection ("" follows its sides, else the usual).
   const [level, setLevel] = useState<string>(source?.data_level_own ?? "");
   const [edits, setEdits] = useState<Record<string, Draft>>({});
@@ -869,6 +887,7 @@ function SourceForm(props: {
   }, [step]);
   // Only text the person typed makes the form worth asking about before it closes; choosing a kind or a list item is not.
   const touched =
+    (guided && guideHolds) ||
     label !== shown.current.label ||
     Object.keys(edits).length > 0 ||
     Object.values(pasted).some((v) => v.trim() !== "") ||
@@ -913,9 +932,14 @@ function SourceForm(props: {
     staleTime: 300_000,
   });
   const listed = folders.data?.folders;
+  // A folder saved in the form mail servers use is shown, and saved from here on, as it is spelled.
+  const asSpelled = (i: Item): Item => {
+    const real = typeof i.value === "string" ? folders.data?.spelled?.[i.value] : undefined;
+    return real && (i.key === "folder" || FOLDER_SETTINGS.includes(i.key)) ? { ...i, value: real } : i;
+  };
   const withFolders = (list: Item[]): Item[] =>
     listed
-      ? list.map((i) =>
+      ? list.map(asSpelled).map((i) =>
           FOLDER_SETTINGS.includes(i.key) && i.type === "text"
             ? { ...i, type: "choice" as const, choices: "mailbox_folders", options: [...new Set([...listed, ...(i.value ? [String(i.value)] : [])])] }
             : i,
@@ -937,19 +961,28 @@ function SourceForm(props: {
     },
   };
 
+  // The kinds are grouped by what they read (mail, calendars, folders, the rest), whoever provides them. A folder to read and
+  // a capture folder are one card, "A folder": which of the two it is, is asked on the next step.
+  const folderPair = available.some((k) => k.name === "folder") && available.some((k) => k.name === "capture");
+  const groupOf = (k: Kind) =>
+    (k.reads ?? []).includes("mail") ? "mail" : (k.reads ?? []).includes("calendar") ? "calendar" : k.name === "folder" || k.name === "capture" ? "folders" : "other";
   const groups = (() => {
     const order: Array<{ id: string; label: string; kinds: Kind[] }> = [];
     for (const k of available) {
-      const id = k.plugin ?? "";
+      if (folderPair && k.name === "capture") continue;
+      const id = groupOf(k);
       let group = order.find((g) => g.id === id);
       if (!group) {
-        group = { id, label: k.plugin ? addonName(k.plugin) : t("sources.kind_core"), kinds: [] };
+        group = { id, label: t(`sources.group.${id}`), kinds: [] };
         order.push(group);
       }
       group.kinds.push(k);
     }
-    return [...order.filter((g) => g.id === ""), ...order.filter((g) => g.id !== "")];
+    const rank = ["mail", "calendar", "folders", "other"];
+    return order.sort((a, b) => rank.indexOf(a.id) - rank.indexOf(b.id));
   })();
+  /** The folder card stands for both folder kinds; it is checked whichever of the two is chosen. */
+  const cardChecked = (k: Kind) => chosen === k.name || (folderPair && k.name === "folder" && chosen === "capture");
 
   // A kind with no line of its own says what it reads, so every card has a title and a line.
   const kindLine = (k: Kind) =>
@@ -961,7 +994,7 @@ function SourceForm(props: {
           ? t("sources.kind_desc.reads_calendar")
           : undefined;
   const kindTitle = (k: Kind) => (has(`sources.kind.${k.name}`) ? t(`sources.kind.${k.name}`) : k.label);
-  const everyOptions = [...new Set([...EVERY_CHOICES, Number(every)])].filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+  const everyOptions = everyChoices(Number(every));
   // A kind from an add-on that signs in as the person has a list of accounts to read: the only one is chosen already,
   // and with several one must be chosen. The source's own account stays in the list when it was signed out since.
   const accountList = kind?.accounts ?? null;
@@ -1046,7 +1079,14 @@ function SourceForm(props: {
           ...(Object.keys(typed).length > 0 ? { secrets: typed } : {}),
           fingerprint: fp,
         });
-        await afterSave(saved, { message: minutes !== null ? t("sources.added_toast", { label: addedLabel(saved, name, kind.label), every: everyText(minutes, tn) }) : t("sources.added_toast_setting", { label: addedLabel(saved, name, kind.label) }) });
+        // With no AI account nothing added is read yet, so the toast says it waits rather than when it is read.
+        await afterSave(saved, {
+          message: noAiYet
+            ? t("sources.added_toast_no_ai", { label: addedLabel(saved, name, kind.label) })
+            : minutes !== null
+              ? t("sources.added_toast", { label: addedLabel(saved, name, kind.label), every: everyText(minutes, tn) })
+              : t("sources.added_toast_setting", { label: addedLabel(saved, name, kind.label) }),
+        });
       } else {
         const saved = await api.changeSource(mode.source.id, {
           ...(name ? { label: name } : {}),
@@ -1136,14 +1176,16 @@ function SourceForm(props: {
                         key={k.name}
                         name={`${base}-kind`}
                         value={k.name}
-                        checked={chosen === k.name}
+                        checked={cardChecked(k)}
                         onChange={() => {
-                          if (chosen !== k.name) setGuide("");
+                          if (!cardChecked(k)) setGuide("");
                           setPicked(k.name);
                           setEdits({});
                           setPasted({});
                           setProblem("");
                           setFieldProblems({});
+                          // Choosing a card is the step: the next step opens at once, with a way back.
+                          if (props.twoStep) setStep("details");
                         }}
                         title={kindTitle(k)}
                         description={kindLine(k)}
@@ -1156,7 +1198,7 @@ function SourceForm(props: {
           )}
         </CheckboxGroup>
       )}
-      {showingDetails && adding && chosen === "mailbox" && !given && <MailServiceConnect onPick={setGuide} onConnected={props.onClose} />}
+      {showingDetails && adding && chosen === "mailbox" && !given && <MailServiceConnect onPick={setGuide} onConnected={props.onClose} onDirty={setGuideHolds} />}
       {showingDetails && kind && !guided && !listFirst && (
         <>
           <FormField id={`${base}-label`} label={t("sources.field.label")}>
@@ -1177,6 +1219,16 @@ function SourceForm(props: {
               {t(kind.first_run === "baseline" ? "sources.first_read_noted" : (kind.reads ?? []).includes("mail") ? "sources.first_read_intake" : "sources.first_read_other")}
             </p>
           )}
+          {folderPair && (kind.name === "folder" || kind.name === "capture") && (
+            <CheckboxGroup legend={t("sources.folder_own.title")} data-folder-own="">
+              {(["folder", "capture"] as const).map((value) => (
+                <label key={value} className="check-line">
+                  <input type="radio" name={`${base}-folder-own`} value={value} checked={kind.name === value} onChange={() => setPicked(value)} />
+                  <span>{t(`sources.folder_own.${value}`)}</span>
+                </label>
+              ))}
+            </CheckboxGroup>
+          )}
           {asksWhose && (
             <CheckboxGroup legend={t("sources.whose.title")} data-whose="">
               {(["understand", "follow"] as const).map((value) => (
@@ -1188,7 +1240,13 @@ function SourceForm(props: {
               <p className="hint">{t("sources.whose.hint")}</p>
             </CheckboxGroup>
           )}
-          {accountList !== null && (
+          {mailbox && (
+            // What a part of a mailbox takes from it is changed on the mailbox; a sign-in given here goes to both.
+            <p className="hint" data-part-of="">
+              {t("sources.part_of", { label: mailbox.label })}
+            </p>
+          )}
+          {accountList !== null && !mailbox && (
             <FormField id={`${base}-account`} label={t("sources.field.account")}>
               <Select
                 id={`${base}-account`}
@@ -1231,7 +1289,7 @@ function SourceForm(props: {
               />
             </CheckboxGroup>
           )}
-          {source && !justMe && (
+          {source && !mailbox && !justMe && (
             // Which sides this serves, changed here after setup as it was chosen there: each tick is saved at once.
             <SourceSides key={source.id} sources={[source]} label={source.label} personal={personalSide} sides={sideList} />
           )}
@@ -1305,7 +1363,7 @@ function SourceForm(props: {
               </FormField>
             </CheckboxGroup>
           )}
-          {source && (
+          {source && !mailbox && (
             <FormField id={`${base}-level`} label={t("sources.field.level")}>
               <Select id={`${base}-level`} value={level} aria-describedby={`${base}-level-hint`} onChange={(e) => setLevel(e.target.value)}>
                 <option value="">
@@ -1364,14 +1422,12 @@ function SourceForm(props: {
           {t("action.cancel")}
         </Button>
         {choosingKind ? (
-          <Button
-            type="button"
-            variant="primary"
-            disabled={!kind || props.kindsFailed || busy}
-            onClick={() => setStep("details")}
-          >
-            {t("sources.step.next")}
-          </Button>
+          // Choosing a card is the step; Continue is only for a kind that is already chosen (the one kind an add-on offers).
+          kind && (
+            <Button type="button" variant="primary" disabled={props.kindsFailed || busy} onClick={() => setStep("details")}>
+              {t("sources.step.next")}
+            </Button>
+          )
         ) : (
           <>
             {props.twoStep && adding && !given && (

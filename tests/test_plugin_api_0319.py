@@ -48,14 +48,38 @@ def staging_workspace(tmp_path, code=STAGING):
     return ws, cfg, store
 
 
+#: The job first makes a goal of its own when there is none, then marks every open goal.
+MAKES_ITS_OWN = STAGING.replace(
+    "def tidy(context):\n",
+    "def tidy(context):\n"
+    '    if not context.list("p18/goal"):\n'
+    '        context.apply_op({"op": "p18/add-goal", "title": "Its own"})\n'
+    "        return\n",
+)
+
+
 def test_a_job_stages_its_own_ops_through_the_applier(tmp_path):
-    ws, cfg, store = staging_workspace(tmp_path)
+    # A job's staged ops are work from outside the person's own words: on a record the add-on made they apply at once;
+    # on one the person added they wait for the person's Keep, like any change from outside to what they made.
+    from engine.applier import MADE_WAITS, release
+    from engine.held_ask import reason_of
+
+    ws, cfg, store = staging_workspace(tmp_path, MAKES_ITS_OWN)
     try:
-        goals(cfg, store, "Finish the map")
         assert store.plugins.run_job("p18/tidy") == "ok"
-        assert store.read().list("p18/goal")[-1].data["checked"] is True
+        (its_own,) = store.read().list("p18/goal")
+        goals(cfg, store, "Finish the map")
+        (theirs,) = [g for g in store.read().list("p18/goal") if g.id != its_own.id]
+        assert store.plugins.run_job("p18/tidy") == "ok"
         changeset = store.read().list("changeset")[-1]
         assert changeset.data["summary"].startswith("p18") and changeset.data["trust"] == "untrusted"
+        outcomes = {o["op"]["goal"]: o for o in changeset.data["ops"]}
+        assert outcomes[its_own.id]["status"] == "applied"
+        assert outcomes[theirs.id]["status"] == "held" and reason_of(outcomes[theirs.id]) == MADE_WAITS
+        assert store.read().get("p18/goal", its_own.id).data["checked"] is True
+        assert store.read().get("p18/goal", theirs.id).data["checked"] is False
+        release(store, cfg, changeset.id, changeset.data["ops"].index(outcomes[theirs.id]))
+        assert store.read().get("p18/goal", theirs.id).data["checked"] is True
     finally:
         store.close()
 

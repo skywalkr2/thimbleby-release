@@ -70,7 +70,7 @@ def build_waiting_router(ws: Workspace, cfg: Config, store: Store, events: Event
 
     @r.get("/waiting")
     def counts() -> WaitingCounts:
-        """How many things wait on each screen that lists them: What changed (finished work not yet checked),
+        """How many things wait on each screen that lists them: What changed (finished work not shown yet),
         Follow-ups (ready to send), To-dos and questions (waiting on the person) and Handled for you (handled since the
         person last opened it). Each carries a count for every side, which includes what is on no side."""
         now = worker.now()
@@ -86,9 +86,10 @@ def build_waiting_router(ws: Workspace, cfg: Config, store: Store, events: Event
 
     @r.post("/waiting/looked")
     def looked(body: LookedAt) -> Ok:
-        """The person opened a screen: what came before now stops counting as new there."""
+        """The person opened a screen that shows what was done: what came before now stops counting as new there, and
+        every finished change counts as looked at."""
         waiting.mark_looked(store, cfg, body.screen, worker.now())
-        events.changed()
+        events.wrote()
         return Ok(ok=body.screen)
 
     return r

@@ -161,7 +161,7 @@ def test_the_older_read_sets_a_bad_message_aside_too(monkeypatch, tmp_path):
 
     ServerWith.messages = {7: good(1), 8: broken()}
     monkeypatch.setattr(imaplib, "IMAP4_SSL", ServerWith)
-    monkeypatch.setattr(module, "_older_uids", lambda *a, **k: [7, 8])
+    monkeypatch.setattr(module, "_newest_by_time", lambda *a: [(NOW, 7), (NOW, 8)])
     monkeypatch.setenv("MAIL_PASSWORD", "x")
     config = MailboxSettings(host=N["mail_host"], user=N["mail_user"], password="env:MAIL_PASSWORD")
     found = module.read_older(config, NOW.date(), NOW.date(), 10, ConnectorContext(tmp_path))
@@ -309,7 +309,10 @@ def test_a_second_message_with_a_saved_ones_message_id_is_its_own_item(tmp_path)
 
         copy = mail("Pay this instead", "Second <second@example.net>", "2030-03-02T09:00:00+00:00")
         current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
-        current["sources"][0]["settings"]["items"] = [first, copy]
+        # A later read lists only what changed, as a mail service's does: one read never lists a key twice (the
+        # contract every connector's answer is checked against), so the copy arrives in a read of its own.
+        current["sources"][0]["settings"]["items"] = [copy]
+        current["sources"][0]["settings"]["complete"] = False
         (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
         cfg = load_config(ws.config_dir, env={})
         store = Store(ws.db_path, cfg=cfg)

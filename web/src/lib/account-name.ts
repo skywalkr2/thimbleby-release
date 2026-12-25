@@ -1,6 +1,6 @@
-// What an account is called where Today names it (design 7.7): its service, never any part of its address. With one account of a
-// service that is "Your <service> account"; with several of one service, the label the person gave the connection (an address or
-// part of one taken out), and when two share a label, the service with the account's place among them.
+// What an account is called where Today names it (design 7.7): with one account of a service, "Your <service> account"; with
+// several of one service, the address it signs in with, so the person knows which one it is; with no address, the label the person
+// gave the connection (an address taken out of it), and when two share a label, the service with the account's place among them.
 import type { AccountSource, AccountState } from "./connections";
 import { withoutAddress } from "./calendar";
 
@@ -16,7 +16,10 @@ export function accountName(
 ): string {
   const named = service || words.fallback;
   if (same.length <= 1) return service ? words.single(service) : words.fallback;
-  const labelOf = (a: AccountState<AccountSource>) => withoutAddress(a.sources[0]?.label ?? "", a.sources.find((s) => s.account)?.account ?? a.name).trim();
+  const addressOf = (a: AccountState<AccountSource>) => (a.sources.find((s) => s.account)?.account ?? "").trim();
+  const address = addressOf(account);
+  if (address && same.filter((a) => addressOf(a) === address).length === 1) return address;
+  const labelOf = (a: AccountState<AccountSource>) => withoutAddress(a.sources[0]?.label ?? "", addressOf(a)).trim();
   const label = labelOf(account);
   if (label && same.filter((a) => labelOf(a) === label).length === 1) return label;
   return words.numbered(named, same.findIndex((a) => a.key === account.key) + 1);

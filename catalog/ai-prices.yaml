@@ -6,13 +6,16 @@
 # million tokens: input, output, and cached input (a read from the service's prompt cache).
 services:
   anthropic:
-    checked: "2026-11-02"
+    checked: "2026-12-23"
     page: https://platform.claude.com/docs/en/about-claude/pricing
     models:
+      - {family: fable, version: "5.2", input: 8, output: 40, cached_input: 0.20}
       - {family: fable, version: "5.1", input: 10, output: 50, cached_input: 0.25}
       - {family: fable, version: "5", input: 10, output: 50, cached_input: 1}
+      - {family: mythos, version: "5.2", input: 8, output: 40, cached_input: 0.20}
       - {family: mythos, version: "5.1", input: 10, output: 50, cached_input: 0.25}
       - {family: mythos, version: "5", input: 10, output: 50, cached_input: 1}
+      - {family: opus, version: "5.6", input: 4, output: 20, cached_input: 0.20}
       - {family: opus, version: "5.5", input: 4, output: 20, cached_input: 0.20}
       - {family: opus, version: "5", input: 5, output: 25, cached_input: 0.50}
       - {family: opus, version: "4.8", input: 5, output: 25, cached_input: 0.50}
@@ -21,6 +24,7 @@ services:
       - {family: opus, version: "4.5", input: 5, output: 25, cached_input: 0.50}
       - {family: opus, version: "4.1", input: 15, output: 75, cached_input: 1.50}
       - {family: opus, version: "4", input: 15, output: 75, cached_input: 1.50}
+      - {family: sonnet, version: "5.6", input: 2, output: 10, cached_input: 0.10}
       - {family: sonnet, version: "5.5", input: 2, output: 10, cached_input: 0.10}
       - {family: sonnet, version: "5", input: 2, output: 10, cached_input: 0.20}
       - {family: sonnet, version: "4.6", input: 3, output: 15, cached_input: 0.30}

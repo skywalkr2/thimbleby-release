@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { actFixture } from "../lib/acts-fixtures";
-import { fakeApi, renderApp, type Routes, snapshotOf } from "../test-utils";
+import { fakeApi, Refuse, renderApp, type Routes, snapshotOf } from "../test-utils";
 import { Handled } from "./Handled";
 
 // Several saved messages at once (design 6.12, S1b-2): messages ticked in Handled for you's list are archived, moved, labeled or
@@ -30,6 +30,8 @@ const row = (id: string, over: Partial<S["HandledRow"]> = {}): S["HandledRow"] =
   rule: null,
   change: null,
   older_version: false,
+  sender_group: "",
+  sender_name: "",
   ...over,
 });
 
@@ -40,6 +42,7 @@ const READ: S["HandledView"] = {
   item: null,
   kept_days: 30,
   page_rows: 25,
+  more_groups: 0,
   counts: { set_aside: 0, read: 3, work: 0 },
   kinds: [{ item: "mail", count: 3 }],
   groups: [{ key: "kind:other", label: null, count: 3, items: [row("a"), row("b"), row("c", { saved: null })] }],
@@ -128,16 +131,19 @@ test("the one yes approves each act on the fingerprint shown, says how many went
     skipped: [],
     changeset: "CS-9",
   };
+  const row = (id: string, status: string, reason: string | null = null) => ({ id, status, reason, changeset: null, undoable: status === "sent" });
+  let looks = 0;
+  let undos = 0;
   const calls = open({
     "POST acts/batch": () => drafted,
-    "POST acts/batch/send": () => ({
-      results: [
-        { id: "XACT-1", status: "sent", reason: null, changeset: "CS-10" },
-        { id: "XACT-2", status: "failed", reason: "The service was down.", changeset: "CS-11" },
-      ],
-    }),
-    "GET acts/XACT-1": () => draftOf("XACT-1", "SRC-a", "a", "archive", { status: "sent", undoable: true }),
-    "POST acts/XACT-1/undo": () => ({ id: "XACT-1", status: "undone", reason: null, changeset: null }),
+    // The server answers before it is through them: one is done, and one is waiting its turn.
+    "POST acts/batch/send": () => ({ results: [row("XACT-1", "sent"), row("XACT-2", "approved")], done: 1, finished: false }),
+    "GET acts/batch/progress?act=XACT-1&act=XACT-2": () => {
+      looks += 1;
+      if (looks === 1) return new Refuse(500, "");
+      return { results: [row("XACT-1", "sent"), row("XACT-2", "failed", "The service was down.")], done: 2, finished: true };
+    },
+    "POST acts/batch/undo": () => (undos++, { results: [row("XACT-1", undos > 1 ? "undone" : "sent", undos > 1 ? null : "The folder is gone.")], done: 1, finished: true }),
   });
   await tick(user, ["Subject a", "Subject b"]);
   await user.click(within(screen.getByRole("region", { name: "Selected mail" })).getByRole("button", { name: "Archive" }));
@@ -149,12 +155,37 @@ test("the one yes approves each act on the fingerprint shown, says how many went
       { id: "XACT-2", fingerprint: "fp-XACT-2", acknowledged: [] },
     ],
   });
-  expect(await screen.findByText(/Done for 1 message\. 1 didn't go: The service was down\./)).toBeInTheDocument();
+  // How far it is shows meanwhile, and a look that fails is made again.
+  expect(await screen.findByText(/1 of 2 done\./)).toBeInTheDocument();
+  expect(await screen.findByText(/Done for 1 message\. 1 didn't go: The service was down\./, {}, { timeout: 5000 })).toBeInTheDocument();
   // The selection is cleared once the yes is given.
   await waitFor(() => expect(screen.queryByRole("region", { name: "Selected mail" })).toBeNull());
   await user.click(screen.getByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(posts(calls, "POST acts/XACT-1/undo")).toHaveLength(1));
-  expect(posts(calls, "POST acts/XACT-2/undo")).toHaveLength(0);
+  // Refused, it says why and keeps its Undo; only the one that went is asked for.
+  expect(await screen.findByText(/Couldn't undo this\. The folder is gone\./)).toBeInTheDocument();
+  expect(posts(calls, "POST acts/batch/undo")[0].body).toEqual({ acts: ["XACT-1"] });
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  expect(await screen.findByText("Took back 1.")).toBeInTheDocument();
+});
+
+test("a batch whose last act got no clear answer finishes, says that one isn't certain and where to check, and Undo covers those that went", async () => {
+  const user = userEvent.setup();
+  const row = (id: string, status: string, over: Partial<S["ActResultView"]> = {}) => ({ id, status, reason: null, changeset: null, waiting: false, unclear: false, undoable: status === "sent", ...over });
+  const calls = open({
+    "POST acts/batch": () => ({ acts: [draftOf("XACT-1", "SRC-a", "a", "archive"), draftOf("XACT-2", "SRC-b", "b", "archive")], skipped: [], changeset: "CS-9" }),
+    "POST acts/batch/send": () => ({ results: [row("XACT-1", "sent"), row("XACT-2", "sending", { unclear: true })], done: 2, finished: true }),
+    "POST acts/batch/undo": () => ({ results: [row("XACT-1", "sent", { reason: "The service gave no answer to taking this back.", unclear: true })], done: 1, finished: true }),
+  });
+  await tick(user, ["Subject a", "Subject b"]);
+  await user.click(within(screen.getByRole("region", { name: "Selected mail" })).getByRole("button", { name: "Archive" }));
+  await user.click(await screen.findByRole("button", { name: "Approve all 2 changes" }));
+  const said = await screen.findByText(/Done for 1 message\. It isn't certain whether 1 went\. .*Waiting to go out/);
+  expect(said).not.toHaveTextContent("didn't go");
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Selected mail" })).toBeNull());
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  // Taking it back without a clear answer is not certain either: it isn't said to be as it was.
+  expect(await screen.findByText(/It isn't certain that this was undone\. The service gave no answer/)).toBeInTheDocument();
+  expect(posts(calls, "POST acts/batch/undo")[0].body).toEqual({ acts: ["XACT-1"] });
 });
 
 test("Take them back undoes the drafts in one change and sends nothing", async () => {

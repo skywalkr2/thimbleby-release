@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -54,10 +55,17 @@ def _create_app_with_the_test_session(ws, cfg, token, *args, **kwargs):
 
 _api_app.create_app = _create_app_with_the_test_session
 
+from datetime import date as _date  # noqa: E402
+
+# The made-up records are of 2026: a day of theirs reads without its year whatever day the suite runs on. A test about
+# the year gives the present day itself.
+import engine.written_dates as _written_dates  # noqa: E402
 from engine.config import load_config  # noqa: E402
 from engine.selfcheck import FIXTURES  # noqa: E402
 from engine.storage import Store  # noqa: E402
 from engine.workspace import Workspace, init_workspace  # noqa: E402
+
+_written_dates.present_day = lambda: _date(2026, 11, 2)
 
 # Text a person reads that names a settings file, a key, a secret reference or a command fails the response while the
 # whole suite runs (api/screen_text.py).
@@ -208,6 +216,14 @@ def _no_held_accounts() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_parsed_calendars() -> None:
+    """The calendars parsed lately are kept for the whole process; each test starts with none kept."""
+    from engine.connectors.calendar import forget_parsed
+
+    forget_parsed()
+
+
+@pytest.fixture(autouse=True)
 def _no_scripted_stand_in() -> None:
     """A scripted stand-in answer is kept for the whole process; each test starts with the stand-in's own rules."""
     from engine.ai.adapters.stub import set_responder
@@ -268,11 +284,178 @@ def _no_report_address(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(report_send, "product", lambda *a, **k: {**real(*a, **k), "report_to": None})
 
 
+# ---- no test reaches the network -------------------------------------------------------------------------------------
+#
+# Every socket a test process opens may connect only to this computer: the test servers, the browser and the app's own
+# answers are on loopback. Any other connection is refused where it is made, with an error that names the host, and the
+# test that made it fails at its end even when the code under test swallowed the error (a client that took the refusal
+# for "offline", say). A proxy named in the environment is dropped for the run, so a client can't reach a real service
+# through a proxy that listens on loopback. A test stands in for a service with a mock transport or a fake client.
+
+_LOOPBACK_NAMES = {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
+_PROXY_VARIABLES = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+#: The hosts tests tried to reach since the current test started, in order.
+REACHED: list[str] = []
+
+
+class RealNetworkRefused(ConnectionRefusedError):
+    """A test tried to connect to a host that isn't this computer."""
+
+
+def _loopback(host: object) -> bool:
+    import ipaddress
+
+    name = str(host).strip("[]").lower().split("%", 1)[0]
+    if name in _LOOPBACK_NAMES or name.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    return address.is_loopback or address.is_unspecified or bool(mapped and mapped.is_loopback)
+
+
+def _refuse(host: object, port: object) -> None:
+    where = f"{host}:{port}" if port is not None else str(host)
+    REACHED.append(where)
+    raise RealNetworkRefused(f"a test tried to reach {where}; tests never reach the network")
+
+
+def _install_socket_guard() -> None:
+    import socket
+
+    real_connect, real_connect_ex = socket.socket.connect, socket.socket.connect_ex
+    real_create = socket.create_connection
+
+    def place(address: object) -> tuple[object, object] | None:
+        """The host and port of an internet address; None for a local socket's path."""
+        if isinstance(address, tuple) and address:
+            return address[0], address[1] if len(address) > 1 else None
+        return None
+
+    def connect(self, address):
+        found = place(address)
+        if found is not None and not _loopback(found[0]):
+            _refuse(*found)
+        return real_connect(self, address)
+
+    def connect_ex(self, address):
+        found = place(address)
+        if found is not None and not _loopback(found[0]):
+            _refuse(*found)
+        return real_connect_ex(self, address)
+
+    def create_connection(address, *args, **kwargs):
+        # Refused by name before the name is looked up, so the message says which service it was.
+        found = place(address)
+        if found is not None and not _loopback(found[0]):
+            _refuse(*found)
+        return real_create(address, *args, **kwargs)
+
+    socket.socket.connect = connect  # type: ignore[method-assign]
+    socket.socket.connect_ex = connect_ex  # type: ignore[method-assign]
+    socket.create_connection = create_connection
+
+
+_install_socket_guard()
+for _variable in _PROXY_VARIABLES:
+    os.environ.pop(_variable, None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_network() -> object:
+    """A test that tried to reach a host other than this computer fails, naming the host, whatever the code did with
+    the refusal."""
+    REACHED.clear()
+    yield
+    if REACHED:
+        tried = ", ".join(dict.fromkeys(REACHED))
+        REACHED.clear()
+        pytest.fail(f"This test tried to reach the network ({tried}). Stand in for the service instead.")
+
+
+class KeyedServices:
+    """The adapters an account's check makes, in place of real ones: each answers like the stand-in for a key it takes
+    and refuses, or fails as told, for one it doesn't. `asked` holds each (key, model) asked for."""
+
+    def __init__(self) -> None:
+        self.refused: dict[str, str] = {}  # key -> the kind of failure
+        self.asked: list[tuple[str | None, str]] = []
+
+    def __call__(self, settings: Any, secret: str | None = None, **_: Any) -> Any:
+        from engine.ai.adapters.stub import StubAdapter
+        from engine.ai.task import AiError
+
+        services = self
+
+        class Service(StubAdapter):
+            def run(self, task: Any, model: str) -> Any:
+                services.asked.append((secret, model))
+                if secret in services.refused:
+                    raise AiError(services.refused[secret], "refused")
+                return StubAdapter(settings).run(task, model)
+
+        return Service(settings)
+
+
+@pytest.fixture
+def services_answer(monkeypatch: pytest.MonkeyPatch) -> KeyedServices:
+    """Every AI service takes any key and answers, unless the test says which it refuses."""
+    from engine.ai.adapters import ADAPTERS
+
+    services = KeyedServices()
+    for name in [n for n in ADAPTERS if n != "stub"]:
+        monkeypatch.setitem(ADAPTERS, name, services)
+    return services
+
+
+@pytest.fixture
+def services_out_of_reach(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every AI service answers as one that can't be reached, through the adapters' own transport: for a test that
+    saves or checks an account and isn't about what its service says. A service on this computer keeps its real client,
+    and so does a test that hands the adapter a transport of its own."""
+    import inspect
+    from urllib.parse import urlsplit
+
+    import httpx
+
+    from engine.ai.adapters import ADAPTERS
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no network in this test", request=request)
+
+    # The adapters that reach a service over the web are the ones that take a transport.
+    for adapter in [a for a in ADAPTERS.values() if "transport" in inspect.signature(a.__init__).parameters]:
+        real = adapter.__init__
+
+        def init(self, settings, secret=None, *, transport=None, _real=real, **more):
+            if transport is None and not _loopback(urlsplit(settings.base_url or "").hostname):
+                transport = httpx.MockTransport(down)
+            _real(self, settings, secret, transport=transport, **more)
+
+        monkeypatch.setattr(adapter, "__init__", init)
+
+
+@pytest.fixture
+def mail_server_out_of_reach(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every mail server answers as one that can't be reached: for a test that adds a mailbox and isn't about what the
+    server holds."""
+    import engine.connectors.mailbox as mailbox
+    from engine.connectors import ConnectorError
+
+    def down(settings):
+        raise ConnectorError("offline", "couldn't reach the mail server")
+
+    monkeypatch.setattr(mailbox, "_open", down)
+
+
 @pytest.fixture(autouse=True)
 def _no_real_network_in_the_trial(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests never reach a mail server or a web address: the trial read that checks a source before it is added sees a
     mailbox with an inbox and a sent folder, and finds a web address readable. A test that stands in for the network
-    itself (by replacing the mail library or the web client) is asked, as the product is; a file or a folder is real."""
+    itself (by replacing the mail library, the web client or its transport) is asked, as the product is; a file or a
+    folder is real."""
     import imaplib
     from types import SimpleNamespace
 
@@ -289,7 +472,8 @@ def _no_real_network_in_the_trial(monkeypatch: pytest.MonkeyPatch) -> None:
         return SimpleNamespace(names=("INBOX", "Sent"), sent="Sent")
 
     def read_once(connector, settings, **where):
-        if connector.network and not getattr(settings, "file", "").strip() and net.WebClient.request is real_web:
+        answered = net.WebClient.request is not real_web or net.TRANSPORT is not None
+        if connector.network and not getattr(settings, "file", "").strip() and not answered:
             return None
         return real_read(connector, settings, **where)
 
@@ -354,3 +538,36 @@ def first_window_held(monkeypatch):
         )
 
     monkeypatch.setattr(source_intake, "take_in", held)
+
+
+#: A made-up backup key. Tests that sync use it; no real key is ever read.
+MADE_UP_BACKUP_KEY = "made-up backup key for tests only"
+
+
+def lock_with_a_key(ws, storage: dict, *, key: str = MADE_UP_BACKUP_KEY, name: str = "made-up-backup-key") -> dict:
+    """`storage` (the parsed storage.yaml) with the backup key set from a file beside the workspace's folder."""
+    key_file = ws.root.parent / name
+    key_file.write_text(key)
+    storage.setdefault("backups", {})["encrypt"] = f"file:{key_file}"
+    return storage
+
+
+def apart(host) -> None:
+    """Each plugin failure the host sees from now on is a separate incident: its clock moves an hour at every look,
+    past any back-off, as failures a long while apart would be."""
+    import itertools
+
+    hours = itertools.count(0, 3600)
+    host._now = lambda: float(next(hours))
+
+
+@pytest.fixture
+def in_november():
+    """The test's day is one in the made-up records' own November, for a list that shows recent weeks only: the records
+    keep their days, so a test that reads such a list on today's date stops finding them a few weeks later."""
+    from datetime import UTC, datetime
+
+    import time_machine
+
+    with time_machine.travel(datetime(2026, 11, 5, 12, tzinfo=UTC), tick=True):
+        yield

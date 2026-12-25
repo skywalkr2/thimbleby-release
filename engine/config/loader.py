@@ -6,7 +6,9 @@ Each layer may set any key. The effective value of every key, and the layer it c
 
 from __future__ import annotations
 
+import copy
 import json
+import logging
 import os
 import re
 from collections.abc import Iterable, Mapping
@@ -16,12 +18,17 @@ from typing import Any
 
 import yaml
 from pydantic import BaseModel, ValidationError
+from pydantic.fields import FieldInfo
 
 from engine.config import automatic
+from engine.config.fill_ins import CANNOT_USE
 from engine.config.schema import CURRENT_VERSIONS, FILES, FileModel
-from engine.legacy_names import merged_env
+from engine.legacy_names import merged_env, private_dir
 from engine.plain_errors import reason_of
+from engine.secrets import with_own_kept
 from engine.yaml_load import load_yaml
+
+log = logging.getLogger(__name__)
 
 ENV_PREFIX = "THIMBLEBY__"
 LAYERS = ("default", "file", "env", "flag")
@@ -32,9 +39,16 @@ class ConfigError(Exception):
     `plain` says the same without a file name, key or command, for the screen."""
 
     def __init__(
-        self, message: str, plain: str | None = None, reason: str | None = None, unknown: list[str] | None = None
+        self,
+        message: str,
+        plain: str | None = None,
+        reason: str | None = None,
+        unknown: list[str] | None = None,
+        keys: list[str] | None = None,
     ) -> None:
         super().__init__(message)
+        #: Dotted keys of the values a file holds that can't be used; empty when the file as a whole can't be read.
+        self.keys = keys or []
         #: Dotted keys a file holds that this version doesn't know (a workspace from a different version); empty when
         #: the problem is anything else. They are refused, never dropped.
         self.unknown = unknown or []
@@ -42,6 +56,12 @@ class ConfigError(Exception):
         #: For a value a setting refused: what is allowed, as one sentence that names no setting (it is shown beside the
         #: setting's own field); None for any other problem.
         self.reason = reason
+
+    @property
+    def file(self) -> str | None:
+        """The settings file the problem is in ("ui.yaml"), as the message names it; None when it names none."""
+        found = re.match(r"(\w+)\.yaml\b", str(self))
+        return found.group(0) if found and found.group(1) in FILES else None
 
 
 @dataclass
@@ -56,6 +76,9 @@ class Config:
     deprecated: dict[str, str] = field(default_factory=dict)
     #: Keys an earlier version wrote that no longer exist, set aside at load (see `RETIRED_KEYS`), by dotted key.
     retired: list[str] = field(default_factory=list)
+    #: Texts a file holds that can't be filled in or used as a pattern, by dotted key, each with why: the default
+    #: stands in for each (`engine.config.fill_ins`). A save that would leave one it changed here is refused.
+    unusable: dict[str, str] = field(default_factory=dict)
 
     def __getattr__(self, name: str) -> Any:
         files = self.__dict__.get("files", {})
@@ -102,7 +125,29 @@ RENAMED_KEYS = {
 #: key is listed in `Config.retired`, and the file is left as it is. This is the only way a key a file holds is not
 #: validated; any other key the schema doesn't know is refused (`ConfigError.unknown`). Each change that removes a
 #: setting adds it here.
-RETIRED_KEYS: tuple[str, ...] = ()
+RETIRED_KEYS: tuple[str, ...] = (
+    "dispatch.knowledge.corroborate_messages",
+    "dispatch.knowledge.proposals_expire_days",
+    "language.secrets.adverb_words",
+    "language.secrets.after_words",
+    "language.secrets.any_words",
+    "language.secrets.correction_words",
+    "language.secrets.digit_words",
+    "language.secrets.doer_words",
+    "language.secrets.doubt_words",
+    "language.secrets.group_words",
+    "language.secrets.into_words",
+    "language.secrets.knowing_words",
+    "language.secrets.not_giving_words",
+    "language.secrets.reason_words",
+    "language.secrets.state_words",
+    "language.secrets.time_words",
+    "language.secrets.with_words",
+    "steward.attention.importance.catch_up",
+    "steward.attention.importance.learned",
+    "steward.attention.new_questions_per_day",
+    "steward.questions_lapse_days",
+)
 
 
 def _retire_keys(raw: dict[str, dict[str, Any]]) -> list[str]:
@@ -194,17 +239,26 @@ def load_config(
         _set_dotted(raw, key, value)
         sources[key] = "flag"
 
+    if config_dir is not None:
+        # A renamed, moved or copied workspace reads its own kept keys, whatever folder they were in when kept.
+        kept = private_dir(config_dir.parent)
+        raw = {name: with_own_kept(data, kept) for name, data in raw.items()}
     automatic.apply(raw, sources)
-    files: dict[str, FileModel] = {}
     for name, model in FILES.items():
-        try:
-            files[name] = model.model_validate(raw[name])
-        except ValidationError as err:
-            raise _describe(name, err) from None
-    cfg = Config(files=files, sources=sources, moved=moved, deprecated=deprecated, retired=retired)
+        _lay_over_shipped(raw[name], model())
+    files: dict[str, FileModel] = {}
+    unusable: dict[str, str] = {}
+    for name, model in FILES.items():
+        files[name] = _validated(name, model, raw[name], unusable)
+    for key in unusable:
+        sources = {k: layer for k, layer in sources.items() if k != key and not k.startswith(key + ".")}
+        log.warning("%s can't be used, so the default stands: %s", key, unusable[key])
+    cfg = Config(files=files, sources=sources, moved=moved, deprecated=deprecated, retired=retired, unusable=unusable)
     from engine.config.stages import validate_declared
+    from engine.mailbox_parts import follow
 
     validate_declared(cfg, config_dir)
+    follow(cfg)
     return cfg
 
 
@@ -214,21 +268,56 @@ def defaults() -> dict[str, FileModel]:
 
 
 def render_default_file(name: str, values: FileModel | None = None) -> str:
-    """The YAML text of a config file (at its defaults, or with the given values), with every key's description as a
-    comment above it."""
+    """The YAML text of a new config file: every setting's description and default as comments, and as values only the
+    format version and what `values` holds that differs from the default. A default written as a value would count as
+    chosen, so nothing could follow another setting any more."""
     model = FILES[name]
-    lines = [f"# {name}.yaml: every key has a default; delete a key to go back to it."]
-    lines += _render_model(values if values is not None else model(), model, 0)
-    return "\n".join(lines) + "\n"
+    default = model()
+    lines, _ = _render_model(values if values is not None else default, default, "")
+    return "\n".join([*file_header(name), *lines]) + "\n"
+
+
+def file_header(name: str) -> list[str]:
+    """The lines a config file starts with: how it shows what was chosen and what is only the default."""
+    return [
+        f"# {name}.yaml: only what was chosen here is a value. Every other setting is listed with what it does and,",
+        '# written "#name: value", the default it had when this file was made. To choose one, take the # away in front',
+        "# of its name and in front of the name of each group above it. To go back to a default, delete the value.",
+    ]
+
+
+def shown_default(key: str, value: Any) -> list[str]:
+    """A setting's default as the comment lines a config file shows it in."""
+    return ["#" + line for line in _value_lines(key, value)]
 
 
 # ---- internals -------------------------------------------------------------------------------------------------------
 
 
+def _validated(name: str, model: type[FileModel], raw: dict[str, Any], unusable: dict[str, str]) -> FileModel:
+    """The file's settings. A text that can't be filled in or used as a pattern is taken out, so its default stands,
+    and noted in `unusable`; any other problem is a ConfigError."""
+    try:
+        return model.model_validate(raw)
+    except ValidationError as err:
+        found = [item for item in err.errors() if item["type"] == CANNOT_USE]
+        if not found or len(found) < err.error_count():
+            raise _describe(name, err) from None
+    raw = copy.deepcopy(raw)
+    for item in found:
+        *parents, last = item["loc"]
+        holder: Any = raw
+        for part in parents:
+            holder = holder[part]
+        del holder[last]
+        unusable[".".join([name, *(str(part) for part in item["loc"])])] = reason_of(item)
+    return _validated(name, model, raw, unusable)
+
+
 def _read_yaml(path: Path) -> dict[str, Any]:
     try:
         data = load_yaml(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as err:
+    except (yaml.YAMLError, UnicodeError) as err:
         raise ConfigError(f"{path.name}: not valid YAML ({err})", "your settings aren't written correctly") from None
     if data is None:
         return {}
@@ -332,23 +421,67 @@ def _describe(name: str, err: ValidationError) -> ConfigError:
         plain=refusal_text(FILES[name], err),
         reason=refusal_parts(FILES[name], err)[1],
         unknown=unknown if len(unknown) == len(problems) else [],
+        keys=[p.split(": ", 1)[0] for p in problems],
     )
 
 
-def _render_model(instance: BaseModel, model: type[BaseModel], indent: int) -> list[str]:
+def _render_model(instance: BaseModel, default: BaseModel, pad: str) -> tuple[list[str], bool]:
+    """The lines of a group of settings, and whether any of them is a value rather than a shown default."""
     lines: list[str] = []
-    pad = "  " * indent
-    plain = instance.model_dump(mode="json")
-    for key, info in model.model_fields.items():
-        value = getattr(instance, key)
+    chosen = False
+    held, plain = instance.model_dump(mode="json"), default.model_dump(mode="json")
+    for key, info in type(default).model_fields.items():
         if info.description:
             lines.append(f"{pad}# {info.description}")
-        if isinstance(value, BaseModel):
-            lines.append(f"{pad}{key}:")
-            lines += _render_model(value, type(value), indent + 1)
-        elif isinstance(plain[key], (dict, list)) and plain[key]:
-            dumped = yaml.safe_dump({key: plain[key]}, sort_keys=False, default_flow_style=None).rstrip("\n")
-            lines += [pad + line for line in dumped.splitlines()]
+        inner, inner_default = getattr(instance, key), getattr(default, key)
+        if isinstance(inner, BaseModel) and isinstance(inner_default, BaseModel):
+            inside, here = _render_model(inner, inner_default, pad + "  ")
+            lines += [f"{pad}{'' if here else '#'}{key}:", *inside]
+        elif key == "version" and not pad:
+            here = True
+            lines.append(f"{key}: {held[key]}")
         else:
-            lines.append(f"{pad}{key}: {json.dumps(plain[key], ensure_ascii=False)}")
-    return lines
+            here = held[key] != plain[key]
+            value = held[key]
+            if here and is_laid_over(info):
+                value = {k: v for k, v in value.items() if k not in plain[key] or v != plain[key][k]}
+            lines += [pad + line for line in shown_default(key, plain[key])]
+            lines += [pad + line for line in _value_lines(key, value)] if here else []
+        chosen = chosen or here
+    return lines, chosen
+
+
+def _value_lines(key: str, value: Any) -> list[str]:
+    if isinstance(value, (dict, list)) and value:
+        return yaml.safe_dump({key: value}, sort_keys=False, default_flow_style=None).rstrip("\n").splitlines()
+    return [f"{key}: {json.dumps(value, ensure_ascii=False)}"]
+
+
+def is_laid_over(info: FieldInfo) -> bool:
+    """Whether a map's entries are laid over the shipped ones, so a file that names one leaves the others as they are
+    (`json_schema_extra={"laid_over": True}`)."""
+    return isinstance(info.json_schema_extra, dict) and info.json_schema_extra.get("laid_over") is True
+
+
+def _lay_over_shipped(raw: Any, default: BaseModel) -> None:
+    """Fill, in the maps the schema marks so, each shipped entry (or part of one) the layers don't name: a check, a
+    limit or a tier is off or gone only where a file says so, never because another one was changed."""
+    if not isinstance(raw, dict):
+        return
+    for key, info in type(default).model_fields.items():
+        if key not in raw:
+            continue
+        inner = getattr(default, key)
+        if isinstance(inner, BaseModel):
+            _lay_over_shipped(raw[key], inner)
+        elif is_laid_over(info) and isinstance(raw[key], dict):
+            raw[key] = _over(default.model_dump(mode="json")[key], raw[key])
+
+
+def _over(shipped: dict[str, Any], named: Mapping[str, Any]) -> dict[str, Any]:
+    """`named` laid over `shipped`, entry by entry; an entry that is itself a mapping, part by part."""
+    found = dict(shipped)
+    for key, value in named.items():
+        held = found.get(key)
+        found[key] = _over(held, value) if isinstance(held, dict) and isinstance(value, Mapping) else value
+    return found

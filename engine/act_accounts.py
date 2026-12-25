@@ -132,8 +132,18 @@ def of_record(view: Any, store: Any, cfg: Any, record_id: str) -> str | None:
     return None
 
 
+def serving(plugins: Any, account: str, kind: str, action: str) -> tuple[str, Any] | None:
+    """The channel that serves this kind of account and does this action, else the first that serves the account for
+    this kind of target (so the draft is refused with its own reason); None when none serves the account."""
+    of_kind = kind_of(account)
+    found = [
+        (name, channel)
+        for name, channel in sorted(plugins.channels().items())
+        if not channel.manual and channel.accounts and of_kind in channel.accounts and kind in channel.kinds
+    ]
+    return next(((n, c) for n, c in found if c.takes(kind, action)), found[0] if found else None)
+
+
 def last_picked(view: Any) -> str | None:
     """The account the person's latest act named, for a new message or event that names none."""
-    named = [a for a in view.list("act") if a.data.get("account")]
-    named.sort(key=lambda a: int(a.id.rpartition("-")[2]), reverse=True)
-    return named[0].data["account"] if named else None
+    return next((account for _, account in reversed(view.project("act", ("account",))) if account), None)

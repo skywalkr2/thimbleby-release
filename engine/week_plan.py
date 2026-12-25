@@ -3,7 +3,7 @@ they report to.
 
 Both live on one `week_plan` record for the person and the week, named by the week's first working day.
 
-- **Goals** are the person's own words, three to five (`steward.brief.goals_min` and `goals_max`) confirmed at once as
+- **Goals** are the person's own words, one to five (`steward.brief.goals_min` and `goals_max`) confirmed at once as
   theirs, with Undo. Nothing proposes them into the record: the briefing shows the assistant's offer (the `monday-goals`
   kind, `engine/week_goals.py`), and the person confirms, changes or drops them. A week with fewer than the fewest has
   no confirmed goals.
@@ -11,8 +11,9 @@ Both live on one `week_plan` record for the person and the week, named by the we
   what was done, what moved and what needs them. It is offered only to a person with a job (a side of kind job), asks
   who it is for among the people on a job side, and is written from the job's side alone, never from the person's own
   life or any other side. It is one request of the `monday-message` kind: estimated, held for the person's go above the
-  configured amount, filed as a pending draft of the record's `message` text. It is never sent from here; the person
-  copies it, which marks it reviewed.
+  configured amount, filed as a pending draft of the record's `message` text. It is never sent from here: the person
+  copies it, which marks it reviewed, or drafts it as an act that names the week and waits for their yes, and the
+  briefing then says where that act stands.
 
 Nothing here reaches a service.
 """
@@ -23,11 +24,12 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from engine import answer_hold, provenance, sides
+from engine import act_run, acts, answer_hold, asked_again, document_author, provenance, sides, todo_changes
 from engine.config.schema import WEEKDAYS
+from engine.local_day import asked_at
 from engine.names import PacketPeople, People
 from engine.scope import stance_of
-from engine.storage import StoreError, WriteContext
+from engine.storage import ConflictError, StoreError, WriteContext
 from engine.texts import current, read_text, versions
 from engine.today import zone
 from engine.untrusted import neutralize
@@ -37,7 +39,6 @@ _PERSON = WriteContext(actor="pm", trust="trusted", op="week.goals")
 _OFFER = WriteContext(actor="pm", trust="trusted", op="week.offer")
 _QUEUE = WriteContext(actor="pm", trust="trusted", op="week.message")
 #: The request states in which the assistant still has the message, or the person has to act before it can go on.
-IN_HAND = ("queued", "running", "needs_you")
 #: The most one goal may say; longer is cut at a word.
 GOAL_LIMIT = 200
 
@@ -142,7 +143,9 @@ def set_offer_dismissed(store: Any, cfg: Any, now: datetime, dismissed: bool) ->
             tx.update("week_plan", found.id, {"offer_dismissed_at": stamp}, _OFFER, read_version=found.version)
 
 
-def _clean(goals: list[str], cfg: Any) -> list[str]:
+def cleaned(goals: list[str], cfg: Any) -> list[str]:
+    """The goals as they are kept: one space between words, none twice, none too long, and between the fewest and the
+    most of them (or none at all)."""
     seen: set[str] = set()
     kept: list[str] = []
     for goal in goals:
@@ -154,22 +157,35 @@ def _clean(goals: list[str], cfg: Any) -> list[str]:
             kept.append(words)
     rule = cfg.steward.brief
     if kept and len(kept) < rule.goals_min:
-        raise GoalsError(f"Give at least {rule.goals_min} goals for the week, or none to leave them out.")
+        fewest = "one goal" if rule.goals_min == 1 else f"{rule.goals_min} goals"
+        raise GoalsError(f"Give at least {fewest} for the week, or none to leave them out.")
     if len(kept) > rule.goals_max:
         raise GoalsError(f"Give at most {rule.goals_max} goals for the week: pick the ones that matter most.")
     return kept
 
 
-def set_goals(store: Any, cfg: Any, goals: list[str], now: datetime) -> list[str]:
+def set_goals(
+    store: Any,
+    cfg: Any,
+    goals: list[str],
+    now: datetime,
+    *,
+    seen: list[str] | None = None,
+    of: date | None = None,
+) -> list[str]:
     """Confirm the goals for the week `now` falls in, as the person's own. An empty list takes the week's goals back
-    out. Returns the goals the week held before, which Undo gives back to this same call."""
-    kept = _clean(goals, cfg)
+    out. Returns the goals the week held before, which Undo gives back to this same call. `seen` are the confirmed
+    goals the person was looking at, and `of` the first day of the week they were for: when the week holds others now,
+    or another week has begun, nothing is kept and the write is refused as one on something that changed."""
+    kept = cleaned(goals, cfg)
     person = People(store, cfg).pm
     week, _ = week_bounds(cfg, now.astimezone(zone(cfg)).date())
     stamp = now.astimezone(UTC).isoformat()
     with store.transaction() as tx:
         found = plan_of(tx, person, week)
         before = goals_of(tx, person, week)
+        if (seen is not None and seen != before) or (of is not None and of != week):
+            raise ConflictError("week_plan", found.id if found is not None else "", ["goals"])
         values = {"goals": kept, "confirmed_at": stamp if kept else None}
         if found is None:
             if kept:
@@ -215,9 +231,10 @@ def pending_draft(view: Any, plan_id: str) -> Any | None:
 
 
 def with_the_assistant(view: Any, plan_id: str) -> bool:
-    """Whether the assistant has the message in hand: a request not finished with, or a draft awaiting review."""
+    """Whether the assistant has the message in hand: a request it works on or that waits for the go, or a draft
+    awaiting review. One that stopped is not: the message can be asked for again."""
     for r in _requests(view, plan_id):
-        if r.data["state"] in IN_HAND or (r.data["state"] == "review" and pending_draft(view, plan_id) is not None):
+        if asked_again.in_hand(r.data) or (r.data["state"] == "review" and pending_draft(view, plan_id) is not None):
             return True
     return False
 
@@ -227,8 +244,11 @@ class Message:
     """Where the Monday message stands. `state`: none (nobody has asked for it), working (queued or running),
     needs_go (held for the person's go, with the estimate when there is one), draft (a draft waits: `draft` is its
     version, `read_version` the version of that record, `text` its words) or kept (the person copied it: `text` is what
-    they kept), or ask (nobody is marked as someone the person reports to and they haven't said nobody: `choices`
-    are the people to pick from). `to` are the people it is for."""
+    they kept), stopped (the draft last asked for didn't come: `why`, in plain words; it can be asked for again),
+    waiting (it was drafted to go out and hasn't gone for certain: `act` is that act, `act_status` where it stands and
+    `why` the reason it didn't go or couldn't be confirmed), sent (it went out: `act`, and `sent_at` when), or ask
+    (nobody is marked as someone the person reports to and they haven't said nobody: `choices` are the people to pick
+    from). `to` are the people it is for."""
 
     state: str
     to: tuple[str, ...]
@@ -238,9 +258,17 @@ class Message:
     read_version: int | None = None
     text: str | None = None
     estimate_usd: float | None = None
+    #: The week's record, which an act drafted from this message names.
+    week: str | None = None
+    act: str | None = None
+    act_status: str | None = None
+    sent_at: str | None = None
+    why: str | None = None
     #: For a draft: how many of the week's confirmed goals it leaves out because nothing places them on a side, so the
     #: person can add them by hand.
     unplaced_goals: int = 0
+    #: Whether a password, a code or an account number was left out of it, said beside it until the person has it.
+    secret_left_out: bool = False
 
 
 def said_nobody(view: Any, person: str | None) -> bool:
@@ -278,8 +306,25 @@ def message_of(view: Any, cfg: Any, store: Any, now: datetime) -> Message | None
     plan = plan_of(view, person, week)
     if plan is None:
         return Message("none", to)
+    act = acts.of_week(view, plan.id)
+    if act is not None:
+        words = (act.data.get("parts") or {}).get("body")
+        if act.data["status"] == "sent":
+            return Message("sent", to, text=words, week=plan.id, act=act.id, sent_at=act.data.get("sent_at"))
+        return Message(
+            "waiting",
+            to,
+            text=words,
+            week=plan.id,
+            act=act.id,
+            act_status=act.data["status"],
+            why=act_run.reason_of(act.data) or None,
+        )
     draft = pending_draft(view, plan.id)
-    for r in sorted(_requests(view, plan.id), key=lambda r: (str(r.data["created_at"]), r.id), reverse=True):
+    asked = sorted(_requests(view, plan.id), key=lambda r: (str(r.data["created_at"]), r.id), reverse=True)
+    if asked and asked_again.stopped(asked[0].data):
+        return Message("stopped", to, request=asked[0].id, why=asked[0].data.get("waiting"))
+    for r in asked:
         if r.data["state"] in ("queued", "running"):
             return Message("working", to, request=r.id)
         if r.data["state"] == "needs_you" and r.data.get("approval") == "required":
@@ -292,11 +337,14 @@ def message_of(view: Any, cfg: Any, store: Any, now: datetime) -> Message | None
                 draft=draft.id,
                 read_version=draft.version,
                 text=read_text(store, draft.data["sha256"]),
+                week=plan.id,
                 unplaced_goals=unplaced_goals(view, cfg, person, week),
+                secret_left_out=bool(draft.data.get("secret_left_out")),
             )
     kept = current(view, "week_plan", plan.id, "message")
     if kept is not None:
-        return Message("kept", to, text=read_text(store, kept.data["sha256"]))
+        left_out = bool(kept.data.get("secret_left_out"))
+        return Message("kept", to, text=read_text(store, kept.data["sha256"]), week=plan.id, secret_left_out=left_out)
     return Message("none", to)
 
 
@@ -337,7 +385,8 @@ def set_reports_to_nobody(store: Any, cfg: Any, now: datetime, nobody: bool) -> 
 
 def ask_for_message(store: Any, cfg: Any, now: datetime, note: str | None = None) -> str:
     """Queue the request for this week's message to the people the person reports to; returns its id. The record for the
-    week is made when there is none. Nothing is sent or kept until the person reads the draft."""
+    week is made when there is none. Nothing is sent or kept until the person reads the draft. A try that stopped gives
+    way to this one, with what the person said for it when they say nothing more."""
     words = " ".join((note or "").split())[:2000] or None
     person = People(store, cfg).pm
     week, _ = week_bounds(cfg, now.astimezone(zone(cfg)).date())
@@ -354,19 +403,21 @@ def ask_for_message(store: Any, cfg: Any, now: datetime, note: str | None = None
         )
         if with_the_assistant(tx, plan_id):
             raise StoreError("The assistant already has this week's message in hand.")
+        earlier = _requests(tx, plan_id)
         made = tx.create(
             "request",
             {
                 "task": TASK,
                 "about": {"kind": "week_plan", "id": plan_id},
-                "note": words,
+                "note": words or asked_again.note_of(earlier),
                 "origin": "pm",
                 "state": "queued",
                 "waiting": "With the assistant, starting now",
-                "created_at": store.clock(),
+                "created_at": now.isoformat(),
             },
             _QUEUE,
         )
+        asked_again.replace(tx, earlier, made.id)
     return made.id
 
 
@@ -426,33 +477,19 @@ def facts(store: Any, cfg: Any, now: datetime) -> str:
     def on_job(record: Any) -> bool:
         return sides.side_of_item(view, cfg, record) in on_the_job
 
-    def stamp(value: Any) -> datetime | None:
-        try:
-            moment = datetime.fromisoformat(str(value))
-        except ValueError:
-            return None
-        return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+    def reported(action: Any) -> bool:
+        return on_job(action) and any(o.get("person") == pm for o in action.data.get("owners") or [])
 
-    done: list[str] = []
-    moved: list[str] = []
-    seen: set[tuple[str, str]] = set()
-    for row in view.ledger(kind="action"):
-        moment = stamp(row["at"])
-        if moment is None or not since <= moment <= now:
-            continue
-        action = view.get("action", row["record_id"])
-        if (
-            action is None
-            or not on_job(action)
-            or not any(o.get("person") == pm for o in action.data.get("owners") or [])
-        ):
-            continue
-        if row["field"] == "status" and row["after"] == "done" and (row["record_id"], "done") not in seen:
-            seen.add((row["record_id"], "done"))
-            done.append(_marked(action.data["text"]))
-        if row["field"] == "due" and action.data.get("status") == "open" and (row["record_id"], "due") not in seen:
-            seen.add((row["record_id"], "due"))
-            moved.append(f"{_marked(action.data['text'])} (now due {action.data.get('due') or 'with no day'})")
+    def lately(when: datetime) -> bool:
+        return since <= when <= now
+
+    done = [_marked(f.action.data["text"]) for f in todo_changes.finished(view, lately) if reported(f.action)]
+    moved = [
+        f"{_marked(m.action.data['text'])} (was due {m.before.isoformat()}, "
+        + (f"now due {m.day.isoformat()})" if m.day else "now with no day)")
+        for m in todo_changes.moved(view, lately)
+        if reported(m.action)
+    ]
     ahead: list[str] = []
     waiting: list[str] = []
     for action in view.list("action"):
@@ -472,6 +509,7 @@ def facts(store: Any, cfg: Any, now: datetime) -> str:
         if q.data.get("to") == pm
         and q.data.get("status") == "open"
         and q.data.get("kind") == "decision"
+        and not document_author.is_about_author(q.data)  # about their own files, never work to report
         and on_job(q)
         and not answer_hold.is_put_off(view, q.data, today, zone(cfg))
     ]
@@ -496,7 +534,17 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     one, and the person's note."""
     from engine.cleaning import Cleaned
     from engine.dispatcher import _data_level
-    from engine.packet import DRAFT_RULE, Packet, PacketRefused, _guidance, _learned, _people, _projects, _task
+    from engine.packet import (
+        DRAFT_RULE,
+        Packet,
+        PacketRefused,
+        _guidance,
+        _learned,
+        _people,
+        _projects,
+        _task,
+        note_blocks,
+    )
     from engine.prompts import render
 
     about = req.data.get("about") or {}
@@ -508,8 +556,8 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     if not report_to(store.read(), cfg):
         raise PacketRefused("nobody is marked as someone the person reports to")
     note = req.data.get("note") or ""
-    moment = datetime.combine(today, datetime.min.time(), tzinfo=zone(cfg)) + timedelta(hours=12)
-    shown = facts(store, cfg, moment)
+    # The packet is as of when the message was asked for: what is still ahead then has not happened yet.
+    shown = facts(store, cfg, asked_at(req.data.get("created_at"), today, zone(cfg)))
     kept = current(store.read(), "week_plan", found.id, "message")
     kept_text = read_text(store, kept.data["sha256"]) if kept is not None else ""
     people = PacketPeople(store, cfg)
@@ -519,7 +567,8 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     its_people = frozenset(p.id for p in view.list("person") if on_the_job & set(sides.person_sides(view, cfg, p.data)))
     its_projects = frozenset(p.id for p in view.list("project") if sides.top_of(view, p.id) in on_the_job)
     # What was learned comes from the job's side and what is general, never what is tied to another side.
-    with provenance.bound_to(provenance.scope_for(store, cfg, frozenset(on_the_job))):
+    scope = provenance.scope_for(store, cfg, frozenset(on_the_job))
+    with provenance.bound_to(scope):
         learned = _learned(
             store,
             cfg,
@@ -546,7 +595,7 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
         learned.per_input,
         f'# The week\n<untrusted source="records">\n{shown}\n</untrusted>',
         f"# The text so far, which you revise\n<text>\n{kept_text.strip()}\n</text>" if kept_text.strip() else "",
-        f"# The person's note\n<note>\n{note}\n</note>" if note else "",
+        *note_blocks(req.data, "# The person's note\n"),
         DRAFT_RULE,
     ]
     request = "\n\n".join(p for p in parts if p)
@@ -563,4 +612,5 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
         draft_base=kept.data["number"] if kept is not None else None,
         data_level=_data_level(store, req.data),
         knowledge=learned.log,
+        written_for=scope,
     )

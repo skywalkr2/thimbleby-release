@@ -4,15 +4,14 @@
 import { useState } from "react";
 import { Link } from "react-aria-components";
 import { setDensity, setTheme, useAppearance, type Density, type Theme } from "../lib/theme";
-import { viewHref, type View } from "../lib/views";
+import { LIMITS_SECTION, openUserGuide, viewHref, type View } from "../lib/views";
 import { useWords } from "../lib/wording";
-import { MISSED_BUTTON, useAnythingToMiss, useMissedOne } from "../components/MissedOne";
 import { afterClose } from "../ui/afterClose";
 import { GroupLabel } from "../ui/GroupLabel";
 import { Icon } from "../ui/Icon";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Sheet } from "../ui/Sheet";
-import { useNav, type NavEntry } from "./nav";
+import { isCurrent, useNav, type NavEntry } from "./nav";
 import { NavCount, navName } from "./NavCount";
 import styles from "./BottomBar.module.css";
 
@@ -20,7 +19,7 @@ function Links(props: { entries: NavEntry[]; current: View; onPick: () => void }
   return (
     <div className={styles.list}>
       {props.entries.map((e) => (
-        <Link key={e.view} href={viewHref(e.view)} className={styles.link} aria-current={props.current === e.view ? "page" : undefined} aria-label={e.count ? navName(e) : undefined} onPress={props.onPick}>
+        <Link key={e.view} href={viewHref(e.view)} className={styles.link} aria-current={isCurrent(e, props.current) ? "page" : undefined} aria-label={e.count ? navName(e) : undefined} onPress={props.onPick}>
           {e.icon ? <Icon name={e.icon} /> : <span className={styles.glyph} aria-hidden="true">{e.glyph}</span>}
           <span>{e.label}</span>
           <NavCount entry={e} className={styles.count} />
@@ -40,16 +39,12 @@ export function BottomBar(props: {
   /** The keyboard list: a phone has no keyboard to speak of, so the sheet does not offer it. */
   onHelp?: () => void;
   onFeedback: () => void;
-  /** Opens Report a problem; absent where no report address is set. */
-  onReport?: () => void;
   /** Opens the person's alpha numbers. */
   onAlpha?: () => void;
   onOpenGuide: () => void;
 }) {
   const { t } = useWords();
   const nav = useNav();
-  const missed = useMissedOne();
-  const anythingMissed = useAnythingToMiss();
   const { theme, density } = useAppearance();
   const [sheet, setSheet] = useState<"more" | null>(null);
   const close = () => setSheet(null);
@@ -125,12 +120,14 @@ export function BottomBar(props: {
           </div>
           <GroupLabel as="p" className={styles.section}>{t("header.help")}</GroupLabel>
           <div className={styles.list}>
-            {anythingMissed && (
-              <button type="button" className={styles.link} {...{ [MISSED_BUTTON]: "" }} onClick={later(missed)}>
-                <Icon name="search" />
-                {t("missed.menu")}
-              </button>
-            )}
+            <button type="button" className={styles.link} onClick={later(() => openUserGuide())}>
+              <Icon name="note" />
+              {t("help.user_guide")}
+            </button>
+            <button type="button" className={styles.link} onClick={later(() => openUserGuide(LIMITS_SECTION))}>
+              <Icon name="flag" />
+              {t("help.limits")}
+            </button>
             <button type="button" className={styles.link} onClick={later(props.onOpenGuide)}>
               <Icon name="book" />
               {t("header.help_guide")}
@@ -143,12 +140,6 @@ export function BottomBar(props: {
               <button type="button" className={styles.link} onClick={later(props.onAlpha)}>
                 <Icon name="grid" />
                 {t("alpha.open")}
-              </button>
-            )}
-            {props.onReport && (
-              <button type="button" className={styles.link} onClick={later(props.onReport)}>
-                <Icon name="alert" />
-                {t("report.open")}
               </button>
             )}
             <button type="button" className={styles.link} disabled>

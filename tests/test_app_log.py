@@ -193,3 +193,32 @@ def test_an_earlier_refused_change_and_the_further_lines_of_its_entry_leave_the_
     assert "Private viewing" not in now and "40,000" not in now
     assert "Request REQ-7 (what it said was taken out of this log)" in now
     assert earlier[2] in now and earlier[3] in now and earlier[4] in now
+
+
+def _formatted(error: BaseException, names: frozenset[str] = frozenset()) -> str:
+    from engine import problems
+
+    try:
+        raise error
+    except BaseException as err:  # noqa: BLE001 - any error is written the same way
+        info = (type(err), err, err.__traceback__)
+        record = logging.LogRecord("engine.x", logging.ERROR, __file__, 1, "failed", None, info)
+    return app_log.MaskedFormatter(problems.Masker(names=names)).format(record)
+
+
+def test_a_traceback_names_the_errors_type_and_a_missing_key_and_masks_only_the_message():
+    import sqlite3
+
+    from engine.storage.store import StoreError
+
+    locked = _formatted(sqlite3.OperationalError("database is locked"))
+    assert locked.splitlines()[-1] == "sqlite3.OperationalError: database is locked"
+    closed = _formatted(StoreError("the store is closed"))
+    assert closed.splitlines()[-1] == "engine.storage.store.StoreError: the store is closed"
+    assert _formatted(KeyError("threadId")).splitlines()[-1] == "KeyError: 'threadId'"
+    # The message is still masked: a path or a key in it is not written.
+    hidden = _formatted(ValueError("token=abc123def456 for /Users/someone/Private plans/a b.md"))
+    assert hidden.splitlines()[-1] == "ValueError: token=<secret> for <path>"
+    # A name the workspace holds that is also a word of the type is masked in the message only.
+    named = _formatted(StoreError("Store is closed"), names=frozenset({"Store"}))
+    assert named.splitlines()[-1] == "engine.storage.store.StoreError: <name> is closed"

@@ -1,11 +1,11 @@
 """Knowledge as records (design 6.22): lessons, glossary entries, routing entries and style notes.
 
 The four kinds share one shape (`engine.records.KnowledgeRecord`). They change only through the ops here, so every
-change is in the ledger with Undo. An entry added from the person's own words is active at once, and so is one that
-only describes and restates one of their corrections. Any other entry is added as a proposal, which changes nothing
-while it is proposed: one that only describes becomes active once enough different messages agree (`corroborate`), and
-one that grants power (`engine.learning_effects`) never does from an input and waits for the person. Keep, Discard and
-Retire are the person's own acts, built here as the fields they change.
+change is in the ledger with Undo. What is learned is in use at once, marked with where it came from, and the person
+takes a wrong one out ("That's wrong"). Two things never happen without them: learning that grants power
+(`engine.learning_effects`), and learning that says something else than what is in use for the same word. Those are
+steps held for the person's yes (`held_for`), never entries that wait. Nothing the person took out comes back in the
+same words (`said_no`).
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from engine import learning_effects
 from engine.plain_errors import reason_of
-from engine.records import REGISTRY, KnowledgeRecord, Person, kind_label, ref_fields, values_at
+from engine.records import REGISTRY, KnowledgeRecord, Person, kind_label, path_field, ref_fields, values_at
 from engine.references import join_scope
 from engine.storage import StoreError, WriteContext
 
@@ -40,8 +40,22 @@ OWN_FIELDS = {
     "routing_entry": ("topic", "person", "team", "negative", "look_up", "kind_of_work"),
     "style_note": ("audience", "observation"),
 }
-#: The kinds a run may use as a guess while they wait for the person's Keep.
+#: The kinds whose reach over a kind of work is applied as a marked guess until the person makes it their own.
 GUESS_KINDS = ("lesson", "routing_entry")
+#: Why a step that would teach the assistant something waits, by the check that holds it.
+GIVES_POWER, KNOWN_OTHERWISE = "gives-power", "known-otherwise"
+WAITS = {
+    GIVES_POWER: "This could decide who gets something, who is trusted, what is paid, or what is "
+    "deleted or closed. It isn't used unless you say yes.",
+    KNOWN_OTHERWISE: "This says something else than what is in use for the same word. That stays in use until you say "
+    "yes to this.",
+}
+
+
+class WaitsForYes(StoreError):
+    """A piece of learning that is fine as it is and isn't used before the person says yes: held, never refused."""
+
+
 #: The states an entry can still be changed in.
 EDITABLE = ("proposed", "active")
 
@@ -72,7 +86,7 @@ def references_problem(view: Any, kind: str, data: dict[str, Any], only: set[str
     """Why the records an entry names can't stand, or None: each must exist. With `only`, just the references in
     those top-level fields are checked (a change leaves the others as they were)."""
     for path, target in ref_fields(REGISTRY[kind]):
-        if only is not None and path.split(".")[0].removesuffix("[]") not in only:
+        if only is not None and path_field(path) not in only:
             continue
         for value in values_at(data, path):
             if value is not None and view.get(target, value) is None:
@@ -151,15 +165,15 @@ class Standing:
     #: True for a restatement the assistant makes from one of the person's corrections: their act, so what it only
     #: describes is active at once.
     corrected: bool = False
-    #: How many different messages must say the same thing before what mail taught is used (design 6.22).
-    corroborate: int = 3
+    #: True when the app wrote the words itself from what the person pressed, with only a sender's address put in: the
+    #: address says which mail the entry is about, and gives nobody anything.
+    app_worded: bool = False
     #: The settings, so matching two entries can keep to each side (`proposals.same_reach`); None keeps nothing apart.
     cfg: Any = None
 
 
-def _evidence(tx: Any, op: Any, w: WriteContext, st: Standing) -> dict[str, Any] | None:
+def _evidence(tx: Any, op: Any, cited: str | None, st: Standing) -> dict[str, Any] | None:
     quoted = getattr(op, "evidence", None)
-    cited = (w.evidence or {}).get("source") or st.source
     signal = getattr(op, "signal", None)
     changeset = None
     if signal is not None and (corrected := tx.get("signal", signal)) is not None:
@@ -200,63 +214,235 @@ def apply(tx: Any, op: Any, w: WriteContext, st: Standing) -> list[dict[str, Any
 
     kind = OP_KIND[op.op]
     kept = st.person and st.pm is not None
-    if kind == "lesson" and not kept and _single_value(op.text):
-        raise StoreError(
+    if (why := unfit(op, st)) is not None:
+        raise StoreError(why)
+    data = _data(tx, op, st, (w.evidence or {}).get("source") or st.source)
+    if kept:
+        data.update(status="active", kept_by=st.pm, kept_at=st.now)
+        if learning_effects.grants_power(kind, data):
+            data["trust"] = "trusted"  # they read this wording and said yes to it, so it is theirs
+        twin = _word_in_use(tx, kind, data, st)
+        if twin is not None and (twin.data.get("kept_by") is None or disagrees(kind, data, twin.data)):
+            return take_over(tx, kind, twin, data, w)
+        return [{"kind": kind, "id": tx.create(kind, data, w).id}]
+    if (held := held_for(tx, kind, data, st)) is not None:
+        raise WaitsForYes(WAITS[held])
+    if (aside := set_aside_reason(tx, kind, data, st)) is not None:
+        return [set_aside(tx, kind, data, w, aside)]
+    own = st.origin == "person"
+    data.update(
+        status="active",
+        kept_by=st.pm if own else None,
+        kept_at=st.now,
+        activated="person_note" if own else "correction" if st.corrected else "input",
+    )
+    if st.corrected and kind in GUESS_KINDS and data.get("kind_of_work"):
+        # What the person's own correction taught about a whole kind of work decides for items they never saw, so every
+        # step it decides is marked, and one press on the item takes it back.
+        data["guess_until_kept"] = True
+    twin = proposals.duplicate_of(tx, kind, data, alike=st.alike, cfg=st.cfg)
+    if twin is None:
+        return [{"kind": kind, "id": tx.create(kind, data, w).id}]
+    # It says what an entry already says: one stays, with this evidence linked.
+    if own or st.corrected:
+        if twin.data.get("kept_by") is None and disagrees(kind, data, twin.data):
+            return take_over(tx, kind, twin, data, w)
+    elif kind == "glossary_entry" and _knows_more(data, twin.data):
+        # A meaning learned for a word only known to be unknown replaces the unknown. One the person kept stays, and so
+        # does one that came from elsewhere when this came from outside: it would wear that entry's trust and origin.
+        elsewhere = data.get("trust") == "untrusted" and _came_from(data) != _came_from(twin.data)
+        if twin.data.get("kept_by") is not None or elsewhere:
+            return [{"kind": kind, "id": tx.create(kind, data, w).id}]
+        return take_over(tx, kind, twin, data, w)
+    merge_into(tx, kind, twin, data.get("evidence"), w)
+    return [{"kind": kind, "id": twin.id}]
+
+
+def unfit(op: Any, st: Standing) -> str | None:
+    """Why an add op teaches nothing (a value or a code from one item, a meaning the item doesn't give), or None. The
+    person's own words are never judged."""
+    from engine import proposals
+
+    if st.person and st.pm is not None:
+        return None
+    if op.op == "lesson.add" and _single_value(op.text):
+        return (
             "a number or code from one item is a fact about that item, not a lesson: state what holds for the next "
             "one, or propose nothing"
         )
-    if kind == "glossary_entry" and not kept and (why := proposals.junk_term(op.term)) is not None:
-        raise StoreError(why)
-    if (
-        kind == "glossary_entry"
-        and not kept
-        and st.origin != "person"
-        and not st.corrected
-        and (why := proposals.junk_meaning(op.text, op.meaning, op.evidence.quote if op.evidence else None)) is not None
-    ):
-        raise StoreError(why)
-    data: dict[str, Any] = {
+    if op.op != "glossary.add":
+        return None
+    if (why := proposals.junk_term(op.term)) is not None or st.origin == "person" or st.corrected:
+        return why
+    return proposals.junk_meaning(op.text, op.meaning, op.evidence.quote if op.evidence else None)
+
+
+def _assistant(cfg: Any) -> str | None:
+    """The name the assistant goes by here."""
+    return cfg.workspace.assistant_name if cfg is not None else None
+
+
+def _data(view: Any, op: Any, st: Standing, cited: str | None, *, soft: bool = False) -> dict[str, Any]:
+    """The entry an add op makes, before what its standing decides. With `soft`, a name in its reach that matches
+    nothing is left as written (applying it refuses that; looking at it doesn't)."""
+    data = {
         "text": op.text,
-        "evidence": _evidence(tx, op, w, st),
+        "evidence": _evidence(view, op, cited, st),
         "origin": st.origin,
         "trust": st.trust,
         "learned_at": st.now,
-        "status": "active" if kept else "proposed",
-        "kept_by": st.pm if kept else None,
-        "kept_at": st.now if kept else None,
-        "applies_to": join_scope(tx, op.applies_to.model_dump(mode="json", by_alias=True)),
-        **{name: _stored(getattr(op, name)) for name in OWN_FIELDS[kind]},
+        "applies_to": join_scope(view, op.applies_to.model_dump(mode="json", by_alias=True), soft=soft),
+        **{name: _stored(getattr(op, name)) for name in OWN_FIELDS[OP_KIND[op.op]]},
     }
-    if not kept and st.corrected and kind in GUESS_KINDS and learning_effects.grants_power(kind, data):
-        # What the person's own correction taught waits for their Keep when it grants power, and is used meanwhile only
-        # as a guess the person sees marked, never silently.
-        data["guess_until_kept"] = True
-    if not kept and (st.corrected or st.origin == "person") and not learning_effects.grants_power(kind, data):
-        # The person's own typed words, and what one of their corrections taught, apply at once when they only
-        # describe. Whatever grants power waits for the person, as any proposal does.
-        data.update(
-            status="active",
-            kept_by=st.pm if st.origin == "person" else None,
-            kept_at=st.now,
-            activated="person_note" if st.origin == "person" else "correction",
-        )
-        twin = proposals.duplicate_of(tx, kind, data, alike=st.alike, cfg=st.cfg)
-        if twin is not None:
-            # It says what an entry already says: one stays, with this evidence linked, and a tentative one is now
-            # active because the person's own act agrees with it.
-            merge_into(tx, kind, twin, data.get("evidence"), w)
-            if twin.data.get("status") == "proposed":
-                current = tx.get(kind, twin.id)
-                fields = {k: data[k] for k in ("status", "kept_by", "kept_at", "activated")}
-                tx.update(kind, twin.id, fields, w, read_version=current.version)
-            return [{"kind": kind, "id": twin.id}]
-    elif not kept:
-        held = proposal_rules(tx, kind, data, w, st)
-        if held is not None:
-            return held
-        if (close := close_to_discard(tx, kind, data, st)) is not None:
-            data.update(status="discarded", discard_reason=close)
-    return [{"kind": kind, "id": tx.create(kind, data, w).id}]
+    unexplained = op.op == "glossary.add" and op.confidence == "unknown" and st.origin == "input" and not st.corrected
+    if unexplained and learning_effects.grants_power("glossary_entry", data, assistant=_assistant(st.cfg)):
+        # Nobody has said what the word means, so what the input says around it is no meaning. When those words would
+        # grant power, the word is kept by its name alone, and there is nothing to ask a yes for.
+        data |= {"text": op.term, "meaning": op.term}
+    return data
+
+
+def held_step(view: Any, op: Any, st: Standing) -> str | None:
+    """The check that holds a step that would teach the assistant something (`WAITS` says why in words), or None when
+    it applies: `held_for` over what the step would add."""
+    if op.op == "rule.add":
+        # A rule is described by its words alone: nothing else in it is compared.
+        data = {
+            "text": op.text,
+            "applies_to": join_scope(view, op.applies_to.model_dump(mode="json", by_alias=True), soft=True),
+            "evidence": _evidence(view, op, st.source, st),
+        }
+        return held_for(view, "rule", data, st)
+    if op.op not in OP_KIND or not op.op.endswith(".add") or unfit(op, st) is not None:
+        return None  # what teaches nothing is refused, never asked about
+    return held_for(view, OP_KIND[op.op], _data(view, op, st, st.source, soft=True), st)
+
+
+def held_for(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str | None:
+    """Why a piece of learning waits for the person, or None. The person's own words never do. What says the same as an
+    entry in use changes nothing, and what the person took out or was already asked isn't asked again
+    (`set_aside_reason`), so none of those waits."""
+    why = _would_wait(view, kind, data, st)
+    return None if why is None or set_aside_reason(view, kind, data, st) is not None else why
+
+
+def _would_wait(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str | None:
+    from engine import proposals
+
+    if st.person:
+        return None
+    corrected = st.corrected or st.origin == "person"
+    twin = proposals.duplicate_of(view, kind, data, alike=st.alike, cfg=st.cfg)
+    if twin is not None and twin.data.get("status") == "active":
+        if not disagrees(kind, data, twin.data):
+            return None
+        if not corrected or twin.data.get("kept_by") is not None:
+            return KNOWN_OTHERWISE
+    if st.app_worded or not learning_effects.needs_yes(
+        kind, data, corrected=corrected, own=st.origin == "person", assistant=_assistant(st.cfg)
+    ):
+        return None
+    return GIVES_POWER
+
+
+def set_aside_reason(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str | None:
+    """Why a piece of learning is kept as set aside, never used and never asked, or None: the person took it out, it
+    would wait for a yes and the person was already asked (the question still stands, or they said no), or it is a
+    message saying who does what, which is offered on a to-do that has nobody to do it (`owners.suggest_owner`)."""
+    from engine import proposals
+
+    if st.person:
+        return None
+    if said_no(view, kind, data, st):
+        return proposals.NEAR_DISCARD_REASON
+    why = _would_wait(view, kind, data, st)
+    if why is None:
+        return None
+    if kind == "routing_entry" and st.origin == "input" and not st.corrected:
+        return proposals.MENTIONED_REASON
+    return proposals.ASKED_REASON if asked_before(view, kind, data) else None
+
+
+def set_aside(tx: Any, kind: str, data: dict[str, Any], w: WriteContext, reason: str) -> dict[str, Any]:
+    """Keep a piece of learning on record as set aside. A repeat adds its evidence to the entry already set aside."""
+    from engine import proposals
+
+    subject = proposals.subject_of(kind, data)
+    for found in tx.list(kind):
+        d = found.data
+        if d.get("status") != "discarded" or d.get("discard_reason") != reason:
+            continue
+        if proposals.subject_of(kind, d) == subject and not disagrees(kind, d, data):
+            merge_into(tx, kind, found, data.get("evidence"), w)
+            return {"kind": kind, "id": found.id}
+    data.update(status="discarded", discard_reason=reason)
+    return {"kind": kind, "id": tx.create(kind, data, w).id}
+
+
+def asked_before(view: Any, kind: str, data: dict[str, Any]) -> bool:
+    """Whether the person has this very question already: a step that would teach the same words still waits for them,
+    or they said no to one."""
+    from engine import proposals
+
+    asked = [
+        outcome["op"]
+        for changeset in view.find("changeset", {"status": "held"})
+        for outcome in changeset.data.get("ops") or []
+        if outcome.get("status") == "held" and proposals.ADDS.get((outcome.get("op") or {}).get("op")) == kind
+    ]
+    asked += [no.data for no, _ in proposals.declined(view, kind)]
+    subject = proposals.subject_of(kind, data)
+    return any(proposals.subject_of(kind, op) == subject and not disagrees(kind, op, data) for op in asked)
+
+
+#: Words that say nothing of what a term means, left out when two meanings are compared.
+_SMALL = frozenset(
+    ("a", "an", "and", "are", "as", "at", "by", "for", "from", "in", "is", "it", "its", "of", "on", "or", "our")
+    + ("that", "the", "their", "this", "to", "we", "with", "your")
+)
+
+
+def disagrees(kind: str, one: dict[str, Any], two: dict[str, Any]) -> bool:
+    """Whether two entries for the same word give it meanings that share no word that says anything. Two ways to put one
+    meaning nearly always share one; whether they really differ is the person's to say, so this only ever asks."""
+    if kind != "glossary_entry" or "unknown" in (one.get("confidence"), two.get("confidence")):
+        return False
+    from engine.proposals import _norm
+
+    a, b = (set(_norm(d.get("meaning")).split()) - _SMALL - set(_norm(d.get("term")).split()) for d in (one, two))
+    return bool(a and b) and not a & b
+
+
+def _word_in_use(tx: Any, kind: str, data: dict[str, Any], st: Standing) -> Any | None:
+    """The entry in use for the same word over the same work, when the person now says what the word means."""
+    from engine import proposals
+
+    if kind != "glossary_entry":
+        return None
+    twin = proposals.duplicate_of(tx, kind, data, cfg=st.cfg)
+    return twin if twin is not None and twin.data.get("status") == "active" else None
+
+
+def take_over(tx: Any, kind: str, twin: Any, data: dict[str, Any], w: WriteContext) -> list[dict[str, Any]]:
+    """What is now known of a word replaces what its entry said: one entry stays, with who said it and what it rests on
+    now, the earlier evidence linked, and the earlier words in the ledger for Undo."""
+    more = [e for e in (twin.data.get("evidence"), *(twin.data.get("more_evidence") or [])) if e]
+    names = (
+        "text",
+        "meaning",
+        "confidence",
+        "evidence",
+        "origin",
+        "trust",
+        "status",
+        "kept_by",
+        "kept_at",
+        "activated",
+    )
+    fields = {n: data.get(n) for n in names if n in data or n == "activated"}
+    fields.update({n: data[n] for n in ("id_patterns", "routine") if data.get(n)})
+    tx.update(kind, twin.id, {**fields, "more_evidence": more}, w, read_version=twin.version)
+    return [{"kind": kind, "id": twin.id}]
 
 
 def merge_into(tx: Any, kind: str, existing: Any, evidence: dict[str, Any] | None, w: WriteContext) -> None:
@@ -265,59 +451,6 @@ def merge_into(tx: Any, kind: str, existing: Any, evidence: dict[str, Any] | Non
     if evidence is not None and evidence not in known:
         more = [*(existing.data.get("more_evidence") or []), evidence]
         tx.update(kind, existing.id, {"more_evidence": more}, w, read_version=existing.version)
-
-
-def proposal_rules(
-    tx: Any, kind: str, data: dict[str, Any], w: WriteContext, st: Standing
-) -> list[dict[str, Any]] | None:
-    """A proposal that says what an active or proposed entry of its kind already says merges into it: one stays, with
-    the evidence linked. Returns the entry it merged into, or None when it is not a duplicate."""
-    from engine import proposals
-
-    existing = proposals.duplicate_of(tx, kind, data, alike=st.alike, cfg=st.cfg)
-    if existing is None:
-        return None
-    if kind == "glossary_entry" and _knows_more(data, existing.data):
-        # A meaning learned for a term only known to be unknown replaces the unknown while it is still a proposal; an
-        # unknown the person already kept stays, and the meaning is proposed beside it for them to keep.
-        if existing.data.get("status") != "proposed":
-            return None
-        # A meaning from outside content never takes over a proposal that came from elsewhere: it would wear that
-        # proposal's trust and origin. It is proposed beside it, as what it is, for the person to keep one.
-        if data.get("trust") == "untrusted" and _came_from(data) != _came_from(existing.data):
-            return None
-        old = existing.data.get("evidence")
-        more = [e for e in [old, *(existing.data.get("more_evidence") or [])] if e]
-        changes = {f: data[f] for f in ("text", "meaning", "confidence", "evidence") if data.get(f) is not None}
-        tx.update(kind, existing.id, {**changes, "more_evidence": more}, w, read_version=existing.version)
-        corroborate(tx, kind, existing.id, w, st)
-        return [{"kind": kind, "id": existing.id}]
-    merge_into(tx, kind, existing, data.get("evidence"), w)
-    corroborate(tx, kind, existing.id, w, st)
-    return [{"kind": kind, "id": existing.id}]
-
-
-def corroborate(tx: Any, kind: str, entry_id: str, w: WriteContext, st: Standing) -> bool:
-    """Make a tentative entry active when enough different messages agree on it (`Standing.corroborate`). Never for
-    one that grants power, however many agree, and never for one from the person's own words. Returns whether it
-    became active."""
-    from engine import proposals
-
-    current = tx.get(kind, entry_id)
-    if current is None or current.data.get("status") != "proposed" or current.data.get("origin") == "person":
-        return False
-    if learning_effects.grants_power(kind, current.data):
-        return False
-    if proposals.corroboration(tx, current.data, st.cfg) < st.corroborate:
-        return False
-    tx.update(
-        kind,
-        entry_id,
-        {"status": "active", "kept_at": st.now, "activated": "agreement"},
-        w,
-        read_version=current.version,
-    )
-    return True
 
 
 def _came_from(data: dict[str, Any]) -> tuple[Any, Any]:
@@ -334,46 +467,28 @@ def _knows_more(new: dict[str, Any], old: dict[str, Any]) -> bool:
     )
 
 
-def close_to_discard(tx: Any, kind: str, data: dict[str, Any], st: Standing) -> str | None:
-    """The reason a proposal is kept as discarded and not shown, when it is close to one the person discarded
-    recently; None when it is shown."""
+def said_no(view: Any, kind: str, data: dict[str, Any], st: Standing) -> bool:
+    """Whether the person already took this out ("That's wrong", Stop using, or a discard): the same words never come
+    back on their own, however long ago, and words close to them don't within `Standing.hold_days`. A correction the
+    person made since is their newer word, and teaches again."""
     from datetime import datetime
 
     from engine import proposals
 
+    since = None
+    if st.corrected or st.origin == "person":
+        signal = view.get("signal", (data.get("evidence") or {}).get("signal") or "")
+        since = proposals.at_of(signal.data["at"]) if signal is not None else datetime.fromisoformat(st.now)
     now = datetime.fromisoformat(st.now)
-    if proposals.near_discard(tx, kind, data, now, st.hold_days, st.alike, st.cfg) is None:
-        return None
-    return proposals.NEAR_DISCARD_REASON
+    return proposals.taken_out(view, kind, data, now, st.hold_days, st.alike, st.cfg, corrected_at=since) is not None
 
 
 # ---- the person's own acts -------------------------------------------------------------------------------------------
 
 
-def keep_fields(
-    found: Any, person: str, now: str, *, text: str | None = None, applies_to: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    """The fields that keep a proposed entry: it becomes active, with the person as its author. The person may have
-    changed its wording or what it applies to, which is then their own wording. Raises StoreError for an entry that
-    isn't proposed."""
-    if found.data["status"] != "proposed":
-        raise StoreError(f"{found.id} isn't waiting to be kept")
-    fields: dict[str, Any] = {"status": "active", "kept_by": person, "kept_at": now}
-    if found.data.get("trust") == "untrusted":
-        # The person has read the restatement and its target and kept them as their own words; the source stays
-        # beside it as evidence from outside.
-        fields["trust"] = "trusted"
-    if text is not None:
-        fields["text"] = text
-    if applies_to is not None:
-        fields["applies_to"] = applies_to
-    return fields
-
-
 def default_reach(view: Any, cfg: Any, found: Any) -> str | None:
-    """The one side an entry would reach when kept without a choice, or None when it needs none: it has more than one
-    side, or none, or the person narrowed it already (its scope is not the whole workspace). An entry from one side
-    reaches only that side unless the person chooses every side (design 6.22)."""
+    """The one side an entry reaches because it was learned there, or None: it has more than one side, or none, or its
+    scope is not the whole workspace. It reaches only that side unless the person chooses every side (design 6.22)."""
     from engine import provenance
 
     if not provenance.has_sides(view, cfg) or found.data.get("every_side"):
@@ -384,24 +499,12 @@ def default_reach(view: Any, cfg: Any, found: Any) -> str | None:
     return next(iter(tied)) if tied and len(tied) == 1 else None
 
 
-def keep_reach(view: Any, cfg: Any, found: Any, *, every_side: bool, scope_given: bool) -> dict[str, Any]:
-    """The fields that settle the reach of an entry kept from one side: "Every side" (the person's own choice) is
-    stored on the entry, which then reads as general; otherwise the entry is narrowed to its side. Nothing when the
-    person gave a scope of their own, or the entry has no single side (`default_reach`)."""
-    side = None if scope_given else default_reach(view, cfg, found)
-    if side is None:
-        return {}
-    if every_side:
-        return {"every_side": True}
-    scope = {k: v for k, v in (found.data.get("applies_to") or {}).items() if k != "except"}
-    return {"applies_to": {**scope, "scope": "projects", "projects": [side]}}
-
-
 def reuse_fields(found: Any, person: str, now: str) -> dict[str, Any]:
-    """The fields that bring a retired or set-aside entry back into use: it is active again, with the person as the one
-    who kept it, and what was said against it is cleared. Raises StoreError for an entry that is in use or waiting."""
-    if found.data["status"] not in ("retired", "discarded"):
-        raise StoreError("That is already in use or waiting for your OK")
+    """The fields that bring a retired, set-aside or never-used entry back into use: it is active again,
+    with the person as the one who kept it, and what was said against it is cleared. Raises StoreError for an entry
+    that is in use."""
+    if found.data["status"] not in ("retired", "discarded", "expired"):
+        raise StoreError("That is already in use")
     fields: dict[str, Any] = {"status": "active", "kept_by": person, "kept_at": now, "discard_reason": None}
     if found.data.get("trust") == "untrusted":
         # Choosing to use it again, having seen its wording, is the person's own Keep; the source stays beside it as
@@ -410,35 +513,24 @@ def reuse_fields(found: Any, person: str, now: str) -> dict[str, Any]:
     return fields
 
 
-def discard_fields(found: Any, reason: str | None) -> dict[str, Any]:
-    """The fields that discard a proposed entry, keeping it with the reason. Raises StoreError for an entry that isn't
-    proposed."""
-    if found.data["status"] != "proposed":
-        raise StoreError(f"{found.id} isn't waiting to be kept")
-    return {"status": "discarded", "discard_reason": (reason or "").strip() or None}
-
-
-def just_this_time_fields(found: Any) -> dict[str, Any]:
-    """The fields that set a proposed entry aside as right for this case but not a pattern: discarded, with that as
-    its reason. Raises StoreError for an entry that isn't proposed."""
-    from engine.proposals import JUST_THIS_TIME_REASON
-
-    return discard_fields(found, JUST_THIS_TIME_REASON)
-
-
 def is_keep(kind: str, current: dict[str, Any], fields: dict[str, Any]) -> bool:
-    """Whether a change is Keep: a proposal of a kind of knowledge or a rule becoming active (or a retired or set-aside
-    one brought back into use), which may also make its content trusted, because the person is the author of what they
-    kept."""
+    """Whether a change brings a piece of knowledge or a rule back into use, which may also make its content trusted,
+    because the person who chose to use it again is its author."""
     return (
         (kind in KINDS or kind == "rule")
-        and current.get("status") in ("proposed", "retired", "discarded")
+        and current.get("status") in ("proposed", "retired", "discarded", "expired")
         and fields.get("status") == "active"
         and set(fields)
         <= {"status", "kept_by", "kept_at", "trust", "text", "applies_to", "discard_reason", "every_side"}
         and fields.get("discard_reason") is None
         and fields.get("trust", "trusted") == "trusted"
     )
+
+
+def is_guess(data: dict[str, Any]) -> bool:
+    """Whether an entry is applied as a marked guess: it was learned from one of the person's corrections, it reaches
+    a whole kind of work, and the person hasn't made it their own."""
+    return bool(data.get("guess_until_kept") and data.get("status") == "active" and not data.get("kept_by"))
 
 
 def guessed_by(view: Any, entry_id: str) -> list[Any]:

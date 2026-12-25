@@ -64,6 +64,24 @@ def test_a_new_repeat_drops_the_moved_dates_of_the_old_one(env):  # noqa: F811
     assert now(store, entry).data["exceptions"] == []
 
 
+def test_a_new_last_day_keeps_the_dates_that_were_moved_or_called_off(env):  # noqa: F811
+    cfg, store, entry = made(env, repeat="week")
+    kept = [
+        {"was": "2026-10-23T15:00:00", "start": None, "end": None, "cancelled": True},
+        {"was": "2026-10-30T15:00:00", "start": "2026-10-31T10:00:00", "end": None, "cancelled": False},
+    ]
+    with store.transaction() as tx:
+        from engine.storage import WriteContext
+
+        version = tx.get("event", entry).version
+        tx.update("event", entry, {"exceptions": kept}, WriteContext("pm", "trusted", "test"), read_version=version)
+    change = edit(cfg, store, entry, repeat_until="2026-12-18")
+    data = now(store, entry).data
+    assert data["repeat"] == {"every": "week", "until": "2026-12-18"} and data["exceptions"] == kept
+    undo(store, change)
+    assert now(store, entry).data["exceptions"] == kept
+
+
 def test_a_last_day_before_the_first_or_without_a_repeat_is_refused_in_words(env):  # noqa: F811
     cfg, store, entry = made(env)
     with pytest.raises(StoreError, match="before it starts"):

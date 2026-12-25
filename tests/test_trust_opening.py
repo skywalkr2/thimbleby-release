@@ -117,7 +117,7 @@ def _mailboxes(f) -> None:
 
 
 def _corrected_in(f, mailbox: str, teaches: str) -> str:
-    """The person sets a message from the same sender, with the same subject, aside in `mailbox`; the app proposes
+    """The person sets a message from the same sender, with the same subject, aside in `mailbox`; the app adds
     the sorting lesson that correction teaches, as it does on the set-aside route. Returns the lesson."""
     from engine import sorting_lessons
 
@@ -125,28 +125,9 @@ def _corrected_in(f, mailbox: str, teaches: str) -> str:
         f.store, "snapshot", source=mailbox, key=f"<{mailbox}@example.com>", content_hash=mailbox.ljust(64, "0"),
         title=SUBJECT, seen_at=NOW.isoformat(), message={"sender": SENDER},
     )  # fmt: skip
-    lesson = sorting_lessons.propose(f.ws, f.store, f.cfg, snapshot, teaches)
+    lesson = sorting_lessons.teach(f.ws, f.store, f.cfg, snapshot, teaches)
     assert lesson is not None
-    _keep(f, lesson)
     return lesson
-
-
-def _keep(f, lesson: str) -> None:
-    """The person keeps the proposed lesson, as `POST /api/knowledge/{id}/keep` does with no scope of their own."""
-    from engine import knowledge
-    from engine.storage import WriteContext
-
-    with f.store.transaction() as tx:
-        found = tx.get("lesson", lesson)
-        fields = knowledge.keep_fields(found, f.me, f.store.clock())
-        fields.update(knowledge.keep_reach(tx, f.cfg, found, every_side=False, scope_given=False))
-        tx.update(
-            "lesson",
-            lesson,
-            fields,
-            WriteContext(actor="pm", trust="trusted", op="test.keep"),
-            read_version=found.version,
-        )
 
 
 def _sorting_lessons(f, mailbox: str) -> str:
