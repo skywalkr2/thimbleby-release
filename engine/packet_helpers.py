@@ -46,6 +46,9 @@ log = logging.getLogger(__name__)
 #: has no reason to want it different, and a lower or higher number only changes how long a broken start is paid for.
 STOP_AFTER_FAILURES = 3
 
+#: What a helper says once it runs, before it is given a job.
+READY = ("ready", None)
+
 #: The job a helper runs for a packet, by the name `PacketPool.run` takes.
 BUILD_JOB = "engine.packet_helpers:build_job"
 
@@ -178,6 +181,8 @@ def _watch_parent() -> None:
 
 def _helper_main(conn: Any, root: str) -> None:
     threading.Thread(target=_watch_parent, daemon=True, name="parent-watch").start()
+    with contextlib.suppress(OSError, ValueError):
+        conn.send(READY)
     state = HelperState(Path(root))
     try:
         while True:
@@ -208,6 +213,7 @@ class _Helper:
         self.process = process
         self.conn = conn
         self.generation = generation
+        self.ready = False
         self.dead = False
 
     @property
@@ -431,10 +437,23 @@ class PacketPool:
             with self._lock:
                 self._idle.put(helper)
 
+    def _wait_ready(self, helper: _Helper, until: float) -> None:
+        """Wait for a new helper's first word. Until it has said it, its end of the pipe may still be held here on some
+        systems, so a send to a helper that ended while it started would wait for ever instead of failing."""
+        while not helper.ready:
+            if helper.conn.poll(min(0.2, max(0.0, until - time.monotonic()))):
+                helper.ready = helper.conn.recv() == READY
+            elif not helper.process.is_alive():
+                raise HelperFailed("ended while it started")
+            elif time.monotonic() >= until:
+                raise HelperFailed("ran over its time")
+
     def _ask(self, helper: _Helper, job: str, args: tuple, stamp: str) -> Any:
+        until = time.monotonic() + self.timeout
         try:
+            self._wait_ready(helper, until)
             helper.conn.send((job, args, stamp))
-            if not helper.conn.poll(self.timeout):
+            if not helper.conn.poll(max(0.0, until - time.monotonic())):
                 raise HelperFailed("ran over its time")
             kind, value = helper.conn.recv()
         except HelperFailed:

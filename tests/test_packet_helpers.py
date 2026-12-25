@@ -13,6 +13,7 @@ import sys
 import textwrap
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -100,6 +101,31 @@ def test_a_helper_that_crashes_is_replaced_once_and_the_job_runs_in_the_app(pool
     after = p.run(f"{JOBS}:who", (), "s", never)[0]  # the next job has a new helper
     assert after != before
     assert p.fallbacks == 1
+
+
+def test_a_helper_that_ends_while_it_starts_is_never_waited_on(pool, monkeypatch):
+    """On Windows its end of the pipe is then still held by the app, so nothing sent to it ever fails: a long job would
+    be sent for ever."""
+    made = pool()
+    pipe, held = made._ctx.Pipe, []
+
+    def kept_open():
+        ours, theirs = pipe()
+        held.append(theirs)
+        return ours, SimpleNamespace(close=lambda: None)
+
+    ended = SimpleNamespace(
+        pid=0, start=lambda: None, is_alive=lambda: False, kill=lambda: None, join=lambda _s: None, close=lambda: None
+    )
+    monkeypatch.setattr(made._ctx, "Pipe", kept_open)
+    monkeypatch.setattr(made._ctx, "Process", lambda **_: ended)
+    done: list = []
+    run = threading.Thread(
+        target=lambda: done.append(made.run(f"{JOBS}:echo", ("x" * 5_000_000,), "s", lambda: "in the app")), daemon=True
+    )
+    run.start()
+    run.join(20)
+    assert done == ["in the app"] and made.fallbacks == 1
 
 
 def test_a_helper_that_hangs_past_the_time_is_killed_and_the_job_runs_in_the_app(pool):
