@@ -65,7 +65,7 @@ def origins(view: Any, kind: str, ids: Iterable[str]) -> dict[str, dict[str, Any
         if created is None:
             created = view.creations(kind)
         changeset, request = created.get(record_id, (None, None))
-        if request and _made_on_screen(view, request):
+        if request and made_on_screen(view, request):
             out[record_id] = None  # the person typed it: there is no input or request behind it to open
         elif changeset and view.get("changeset", changeset) is not None:
             out[record_id] = {"kind": CHANGE, "changeset": changeset, "request": request}
@@ -74,7 +74,7 @@ def origins(view: Any, kind: str, ids: Iterable[str]) -> dict[str, dict[str, Any
     return out
 
 
-def _made_on_screen(view: Any, request_id: str) -> bool:
+def made_on_screen(view: Any, request_id: str) -> bool:
     """Whether a request was made by the person's own act on screen (a to-do typed, a form saved), which has no input
     and no work behind it: the ledger names the screen as the one that wrote it."""
     first = view.ledger(kind="request", record_id=request_id)
@@ -180,7 +180,7 @@ def made_by_person(view: Any, record: Any) -> bool:
     made = view.creations(record.kind).get(record.id)
     if not (made and made[1]):
         return False
-    return _made_on_screen(view, made[1]) or _from_own_note(view, record, made[1])
+    return made_on_screen(view, made[1]) or _from_own_note(view, record, made[1])
 
 
 def _from_own_note(view: Any, record: Any, request_id: str) -> bool:

@@ -22,7 +22,7 @@ import contextvars
 import dataclasses
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -55,6 +55,9 @@ BOUND_KINDS = frozenset(
 #: picks a side. The op is offered to no other run.
 NEEDS_SIDE_OP = "request.needs_side"
 ASKS_FOR_SIDE = frozenset({"notes", "ask"})
+#: The one op of `OUTWARD_OPS` that such a run is still offered: a question to the person alone reaches nobody else. The
+#: applier refuses one to anyone else (`asks_someone_else`).
+OWN_QUESTION_OP = "question.add"
 
 #: Record kinds that stand for an item whose side matters.
 _ITEM_KINDS = frozenset({"action", "question", "fact", "event", "series", "source", "project", "note", "file"})
@@ -586,9 +589,14 @@ def current() -> Scope | None:
 
 @contextmanager
 def bound_to(scope: Scope | None) -> Iterator[None]:
+    """Whatever builds a packet inside the block is limited to the scope: what it hides is left out, and words written
+    with another side in view are shown as the person's own (`side_words`)."""
+    from engine import side_words
+
     token = _CURRENT.set(scope)
     try:
-        yield
+        with side_words.shown_to(scope.store, scope.sides) if scope is not None else nullcontext():
+            yield
     finally:
         _CURRENT.reset(token)
 
@@ -879,13 +887,12 @@ def spans_sides(store: Any, cfg: Any, request: Mapping[str, Any], task: str) -> 
 
 def offered_ops(store: Any, cfg: Any, request: Mapping[str, Any], task: str, ops: tuple[str, ...]) -> tuple[str, ...]:
     """The ops a run may use: a run on no side, whose packet spans more than one side, has none that makes outward
-    content; a note or an Ask is offered `request.needs_side` instead, to say what outward work was asked. Every other
-    run is offered no `request.needs_side`."""
+    content; a note or an Ask is offered `request.needs_side` instead, to say what outward work was asked, and may ask
+    the person themselves something (`OWN_QUESTION_OP`). Every other run is offered no `request.needs_side`."""
     if spans_sides(store, cfg, request, task):
-        keep = [op for op in ops if op not in OUTWARD_OPS]
         if task in ASKS_FOR_SIDE and NEEDS_SIDE_OP in ops:
-            return tuple(keep)
-        return tuple(op for op in keep if op != NEEDS_SIDE_OP)
+            return tuple(op for op in ops if op not in OUTWARD_OPS or op == OWN_QUESTION_OP)
+        return tuple(op for op in ops if op not in OUTWARD_OPS and op != NEEDS_SIDE_OP)
     return tuple(op for op in ops if op != NEEDS_SIDE_OP)
 
 

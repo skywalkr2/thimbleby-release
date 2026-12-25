@@ -226,6 +226,43 @@ def test_picking_an_owner_queues_learning_at_once_and_what_it_teaches_can_quote_
     assert entry.data["status"] == "active" and entry.data["person"] == chosen
 
 
+@pytest.mark.parametrize(
+    ("topic", "kind", "asked"),
+    [
+        ("the launch photographer", "booking the launch photographer", 2),
+        ("the launch photographer", "who gets booked for the launch", 1),
+        ("the launch photographer", None, 1),
+    ],
+)
+def test_a_lesson_whose_kind_of_work_only_names_the_item_again_goes_back_once_and_its_answer_stands(
+    env, topic, kind, asked
+):
+    """A kind that is the item again fits no later item, so the next work of that kind would land on the person."""
+    ws, cfg, store = env
+    words = "Launch: someone should book a photographer."
+    add = {"op": "action.add", "text": "Book a photographer", "evidence": {"quote": "book a photographer"}}
+    _, cs_id = read(env, words, {"ops": [add]})
+    (outcome,) = store.read().get("changeset", cs_id).data["ops"]
+    chosen = person("Publicist")["id"]
+    pick_owner(store, outcome["question"], chosen)
+    (queued,) = learning(store)
+    taught = {
+        "op": "routing.add",
+        "text": "Booking the photographer is the publicist's.",
+        "topic": topic,
+        "person": chosen,
+        "evidence": {"quote": "someone should book a photographer"},
+        **({"kind_of_work": kind} if kind else {}),
+    }
+    answer = {"summary": "Who books the photographer.", "topic": "photography", "ops": [taught]}
+    seen = scripted(answer, answer)
+    run_learning(env, queued.id)
+    assert len(seen) == asked
+    assert asked == 1 or "names the item itself again" in seen[1].request
+    (entry,) = store.read().list("routing_entry")
+    assert entry.data["status"] == "active" and entry.data.get("kind_of_work") == kind
+
+
 def test_silent_corrections_wait_for_the_next_batch_and_run_together(env):
     ws, cfg, store = env
     cs_id, _, _ = interior(env)

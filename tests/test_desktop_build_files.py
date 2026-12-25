@@ -292,6 +292,34 @@ def key_checked_before_anything_is_packed(flow: dict) -> None:
     assert filled < checked < packed
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the job that fills the facts in runs on Linux")
+def test_a_key_pasted_with_a_line_break_after_it_still_fills_in_the_builds_facts(tmp_path):
+    """The build runs its own step on variables as a person saves them: a line break or a space at the end, two keys."""
+    steps = workflow()["jobs"]["package"]["steps"]
+    step = next(s for s in steps if "s|^pack_catalog_key:" in s.get("run", ""))
+    (tmp_path / "catalog").mkdir()
+    shutil.copy(REPO / "catalog" / "product.yaml", tmp_path / "catalog" / "product.yaml")
+    first, spare, own = (f"{n}{'A' * 41}/=" for n in "123")
+    done = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "RELEASE_KEY": f"{first}  {spare}\r\n",
+            "PACK_CATALOG_KEY": f" {own}\n",
+            "PACK_CATALOG": "",
+            "FEEDBACK_TO": "\r\n",
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    facts = yaml.safe_load((tmp_path / "catalog" / "product.yaml").read_text(encoding="utf-8"))
+    assert facts["release_key"] == f"{first} {spare}"
+    assert facts["pack_catalog_key"] == own
+    assert facts["feedback_to"] is None  # nothing was given, so the shipped fact stays
+
+
 def test_a_tag_stops_when_the_catalog_key_is_missing_or_is_not_a_key(tmp_path):
     """S-1486: the job runs the check on the facts it will ship, after the repository's variables filled them in."""
     import base64

@@ -51,7 +51,8 @@ What to propose:
   invitations", "the venue contract"), never only by its project and never by the kind; the kind goes only in
   "kind_of_work". When the correction says who owes, sends,
   owns or answers something, always give "kind_of_work" too: the kind of work the item stands for, by what is done
-  ("what goes out for the gala", "the venue's paperwork"). A later run applies the entry to its own item as it stands,
+  ("what goes out for the gala", "the venue's paperwork"). The kind never names the item again: "booking the
+  launch photographer" is the item, not its kind, and would miss the florist booked next. A later run applies the entry to its own item as it stands,
   and to an item only of that kind as a guess the user sees marked and takes back in one click, so a kind that is too
   wide costs one click. For any other correction, leave "kind_of_work" out unless the user's words name the kind.
 - Use "lesson.add" for something that went wrong and the check that stops it. Give "guard": the check or behavior, in

@@ -4067,7 +4067,7 @@ A question for a person, written for its reader. A decision is a question to who
 | Field | Type | Default | What it is |
 |---|---|---|---|
 | `group` | str \| None | `None` | Ops that must be undone together share a group name. |
-| `to` | str | required | The person, by name or id. |
+| `to` | str | `''` | The person, by name or id. Leave it out only for a decision or a `term`, which go to the user. |
 | `title` | str | `''` | The question in one line. Leave it out when `term` is set: the app writes it. |
 | `text` | str | `''` | The detail the reader needs to answer. |
 | `links` | list[LinkIn] | `[]` | Pages the reader can open to see what it is about. |

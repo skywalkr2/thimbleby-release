@@ -925,8 +925,9 @@ export const allServers = [
     fakeServices(agentAccount),
     freshServer(aiSkippedMail, "--mail"),
     fakeServices(aiSkippedMail),
-    freshServer(setupScreens, "--stand-in-mailbox"),
-    fakeServices(setupScreens, "--no-prices"),
+    // Its list of add-ons is the made-up one: the mail step's cards never depend on the real list being there.
+    freshServer(setupScreens, "--stand-in-mailbox --add-ons --catalog-by-environment"),
+    fakeServices(setupScreens, "--no-prices --catalog journey_mail"),
     freshServer(backupKey, ""),
     fakeServices(backupKey),
     freshServer(setupMail, "--mail"),

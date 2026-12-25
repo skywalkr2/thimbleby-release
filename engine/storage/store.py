@@ -13,7 +13,7 @@ import logging
 import re
 import sqlite3
 import threading
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -356,6 +356,26 @@ class Store:
                 self._open_snapshot()
 
     @contextmanager
+    def showing(self, words: Mapping[tuple[str, str], Mapping[str, Any]]) -> Iterator[None]:
+        """Reads made on this thread inside the block get these fields in place of a record's own, by (kind, id).
+        Nothing is written, and a write made inside the block reads and changes the records as they are. A block inside
+        another adds to what that one shows, never takes from it. What the read scope had already read is put aside for
+        the block, so neither answers from the other."""
+        if not words:
+            yield
+            return
+        shown, memo = getattr(self._local, "words", None), getattr(self._local, "memo", None)
+        self._local.words = {**(shown or {}), **{k: {**(shown or {}).get(k, {}), **v} for k, v in words.items()}}
+        if memo is not None:
+            self._local.memo = ReadMemo(self._thread_writes)
+        try:
+            yield
+        finally:
+            self._local.words = shown
+            if memo is not None:
+                self._local.memo = memo
+
+    @contextmanager
     def unguarded(self) -> Iterator[None]:
         """Writes made on this thread inside the block skip `write_guard` (the guard's own renewal, and closing)."""
         before = getattr(self._local, "guarding", False)
@@ -486,7 +506,8 @@ class Store:
         only the core's record kinds."""
         plugins = getattr(self, "plugins", None)
         memo = None if getattr(self._local, "writing", 0) else getattr(self._local, "memo", None)
-        return Tx(self._conn, self.clock, plugins.records if plugins is not None else None, memo=memo)
+        words = None if getattr(self._local, "writing", 0) else getattr(self._local, "words", None)
+        return Tx(self._conn, self.clock, plugins.records if plugins is not None else None, memo=memo, words=words)
 
 
 def _own(value: Any) -> Any:
@@ -503,8 +524,10 @@ class Tx:
         clock: Callable[[], str],
         models: dict | None = None,
         memo: ReadMemo | None = None,
+        words: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
     ):
         self._c = conn
+        self._words = words  # set only on a read view made inside `Store.showing`
         self._memo = memo  # set only on a read view made inside a read scope
         self._clock = clock
         self.models = REGISTRY if models is None else models
@@ -600,6 +623,13 @@ class Tx:
             return None
         return self._parsed(row)
 
+    def _stored(self, row: sqlite3.Row) -> Stored:
+        """The record of a row, with the words this view shows in place of its own (`Store.showing`)."""
+        found = _stored(row)
+        if self._words and (shown := self._words.get((found.kind, found.id))):
+            found.data.update(copy.deepcopy(dict(shown)))
+        return found
+
     def _parsed(self, row: sqlite3.Row) -> Stored:
         """The record of a row, parsed. Inside a read scope each record is parsed once and every read that shares
         records (`get`, `get_many`, `marked`, `flagged`, `shared_list` and the others that say so) gets that same
@@ -610,14 +640,14 @@ class Tx:
     def _parsed_rows(self, rows: Iterable[sqlite3.Row]) -> list[Stored]:
         """`_parsed` for each of the rows, in their order."""
         if self._memo is None:
-            return [_stored(row) for row in rows]
+            return [self._stored(row) for row in rows]
         table = self._memo.table()
         out = []
         for row in rows:
             key = ("parsed", row["kind"], row["id"])
             found = table.get(key)
             if found is None:
-                found = _stored(row)
+                found = self._stored(row)
                 if frozen.FREEZE_SHARED:
                     found = Stored(found.kind, found.id, found.version, found.deleted, frozen.freeze(found.data))
                 table[key] = found
@@ -673,7 +703,7 @@ class Tx:
 
     def list(self, kind: str, *, include_deleted: bool = False) -> list[Stored]:
         rows = self._remembered(("list", kind), lambda: _kind_rows(self._c, kind))
-        items = [_stored(r) for r in rows if include_deleted or not r["deleted"]]
+        items = [self._stored(r) for r in rows if include_deleted or not r["deleted"]]
         return sorted(items, key=lambda s: (id_number(s.id) or 0, s.id))
 
     def shared_list(self, kind: str) -> list[Stored]:
@@ -877,7 +907,7 @@ class Tx:
             f"ORDER BY json_extract(data, '$.{field}') DESC, id DESC"
         )
         for row in cursor:
-            yield _stored(row)
+            yield self._stored(row)
 
     def get_many(self, kind: str, ids: Iterable[str]) -> dict[str, Stored]:
         """The live records of a kind with these ids, by id, in a few reads however many ids there are (ids no record
@@ -936,7 +966,7 @@ class Tx:
                 ).fetchall(),
             )
             self._seen("run", rows)
-            for stored in sorted((_stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id)):
+            for stored in sorted((self._stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id)):
                 found.setdefault(stored.data["request"], []).append(stored)
         return found
 
@@ -961,7 +991,7 @@ class Tx:
                     ).fetchall(),
                 )
                 self._seen("snapshot", rows)
-                for stored in sorted((_stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id)):
+                for stored in sorted((self._stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id)):
                     found.setdefault((source, stored.data["key"]), []).append(stored)
         return found
 
@@ -1026,7 +1056,7 @@ class Tx:
             ).fetchall(),
         )
         self._seen("watch_run", rows)
-        return _stored(rows[0]) if rows else None
+        return self._stored(rows[0]) if rows else None
 
     def watched_keys(self, source: str) -> set[str]:
         """The keys of a watched source's items that were handed in (a saved input names each), read from the index on
@@ -1167,7 +1197,7 @@ class Tx:
         sql = f"SELECT * FROM records{f' INDEXED BY {index}' if index else ''}{where}"
         rows = self._remembered(("find", sql, tuple(args)), lambda: _rows(self._c, sql, args))
         self._seen(kind, rows)
-        return sorted((_stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
+        return sorted((self._stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
 
     def find_any(self, kind: str, field: str, values: Iterable[str]) -> list[Stored]:
         """Live records of a kind whose top-level text field is one of these values, in id order, in one statement
@@ -1184,7 +1214,7 @@ class Tx:
         )
         rows = self._remembered(("find any", sql, wanted), lambda: self._c.execute(sql, wanted).fetchall())
         self._seen(kind, rows)
-        return sorted((_stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
+        return sorted((self._stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
 
     def count(self, kind: str, equals: dict[str, Any]) -> int:
         """How many live records of a kind have the given top-level field values: the same match as `find`, counted in
@@ -1468,7 +1498,7 @@ class Tx:
             )
             self._seen("request", rows)
             for row in rows:
-                stored = _stored(row)
+                stored = self._stored(row)
                 found.setdefault(pair_of[stored.data["source"]], []).append(stored)
         for requests in found.values():
             requests.sort(key=lambda s: (id_number(s.id) or 0, s.id))
@@ -1519,7 +1549,7 @@ class Tx:
         rows = self._c.execute(f"SELECT * FROM records WHERE rowid IN ({marks})", rowids).fetchall() if rowids else []
         out = {}
         for row in rows:
-            stored = _stored(row)
+            stored = self._stored(row)
             out[stored.data.get(group_field)] = stored
         return out
 
@@ -1536,7 +1566,7 @@ class Tx:
             (date,),
         ).fetchall()
         return sorted(
-            (_stored(r) for r in rows if r["id"] not in excluding), key=lambda s: (id_number(s.id) or 0, s.id)
+            (self._stored(r) for r in rows if r["id"] not in excluding), key=lambda s: (id_number(s.id) or 0, s.id)
         )
 
     def shared_since(self, kind: str, field: str, date: str) -> list[Stored]:
@@ -1579,7 +1609,7 @@ class Tx:
             ).fetchall(),
         )
         self._seen("snapshot", rows)
-        return sorted((_stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
+        return sorted((self._stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
 
     def marked(self, kind: str, field: str) -> list[Stored]:
         """Live records of a kind whose top-level field holds a value (is not null), found through an index, so a
@@ -1691,7 +1721,7 @@ class Tx:
         found: dict[str, Stored] = {}
         for row in rows:
             held = parsed.get(row["id"])
-            found[row["id"]] = held if held is not None and held.version == row["version"] else _stored(row)
+            found[row["id"]] = held if held is not None and held.version == row["version"] else self._stored(row)
         parsed.clear()
         parsed.update(found)
         return sorted(found.values(), key=lambda s: (id_number(s.id) or 0, s.id))
@@ -1738,7 +1768,7 @@ class Tx:
                 ).fetchall(),
             )
             self._seen("request", rows)
-            found += [_stored(r) for r in rows]
+            found += [self._stored(r) for r in rows]
         return sorted(found, key=lambda s: (id_number(s.id) or 0, s.id))
 
     def changesets_without_ops(self) -> set[str]:
@@ -1769,7 +1799,7 @@ class Tx:
                 if intake in wanted or (
                     data.get("origin") == "input" and data.get("state") in ("queued", "running") and not intake
                 ):
-                    chosen.append(_stored(row))
+                    chosen.append(self._stored(row))
             return sorted(chosen, key=lambda s: (id_number(s.id) or 0, s.id))
         rows = self._remembered(
             ("requests unfinished for", tuple(values)),
@@ -2069,7 +2099,7 @@ class Tx:
             f"ORDER BY json_extract(data, '$.{field}') DESC, id DESC LIMIT ?",
             (limit,),
         ).fetchall()
-        return [_stored(r) for r in rows]
+        return [self._stored(r) for r in rows]
 
     def runs_of_account(self, provider: str, limit: int, tier: str | None = None) -> list[Stored]:
         """One account's newest runs (in one tier, given `tier`), newest first, at most `limit`, read through the index
@@ -2088,7 +2118,7 @@ class Tx:
                 "ORDER BY json_extract(data, '$.started_at') DESC LIMIT ?"
             )
             rows = self._c.execute(query, (provider, tier, limit)).fetchall()
-        return [_stored(r) for r in rows]
+        return [self._stored(r) for r in rows]
 
     def answer_sizes(self, task_kind: str, limit: int) -> list[int]:
         """The output tokens of the latest answered runs of a kind of work that reported any, newest recorded first, at

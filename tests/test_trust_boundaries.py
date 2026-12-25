@@ -254,8 +254,10 @@ def test_an_unscoped_ask_sees_every_side_and_offers_no_outward_op(four):
     text = text_of(packet)
     assert all(token in text for token in TOKENS.values())
     offered = ops_in(packet.task.output_schema)
-    assert "answer" in offered and not provenance.OUTWARD_OPS & offered
-    assert not [op for op in provenance.OUTWARD_OPS & set(OP_MODELS) if f'"op": "{op}"' in packet.task.stable]
+    assert "answer" in offered
+    assert provenance.OUTWARD_OPS & offered == {provenance.OWN_QUESTION_OP}  # to the person alone
+    left_out = provenance.OUTWARD_OPS - offered
+    assert not [op for op in left_out & set(OP_MODELS) if f'"op": "{op}"' in packet.task.stable]
 
 
 def test_an_ask_scoped_to_a_side_keeps_its_outward_ops(four):

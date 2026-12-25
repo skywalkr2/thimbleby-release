@@ -9,6 +9,7 @@ is. Tokens and ids come from `tests/trust_fixture.py`."""
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -16,15 +17,16 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from engine import conversation, mail_sorting, provenance, search, week_plan
+from engine import conversation, mail_sorting, provenance, search, side_words, week_plan
 from engine.ai.adapters.stub import set_responder
+from engine.applier import apply_as_person
 from engine.storage import Store
 from engine.workspace import Workspace
 from tests import trust_fixture as shared
 from tests.test_draft_offer import go
 from tests.test_draft_offer import read as read_with_an_offer
 from tests.test_draft_offer import runs as offered_runs
-from tests.test_side_needed import asked, drafts, pick
+from tests.test_side_needed import asked, drafts, hand, pick, run
 from tests.test_trust_boundaries import (
     after_a_move,
     ask_scoped,
@@ -371,6 +373,98 @@ def test_a_question_about_the_job_still_finds_the_jobs_own_older_things(alike):
     sent = talk_about("action")(alike, "job")
     things = alike.things["job"]
     assert things.fact in sent and f'source="{things.source}"' in sent
+
+
+# ---- what a note on no side made, once it is on a side -------------------------------------------------------------
+
+#: The person's own words, and the to-do, question and fact a run with every side in view worded with all of them.
+SAID = f"Count the {ALIKE} again, choose who carries the {ALIKE}, and the {ALIKE} arrive in two boxes."
+
+
+@pytest.fixture
+def mixed(alike):
+    """What a bare note made, worded by the assistant with every side's token, on the job since the person said so."""
+    f, every = alike, " ".join(TOKENS.values())
+    job = f.ids["job"]
+    ops = [
+        {"op": "action.add", "text": f"Count the {ALIKE} ({every})", "owners": ["me"], "project": job,
+         "evidence": {"quote": f"Count the {ALIKE} again"}},
+        {"op": "question.add", "to": "me", "kind": "decision", "asks_about": "decision", "project": job,
+         "title": f"Who carries the {ALIKE}? {every}", "text": every,
+         "would_change": {"what": "setting", "setting": "ui.today.stale_after_days"}},
+        {"op": "fact", "text": f"The {ALIKE} arrive in two boxes, {every}", "project": job,
+         "evidence": {"quote": f"the {ALIKE} arrive in two boxes"}},
+    ]  # fmt: skip
+    f.asked = hand(f, SAID)
+    run(f, f.asked, lambda task: json.dumps({"summary": "Filed three things.", "ops": ops}))
+    pick(f, f.asked, job)
+    view = f.store.read()
+    f.made = {k: next(r for r in view.list(k) if all(t in str(r.data) for t in TOKENS.values())) for k in MADE}
+    assert all(provenance.sides_of_data(view, f.cfg, r.data) == {job} for r in f.made.values())
+    return f
+
+
+MADE = ("action", "question", "fact")
+
+
+@pytest.mark.parametrize(
+    ("kind", "way"), [(kind, way) for kind, ways in BUILDS.items() for way in ways], ids=lambda v: v.replace(" ", "-")
+)
+def test_work_about_the_job_shows_what_a_bare_note_made_in_the_persons_words(mixed, kind, way):
+    sent = BUILDS[kind][way](mixed, "job")
+    assert not [t for t in other_tokens("job") if t in sent], f"{way} carried words written with every side in view"
+
+
+@pytest.mark.parametrize("kind", MADE)
+def test_a_question_on_what_a_bare_note_made_reads_the_persons_words_for_it(mixed, kind):
+    sent = about(mixed, kind, mixed.made[kind].id)
+    assert ALIKE in sent and mixed.made[kind].id in sent
+    assert not [t for t in other_tokens("job") if t in sent]
+
+
+def test_a_search_on_one_side_gives_the_persons_words_and_one_on_every_side_gives_what_was_written(mixed):
+    query = search.Query(words=ALIKE, kinds=("facts", "records"))
+    looks = {"job": frozenset([mixed.ids["job"]]), "every": None}
+    found = {
+        name: {h.id: h.text for h in search.search(mixed.ws, mixed.store, query, limit=100, sides=sides)}
+        for name, sides in looks.items()
+    }
+    for record in mixed.made.values():
+        assert on(found["job"][record.id]) == set() and ALIKE in found["job"][record.id]
+        assert on(found["every"][record.id]) == set(TOKENS)
+
+
+def test_the_persons_own_screens_and_what_is_stored_keep_what_was_written(mixed):
+    todo = mixed.made["action"]
+    about(mixed, "action", todo.id)
+    assert mixed.store.read().get("action", todo.id).data == todo.data
+    with mixed.store.read_scope():
+        before = mixed.store.read().get("action", todo.id).data["text"]
+        with side_words.shown_to(mixed.store, frozenset([mixed.ids["job"]])):
+            assert on(mixed.store.read().get("action", todo.id).data["text"]) == set()
+            with mixed.store.transaction() as tx:  # a write inside sees and keeps the record as it is
+                assert tx.get("action", todo.id).data["text"] == before
+        assert mixed.store.read().get("action", todo.id).data["text"] == before
+
+
+def test_words_the_person_wrote_on_it_since_are_shown_as_they_are(mixed):
+    todo = mixed.made["action"]
+    now = mixed.store.read().get("action", todo.id)
+    where = {"kind": "action", "id": todo.id}
+    edit = {"op": "record.edit", "record": where, "fields": {"text": "Weigh the lanterns"}, "read_version": now.version}
+    apply_as_person(mixed.store, mixed.cfg, [edit], "Edited")
+    sent = about(mixed, "action", todo.id)
+    assert "Weigh the lanterns" in sent and not [t for t in other_tokens("job") if t in sent]
+
+
+def test_words_written_with_only_this_side_in_view_are_shown_as_they_are(mixed):
+    """A to-do from before there was a second side, or from a run that read nothing of another one, keeps its words."""
+    request = mixed.store.read().get("request", mixed.asked)
+    seen = {**request.data["provenance"], "sides": [mixed.ids["job"]], "unknown": False}
+    with mixed.store.transaction() as tx:
+        tx.update("request", request.id, {"provenance": seen}, shared._T, read_version=request.version)
+    with side_words.shown_to(mixed.store, frozenset([mixed.ids["job"]])):
+        assert mixed.store.read().get("action", mixed.made["action"].id).data == mixed.made["action"].data
 
 
 # ---- the search itself --------------------------------------------------------------------------------------------

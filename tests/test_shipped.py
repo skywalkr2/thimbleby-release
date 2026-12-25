@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from engine.catalog_signature import is_public_key
 from engine.shipped import CHECKOUT, is_shipped_catalog, made_up_workspace, made_up_workspace_found, product, shipped
 
 
@@ -80,6 +81,8 @@ def test_product_facts_come_from_the_shipped_catalog(tmp_path):
     assert product().get("feedback_to") is None  # the repository commits no feedback address
     # The product's own catalog feed is the maintainers' setting, committed with the product, never a person's.
     assert str(product().get("pack_catalog", "")).startswith("https://")
+    # The feed is signed, so a copy without the key that signed it (one run from source, too) would refuse all of it.
+    assert is_public_key(str(product().get("pack_catalog_key", "")))
     # Report a problem goes to the maintainers' form at an https address the build names.
     assert str(product().get("report_to", "")).startswith("https://")
     (tmp_path / "catalog").mkdir()

@@ -2289,6 +2289,8 @@ def _default_lints() -> dict[str, Severity]:
         "senders-own-project": "return",
         "hold-as-note": "return",
         "undecided-as-note": "return",
+        "kind-is-the-item": "return",
+        "asked-draft-missing": "return",
         "note-on-the-reading": "refuse",
         "owner-asked-after-given": "return",
         "leap-day-without-year": "return",

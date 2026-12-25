@@ -557,17 +557,18 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
         raise PacketRefused("nobody is marked as someone the person reports to")
     note = req.data.get("note") or ""
     # The packet is as of when the message was asked for: what is still ahead then has not happened yet.
-    shown = facts(store, cfg, asked_at(req.data.get("created_at"), today, zone(cfg)))
+    on_the_job = _the_jobs_side(store.read(), cfg)
+    scope = provenance.scope_for(store, cfg, frozenset(on_the_job))
+    with provenance.bound_to(scope):
+        shown = facts(store, cfg, asked_at(req.data.get("created_at"), today, zone(cfg)))
     kept = current(store.read(), "week_plan", found.id, "message")
     kept_text = read_text(store, kept.data["sha256"]) if kept is not None else ""
     people = PacketPeople(store, cfg)
     # Only the job's side is in the packet: its people and its projects, never the person's own life or another side.
     view = store.read()
-    on_the_job = _the_jobs_side(view, cfg)
     its_people = frozenset(p.id for p in view.list("person") if on_the_job & set(sides.person_sides(view, cfg, p.data)))
     its_projects = frozenset(p.id for p in view.list("project") if sides.top_of(view, p.id) in on_the_job)
     # What was learned comes from the job's side and what is general, never what is tied to another side.
-    scope = provenance.scope_for(store, cfg, frozenset(on_the_job))
     with provenance.bound_to(scope):
         learned = _learned(
             store,

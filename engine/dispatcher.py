@@ -35,6 +35,7 @@ from engine import (
     read_image,
     redo,
     reversal,
+    side_needed,
     submission,
     transcribe,
     week_ahead,
@@ -804,6 +805,7 @@ def _apply_outcome(
     if ctx.inputs.source and not _still_own(store, ctx.inputs.source):
         ctx.inputs.trust = "untrusted"  # the person took back that they wrote it while it was being read
     trust = ctx.inputs.trust  # material a search brought in from outside content makes the work untrusted
+    changeset = side_needed.with_side_asked(changeset, ctx)
     own_note = req.data["task"] == "notes" and trust == "trusted" and not req.data.get("source")
     if own_note and changeset.ask and not changeset.ops:
         # The person's own note is a question to the assistant: the same request becomes an ask, answered from the

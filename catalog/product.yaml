@@ -11,10 +11,11 @@ report_to: "https://thimbleby.app/api/report"
 pack_catalog: "https://raw.githubusercontent.com/skywalkr2/Thimbleby-Catalog/main/packs.yaml"
 pack_catalog_former:
   - "https://raw.githubusercontent.com/skywalkr2/PMCockpit-Catalog/main/packs.yaml"
-# The public key (base64 text) that signs the product's own catalog feed; empty here, filled in by the release build,
-# which stops on a tag without it. With a key, only what it signed is read. With it empty, a copy run from source reads
-# the feed with a warning that it isn't signed, and a built app (one with a build number) refuses it.
-pack_catalog_key: ""
+# The public key (base64 text) that signs the product's own catalog feed, so a copy run from source reads the signed feed
+# as an installed app does; the release build replaces it when its variable PACK_CATALOG_KEY is set, and stops on a tag
+# without one. With a key, only what it signed is read. With it empty, a signed feed is refused, and an unsigned one is
+# read by a copy run from source, with a warning, and refused by a built app (one with a build number).
+pack_catalog_key: "VBHzILyFEuc0egF2IFMlDZJISdoKLefmAdr3FYGGIVE="
 # Where a Windows computer without the engine that draws the app's window gets it: the maker's own page. The Windows setup
 # names the same page (deploy/desktop/build_support/windows.iss).
 windows_engine_page: "https://developer.microsoft.com/microsoft-edge/webview2/"

@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from engine import document_author, fold, proposals, provenance, question_sent
+from engine import document_author, fold, proposals, provenance, question_sent, side_words
 from engine.ai.router import LEVELS
 from engine.knowledge import KINDS as KNOWLEDGE_KINDS
 from engine.language_words import language_words, shipped
@@ -661,7 +661,8 @@ def search(
     if not wanted and not query.ids:
         return Found(no_words=True)
     projects = frozenset({*([query.project] if query.project else []), *query.projects})
-    docs, unread = _docs(ws, store, query.kinds, level, exclude_sources, sides, projects)
+    with side_words.shown_to(store, sides):
+        docs, unread = _docs(ws, store, query.kinds, level, exclude_sources, sides, projects)
     states = _States(store)
     seen: set[tuple[str, str]] = set()
     results = []

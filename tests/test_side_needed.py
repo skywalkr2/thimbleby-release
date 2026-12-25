@@ -104,9 +104,9 @@ def test_a_bare_notes_first_run_reads_everything_and_is_offered_no_outward_op_bu
     packet = packets.build(four.ws, four.store, four.cfg, hand(four), TODAY)
     offered = ops_in(packet.task.output_schema)
     assert "request.needs_side" in offered and "action.add" in offered
-    assert not provenance.OUTWARD_OPS & offered
+    assert provenance.OUTWARD_OPS & offered == {provenance.OWN_QUESTION_OP}  # to the person alone
     assert all(token in text_of(packet) for token in TOKENS.values())
-    assert not [op for op in provenance.OUTWARD_OPS if f'"op": "{op}"' in packet.task.stable]
+    assert not [op for op in provenance.OUTWARD_OPS - offered if f'"op": "{op}"' in packet.task.stable]
 
 
 def test_a_bare_notes_run_that_drafts_anyway_is_refused_and_the_rest_of_its_work_stands(four):
@@ -318,7 +318,8 @@ def test_the_pick_route_drafts_on_the_side_and_refuses_one_that_is_not_theirs(fo
 def test_an_ask_spanning_sides_answers_at_once_and_asks_for_the_side_the_same_way(four):
     request = hand(four, note="Reply to Dana about the launch. What is open?", task="ask")
     offered = ops_in(packets.build(four.ws, four.store, four.cfg, request, TODAY).task.output_schema)
-    assert "request.needs_side" in offered and "answer" in offered and not provenance.OUTWARD_OPS & offered
+    assert "request.needs_side" in offered and "answer" in offered
+    assert provenance.OUTWARD_OPS & offered == {provenance.OWN_QUESTION_OP}  # to the person alone
     answer = {"op": "answer", "text": "Here is what is open.", "cites": [{"quote": "JOB-TOKEN open action"}]}
     run(four, request, lambda task: json.dumps({"summary": "Answered.", "ops": [answer, NEEDS]}))
     stored = four.store.read().get("request", request).data

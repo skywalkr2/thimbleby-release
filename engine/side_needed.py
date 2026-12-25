@@ -61,6 +61,61 @@ def asks_for_side(request: Mapping[str, Any] | None) -> bool:
     return bool(need) and not need.get("side") and not need.get("left")
 
 
+# ---- what a run on no side may not make ----------------------------------------------------------------------------
+
+_SAY_SO = (
+    'say what was asked with one "request.needs_side" ("wants": one short sentence of the work asked for). The person '
+    "is asked which side it is for, and it is written for that side"
+)
+#: Why an op that makes something for another person is refused on no side, naming the step that works.
+NOT_HERE = "{op} isn't an op this task may use: this is on no side, and nothing for someone else is made here. " + (
+    "In its place, " + _SAY_SO + ". Say in the summary that it waits for the side, never that it was drafted"
+)
+NOT_TO_OTHERS = (
+    "question.add may only ask the user here: this is on no side, and nothing for someone else is made here. For a "
+    "question to anyone else, " + _SAY_SO
+)
+INSTEAD_OF_TODO = _SAY_SO + ", in place of a to-do to write it"
+
+
+def waits_for_side(ctx: Any, name: str) -> bool:
+    """Whether an op makes something for another person and the run is one on no side, which asks for the side instead:
+    it is offered `request.needs_side` and, of the ops that make something for others, at most a question to the
+    person."""
+    offered = provenance.OUTWARD_OPS.intersection(ctx.allowed_ops)
+    return (
+        ctx.actor == "assistant"
+        and name in provenance.OUTWARD_OPS
+        and provenance.NEEDS_SIDE_OP in ctx.allowed_ops
+        and offered <= {provenance.OWN_QUESTION_OP}
+    )
+
+
+def asks_someone_else(ctx: Any, op: Any) -> bool:
+    """Whether a question of a run on no side is for anyone but the person. A name that can't be placed is someone
+    else."""
+    return waits_for_side(ctx, op.op) and ctx.people.resolve(op.to).person != ctx.people.pm
+
+
+def with_side_asked(changeset: Any, ctx: Any) -> Any:
+    """The answer of a run on no side, with the side asked for when the person's own words wanted something for someone
+    else and the answer neither says so nor made it: an answer of the run tried to make it and was refused, or the words
+    ask for a message to someone on file. What was asked is then said in the person's words, so nothing they asked for
+    ends with no line on Today."""
+    from engine.applier import _asked_by_pm, _asks_for_a_message, message_recipients
+    from engine.ops import RequestNeedsSideOp
+
+    if not waits_for_side(ctx, "act.draft") or any(isinstance(o, RequestNeedsSideOp) for o in changeset.ops):
+        return changeset
+    said = _one_line(ctx.inputs.note or ctx.inputs.raw_input or "")
+    if not said or not _asked_by_pm(ctx.store.read(), ctx):
+        return changeset
+    if not ctx.outward_refused and _asks_for_a_message(ctx.cfg, said, message_recipients(ctx.people)) is None:
+        return changeset
+    op = RequestNeedsSideOp(op="request.needs_side", wants=_one_line(neutralize(said))[:200])
+    return changeset.model_copy(update={"ops": [*changeset.ops, op]})
+
+
 def choices(view: Any, cfg: Any) -> list[tuple[str, str]]:
     """The sides the person may pick from, as (id, their own name), Personal first."""
     names = sides.side_names(view, cfg)
@@ -104,6 +159,19 @@ def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
 # ---- steps held for the side ---------------------------------------------------------------------------------------
 
 
+#: The fields a step says what it is about in, the first that holds words counting.
+_SAYS = ("text", "title", "name", "full_name", "subject", "term", "topic", "summary", "value")
+
+
+def step_words(outcome: Mapping[str, Any], request: Mapping[str, Any]) -> str:
+    """What a step that waits for its side is about, in words a person reads: its own, else the person's note it came
+    from. A step's inside name is never shown."""
+    op = outcome.get("op") or {}
+    own = (op.get(f) for f in _SAYS)
+    said = [outcome.get("label"), *(v for v in own if isinstance(v, str)), request.get("note")]
+    return next((line for s in said if s and (line := _one_line(neutralize(str(s))))), "Something you handed in")[:200]
+
+
 def keep_proposed(tx: Any, ctx: Any, changeset_id: str, outcomes: list[Any]) -> None:
     """Keep the steps of a change that wait for a side (`is_waiting`), and the items made with theirs left open
     (`is_open`), on the request that made them, so Today asks for the side once and names what was proposed. A request
@@ -119,7 +187,7 @@ def keep_proposed(tx: Any, ctx: Any, changeset_id: str, outcomes: list[Any]) -> 
         {
             "changeset": changeset_id,
             "index": o.index,
-            "text": _one_line(neutralize(str(o.label or o.op.get("op") or "A step")))[:200],
+            "text": step_words(asdict(o), request.data),
         }
         for o in waiting
     ]

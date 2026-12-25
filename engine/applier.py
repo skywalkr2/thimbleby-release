@@ -66,6 +66,7 @@ from engine import (
     secrets_kept,
     secrets_sweep,
     sender_link,
+    side_needed,
     sides,
     signature_contact,
     singling_out,
@@ -333,6 +334,9 @@ class Context:
     # The mail counted by address (`person_look.Counted`), for a change that adds people from it: counted once, before
     # anything is written.
     counted: Any = None
+    # For an AI run on no side: whether some answer of it tried to make something for another person, which waits for
+    # the person to say the side (`side_needed.with_side_asked`).
+    outward_refused: bool = False
     # While a change is checked: the records its earlier steps made in the dry run (`new_refs.WithMade`), which a later
     # step may be filed under.
     made: dict[tuple[str, str], Any] = field(default_factory=dict)
@@ -671,6 +675,8 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     problems += _senders_own_project(cs, ctx)
     problems += _hold_as_note(cs, ctx)
     problems += _undecided_as_note(cs, ctx)
+    problems += _kind_is_the_item(cs, ctx)
+    problems += _asked_draft_missing(cs, ctx)
     problems += _note_on_the_reading(cs, ctx)
     problems += _owner_asked_after_given(cs, ctx, made, given)
     problems += _guess_not_applied(given, ctx)
@@ -729,7 +735,15 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     for i, op in ctx.steps(cs.ops):
         name = op.op
         if not _allowed(op, ctx):
-            refuse(i, "allowed-ops", f"{name} isn't an op this task may use")
+            if side_needed.waits_for_side(ctx, name):
+                ctx.outward_refused = True
+                refuse(i, "allowed-ops", side_needed.NOT_HERE.format(op=name))
+            else:
+                refuse(i, "allowed-ops", f"{name} isn't an op this task may use")
+            continue
+        if isinstance(op, QuestionAddOp) and side_needed.asks_someone_else(ctx, op):
+            ctx.outward_refused = True
+            refuse(i, "allowed-ops", side_needed.NOT_TO_OTHERS)
             continue
         # The outward act (design 6.12): only the person says yes, only the publisher records what happened outside,
         # and content from outside never adds an act or a recipient.
@@ -1414,8 +1428,6 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 refuse(i, "targets", "; ".join(said))
                 continue
         if isinstance(op, RequestNeedsSideOp):
-            from engine import side_needed
-
             said = side_needed.check(ctx, op)
             if said:
                 refuse(i, "targets", "; ".join(said))
@@ -4728,7 +4740,6 @@ def apply_changeset(
             if all_or_nothing and refused:
                 raise _AllOrNothing(outcomes)  # rolls back everything applied above
             _record_changeset(tx, cs_id, cs, outcomes, status, problems, ctx, run, now, extra)
-            from engine import side_needed
 
             side_needed.keep_proposed(tx, ctx, cs_id, outcomes)
             if finish is not None:
@@ -4770,7 +4781,6 @@ def apply_changeset(
     for done in outcomes:
         if done.status == "applied" and done.op.get("op") == "request.pick_side":
             # The person's pick of a side settles the steps that waited for it, each against the side they picked.
-            from engine import side_needed
 
             side_needed.settle(ctx.store, ctx.cfg, done.op["id"])
     return cs_id
@@ -4879,6 +4889,8 @@ JUDGMENT_LINTS = frozenset(
         "senders-own-project",
         "hold-as-note",
         "undecided-as-note",
+        "kind-is-the-item",
+        "asked-draft-missing",
         "owner-asked-after-given",
         "guess-not-applied",
         "own-note-kept-nothing",
@@ -6317,6 +6329,8 @@ def _undecided_as_note(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     level = ctx.cfg.checks.lints.get(name, "off")
     if level == "off" or ctx.actor == "pm" or ctx.confirmed_by_pm:
         return []
+    if "question.add" not in ctx.allowed_ops:
+        return []  # never point at a step the run isn't offered
     if any(not isinstance(op, (NoteOp, FactOp)) for op in cs.ops):
         return []  # it asked or did something with the open choice: its own judgment
     if not _from_pm(ctx.store.read(), ctx):
@@ -6332,6 +6346,57 @@ def _undecided_as_note(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             f"The person's own note says a choice is still open ({words!r}). If it is a decision for the person to "
             'make, ask it with "question.add" and "kind": "decision", naming the options, in place of a note. If it '
             "isn't, answer again with what you had: your answer stands either way.",
+        )
+    ]
+
+
+def _kind_is_the_item(cs: ChangesetIn, ctx: Context) -> list[Problem]:
+    """A lesson about whose work something is, whose kind of work only names the corrected item again, goes back once:
+    such a kind fits no later item. The words of the topic that no project's name holds are the item's own. A rule on
+    the answer's own words that only points; the assistant's answer to it stands (`JUDGMENT_LINTS`)."""
+    name = "kind-is-the-item"
+    level = ctx.cfg.checks.lints.get(name, "off")
+    if level == "off" or ctx.actor == "pm" or ctx.confirmed_by_pm:
+        return []
+    found = [(i, op) for i, op in ctx.steps(cs.ops) if isinstance(op, RoutingAddOp) and op.kind_of_work]
+    if not found:
+        return []
+    of_projects = set().union(*(typed_note.stems(p.data["name"]) for p in ctx.store.read().shared_list("project")), ())
+    problems = []
+    for i, op in found:
+        item = {w for w in typed_note.stems(op.topic) if len(w) > 3} - of_projects
+        if item and item <= typed_note.stems(op.kind_of_work):
+            problems.append(
+                Problem(
+                    name,
+                    level,
+                    i,
+                    f'"kind_of_work" ({op.kind_of_work!r}) names the item itself again, so it fits nothing else. Say '
+                    "the kind by what is done, without the item's own name, so that the next work of that kind is "
+                    "meant too. If only this one item is meant, leave it as it is: your answer stands either way.",
+                )
+            )
+    return problems
+
+
+def _asked_draft_missing(cs: ChangesetIn, ctx: Context) -> list[Problem]:
+    """The run that writes what the person asked for, once they picked its side, and writes nothing goes back once: they
+    would wait for a draft that never comes. The assistant's answer to it stands (`JUDGMENT_LINTS`)."""
+    name = "asked-draft-missing"
+    level = ctx.cfg.checks.lints.get(name, "off")
+    if level == "off" or cs.ops or not ctx.inputs.request:
+        return []
+    request = ctx.store.read().get("request", ctx.inputs.request)
+    if request is None or request.data.get("task") != side_needed.TASK:
+        return []
+    return [
+        Problem(
+            name,
+            level,
+            None,
+            "The user asked for this and picked its side, and nothing was written. Write it from their note; someone "
+            "who isn't in People is named as the user wrote them. Only if nothing at all can be written from the note, "
+            "answer again with what you had: your answer stands either way.",
         )
     ]
 
@@ -6484,7 +6549,7 @@ def _message_as_todo(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     level = ctx.cfg.checks.lints.get(name, "off")
     if level == "off" or ctx.actor == "pm" or ctx.confirmed_by_pm:
         return []
-    if any(isinstance(op, ActDraftOp) for op in cs.ops):
+    if any(isinstance(op, (ActDraftOp, RequestNeedsSideOp)) for op in cs.ops):
         return []
     todos = [(i, op) for i, op in enumerate(cs.ops) if isinstance(op, ActionAddOp)]
     if not todos:
@@ -6496,14 +6561,19 @@ def _message_as_todo(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     words = _asks_for_a_message(ctx.cfg, note, message_recipients(ctx.people))
     if words is None:
         return []
+    instead = (
+        side_needed.INSTEAD_OF_TODO
+        if side_needed.waits_for_side(ctx, "act.draft")
+        else "draft it for them to approve with act.draft (the copy channel when no mail channel is offered) in place "
+        "of a to-do to write it"
+    )
     return [
         Problem(
             name,
             level,
             i,
-            f"Is the person's own note asking for a message to someone ({words!r})? If it is, draft it for them to "
-            "approve with act.draft (the copy channel when no mail channel is offered) in place of a to-do to write "
-            "it. If it isn't, answer again with what you had: your answer stands either way.",
+            f"Is the person's own note asking for a message to someone ({words!r})? If it is, {instead}. If it isn't, "
+            "answer again with what you had: your answer stands either way.",
             op.evidence.quote,
         )
         for i, op in todos
@@ -8136,8 +8206,6 @@ def _apply_op(
         for ref in answer_pointed.apply(tx, op, ctx, w):
             made(ref["kind"], ref["id"])
     elif isinstance(op, RequestNeedsSideOp):
-        from engine import side_needed
-
         for ref in side_needed.apply(tx, op, ctx, w):
             made(ref["kind"], ref["id"])
     elif isinstance(op, QuestionAllowSidesOp):
@@ -8150,8 +8218,6 @@ def _apply_op(
         for ref in draft_offer.decline(tx, op, ctx, w):
             made(ref["kind"], ref["id"])
     elif isinstance(op, RequestPickSideOp):
-        from engine import side_needed
-
         for ref in side_needed.pick(tx, op, ctx, w):
             made(ref["kind"], ref["id"])
     elif isinstance(op, AreaOfferOp):

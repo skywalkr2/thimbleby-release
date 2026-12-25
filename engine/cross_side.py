@@ -15,6 +15,7 @@ filing's, which already asks the person when the people or words point at more t
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -213,7 +214,7 @@ def problems(view: Any, cfg: Any, ctx: Any, i: int, op: Any) -> list[Any]:
                 if provenance.elsewhere(mine, item.sides):
                     found.append(Problem(CHANGE_WAITS, "hold", i, change_waits(view, cfg, mine, item.sides)))
         return found
-    if spans and (found := on_a_side(view, cfg, op)):
+    if spans and (found := on_a_side(view, cfg, op)) and not _starts_at_named_side(view, cfg, ctx, op, found):
         kinds = ", ".join(f"{n.kind} {n.id}" for n in found)
         return [
             Problem(
@@ -224,6 +225,29 @@ def problems(view: Any, cfg: Any, ctx: Any, i: int, op: Any) -> list[Any]:
             )
         ]
     return []
+
+
+def _starts_at_named_side(view: Any, cfg: Any, ctx: Any, op: Any, found: list[Named]) -> bool:
+    """Whether an op starts a project on the one side the person's own words name ("At <employer> I'm running ..."): the
+    words already say which side it is for, so it isn't asked. A note that names another side as well, or none, says
+    nothing sure. Only a new project counts, and only one that takes no project already there into it."""
+    from engine.applier import _from_pm
+
+    if not isinstance(op, ProjectAddOp) or op.children or not _from_pm(view, ctx):
+        return False
+    theirs = frozenset().union(*(n.sides for n in found))
+    said = f"{ctx.inputs.note or ''}\n{ctx.inputs.raw_input or ''}"
+    return len(theirs) == 1 and _sides_named_in(view, cfg, said) == theirs
+
+
+def _sides_named_in(view: Any, cfg: Any, text: str) -> frozenset[str]:
+    """The sides whose own name stands in a text as whole words, whatever its case and spacing."""
+    flat = " ".join(text.split())
+    return frozenset(
+        side
+        for side, name in sides.side_names(view, cfg).items()
+        if name.strip() and re.search(rf"(?<!\w){re.escape(' '.join(name.split()))}(?!\w)", flat, re.IGNORECASE)
+    )
 
 
 #: The fields of a new item that put it on a side: what it is filed under and the calendar entries it is tied to.

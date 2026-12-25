@@ -934,7 +934,9 @@ class QuestionAddOp(OpModel):
     nobody is named. A question to anyone else needs at least one link the recipient can open."""
 
     op: Literal["question.add"]
-    to: str = Field(description="The person, by name or id.")
+    to: str = Field(
+        "", description="The person, by name or id. Leave it out only for a decision or a `term`, which go to the user."
+    )
     title: str = Field("", description="The question in one line. Leave it out when `term` is set: the app writes it.")
     text: str = Field("", description="The detail the reader needs to answer.")
     links: list[LinkIn] = Field(default_factory=list, description="Pages the reader can open to see what it is about.")
@@ -993,6 +995,15 @@ class QuestionAddOp(OpModel):
         """Every question has a title, except one asking what a word means, whose title the app writes."""
         if not self.term and not self.title.strip():
             raise ValueError("title: give the question in one line")
+        return self
+
+    @model_validator(mode="after")
+    def _someone_to_ask(self) -> QuestionAddOp:
+        """A decision with nobody named, and a word's meaning, are asked of the user; any other question says whom."""
+        if not self.to.strip():
+            if self.kind != "decision" and not self.term:
+                raise ValueError("to: name the person the question is for")
+            self.to = "me"
         return self
 
 

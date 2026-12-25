@@ -29,6 +29,7 @@ from engine import (
     provenance,
     related_mail,
     reply_lines,
+    side_words,
     sides,
     submission,
     understand,
@@ -140,7 +141,9 @@ def build(ws: Workspace, store: Store, cfg: Config, request_id: str, today: date
     # maps built from many records (who made each person, each source's side) instead of rebuilding them for each use.
     with store.read_scope():
         scope, unknown = provenance.scope_of(store, cfg, req.data, req.data["task"])
-        with provenance.bound_to(scope):
+        # Work that is bound to no scope but is about one side's item (an add-on's) is shown words as bound work is.
+        about = None if scope is not None else provenance.search_sides(store, cfg, req.data)
+        with provenance.bound_to(scope), side_words.shown_to(store, about):
             packet = _build(ws, store, cfg, req, today)
         reads = reads_of(store, packet, store.read().versions_of())
         # The last check, for every kind of packet: whatever a builder let through, nothing its side hides is sent.
@@ -250,6 +253,7 @@ def _build(ws: Workspace, store: Store, cfg: Config, req: Stored, today: date) -
         "assistant_name": cfg.workspace.assistant_name,
         "contact_kinds": ", ".join(cfg.workspace.contact_kinds),
         "learning_from_input": render("notes-learning", {}, ws.root) if kind.name == "notes" and learns else "",
+        "asked_message": _asked_message(kind, ws.root),
     }
     instructions = render(kind.prompt, values, ws.root, kind.prompt_file)
     from engine.dispatcher import _data_level, ops_for_level
@@ -858,7 +862,8 @@ def _ask_packet(ws: Workspace, store: Store, cfg: Config, req: Stored, kind: Tas
     every = [*guide_sections(), *store.plugins.help_sections()]
     found = guide_for(question, every, cfg.dispatch.ask.guide_max_tokens)
     sections = "\n\n".join(f"## {s.title}\n{s.text}" for s in found.sections)
-    instructions = render(kind.prompt, {"assistant_name": cfg.workspace.assistant_name}, ws.root, kind.prompt_file)
+    values = {"assistant_name": cfg.workspace.assistant_name, "asked_message": _asked_message(kind, ws.root)}
+    instructions = render(kind.prompt, values, ws.root, kind.prompt_file)
     stable = "\n\n".join(
         (
             "# Op reference\n" + reference_for(list(kind.ops), store.plugins.ops, reach=reach_choices(store.plugins)),
@@ -998,6 +1003,15 @@ def _task(cfg: Config, store: Store, kind: TaskKind, instructions: str, stable: 
     )
 
 
+def _asked_message(kind: TaskKind, root: Any) -> str:
+    """What a note or an Ask is told to do when the person asks for a message to someone: draft it, or, on no side in a
+    workspace with several (`provenance.offered_ops`), ask which side it is for. No other kind of work is told this."""
+    if kind.name not in provenance.ASKS_FOR_SIDE:
+        return ""
+    lead = "ask-asked-message" if kind.name == "ask" else "asked-message"
+    return render(f"{lead}-no-side" if provenance.NEEDS_SIDE_OP in kind.ops else lead, {}, root)
+
+
 def ordinary_task(ws: Workspace, store: Store, cfg: Config, chars: int) -> AiTask:
     """The task a message of `chars` characters would make when nothing has been read yet: the rules, the ops and the
     practice every reading of a message is sent, with the message's length and none of anybody's words. For pricing a
@@ -1007,6 +1021,7 @@ def ordinary_task(ws: Workspace, store: Store, cfg: Config, chars: int) -> AiTas
         "assistant_name": cfg.workspace.assistant_name,
         "contact_kinds": ", ".join(cfg.workspace.contact_kinds),
         "learning_from_input": render("notes-learning", {}, ws.root),
+        "asked_message": render("asked-message", {}, ws.root),
     }
     stable = "\n\n".join(
         (

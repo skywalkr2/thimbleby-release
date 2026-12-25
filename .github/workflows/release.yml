@@ -101,6 +101,8 @@ jobs:
           PACK_CATALOG_KEY: ${{ vars.PACK_CATALOG_KEY }}
           RELEASE_KEY: ${{ vars.RELEASE_KEY }}
         run: |
+          # A value pasted with a line break or a space at its end is read without it; spaces inside become one.
+          set -f; for name in RELEASE_KEY FEEDBACK_TO PACK_CATALOG PACK_CATALOG_KEY; do printf -v "$name" '%s' "$(echo $(printf '%s' "${!name}" | tr '\r\n' '  '))"; done
           if [ -n "$RELEASE_KEY" ]; then sed -i "s|^release_key:.*|release_key: \"$RELEASE_KEY\"|" catalog/product.yaml; fi
           if [ -n "$FEEDBACK_TO" ]; then sed -i "s|^feedback_to:.*|feedback_to: \"$FEEDBACK_TO\"|" catalog/product.yaml; fi
           if [ -n "$PACK_CATALOG" ]; then sed -i "s|^pack_catalog:.*|pack_catalog: \"$PACK_CATALOG\"|" catalog/product.yaml; fi
