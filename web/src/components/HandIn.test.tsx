@@ -500,8 +500,8 @@ test("a hand-in the assistant is working on says where its result will appear, w
   renderApp(<HandIn onClose={vi.fn()} />);
   await paste(user, "Subject: dates");
   await clickHandIn(user);
-  expect(await screen.findByText(/is on it\. What it finds will be in What changed\./)).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "See What changed" }));
+  expect(await screen.findByText(/is on it\. What it finds will be in What Helper did\./)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "See What Helper did" }));
   expect(window.location.hash).toBe("#work/changed");
 });
 

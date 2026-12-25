@@ -210,7 +210,7 @@ To change one, choose **Change** in its menu on Connections and set **What is in
 No AI is used. Each entry is matched to a person by the name in its title (a full name, an alias, or a first name with an
 initial, such as "Sam R."), else its one guest, else its organizer, and their **Time away** gets the days, labeled vacation
 only when the title says so. A moved or removed entry moves or removes the period; one you change yourself is yours from then
-on. Each read can be undone from What changed.
+on. Each read can be undone under Changes.
 
 For names that match nobody, the calendar's row on Connections says "N names in this calendar are nobody you know", with
 **Add as a person** beside each; adding one reads the calendar again. When a title names two or more of your people, Today

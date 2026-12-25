@@ -358,7 +358,8 @@ test("What changed decides a project the assistant found in its detail, with Add
   renderApp(<WhatChanged />);
   const pane = await screen.findByRole("complementary");
   expect(await within(pane).findByText("Add a project “Harvest Fair”?")).toBeInTheDocument();
-  expect(within(pane).getByText("Needs you")).toBeInTheDocument();
+  // The change says it needs the person, and so does the item in it that waits.
+  expect(within(pane).getAllByText("Needs you")).toHaveLength(2);
   expect(within(pane).getByText("The Harvest Fair needs a plan")).toBeInTheDocument();
   expect(within(pane).getByRole("button", { name: "Add" })).toBeInTheDocument();
   expect(within(pane).queryByRole("link", { name: "Answer on Today" })).toBeNull();

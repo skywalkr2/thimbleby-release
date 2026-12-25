@@ -178,7 +178,7 @@ test("each result has a glyph and no square tag, and Asking is set apart from th
   expect(ask.className).toMatch(/askItem/);
   // The note about what asking does is inside the same panel as the rows.
   const panel = screen.getByRole("list", { name: "Results" }).parentElement!;
-  expect(panel.textContent).toContain("Asking sends your question to Helper.");
+  expect(panel.textContent).toContain("Opens Ask with your question filled in. Helper gets it only when you send it.");
   expect(panel.textContent).not.toContain("Searching is free");
 });
 

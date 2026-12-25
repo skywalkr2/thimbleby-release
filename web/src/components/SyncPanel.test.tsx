@@ -213,7 +213,7 @@ test("an outside edit that became a version can be reviewed; one that failed sho
   expect(within(rows[0]).getByText("book/chapter-1.md")).toBeInTheDocument();
   expect(within(rows[1]).getByText("It isn't a file the app can read back.")).toBeInTheDocument();
   expect(within(rows[1]).queryByRole("button")).toBeNull();
-  expect(within(rows[2]).getByText("Waiting for you in What changed.")).toBeInTheDocument();
+  expect(within(rows[2]).getByText("Waiting for you in What Helper did, under Changes.")).toBeInTheDocument();
   expect(within(rows[2]).queryByRole("button")).toBeNull();
   expect(within(sync).getByText("book/chapter-1 (conflicted copy).md")).toBeInTheDocument();
   expect(within(sync).getByText(/These copies weren't imported/)).toBeInTheDocument();

@@ -13,6 +13,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState, type ReactNode } from "react";
 import { api, ApiError, type S } from "../lib/api";
+import { dropToast, notesWords } from "../lib/drop-notes";
 import { clearDrafts, useDraftState, useRestored } from "../lib/draft";
 import { problemText } from "../lib/problem";
 import { useToasts } from "../lib/toasts";
@@ -505,6 +506,12 @@ export function SavedSide(props: {
   const [name, setName] = useState(side.name);
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
+  const client = useQueryClient();
+  /** Opens or closes the question. Who gets a note is read again as it opens: someone may have been told since the page was read. */
+  const askFirst = () => {
+    if (!asking) void client.invalidateQueries({ queryKey: ["business"] });
+    setAsking(!asking);
+  };
   // The organization made for the side goes with it only when the person says so.
   const [withOrganization, setWithOrganization] = useState(false);
   const base = `work-side-${side.project}`;
@@ -562,10 +569,12 @@ export function SavedSide(props: {
       props.onGone?.(side.project);
       void props.onChanged().catch(() => undefined);
       push({
-        message:
-          where === "end" && done.acts.length > 0
-            ? t("settings.business.removed_end_note", { name: side.name, names: done.names.join(", ") })
-            : t(where === "personal" ? "settings.business.removed_move" : "settings.business.removed_end", { name: side.name, personal: t("sides.filter.personal") }),
+        ...dropToast(
+          done,
+          t(where === "personal" ? "settings.business.removed_move" : "settings.business.removed_end", { name: side.name, personal: t("sides.filter.personal") }),
+          (said) => t("settings.business.removed_end_note", { name: side.name, notes: said }),
+          { t, tn },
+        ),
         undo: async () => {
           // The one Undo also takes back the notes the ending drafted, while none has gone out, and the organization that
           // went with it (first, as it was removed last).
@@ -642,7 +651,7 @@ export function SavedSide(props: {
                   setRenaming(true);
                 },
               },
-              { id: "remove", danger: true, label: t("walkthrough.work.remove"), disabled: busy || offline, run: () => (ask ? setAsking((on) => !on) : void remove()) },
+              { id: "remove", danger: true, label: t("walkthrough.work.remove"), disabled: busy || offline, run: () => (ask ? askFirst() : void remove()) },
             ]}
           />
         ) : undefined
@@ -678,7 +687,7 @@ export function SavedSide(props: {
                 disabled={busy}
                 aria-expanded={ask ? asking : undefined}
                 aria-label={t("walkthrough.work.remove_named", { name: side.name })}
-                onClick={() => (ask ? setAsking((on) => !on) : void remove())}
+                onClick={() => (ask ? askFirst() : void remove())}
               >
                 {t("walkthrough.work.remove")}
               </Button>
@@ -690,6 +699,7 @@ export function SavedSide(props: {
       {ask && asking && (
         <FormBlock role="group" aria-labelledby={`${base}-ask`} data-remove-ask="">
           <p id={`${base}-ask`}>{t("settings.business.remove_ask", { name: side.name })}</p>
+          {side.drop_notes && <p className="hint">{t("settings.business.remove_notes", { notes: notesWords(side.drop_notes, "before", { t, tn }) })}</p>}
           {side.organization && (
             <label className="check-line">
               <input type="checkbox" checked={withOrganization} onChange={(e) => setWithOrganization(e.target.checked)} />

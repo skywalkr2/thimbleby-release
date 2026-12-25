@@ -90,16 +90,21 @@ test("a refusal is said in words and nothing is announced as removed", async () 
 
 test("ending them with a side says a note waits for the yes, and one Undo takes the note and the removal back", async () => {
   const user = userEvent.setup();
+  const notes = { to: ["Casey Moor"], no_address: ["Robin Sample"] };
+  // Someone was told about a to-do after the page was read: the question reads again who gets a note as it opens.
+  let reads = 0;
   const calls = fakeApi({
-    "GET setup/business": () => ({ business: true, name: SHOP, personal: "PRJ-personal", sides, chosen: "work" }),
+    "GET setup/business": () => ({ business: true, name: SHOP, personal: "PRJ-personal", sides: sides.map((s) => (s.project === "PRJ-day" && reads++ > 0 ? { ...s, drop_notes: notes } : s)), chosen: "work" }),
     "GET projects": () => [project("PRJ-personal", "Personal"), project("PRJ-shop", SHOP), project("PRJ-day", DAY)],
-    "POST sides/PRJ-day/remove": () => ({ changeset: "CS-8", drafts: ["CS-50"], acts: ["XACT-1"], names: ["Casey Moor"] }),
+    "POST sides/PRJ-day/remove": () => ({ changeset: "CS-8", drafts: ["CS-50"], acts: ["XACT-1"], notes }),
     "POST changesets/CS-8/undo": () => ({ restored: [0], skipped: [] }),
     "POST changesets/CS-50/undo": () => ({ restored: [0], skipped: [] }),
   });
   renderApp(<BusinessSides />);
-  await user.click(within(await remove(user, DAY)).getByRole("button", { name: "Remove them too" }));
-  expect(await screen.findByText(`Removed ${DAY}, with its projects and to-dos. A note to Casey Moor is waiting for your yes.`)).toBeInTheDocument();
+  const ask = await remove(user, DAY);
+  await waitFor(() => expect(ask).toHaveTextContent("If you remove them too: A note to Casey Moor is drafted, and goes only after you approve it separately. Robin Sample has no address on file, so tell them yourself."));
+  await user.click(within(ask).getByRole("button", { name: "Remove them too" }));
+  expect(await screen.findByText(`Removed ${DAY}, with its projects and to-dos. A note to Casey Moor is drafted, and goes only after you approve it. Robin Sample has no address on file, so tell them yourself.`)).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/undo")).map((c) => c.route)).toEqual(["POST changesets/CS-8/undo"]));
 });

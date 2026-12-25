@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
+from engine.storage import WriteContext
 from engine.today import zone
 from engine.workspace import init_workspace
 from tests.e2e_just_me import the_person
@@ -143,3 +144,55 @@ def test_a_business_added_in_setup_is_a_change_worded_by_what_it_did_and_the_lin
     assert row["title"]["kind"] == "screen", "a change made on a screen is not a note the person wrote"
     ops = [o["op"] for o in row["changeset"]["ops"]]
     assert ops == ["project.add"], "the person's own link to the business they just added is bookkeeping"
+
+
+def test_what_the_assistant_worked_from_the_persons_words_is_not_said_to_be_the_persons_own_change(served):
+    client, store, _cfg = served
+    _edit(client, _person(client, "Dana Lark"), "Editor")
+    note = client.post("/api/handin", json={"note": "Dana wants the proof on Friday."})
+    assert note.status_code == 200, note.text
+    handed = note.json()["request"]
+    write = WriteContext(actor="engine", trust="trusted", op="test.worked")
+    with store.transaction() as tx:
+        request = tx.get("request", handed)
+        run = tx.create(
+            "run",
+            {
+                "request": request.id,
+                "task": "notes",
+                "provider": "stand-in",
+                "model": "stand-in",
+                "tier": "standard",
+                "outcome": "ok",
+                "started_at": "2026-11-02T12:00:00Z",
+            },
+            write,
+        )
+        changeset = tx.create(
+            "changeset",
+            {
+                "request": request.id,
+                "run": run.id,
+                "summary": "Dana asked for the proof.",
+                "ops": [
+                    {
+                        "index": 0,
+                        "group": "op0",
+                        "op": {"op": "note", "text": "Dana wants the proof on Friday."},
+                        "status": "applied",
+                        "problems": [],
+                        "records": [],
+                    }
+                ],
+                "status": "applied",
+                "trust": "trusted",
+                "created_at": "2026-11-02T12:00:00Z",
+            },
+            write,
+        )
+        tx.update(
+            "request", request.id, {"state": "done", "changeset": changeset.id}, write, read_version=request.version
+        )
+    rows = {r["id"]: r for r in _rows(client)}
+    assert rows[handed]["own"] is False, "the sentence about it is the assistant's, never shown under You"
+    assert [r["own"] for i, r in rows.items() if i != handed] == [True], "her role was changed by the person"

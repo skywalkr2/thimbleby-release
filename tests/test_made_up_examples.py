@@ -98,7 +98,7 @@ def test_a_moved_meeting_is_one_group_under_the_move_with_a_row_for_each_questio
     assert group.after_move["record"] == move.record and group.after_move["by"] == "pm"
     assert {row["check"]["kind"] for row in group.after_move["rows"]} == {"date", "plan"}
     told = next(a for a in actions.values() if a.get("event") == move.record and a.get("told"))
-    assert group.after_move["others"] == [people[next(iter(told["told"]))]["full_name"]]
+    assert group.after_move["to_ask"] == [people[next(iter(told["told"]))]["full_name"]]
     assert cfg.workspace.user.person != next(iter(told["told"]))  # that question is someone else's, left to Follow-ups
     assert WORDING["queue.moved"] and WORDING["queue.moved.checks.other"]
 

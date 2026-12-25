@@ -6,6 +6,7 @@ import { useState } from "react";
 import { api, type S } from "./api";
 import { useAct } from "./act";
 import { endingWho, heldAnswers, heldOrganizationAnswers, heldTitle } from "./queue-words";
+import { draftsNotes, dropToast } from "./drop-notes";
 import type { Said } from "./own-words";
 import { useWords } from "./wording";
 import { useNoted } from "../components/NoteBox";
@@ -36,7 +37,7 @@ export interface HeldAnswers {
 }
 
 export function useHeldAnswers(changeset: string, index: number, held: S["HeldAsk"] | null | undefined, onClosed?: () => void): HeldAnswers | null {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const act = useAct();
   const noted = useNoted();
   const [noting, setNoting] = useState(false);
@@ -152,15 +153,16 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
     };
   }
   if (held.ask === "ending") {
-    const toldNames = held.told ?? [];
     const answer = (ending: "done" | "called_off") =>
       void act(
         () => api.endingAnswer(cs, index, ending),
         (done) => ({
-          message:
-            ending === "called_off" && done.acts.length > 0
-              ? t("queue.held.ending_off_note", { what: held.item, names: toldNames.join(", ") })
-              : t(ending === "done" ? "queue.held.ending_done" : "queue.held.ending_off", { what: held.item, who: endingWho(held, t) }),
+          ...dropToast(
+            done,
+            t(ending === "done" ? "queue.held.ending_done" : "queue.held.ending_off", { what: held.item, who: endingWho(held, t) }),
+            (notes) => t("queue.held.ending_off_note", { what: held.item, notes }),
+            { t, tn },
+          ),
           undo: () => api.unreleaseOp(cs, index),
         }),
         undefined,
@@ -170,7 +172,7 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
       title: heldTitle(held, t),
       primary: { label: words.primary, run: () => answer("done") },
       menu: [
-        { id: "called-off", label: t(toldNames.length > 0 ? "queue.held.e.ending_off_tell" : "queue.held.e.ending_off"), run: () => answer("called_off") },
+        { id: "called-off", label: t(draftsNotes(held.drop_notes) ? "queue.held.e.ending_off_tell" : "queue.held.e.ending_off"), run: () => answer("called_off") },
         { id: "not-yet", label: words.other, run: decline },
       ],
       noting: false,
@@ -179,14 +181,14 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
       ...none,
     };
   }
-  // A drop of something that reached people is one answer, "Drop it and draft a note to them": it drops the to-do and drafts a
-  // note to each person told, which waits for the person's yes. With nobody told it is just "Drop it".
-  const told = held.ask === "drop" ? (held.told ?? []) : [];
+  // A drop of a to-do that reached people is one answer, "Drop it and draft a note to them": it drops the to-do and drafts a
+  // note to each person told who has an address, which waits for the person's yes. With nobody told it is just "Drop it".
+  const reached = held.ask === "drop" && !!held.drop_notes;
   const dropAndTell = () =>
     void act(
       () => api.releaseWithNote(cs, index),
       (done) => ({
-        message: done.acts.length > 0 ? t("queue.held.done_note", { what: held.item, names: told.join(", ") }) : t("queue.held.done", { what: held.item }),
+        ...dropToast(done, t("queue.held.done", { what: held.item }), (notes) => t("queue.held.done_note", { what: held.item, notes }), { t, tn }),
         undo: () => api.unreleaseOp(cs, index),
       }),
       undefined,
@@ -194,7 +196,7 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
     );
   return {
     title: heldTitle(held, t),
-    primary: { label: words.primary, run: told.length > 0 ? dropAndTell : () => release() },
+    primary: { label: words.primary, run: reached ? dropAndTell : () => release() },
     other: { label: words.other, run: decline },
     menu:
       held.ask === "close" || held.ask === "part"

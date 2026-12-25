@@ -10,7 +10,7 @@ import pytest
 from engine import follow_on
 from engine.ai.adapters.stub import set_responder
 from engine.applier import apply_as_person, undo
-from engine.storage import Store
+from engine.storage import Store, WriteContext
 from engine.today_queue import queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, without_first_go
@@ -117,6 +117,12 @@ def test_a_group_of_one_is_a_normal_row_that_says_what_it_came_after(env):
     assert row.after_move["title"] == "Printer sync" and row.after_move["to"] == NEW
 
 
+def make_sent(store, question):
+    with store.transaction() as tx:
+        sent = {"status": "sent", "sent_at": "2026-10-20T09:00:00+00:00"}
+        tx.update("question", question.id, sent, WriteContext("pm", "trusted", "test"), read_version=question.version)
+
+
 def test_questions_the_run_asked_other_people_are_counted_in_the_group_not_listed_in_it(env):
     _, _, store = env
     pm = pm_of(env)
@@ -140,7 +146,12 @@ def test_questions_the_run_asked_other_people_are_counted_in_the_group_not_liste
     scripted({"summary": "Asked.", "ops": [ask_date(pm, action), plan(pm, entry), correction]})
     run(env, request.id)
     (group,) = lines(env, "moved")
-    assert group.count == 2 and len(group.after_move["others"]) == 1
+    # Written, and in Follow-ups for the person to send: nobody else has been asked yet.
+    assert group.count == 2 and len(group.after_move["to_ask"]) == 1 and group.after_move["others"] == []
+    (written,) = [q for q in store.read().list("question") if q.data["to"] == ASKED and q.data["status"] == "open"]
+    make_sent(store, written)
+    (group,) = lines(env, "moved")
+    assert len(group.after_move["others"]) == 1 and group.after_move["to_ask"] == []
 
 
 def test_a_second_move_of_the_same_entry_leaves_one_group_for_the_latest(env):

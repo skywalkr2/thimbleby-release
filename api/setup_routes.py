@@ -76,6 +76,7 @@ from api.schemas import (
     CloudFoldersView,
     CloudFolderView,
     DataLevelAllowed,
+    DropNotesView,
     EndpointView,
     FingerprintIn,
     FirstBackupStarted,
@@ -580,6 +581,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         from engine import sides
 
         now, view = current(), store.read()
+        people = People(store, now)
         listed = sides.side_list(view, now)
         open_to_change = not setup.walkthrough_ended(ws)
         sides_hours = {e.project: e.hours for e in now.workspace.project.sides}
@@ -600,6 +602,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                     organization=s.organization,
                     removable=open_to_change and side_holders.side_removable(view, s.project),
                     filed=side_holders.side_filed(view, s.project),
+                    drop_notes=DropNotesView.of(sides.notes_on_removal(view, now, people, s.project)),
                 )
                 for s in listed
             ],
@@ -705,12 +708,11 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         changeset = removal.changeset
         drafted = note_the_drops(store, current(), changeset, dropped_actions(store, changeset))
         events.changed()
-        names = People(store, current())
         return ProjectEndingDone(
             changeset=changeset,
             drafts=drafted.changesets,
             acts=drafted.acts,
-            names=[names.name(person) for person in drafted.people],
+            notes=DropNotesView.of(drafted.notes(People(store, current()))),
             companions=list(removal.companions),
         )
 

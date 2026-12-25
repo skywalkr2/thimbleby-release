@@ -181,15 +181,15 @@ const endingView: S["ProjectEndingView"] = {
 test("a project ending that reached people says who gets one note, names them when it ends, and Undo takes the notes and the ending back", async () => {
   const user = userEvent.setup();
   const calls = show([ending], {
-    "GET changesets/CS-1/ops/4/project-ending": () => ({ ...endingView, told_names: ["Casey Moor"] }),
-    "POST changesets/CS-1/ops/4/project-ending": () => ({ changeset: "CS-1", drafts: ["CS-40"], acts: ["XACT-1"], names: ["Casey Moor"] }),
+    "GET changesets/CS-1/ops/4/project-ending": () => ({ ...endingView, drop_notes: { to: ["Casey Moor"], no_address: [] } }),
+    "POST changesets/CS-1/ops/4/project-ending": () => ({ changeset: "CS-1", drafts: ["CS-40"], acts: ["XACT-1"], notes: { to: ["Casey Moor"], no_address: [] } }),
     "POST changesets/CS-1/undo": () => ({ restored: [0], skipped: [] }),
     "POST changesets/CS-40/undo": () => ({ restored: [0], skipped: [] }),
   });
   await user.click(await screen.findByRole("button", { name: "Look over" }));
-  expect(await screen.findByText("Ending it also drafts one note to Casey Moor about what they were told, which waits for your yes.")).toBeInTheDocument();
+  expect(await screen.findByText("People were told about some of these. A note to Casey Moor is drafted, and goes only after you approve it separately.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "End Spring book and drop these" }));
-  expect(await screen.findByText("Ended Spring book. A note to Casey Moor is waiting for your yes.")).toBeInTheDocument();
+  expect(await screen.findByText("Ended Spring book. A note to Casey Moor is drafted, and goes only after you approve it.")).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/undo")).map((c) => c.route)).toEqual(["POST changesets/CS-1/undo"]));
 });

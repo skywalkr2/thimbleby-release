@@ -151,7 +151,7 @@ def test_a_held_move_says_the_date_it_has_now(env):
     assert asked["from_value"] == (str(mine["due"]) if mine.get("due") else None)
 
 
-def test_a_held_asks_told_names_are_exactly_who_a_note_goes_to(env):
+def test_a_held_asks_told_names_are_exactly_who_is_told_when_it_is_dropped(env):
     """The person themself and anyone they only watch are left out of `told`, for a drop and for the ending question."""
     ws, cfg, store = env
     action = OPEN[0]["id"]

@@ -440,7 +440,7 @@ class ServerFile(FileModel):
         3000,
         ge=100,
         le=600000,
-        description="How long, in milliseconds, a main screen (Today, To-dos, People, What changed) may take to load. "
+        description="How long, in milliseconds, a main screen (Today, To-dos, People, Changes) may take to load. "
         "A screen slower than this three loads in a row becomes a line on Today that offers a report to the "
         "maintainers, and goes after three fast loads. Takes a restart.",
         json_schema_extra={"internal": True},
@@ -4330,15 +4330,16 @@ class UiFile(FileModel):
         ge=0,
         le=1440,
         description="How close in time, in minutes, the same change read from two of the person's accounts must be for "
-        "What changed to show it as one row naming both accounts. Zero shows each account's row on its own.",
+        "the list of changes to show it as one row naming both accounts. Zero shows each account's row on its own.",
     )
     changes_recent_days: int = Field(
         90,
         ge=7,
         le=3650,
-        description="How many days back What changed lists work that is finished. Work still waiting, running, in "
-        "review or stopped is always listed, however old. Older finished work is kept, and is found where it is named "
-        "(a to-do's history, the record page); only this list leaves it out, so it stays quick with years of mail.",
+        description="How many days back the list of changes shows work that is finished. Work still waiting, running, "
+        "in review or stopped is always listed, however old. Older finished work is kept, and is found where it is "
+        "named (a to-do's history, the record page); only this list leaves it out, so it stays quick with years of "
+        "mail.",
     )
     open_rows_shown: int = Field(
         15,
@@ -4377,7 +4378,7 @@ class UiFile(FileModel):
         10,
         ge=0,
         description="How long a message with Undo stays on screen, in seconds, never while the pointer or the keyboard "
-        "is on it; 0 keeps it until dismissed or replaced. The change stays listed in What changed, where it can "
+        "is on it; 0 keeps it until dismissed or replaced. The change stays listed under Changes, where it can "
         "still be undone.",
     )
     request_timeout_seconds: int = Field(

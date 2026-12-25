@@ -9,6 +9,7 @@ const t = (key: string, vars: Record<string, string | number> = {}) =>
   (words[key] ?? key).replace(/\{(\w+)\}/g, (_, name: string) => String(name === "assistant" ? "Helper" : (vars[name] ?? "")));
 const has = (key: string) => key in words;
 const base = { person: null, person_name: null, sender: null, topic: "" } as const;
+const tn = (key: string, n: number, vars: Record<string, string | number> = {}) => t(`${key}.${n === 1 ? "one" : "other"}`, { ...vars, n });
 
 test("a title with a topic reads 'kind from person · topic'", () => {
   expect(titleWords({ ...base, kind: "email", person_name: "Pat Example", topic: "Reading venue" }, t, has)).toBe("Email from Pat Example · Reading venue");
@@ -91,7 +92,7 @@ const ask = (fields: Record<string, unknown>) => ({ told: [], owners: [], ...fie
 test("a phone number from mail asks to add it to the person, says the value and the side, and shows the quoted words", () => {
   const held = ask({ ask: "contact", item: "Pat Lee", value: "555 0142", detail_kind: "phone", side_name: "Day Job", quote: "Pat, mobile 555 0142" });
   expect(heldTitle(held, t)).toBe("Add this phone to Pat Lee?");
-  expect(heldEffect(held, t)).toBe("555 0142 is saved as Pat Lee's phone on Day Job.");
+  expect(heldEffect(held, t, tn)).toBe("555 0142 is saved as Pat Lee's phone on Day Job.");
   expect(heldMeta(held, t)).toContain("Pat, mobile 555 0142");
   expect(heldAnswers(held, t)).toEqual({ primary: "Add it", other: "Don't add it" });
 });
@@ -99,16 +100,16 @@ test("a phone number from mail asks to add it to the person, says the value and 
 test("a relation from mail asks to save it for the person, on its side", () => {
   const held = ask({ ask: "relation", item: "Pat Lee", value: "our bookkeeper", side_name: "Second Trade", quote: "Pat is our bookkeeper" });
   expect(heldTitle(held, t)).toBe("Save this relationship for Pat Lee?");
-  expect(heldEffect(held, t)).toBe("Pat Lee is saved as our bookkeeper on Second Trade.");
+  expect(heldEffect(held, t, tn)).toBe("Pat Lee is saved as our bookkeeper on Second Trade.");
 });
 
 test("a sender for a friend saved with only a name asks 'Is this' them, shows the address and says what yes does", () => {
   const held = ask({ ask: "sender", item: "Pat Lee", value: "pat.lee@home.example.com", side_name: "Personal", quote: "From: Pat Lee <pat.lee@home.example.com>" });
   expect(heldTitle(held, t)).toBe("Is this Pat Lee?");
-  expect(heldEffect(held, t)).toBe("pat.lee@home.example.com is saved as Pat Lee's email on Personal, and this message is linked to them.");
+  expect(heldEffect(held, t, tn)).toBe("pat.lee@home.example.com is saved as Pat Lee's email on Personal, and this message is linked to them.");
   expect(heldAnswers(held, t).primary).toBe("Save email and link this message");
   // With one side only, the sentence names no side rather than an empty one.
-  expect(heldEffect(ask({ ask: "sender", item: "Pat Lee", value: "pat@example.com" }), t)).toBe("pat@example.com is saved as Pat Lee's email, and this message is linked to them.");
+  expect(heldEffect(ask({ ask: "sender", item: "Pat Lee", value: "pat@example.com" }), t, tn)).toBe("pat@example.com is saved as Pat Lee's email, and this message is linked to them.");
 });
 
 // S-1974: every other step that waits is asked as a question about its item, with what it has now and the new value.
@@ -122,7 +123,7 @@ test.each(steps)("a step of the kind %s names its item in its question, and leav
   for (const values of [STEP_VALUES, { ...STEP_VALUES, from_value: null, to_name: null, until: null }]) {
     const held = step({ step: kind, ...values, ...(kind === "stance" ? { value: "watch" } : {}), ...(kind.startsWith("role_") || kind === "draft_to" ? { to_name: "Robin Sample" } : {}), ...(ALWAYS_FROM.has(kind) ? { from_value: "the old one" } : {}) });
     const { primary, other } = heldAnswers(held, t);
-    const said = [heldTitle(held, t), primary, other, heldEffect(held, t)];
+    const said = [heldTitle(held, t), primary, other, heldEffect(held, t, tn)];
     if (values.from_value) expect(said[0]).toContain("Book the hall");
     for (const words of said) {
       expect(words).not.toMatch(/queue\.held|\{|\}|''|“”| {2}|\d{4}-\d{2}-\d{2}/);
@@ -135,7 +136,7 @@ test.each(steps)("a step of the kind %s names its item in its question, and leav
 test("a new value for a field says what it is now and what it would be, and the two answers name the result", () => {
   const held = step({ step: "set", field: "priority", value: "high", from_value: "low" });
   expect(heldTitle(held, t)).toBe("Change the priority of 'Book the hall' to high?");
-  expect(heldEffect(held, t)).toBe("The priority of 'Book the hall' changes from low to high.");
+  expect(heldEffect(held, t, tn)).toBe("The priority of 'Book the hall' changes from low to high.");
   expect(heldAnswers(held, t)).toEqual({ primary: "Change it to high", other: "Leave it as it is" });
 });
 
@@ -144,8 +145,8 @@ test("a long value is shown whole where the question says what yes does, not in 
   const held = step({ step: "set", field: "notes", value: long, from_value: "Call first." });
   expect(heldTitle(held, t)).toBe("Change the notes of 'Book the hall'?");
   expect(heldAnswers(held, t).primary).toBe("Use the new one");
-  expect(heldEffect(held, t)).toContain(long);
-  expect(heldEffect(held, t)).toContain("Call first.");
+  expect(heldEffect(held, t, tn)).toContain(long);
+  expect(heldEffect(held, t, tn)).toContain("Call first.");
 });
 
 test("a moved entry's answers are the new day and the day it has", () => {

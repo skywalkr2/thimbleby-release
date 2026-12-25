@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 
+from engine.contacts import first_value
 from engine.language_words import language_words
 from engine.local_day import zone_of
 from engine.ops import ActionCloseOp, ActionDropOp, QuestionDropOp, RecordSetOp
@@ -183,12 +184,35 @@ def called_off_line(cfg: Any, action: Any) -> str:
     return cfg.language.messages.called_off_notice.format(item=item)
 
 
-def told_names(view: Any, cfg: Any, people: Any, action: Any) -> list[str]:
-    """The names, as shown, of the people an action reached (`told_people`): who the drop's note is drafted to."""
-    data = action.data
-    if not (data.get("told") or data.get("followed_up")):
-        return []
-    return [people.name(person) for person in told_people(view, cfg, people.pm, action)]
+def note_can_reach(view: Any, person: str) -> bool:
+    """Whether a note can be drafted to this person: they have an address on file. The one rule for it, asked by the
+    words before a drop and by the drafting itself, so no note is promised that won't exist."""
+    found = view.get("person", person)
+    return found is not None and bool(first_value(found.data.get("how_to_reach"), "email"))
+
+
+@dataclass(frozen=True)
+class DropNotes:
+    """The people told about work that is dropped, as shown: `to` gets a note, `no_address` has no address on file, so
+    the person tells them themselves."""
+
+    to: list[str]
+    no_address: list[str]
+
+
+def notes_for(view: Any, people: Any, told: Sequence[str]) -> DropNotes | None:
+    """Who of the people told gets a note when the work is dropped and who doesn't; None when nobody was told."""
+    ids = list(dict.fromkeys(told))
+    if not ids:
+        return None
+    to = [person for person in ids if note_can_reach(view, person)]
+    return DropNotes([people.name(p) for p in to], [people.name(p) for p in ids if p not in to])
+
+
+def drop_notes(view: Any, cfg: Any, people: Any, actions: Sequence[Any]) -> DropNotes | None:
+    """`notes_for` the people these actions reached (`told_people`)."""
+    reached = [a for a in actions if a.data.get("told") or a.data.get("followed_up")]
+    return notes_for(view, people, [person for a in reached for person in told_people(view, cfg, people.pm, a)])
 
 
 def answer(store: Any, cfg: Any, changeset_id: str, index: int, ending: Answer, *, now: datetime | None = None) -> None:
@@ -280,6 +304,27 @@ def _ended_item(name: str, item_id: Any) -> tuple[str, str] | None:
     return (kind[name], str(item_id)) if name in kind and item_id else None
 
 
+#: The statuses of an action a project's ending drops: open, or waiting for an owner.
+STILL_ON = ("open", "held")
+
+
+def _drops_with(action: Any, projects: Collection[str]) -> bool:
+    """Whether an action is dropped when one of these projects ends: it is filed on it and open, or waits for an
+    owner."""
+    return action.data.get("project") in projects and action.data.get("status") in STILL_ON
+
+
+def notes_when_ended(view: Any, cfg: Any, people: Any, projects: Collection[str]) -> DropNotes | None:
+    """Who gets a note and who has no address when these projects end and drop what is open on them (`drop_notes`)."""
+    ending = {pid for pid in projects if not project_ended(view, pid)}
+    if not ending:
+        return None
+    # Only what is still to do is read: a long history of finished to-dos costs nothing here.
+    return drop_notes(
+        view, cfg, people, [a for a in view.find_any("action", "status", STILL_ON) if _drops_with(a, ending)]
+    )
+
+
 def wind_down(cs: Any, ctx: Any) -> Any:
     """Add to a changeset, for each project it ends, a drop of every open action (one waiting for an owner too, with
     its "Pick an owner" question) and every open or sent question filed about the project, all in one op group with
@@ -315,11 +360,7 @@ def wind_down(cs: Any, ctx: Any) -> Any:
         quote = _quote(op)
         evidence = op.evidence if quote else None
         for action in view.list("action"):
-            if (
-                action.data.get("project") == op.id
-                and action.data.get("status") in ("open", "held")
-                and ("action", action.id) not in named
-            ):
+            if _drops_with(action, {op.id}) and ("action", action.id) not in named:
                 extra.append(ActionDropOp(id=action.id, reason=PROJECT_ENDED, evidence=evidence, group=group))
         for question in view.list("question"):
             if (

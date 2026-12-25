@@ -218,7 +218,7 @@ def test_an_unknown_term_is_listed_only_with_the_open_question_asked_about_it_an
     assert set(rows) == {"gutter"}
     assert rows["gutter"]["question"]["id"] == asked
     assert rows["gutter"]["question"]["to_name"] == OTHER["full_name"]
-    assert rows["gutter"]["question"]["status"] == "open"
+    assert rows["gutter"]["question"]["status"] == "open" and rows["gutter"]["question"]["unsent"] == "waits"
     assert rows["gutter"]["question"]["asked_on"][:4].isdigit()
 
 

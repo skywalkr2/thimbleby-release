@@ -19,6 +19,7 @@ from api.schemas import (
     BlockerView,
     DoneActionView,
     DoneItemsView,
+    DropNotesView,
     GuessView,
     NotShownView,
     OpenActionView,
@@ -71,7 +72,7 @@ def _action(r: OpenAction, me: str | None = None) -> OpenActionView:
         needs_date=r.needs_date,
         owner_question=r.owner_question,
         to_send=r.to_send,
-        told_names=r.told_names,
+        drop_notes=DropNotesView.of(r.drop_notes),
         due_check=r.due_check,
         repeat=r.repeat,  # type: ignore[arg-type]
         effort_minutes=r.effort_minutes,

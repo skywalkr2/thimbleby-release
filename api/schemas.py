@@ -106,6 +106,19 @@ class LeftOpenItem(BaseModel):
     title: str
 
 
+class DropNotesView(BaseModel):
+    """The people told about work that is dropped, as shown. `to` gets a note, drafted to wait for the person's yes;
+    `no_address` has no address on file, so no note can be drafted and the person tells them themselves. The same rule
+    fills it before the drop and after it."""
+
+    to: list[str]
+    no_address: list[str]
+
+    @classmethod
+    def of(cls, found: Any) -> DropNotesView | None:
+        return cls(to=found.to, no_address=found.no_address) if found is not None else None
+
+
 class ProjectEndingView(BaseModel):
     """A project ending that waits for the person (design 6.7): the open `items` it would drop, each of which the person
     can keep, and what add-ons' records `left_open` on the project whichever way it goes."""
@@ -115,24 +128,26 @@ class ProjectEndingView(BaseModel):
     index: int = Field(description="The held op that ends the project.")
     items: list[ProjectEndingItem]
     left_open: list[LeftOpenItem]
-    told_names: list[str] = Field(
-        default_factory=list,
-        description="The people told about any of the items, as shown: who gets one note, waiting for the person's "
-        "yes, about the items they were told about that are dropped. Empty when nobody.",
+    drop_notes: DropNotesView | None = Field(
+        None,
+        description="Who gets one note, waiting for the person's yes, about the items they were told about that are "
+        "dropped, and who has no address on file. None when nobody was told about any of them.",
     )
 
 
 class ProjectEndingDone(BaseModel):
     """POST /api/changesets/{id}/ops/{index}/project-ending, and POST /api/sides/{project}/remove: `changeset` is the
     ending (or the removal that ended the side's projects). When it was confirmed and
-    dropped items that reached people, `drafts` are the changes that drafted one note to each person told (`names`),
+    dropped items that reached people, `drafts` are the changes that drafted one note to each person it could (`notes`),
     `acts` the notes, each waiting in Waiting to go out for the person's yes; Undo takes the drafts and the ending back
     together. All are empty when the project was kept or nobody had been told."""
 
     changeset: str
     drafts: list[str]
     acts: list[str]
-    names: list[str]
+    notes: DropNotesView | None = Field(
+        None, description="Who a note was drafted to and who has no address on file; none when nobody had been told."
+    )
     companions: list[str] = Field(
         default_factory=list,
         description="Further changes the removal made (the side's organization going with it): Undo takes these back "
@@ -1458,6 +1473,12 @@ class OpMeta(BaseModel):
         description="For an action: its owner, other than the person, hasn't been told about it yet (design 6.10).",
     )
     to: str | None = None
+    unsent: Literal["waits", "never"] | None = Field(
+        None,
+        description="For a question to someone other than the person that hasn't gone out: waits (written, in "
+        "Follow-ups for the person to send) or never (dropped or taken back unsent). None once it was sent, and for "
+        "any other op.",
+    )
     field: str | None = None
     value: Any = None
     name: str | None = Field(None, description="The name of what the op proposes to add, such as a project.")
@@ -1734,8 +1755,9 @@ class ChangesetView(BaseModel):
 class ItemTitle(BaseModel):
     """An item's title in parts (design 7.14); the screen puts them into words: "{kind} from {person} · {topic}"."""
 
-    kind: Literal["email", "calendar", "change", "note", "screen", "answer", "pasted", "task"] = Field(
-        description="email, calendar or change (another watched item); note: the person's own words; screen: a change "
+    kind: Literal["email", "calendar", "change", "note", "question", "screen", "answer", "pasted", "task"] = Field(
+        description="email, calendar or change (another watched item); note: the person's own words; question: what "
+        "the person put to the assistant; screen: a change "
         "the person made on a screen (setting something up, an edit), worded by what it did; answer: the "
         "words typed to answer a question; pasted: someone else's words handed in; task: work the app started."
     )
@@ -2223,9 +2245,10 @@ class FollowupAction(BaseModel):
         "neither out nor to send is paused before it ever went, so there is nothing to follow up or put off yet.",
     )
     told_days: int | None
-    told_names: list[str] = Field(
-        default_factory=list,
-        description="The people it reached (told or chased), as shown: who dropping it tells. Empty when nobody.",
+    drop_notes: DropNotesView | None = Field(
+        None,
+        description="The people it reached (told or chased): who gets a note when it is dropped and who has no "
+        "address on file. None when nobody.",
     )
     ready_since: str | None = Field(
         None,
@@ -3672,6 +3695,10 @@ class OpenQuestion(BaseModel):
     to: str | None = None
     to_name: str | None = None
     status: str | None = None
+    unsent: Literal["waits", "never"] | None = Field(
+        None,
+        description="For a question to someone else that hasn't gone out, as in `OpMeta.unsent`.",
+    )
     kind: str | None = None
     origin: Origin | None = Field(None, description="Where the question came from, for its link.")
     series: str | None = None
@@ -3760,6 +3787,10 @@ class ActivityEntry(BaseModel):
         "has moved in that run (2 for the second). A first move isn't an entry at all.",
     )
     moved_since: str | None = Field(None, description="For a move that moved again: the day the run of moves began.")
+    unsent: Literal["waits", "never"] | None = Field(
+        None,
+        description="For the making of a question to someone else that hasn't gone out, as in `OpMeta.unsent`.",
+    )
 
 
 class SeriesMeeting(BaseModel):
@@ -3887,7 +3918,11 @@ class KnowsQuestion(BaseModel):
     to: str
     to_name: str
     status: Literal["open", "sent"]
-    asked_on: str = Field("", description="The day it was asked, as YYYY-MM-DD.")
+    unsent: Literal["waits", "never"] | None = Field(
+        None,
+        description="For a question to someone else that hasn't gone out, as in `OpMeta.unsent`.",
+    )
+    asked_on: str = Field("", description="The day it was asked, or written when it hasn't gone out, as YYYY-MM-DD.")
 
 
 class KnowsUnknown(BaseModel):
@@ -4543,6 +4578,9 @@ class DropDone(BaseModel):
     changeset: str
     drafts: list[str]
     acts: list[str]
+    notes: DropNotesView | None = Field(
+        None, description="Who a note was drafted to and who has no address on file; none when nobody had been told."
+    )
 
 
 class EntryTodoMade(BaseModel):
@@ -5322,6 +5360,11 @@ class HeldAsk(BaseModel):
     to_name: str | None = None
     told: list[str] = Field(default_factory=list)
     told_on: str | None = None
+    drop_notes: DropNotesView | None = Field(
+        None,
+        description="For a drop or an ending of an action people were told about: who gets a note when it is dropped "
+        "and who has no address on file. None when nobody, and for a question.",
+    )
     quote: str | None = None
     quotes: list[str] | None = Field(
         default=None,
@@ -5461,7 +5504,7 @@ class AfterMoveRow(BaseModel):
 class AfterMove(BaseModel):
     """The move a question (or a group of them) came after (design 7.7): the record that moved, by its own name, the day
     it moved to and whether that is earlier than where it was. `others` names the people the same follow-on run asked
-    questions of; those wait in Follow-ups."""
+    questions of, and `to_ask` those it wrote a question for that the person hasn't sent yet; both are in Follow-ups."""
 
     kind: str = Field(description="What moved: event, action or fact.")
     record: str
@@ -5473,6 +5516,7 @@ class AfterMove(BaseModel):
     request: str
     changeset: str | None = Field(None, description="The follow-on run's own change, which Undo takes back.")
     others: list[str] = Field(default_factory=list)
+    to_ask: list[str] = Field(default_factory=list)
     check: AfterMoveCheck | None = Field(
         None, description="For a question that stands as a row of its own: its structured answer, when it has one."
     )
@@ -5504,6 +5548,10 @@ class ReviewDid(BaseModel):
 
     op: str
     item: str
+    unsent: Literal["waits", "never"] | None = Field(
+        None,
+        description="For a question to someone else that hasn't gone out, as in `OpMeta.unsent`.",
+    )
 
 
 class MadeByRule(BaseModel):
@@ -5920,10 +5968,10 @@ class QueueLineView(BaseModel):
     title: ItemTitle | None = Field(None, description="The input the line is about.")
     person: str | None = Field(None, description="Whom the line is about (send, nudge).")
     person_name: str | None = None
-    told_names: list[str] = Field(
-        default_factory=list,
-        description="For a line about one action: the people it reached (told or chased), as shown, who dropping it "
-        "tells. Empty when nobody.",
+    drop_notes: DropNotesView | None = Field(
+        None,
+        description="For a line about one action: the people it reached (told or chased): who gets a note when it is "
+        "dropped and who has no address on file. None when nobody.",
     )
     project: str | None = None
     project_name: str | None = None
@@ -10554,6 +10602,11 @@ class SideView(BaseModel):
         description="How many people, items and other records are filed under the side or the projects inside it, so "
         "the screen never says there is nothing under it while something is.",
     )
+    drop_notes: DropNotesView | None = Field(
+        None,
+        description="When the side is removed with everything under it: who gets a note about a to-do they were told "
+        "about, and who has no address on file. None when nobody was told about any of them.",
+    )
 
 
 class SideHoursIn(BaseModel):
@@ -11562,9 +11615,10 @@ class OpenActionView(BaseModel):
     to_send: bool = Field(
         False, description="An owner other than the person hasn't been told about it yet (design 6.10)."
     )
-    told_names: list[str] = Field(
-        default_factory=list,
-        description="The people it reached (told or chased), as shown: who dropping it tells. Empty when nobody.",
+    drop_notes: DropNotesView | None = Field(
+        None,
+        description="The people it reached (told or chased): who gets a note when it is dropped and who has no "
+        "address on file. None when nobody.",
     )
     due_check: bool | None = Field(
         None,
@@ -12626,6 +12680,9 @@ class DropNoteDone(BaseModel):
 
     changesets: list[str]
     acts: list[str]
+    notes: DropNotesView | None = Field(
+        None, description="Who a note was drafted to and who has no address on file; none when nobody had been told."
+    )
 
 
 class ActSettleIn(BaseModel):
@@ -13147,6 +13204,10 @@ class OpenItemView(BaseModel):
     source: str | None = None
     quiet: int = 0
     since: date | None = None
+    unsent: Literal["waits", "never"] | None = Field(
+        None,
+        description="For a question to them that hasn't gone out, as in `OpMeta.unsent`.",
+    )
 
 
 class TouchView(BaseModel):

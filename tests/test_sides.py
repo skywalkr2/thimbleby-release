@@ -750,6 +750,7 @@ def test_each_line_and_follow_up_row_says_which_side_it_is_on_and_a_business_is_
                     o["id"] for o in client.get("/api/organizations").json() if o["name"] == BUSINESS_NAME
                 ),
                 "removable": False,
+                "drop_notes": None,
             }
         ],
         "unassigned": False,

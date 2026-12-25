@@ -7,6 +7,7 @@ import { day } from "../lib/dates";
 import { RestartProvider } from "../lib/restart";
 import { forgetMoves } from "../lib/moves";
 import { forgetLine } from "../lib/today";
+import { toHash } from "../lib/views";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
@@ -169,8 +170,8 @@ test("a drop of something that reached someone keeps who was told off the line: 
 
 test("a drop of something that reached someone is one answer, Drop it and draft a note to them, which drafts the note that waits for the yes, and one Undo takes both back", async () => {
   const user = userEvent.setup();
-  const { calls } = show([held({ ask: "drop", item: "Send the interior file", told: ["Robin Sample", "Casey Moor"], told_on: "2026-10-10" })], {
-    "POST changesets/CS-1/ops/0/release-with-note": () => ({ changesets: ["CS-1", "CS-20", "CS-21"], acts: ["XACT-1", "XACT-2"] }),
+  const { calls } = show([held({ ask: "drop", item: "Send the interior file", told: ["Robin Sample", "Casey Moor"], told_on: "2026-10-10", drop_notes: { to: ["Robin Sample", "Casey Moor"], no_address: [] } })], {
+    "POST changesets/CS-1/ops/0/release-with-note": () => ({ changesets: ["CS-1", "CS-20", "CS-21"], acts: ["XACT-1", "XACT-2"], notes: { to: ["Robin Sample", "Casey Moor"], no_address: [] } }),
     "POST changesets/CS-1/ops/0/unrelease": () => ({ restored: [0], skipped: [] }),
     "POST changesets/CS-20/undo": () => ({ restored: [0], skipped: [] }),
     "POST changesets/CS-21/undo": () => ({ restored: [0], skipped: [] }),
@@ -191,6 +192,51 @@ test("a drop of something that reached someone is one answer, Drop it and draft 
   expect(await screen.findByText("Dropped “Send the interior file”. A note to Robin Sample, Casey Moor is drafted, and goes only after you approve it.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/unrelease")).map((c) => c.route)).toEqual(["POST changesets/CS-1/ops/0/unrelease"]));
+});
+
+test("a drop of something told to someone with no address on file promises them no note, before the press and after it, and says to tell them yourself", async () => {
+  const user = userEvent.setup();
+  const notes = { to: ["Robin Sample"], no_address: ["Casey Moor"] };
+  show([held({ ask: "drop", item: "Send the interior file", told: ["Robin Sample", "Casey Moor"], told_on: "2026-10-10", drop_notes: notes })], {
+    "POST changesets/CS-1/ops/0/release-with-note": () => ({ changesets: ["CS-1", "CS-20"], acts: ["XACT-1"], notes }),
+  });
+  const row = await rowOf("Drop 'Send the interior file'?");
+  expect(row).toHaveTextContent("A note to Robin Sample is drafted, and goes only after you approve it separately. Casey Moor has no address on file, so tell them yourself.");
+  await user.click(within(row).getByRole("button", { name: "Drop it and draft a note to them" }));
+  expect(await screen.findByText("Dropped “Send the interior file”. A note to Robin Sample is drafted, and goes only after you approve it. Casey Moor has no address on file, so tell them yourself.")).toBeInTheDocument();
+});
+
+test("a drop told only to people with no address on file is Drop it, with no note promised and nothing to open", async () => {
+  const user = userEvent.setup();
+  const notes = { to: [], no_address: ["Robin Sample", "Casey Moor"] };
+  show([held({ ask: "drop", item: "Send the interior file", told: ["Robin Sample", "Casey Moor"], told_on: "2026-10-10", drop_notes: notes })], {
+    "POST changesets/CS-1/ops/0/release-with-note": () => ({ changesets: ["CS-1"], acts: [], notes }),
+  });
+  const row = await rowOf("Drop 'Send the interior file'?");
+  expect(row).toHaveTextContent("Robin Sample, Casey Moor have no address on file, so tell them yourself.");
+  expect(row).not.toHaveTextContent("A note to");
+  await user.click(within(row).getByRole("button", { name: "Drop it" }));
+  expect(await screen.findByText("Dropped “Send the interior file”. Robin Sample, Casey Moor have no address on file, so tell them yourself.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Open the note/ })).toBeNull();
+});
+
+test("the toast that says a note is drafted opens it in Follow-ups, beside Undo", async () => {
+  const user = userEvent.setup();
+  const notes = { to: ["Robin Sample"], no_address: [] };
+  const asked: string[] = [];
+  const listen = (e: Event) => asked.push(`${(e as CustomEvent).detail.type}:${(e as CustomEvent).detail.id}`);
+  window.addEventListener("reveal-row", listen);
+  show([held({ ask: "drop", item: "Send the interior file", told: ["Robin Sample"], told_on: "2026-10-10", drop_notes: notes })], {
+    "POST changesets/CS-1/ops/0/release-with-note": () => ({ changesets: ["CS-1", "CS-20"], acts: ["XACT-1"], notes }),
+  });
+  await user.click(within(await rowOf("Drop 'Send the interior file'?")).getByRole("button", { name: "Drop it and draft a note to them" }));
+  const open = await screen.findByRole("button", { name: "Open the note" });
+  expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  await user.click(open);
+  expect(window.location.hash).toBe(`#${toHash("work/followups")}`);
+  expect(asked).toContain("act:XACT-1");
+  window.removeEventListener("reveal-row", listen);
+  window.location.hash = "";
 });
 
 test("a drop nobody was told about is just Drop it, with no note to tell anyone", async () => {
@@ -247,8 +293,16 @@ test("the questions after one move are one line under the move with how many thi
   const row = await rowOf(title);
   expect(within(row).getByText("Moved")).toBeInTheDocument();
   expect(row).toHaveTextContent("From your edit");
-  expect(row).toHaveTextContent("1 question also went to Casey Moor (in Follow-ups)");
+  expect(row).toHaveTextContent("Also asked Casey Moor (in Follow-ups)");
+  expect(row).not.toHaveTextContent("for you to send");
   expect(within(row).getByRole("button", { name: "Look closer" })).toBeInTheDocument();
+});
+
+test("a question for someone else that hasn't gone out is said to wait in Follow-ups for the person to send, never as asked (S-2673)", async () => {
+  show([moved({ to_ask: ["Casey Moor"] })]);
+  const row = await rowOf(`Print sync moved to ${day("2026-10-22")} · 2 things to check`);
+  expect(row).toHaveTextContent("To ask Casey Moor, waiting in Follow-ups for you to send");
+  expect(row).not.toHaveTextContent(/also asked|went to/i);
 });
 
 test("an earlier move says so, since those are the risky ones; a move the assistant read says where it came from", async () => {

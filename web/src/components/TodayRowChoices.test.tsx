@@ -83,7 +83,7 @@ test("a held drop that tells people is never the filled button, and Keep it stay
       changeset: "CS-1",
       op: 1,
       text: "Drop 'Confirm the seating plan'",
-      held: { ask: "drop", item: "Confirm the seating plan", record: "ACT-1", owners: [], told: ["Casey Moor"], quote: "no longer needed", reporter: "Robin Sample" },
+      held: { ask: "drop", item: "Confirm the seating plan", record: "ACT-1", owners: [], told: ["Casey Moor"], drop_notes: { to: ["Casey Moor"], no_address: [] }, quote: "no longer needed", reporter: "Robin Sample" },
     }),
   ]);
   await screen.findByText("Drop 'Confirm the seating plan'?");

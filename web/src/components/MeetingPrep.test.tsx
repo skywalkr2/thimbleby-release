@@ -245,6 +245,15 @@ function entryPage(shown: Prep, extra: Routes = {}) {
   return calls;
 }
 
+test("a question written for someone coming that hasn't gone out is one to ask them, not one they were asked (S-2673)", async () => {
+  const shown = prep();
+  shown.people![0].asked_of = [item({ kind: "asked_of", record: "question", id: "Q-1", text: "Which trim size?", unsent: "waits" })];
+  entryPage(shown);
+  const region = await screen.findByRole("region", { name: ANA });
+  expect(within(region).getByText("To ask Ana Example, not sent yet")).toBeInTheDocument();
+  expect(within(region).queryByText("You asked Ana Example")).toBeNull();
+});
+
 test("the prep shows, for each person coming, what is open both ways with the words it came from, when you were last in touch and what the last meeting left open", async () => {
   entryPage(prep());
   const region = await screen.findByRole("region", { name: ANA });

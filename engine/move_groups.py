@@ -11,6 +11,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from engine import follow_on
+from engine.question_sent import unsent
 
 
 def _after(view: Any, here: ZoneInfo, request: Any, move: follow_on.Move) -> dict[str, Any]:
@@ -90,13 +91,15 @@ def group(view: Any, people: Any, here: ZoneInfo, lines: list[Any], make_line: A
         asked[line.question] = (request, next((m for m in moves if (m.kind, m.record) == one), moves[0]))
     if not asked and not replaced:
         return lines
-    # What the run asked other people, counted by move: it lives in Follow-ups.
+    # What the run asked other people, or wrote for the person to send them, by move: both live in Follow-ups.
     to_others: dict[str, list[str]] = {}
+    to_ask: dict[str, list[str]] = {}
     for q in view.list("question"):
         request_id = made.get(q.id, (None, None))[1]
         if request_id is None or q.data.get("to") == people.pm or q.data.get("status") not in ("open", "sent"):
             continue
-        to_others.setdefault(request_id, []).append(people.name(q.data["to"]))
+        held = to_ask if unsent(q.data, people.pm) else to_others
+        held.setdefault(request_id, []).append(people.name(q.data["to"]))
     members: dict[tuple[str, str], list[Any]] = {}
     kept: list[Any] = []
     for line in lines:
@@ -111,6 +114,7 @@ def group(view: Any, people: Any, here: ZoneInfo, lines: list[Any], make_line: A
         line.after_move = {
             **found_after,
             "others": sorted(dict.fromkeys(to_others.get(request.id, []))),
+            "to_ask": sorted(dict.fromkeys(to_ask.get(request.id, []))),
             "check": _check(view, view.get("question", line.question), move, found_after),
         }
         members.setdefault((request.id, move.record), []).append(line)

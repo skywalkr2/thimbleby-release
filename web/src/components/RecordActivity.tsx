@@ -81,6 +81,7 @@ export function RecordActivity(props: {
   const did = (e: Page["activity"][number]) => {
     const own = e.op.split("#")[0];
     const plain = own !== "record.edit" && has(`record.op.${own}`);
+    if (e.made && own === "question.add" && e.unsent) return t("record.op.question.add.unsent");
     if (e.made) return plain ? verb(e.op) : t("record.op.added");
     const fields = e.fields ?? [];
     return !plain && fields.length > 0 ? t("record.did_field", { field: listOf(fields.map((f) => labelOf(f).toLocaleLowerCase())) }) : verb(e.op);
@@ -124,7 +125,7 @@ export function RecordActivity(props: {
                   pill={mixed ? <Pill tone="neutral">{t("unfiled.kind.question")}</Pill> : undefined}
                   title={<a href={viewHref(recordView("question", q.id))}>{q.title}</a>}
                   meta={joined([
-                    q.to_name && t("record.asked_of", { name: q.to_name }),
+                    q.to_name && t(q.unsent ? "record.to_ask" : "record.asked_of", { name: q.to_name }),
                     q.series && q.series_title && <MeetingLabel key="m" series={q.series} title={q.series_title} on={q.meeting_on} />,
                     hasOrigin(q.origin) && <OriginLink key="o" origin={q.origin} inline />,
                   ])}

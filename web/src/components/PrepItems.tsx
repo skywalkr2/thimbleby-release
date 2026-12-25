@@ -11,20 +11,21 @@ import { RowList } from "../ui/RowList";
 
 export type OpenItem = S["OpenItemView"];
 
-/** One kind of item under its heading; nothing at all when there are none. */
-export function PrepItems(props: { kind: OpenItem["kind"]; items: OpenItem[]; name: string; heading?: boolean }) {
+/** One kind of item under its heading; nothing at all when there are none. `unsent`: questions written for them that the person
+ * hasn't sent yet, which have a heading of their own. */
+export function PrepItems(props: { kind: OpenItem["kind"]; items: OpenItem[]; name: string; heading?: boolean; unsent?: boolean }) {
   const { t, tn } = useWords();
   if (props.items.length === 0) return null;
   return (
     <div data-items={props.kind}>
-      {props.heading !== false && <h4>{t(`meeting.items.${props.kind}`, { name: props.name })}</h4>}
+      {props.heading !== false && <h4>{t(props.unsent ? "meeting.items.to_ask" : `meeting.items.${props.kind}`, { name: props.name })}</h4>}
       <RowList>
         {props.items.map((item) => (
           <Row
             key={`${item.record}:${item.id}`}
             pill={item.quiet > 0 ? <Pill tone="neutral">{tn("meeting.items.quiet", item.quiet)}</Pill> : undefined}
             title={shortTitle(item.text, item.due)}
-            meta={[item.due ? t("meeting.items.due", { date: day(item.due) }) : "", item.quote ? t("meeting.items.quote", { quote: item.quote }) : ""].filter(Boolean).join(" · ") || undefined}
+            meta={[item.unsent && props.heading === false ? t("meeting.items.not_sent") : "", item.due ? t("meeting.items.due", { date: day(item.due) }) : "", item.quote ? t("meeting.items.quote", { quote: item.quote }) : ""].filter(Boolean).join(" · ") || undefined}
           />
         ))}
       </RowList>

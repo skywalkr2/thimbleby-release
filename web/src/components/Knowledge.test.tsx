@@ -344,7 +344,7 @@ test("a recent lesson never used yet is followed, not called idle", async () => 
 
 test("with nothing in use, one line says how things arrive and no part shows", async () => {
   open({ "GET knowledge": () => [], "GET knowledge/rules": () => [] });
-  expect(await screen.findByText("When you correct Helper, answer one of its questions or tell it a rule, what it learns shows up here, and you can say it's wrong.")).toBeInTheDocument();
+  expect(await screen.findByText("Nothing learned yet. When Helper learns something from a correction, an answer you give or what comes in, it shows here, with a way to say it's wrong.")).toBeInTheDocument();
   expect(sections()).toEqual(["What Helper has learned", "Your words"]);
   // The rules to look over are reachable with their count even when there are none.
   expect(screen.getByText("Rules to look over (0)")).toBeInTheDocument();
@@ -354,12 +354,30 @@ test("with nothing in use, one line says how things arrive and no part shows", a
   expect(screen.getByLabelText("A word")).toBeInTheDocument();
 });
 
+test("with only the person's own rules and what came at setup, the page says nothing is learned yet and lists them as followed, not learned (S-2673)", async () => {
+  open({
+    "GET knowledge": () => [entry("LES-9", "Call the shop by its name.", { learned_from: "person", activated: "person_note", learned_at: ago(1) })],
+    "GET knowledge/rules": () => [rule("RULE-1", "Friday is for planning.", { learned_from: "person", learned_at: ago(1) }), rule("RULE-2", "Keep titles short.")],
+  });
+  expect(await screen.findByText(/^Nothing learned yet\. .* it shows here, with a way to say it's wrong\.$/)).toBeInTheDocument();
+  expect(sections()).toEqual(["What Helper has learned", "What Helper follows", "Your words"]);
+  expect(screen.getByText(/^What you told Helper and what it has learned/)).toBeInTheDocument();
+  expect(screen.getByText("Friday is for planning.")).toBeInTheDocument();
+});
+
+test("once something was learned from a correction or what came in, nothing says that nothing was (S-2673)", async () => {
+  open({ "GET knowledge": () => [entry("LES-9", "Release dates come from the schedule.", { activated: "correction", learned_at: ago(1) })], "GET knowledge/rules": () => [] });
+  await screen.findByText("Release dates come from the schedule.");
+  expect(screen.queryByText(/Nothing learned yet/)).toBeNull();
+});
+
 test("when only the person's plain words exist the page is not empty", async () => {
   open({ "GET knowledge": () => [], "GET knowledge/rules": () => [] }, REVIEW, vi.fn(), [settingItem("language.known_terms", { type: "list", value: ["acme"], default: [] })]);
   expect(await screen.findByLabelText("A word")).toBeInTheDocument();
-  expect(screen.queryByText(/When you correct Helper/)).toBeNull();
+  // Their own words aren't something learned.
+  expect(screen.getByText(/^Nothing learned yet/)).toBeInTheDocument();
   // A heading over nothing is left out: with nothing in use the part isn't there.
-  expect(sections()).toEqual(["Your words"]);
+  expect(sections()).toEqual(["What Helper has learned", "Your words"]);
   expect(screen.queryByText("Nothing is in use yet.")).toBeNull();
 });
 
@@ -385,7 +403,7 @@ test("a failed load says so, and Try again asks again", async () => {
   let answer: unknown = new Refuse(500, "nope");
   const { calls } = open({ "GET knowledge": () => answer });
   expect(await screen.findByText("What Helper knows couldn't be loaded.")).toBeInTheDocument();
-  expect(screen.queryByText(/When you correct Helper/)).toBeNull();
+  expect(screen.queryByText(/Nothing learned yet/)).toBeNull();
   // What couldn't load doesn't stop a word being added.
   expect(screen.getByLabelText("A word")).toBeInTheDocument();
   const before = calls.filter((c) => c.route === "GET knowledge").length;

@@ -48,6 +48,7 @@ from api.schemas import (
     ActSideView,
     ActView,
     DropNoteDone,
+    DropNotesView,
     FreeSlotsView,
     FreeSlotView,
 )
@@ -643,7 +644,11 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         guard(lambda: release(store, cfg, cs_id, index, ws=ws))
         drafted = note_the_drops(store, cfg, cs_id, [op["id"]])
         events.wrote()
-        return DropNoteDone(changesets=[cs_id, *drafted.changesets], acts=drafted.acts)
+        return DropNoteDone(
+            changesets=[cs_id, *drafted.changesets],
+            acts=drafted.acts,
+            notes=DropNotesView.of(drafted.notes(People(store, cfg))),
+        )
 
     @r.get("/acts/accounts")
     def accounts() -> ActAccountsView:

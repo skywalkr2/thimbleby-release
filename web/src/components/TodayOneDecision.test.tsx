@@ -241,3 +241,9 @@ test("Esc closes a line opened under itself and puts the cursor back on its row"
   expect(within(row).queryByText("Why it waits")).toBeNull();
   expect(row.contains(document.activeElement)).toBe(true);
 });
+
+test("a question the assistant wrote for someone else is said to be for the person to send, and asked only once it went (S-2673)", async () => {
+  show([reviewLine({ did: { op: "question.add", item: "Which paper?", unsent: "waits" }, subject: "Which paper?", deciding: [] })]);
+  expect(await rowOf("Helper wrote a question for you to send: 'Which paper?'")).toBeInTheDocument();
+  expect(screen.queryByText(/Helper asked/)).toBeNull();
+});

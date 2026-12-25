@@ -141,14 +141,17 @@ async function handIn(page: Page, c: Case) {
   // The change this hand-in made: the newest one that wasn't there before. Another change landing at the same moment would
   // otherwise be read in its place.
   const seen = new Set(known.map((c) => c.changeset?.id).filter(Boolean));
-  const after: Array<{ changeset?: { id?: string } | null }> = await (await page.request.get("api/changes")).json();
-  const mine = after.find((c) => c.changeset?.id && !seen.has(c.changeset.id))?.changeset?.id;
+  const after: Array<{ changeset?: { id?: string; ops?: Array<{ status: string; ask?: { status: string } | null }> } | null }> = await (await page.request.get("api/changes")).json();
+  const handedIn = after.find((c) => c.changeset?.id && !seen.has(c.changeset.id))?.changeset;
+  const mine = handedIn?.id;
+  // A change with something in it that waits for the person says so, and only one with nothing waiting says it is finished.
+  const waits = (handedIn?.ops ?? []).some((o) => o.status === "held" || o.ask?.status === "open");
   await go(page, "What changed");
   // What changed titles a change as Today does. Choosing the line shows the whole change in the detail pane beside the
   // list, which is what the steps read.
   const rows = page.getByRole("main").locator("[data-row-list] > li[data-row]");
   const line = mine ? rows.and(page.locator(`[data-changeset="${mine}"]`)).first() : rows.first();
-  await expect(line.locator("[data-state-mark]").first()).toHaveText(/^\s*(New|Done|Saved)\s*$/, { timeout: 20_000 });
+  await expect(line.locator("[data-state-mark]").first()).toHaveText(waits ? /^\s*Needs you\s*$/ : /^\s*(New|Done|Saved)\s*$/, { timeout: 20_000 });
   const expander = line.locator("[data-expander]").first();
   if ((await expander.getAttribute("aria-expanded")) !== "true") await expander.click();
   const detail = page.locator("aside[data-detail-pane] [data-detail-item]");

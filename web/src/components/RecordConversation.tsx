@@ -202,7 +202,7 @@ export function RecordConversation(props: { kind: string; id: string; about?: st
 /** A change that waits, as the question it asks everywhere (Today's line, What changed): the item with its value now and the new
  * one, what a yes does, what happens unanswered, and answers that name the result. */
 function HeldChange(props: { changeset: string; op: Op }) {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const { changeset, op } = props;
   const answers = useHeldAnswers(changeset, op.index, op.held);
   const ask = op.held;
@@ -212,7 +212,7 @@ function HeldChange(props: { changeset: string; op: Op }) {
       <strong>{answers.title}</strong>
       <HeldDecision
         label={answers.title}
-        effect={heldEffect(ask, t)}
+        effect={heldEffect(ask, t, tn)}
         told={heldTold(ask, t)}
         quote={ask.quote}
         reporter={ask.reporter}

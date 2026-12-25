@@ -319,7 +319,7 @@ test("the sample's Allow button saves the consent as a setting, with the consent
   await waitFor(() => expect(calls.filter((c) => c.route === "GET quality").length).toBeGreaterThan(1));
 });
 
-test("a heading that counts promises says so in words, and the closes and endings point to What changed when some were wrong", async () => {
+test("a heading that counts promises says so in words, and the closes and endings point to What Helper did when some were wrong", async () => {
   show(
     quality({
       closes: { total: 4, silent: 2, days: [{ day: "2026-10-19", total: 4, silent: 2 }] },
@@ -329,8 +329,8 @@ test("a heading that counts promises says so in words, and the closes and ending
   await loaded();
   expect(screen.getByText("Promises missed, all together")).toBeInTheDocument();
   expect(screen.queryByText(/Missed out of present/)).toBeNull();
-  expect(within(section("quality-closes")).getByRole("link", { name: "Look them over in What changed" })).toHaveAttribute("href", expect.stringMatching(/#work\/changed$/));
-  expect(within(section("quality-endings")).getByRole("link", { name: "Look at them in What changed" })).toBeInTheDocument();
+  expect(within(section("quality-closes")).getByRole("link", { name: "Look them over in What Helper did" })).toHaveAttribute("href", expect.stringMatching(/#work\/changed$/));
+  expect(within(section("quality-endings")).getByRole("link", { name: "Look at them in What Helper did" })).toBeInTheDocument();
 });
 
 test("the sample lists each message to read, and saving a message's two numbers posts them with an Undo", async () => {

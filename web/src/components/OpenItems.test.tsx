@@ -955,11 +955,11 @@ test("Drop on a to-do that reached people reads Drop it and draft a note to them
   const user = userEvent.setup();
   const calls = api(
     {
-      "POST actions/A-1/drop": () => ({ changeset: "CS-9", drafts: ["CS-10"], acts: ["XACT-1"] }),
+      "POST actions/A-1/drop": () => ({ changeset: "CS-9", drafts: ["CS-10"], acts: ["XACT-1"], notes: { to: ["Robin Sample"], no_address: ["Casey Moor"] } }),
       "POST changesets/CS-9/undo": () => ({ restored: [0], skipped: [] }),
       "POST changesets/CS-10/undo": () => ({ restored: [0], skipped: [] }),
     },
-    { actions: [action("A-1", "Send the proof to the printer", { told_names: ["Robin Sample"] }), action("A-2", "Tidy the style sheet")] },
+    { actions: [action("A-1", "Send the proof to the printer", { drop_notes: { to: ["Robin Sample"], no_address: ["Casey Moor"] } }), action("A-2", "Tidy the style sheet")] },
   );
   renderApp(<OpenItems />);
   const [first, second] = await rows();
@@ -977,10 +977,10 @@ test("Drop on a to-do that reached people reads Drop it and draft a note to them
   expect(within(form).queryByRole("button", { name: "Drop it" })).toBeNull();
   await user.type(field, "The index moved to the printer");
   // The button says what it does, and the form says the note goes only after its own approval.
-  expect(within(form).getByText("This drops it now. A note to Robin Sample is drafted, and goes only after you approve it separately.")).toBeInTheDocument();
+  expect(within(form).getByText("This drops it now. A note to Robin Sample is drafted, and goes only after you approve it separately. Casey Moor has no address on file, so tell them yourself.")).toBeInTheDocument();
   await user.click(within(form).getByRole("button", { name: "Drop it and draft a note to them" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST actions/A-1/drop")?.body).toEqual({ reason: "The index moved to the printer" }));
-  expect(await screen.findByText("Dropped. A note to Robin Sample is drafted, and goes only after you approve it.")).toBeInTheDocument();
+  expect(await screen.findByText("Dropped. A note to Robin Sample is drafted, and goes only after you approve it. Casey Moor has no address on file, so tell them yourself.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/undo")).map((c) => c.route)).toEqual(["POST changesets/CS-9/undo"]));
 });

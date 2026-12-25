@@ -38,16 +38,27 @@ def chosen_account(store: Store, cfg: Config) -> str | None:
 @dataclass
 class DraftedNotes:
     """What drafting the notes made: each draft's change (which Undo takes back), the act it made, and the people the
-    notes are to (person ids), in the order they were drafted."""
+    notes are to (person ids), in the order they were drafted. `no_address` are the people told who have no address on
+    file, so no note could be drafted to them."""
 
     changesets: list[str] = field(default_factory=list)
     acts: list[str] = field(default_factory=list)
     people: list[str] = field(default_factory=list)
+    no_address: list[str] = field(default_factory=list)
+
+    def notes(self, names: People) -> endings.DropNotes | None:
+        """Who got a note and who couldn't, as shown; None when nobody had been told."""
+        if not self.people and not self.no_address:
+            return None
+        return endings.DropNotes([names.name(p) for p in self.people], [names.name(p) for p in self.no_address])
 
 
 def _draft_to(store: Store, cfg: Config, made: DraftedNotes, person: str, body: str) -> None:
     """One note to one person as an outward act: a message on the account that can carry it, else Copy. Someone with no
-    way to be reached gets no draft."""
+    address on file (`endings.note_can_reach`) gets no draft, and is named so the person can tell them."""
+    if not endings.note_can_reach(store.read(), person):
+        made.no_address.append(person)
+        return
     account = chosen_account(store, cfg)
     body, gap = secrets_kept.without(body, cfg, store)
     carrier = act_accounts.serving(store.plugins, account, "message", "send") if account else None
@@ -66,7 +77,7 @@ def _draft_to(store: Store, cfg: Config, made: DraftedNotes, person: str, body: 
     try:
         cs = apply_as_person(store, cfg, [draft_op], "Drafted a note about a dropped action")
     except (StoreError, ValueError):
-        return  # someone with no way to reach them gets no draft; the drop stands, with its Undo
+        return  # the draft was refused; the drop stands, with its Undo
     if gap:
         secrets_kept.note_on_draft(store, cs)
     made.changesets.append(cs)

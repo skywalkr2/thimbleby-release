@@ -186,3 +186,11 @@ def test_a_title_gives_the_address_of_a_sender_nobody_known_has_and_never_takes_
     assert titled(f"{known['full_name']} <{held}>") == (known["id"], known["full_name"], None)
     assert titled(f"Any Name At All <{held}>") == (known["id"], "Any Name At All", None)
     store.close()
+
+
+def test_what_the_person_asked_the_assistant_is_their_question_not_a_note_or_a_change_of_a_screen():
+    asked = {"origin": "pm", "task": "ask", "note": "What is due on Friday?"}
+    title = title_for(asked, None, {"summary": "What is due on Friday?"}, people=_People(), skip=SKIP, min_words=MIN)
+    assert (title.kind, title.topic) == ("question", "What is due on Friday?")
+    note = title_for({"origin": "pm", "note": "Friday is for proofs."}, None, None, people=_People(), skip=SKIP)
+    assert note.kind == "note"

@@ -43,6 +43,7 @@ from engine import (
     person_facts,
     promises,
     provenance,
+    question_sent,
     release_hours,
     reminder_lines,
     reply_lines,
@@ -316,7 +317,7 @@ class Line:
     actions: list[str] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
     outcome: dict[str, int] = field(default_factory=dict)
-    did: dict[str, str] | None = None
+    did: dict[str, str | None] | None = None
     #: For a `batch_item` that is a draft: the drafted text, so the review shows what it asks to be approved.
     draft: str | None = None
     #: For a `batch_item`: the exact words of the input the op rests on, and the input they are in, so the review can
@@ -2575,7 +2576,7 @@ def _lines_of_everything(
                 subject=(shown[0].get("label") or _op_text(shown[0].get("op") or {}) or None)
                 if len(shown) == 1 and not carried
                 else None,
-                did=_did(reader, shown[0])
+                did=_did(reader, shown[0], people.pm)
                 if len(shown) == 1 and not carried and shown[0].get("status") == "applied"
                 else None,
                 deciding=[waiting[i] for i in sorted(waiting)],
@@ -3502,7 +3503,7 @@ def _outcome_of(
 _OP_RECORD = {"action": "action", "question": "question", "event": "event"}
 
 
-def _did(reader: Any, outcome: dict[str, Any]) -> dict[str, str] | None:
+def _did(reader: Any, outcome: dict[str, Any], pm: str | None) -> dict[str, str | None] | None:
     """What one applied op did, as its name and the words of the item it is about, for a review line that covers it
     alone (the screen says it in the past tense)."""
     op = outcome.get("op") or {}
@@ -3511,7 +3512,17 @@ def _did(reader: Any, outcome: dict[str, Any]) -> dict[str, str] | None:
     found = reader.get(kind, op["id"]) if kind and op.get("id") else None
     item = _op_text(found.data if found is not None else op)
     item = " ".join(item.split())
-    return {"op": name, "item": item} if name and item else None
+    if not name or not item:
+        return None
+    did = {"op": name, "item": item}
+    if name == "question.add" and (made := reader.get("question", _made_id(outcome))) is not None:
+        did["unsent"] = question_sent.unsent(made.data, pm)
+    return did
+
+
+def _made_id(outcome: dict[str, Any]) -> str:
+    """The id of the record an op made, or an empty text when it made none."""
+    return next((str(r["id"]) for r in outcome.get("records") or [] if r.get("id")), "")
 
 
 def _aware(stamp: str) -> datetime:

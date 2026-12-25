@@ -49,8 +49,10 @@ function PersonBlock(props: { person: Person }) {
       {person.last_in_touch ? <TouchLine touch={person.last_in_touch} /> : <p className="hint">{t("meeting.touch.none")}</p>}
       {nothing && <p className="hint">{t("meeting.prep.nothing_open", { name: person.name })}</p>}
       {ITEM_KINDS.map((kind) => (
-        <PrepItems key={kind} kind={kind} items={person[kind]} name={person.name} />
+        <PrepItems key={kind} kind={kind} items={person[kind].filter((i) => !i.unsent)} name={person.name} />
       ))}
+      {/* A question written for them that hasn't gone out isn't one they were asked. */}
+      <PrepItems kind="asked_of" unsent items={person.asked_of.filter((i) => i.unsent)} name={person.name} />
       {person.more > 0 && <p className="hint">{tn("meeting.prep.more", person.more)}</p>}
       {person.left_open && person.left_open.items.length > 0 && (
         <div data-items="left_open">

@@ -215,7 +215,7 @@ test("Correct and an exact approval each give their own receipt, each said once"
     changeset: "CS-8",
     op: 0,
     text: "Drop 'Confirm the seating plan'",
-    held: { ask: "drop", item: "Confirm the seating plan", quote: "no longer needed", owners: [], told: ["Casey Moor"] },
+    held: { ask: "drop", item: "Confirm the seating plan", quote: "no longer needed", owners: [], told: ["Casey Moor"], drop_notes: { to: ["Casey Moor"], no_address: [] } },
   };
   fakeApi({
     "GET changes": () => [],
@@ -247,7 +247,7 @@ test("Dismiss lets go of what couldn't be recorded, says where it stays, and Und
   renderApp(<BatchDetail line={{ ...batch, items: [item, refused] }} />);
   await user.click(screen.getByRole("button", { name: "Dismiss" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/dismiss")?.body).toEqual({ changesets: ["CS-1"] }));
-  expect(await screen.findByText("Dismissed. It stays in What changed.")).toBeInTheDocument();
+  expect(await screen.findByText("Dismissed. It stays in What Helper did, under Changes.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/bring-back")?.body).toEqual({ changesets: ["CS-1"], signals: ["SIG-1"] }));
 });
@@ -270,7 +270,7 @@ test("beside something that waits for the person's answer, what was done asks fo
     changeset: "CS-8",
     op: 0,
     text: "Drop 'Confirm the seating plan'",
-    held: { ask: "drop", item: "Confirm the seating plan", quote: "no longer needed", owners: [], told: ["Casey Moor"] },
+    held: { ask: "drop", item: "Confirm the seating plan", quote: "no longer needed", owners: [], told: ["Casey Moor"], drop_notes: { to: ["Casey Moor"], no_address: [] } },
   };
   const question: Line = { ...item, key: "item:CS-1:1", what: "question", text: "Which room?", op: 1 };
   fakeApi({ "GET changes": () => [] });

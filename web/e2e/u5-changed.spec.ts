@@ -119,8 +119,8 @@ test.describe("batch U5: What changed and the shell", () => {
     await drawer.getByRole("button", { name: "Hand in", exact: true }).click();
     const request = ((await (await sent).json()) as { request: string }).request;
     const toasts = page.getByRole("region", { name: "Notifications" });
-    await expect(toasts).toContainText("What it finds will be in What changed.", { timeout: 20_000 });
-    await toasts.getByRole("button", { name: "See What changed" }).click();
+    await expect(toasts).toContainText(/What it finds will be in What .+ did\./, { timeout: 20_000 });
+    await toasts.getByRole("button", { name: /^See What .+ did$/ }).click();
     await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible({ timeout: 20_000 });
     // The row waits for the assistant's result, however long that takes on a busy machine: the server lists the hand-in once it has it.
     const results = async () => (await (await page.request.get("api/changes")).json()) as Array<{ id: string; source_title: string | null }>;

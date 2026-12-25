@@ -4,6 +4,7 @@
 import type { S } from "./api";
 import { clockDay, clockTime, day, dayWithYear, wallWhen, writtenTime } from "./dates";
 import { reachSentences } from "./rule-reach";
+import { draftsNotes, notesWords } from "./drop-notes";
 import { answerTitle, shortTitle } from "./title-dates";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
@@ -167,14 +168,15 @@ export function heldTitle(held: S["HeldAsk"], t: T): string {
 
 /** What happens if the person says yes to a held decision, in one sentence naming the item: the same words on Today's line, in
  * the inspector, in a batch and wherever else the decision is shown (design 7.6). */
-export function heldEffect(held: S["HeldAsk"], t: T): string {
+export function heldEffect(held: S["HeldAsk"], t: T, tn: Tn): string {
   const passed = held.day_passed ? ` ${t("queue.held.day_passed", { date: day(held.day_passed) })}` : "";
-  return `${whatYesDoes(held, t)}${passed}`;
+  return `${whatYesDoes(held, t, tn)}${passed}`;
 }
 
-function whatYesDoes(held: S["HeldAsk"], t: T): string {
+function whatYesDoes(held: S["HeldAsk"], t: T, tn: Tn): string {
   const item = shortTitle(held.item);
   const from = held.from_value ?? "";
+  const notes = notesWords(held.drop_notes, "before", { t, tn });
   switch (held.ask) {
     case "date":
       return held.from_value ? t("queue.held.will.date_from", { item, from: day(held.from_value), date: held.value ? day(held.value) : "" }) : t("queue.held.will.date", { item, date: held.value ? day(held.value) : "" });
@@ -183,13 +185,13 @@ function whatYesDoes(held: S["HeldAsk"], t: T): string {
     case "routing":
       return from ? t("queue.held.will.routing_from", { item, from, name: held.to_name ?? "" }) : t("queue.held.will.routing", { item, name: held.to_name ?? "" });
     case "drop":
-      return (held.told ?? []).length > 0 ? t("queue.held.will.drop_tell", { item, names: (held.told ?? []).join(", ") }) : t("queue.held.will.drop", { item });
+      return notes ? t("queue.held.will.drop_tell", { item, notes }) : t("queue.held.will.drop", { item });
     case "move":
       return t("queue.held.will.move", { item, when: moveWhen(held, t) });
     case "part":
       return t("queue.held.will.part", { item });
     case "ending":
-      return t("queue.held.will.ending", { item, who: endingWho(held, t) });
+      return [t("queue.held.will.ending", { item, who: endingWho(held, t) }), notes && t("queue.held.will.ending_off", { notes })].filter(Boolean).join(" ");
     case "effort":
       return t("queue.held.will.effort", { item, time: effortTime(held, t) });
     case "remind":
@@ -237,8 +239,8 @@ export function heldAnswers(held: S["HeldAsk"], t: T): { primary: string; other:
         other: held.from_value ? t("queue.held.k.routing", { name: first(held.from_value) }) : t("queue.held.k.same"),
       };
     case "drop":
-      // A drop of something that reached people is the one path that also tells them.
-      return { primary: t(held.told && held.told.length > 0 ? "queue.held.a.drop_tell" : "queue.held.a.drop"), other: t("queue.held.k.drop") };
+      // A drop of something that reached people who have an address is the one path that also drafts a note to them.
+      return { primary: t(draftsNotes(held.drop_notes) ? "queue.held.a.drop_tell" : "queue.held.a.drop"), other: t("queue.held.k.drop") };
     case "move":
       return { primary: t("queue.held.a.move", { when: moveWhen(held, t) }), other: held.from_value ? t("queue.held.k.date", { date: day(held.from_value) }) : t("queue.held.k.move") };
     case "part":

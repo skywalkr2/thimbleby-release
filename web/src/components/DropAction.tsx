@@ -1,10 +1,12 @@
 // Dropping an action that is no longer needed (design 6.8): the row menu's "Drop" asks why (the first field has the
 // cursor) and acts at once with Undo. A dropped action is never done or credited, and it leaves every list. When the
-// action reached people, the one button reads "Drop it and draft a note to them": it also drafts a note to each, which waits for
-// the person's own approval, and Undo takes the notes and the drop back together.
+// action reached people who have an address, the one button reads "Drop it and draft a note to them": it also drafts a note to
+// each, which waits for the person's own approval, and Undo takes the notes and the drop back together. Someone told who has no
+// address is named, so the person tells them.
 import { useOneEditor } from "../lib/one-editor";
 import { useId, useState, type ReactNode } from "react";
-import { api } from "../lib/api";
+import { api, type S } from "../lib/api";
+import { draftsNotes, dropToast, notesWords } from "../lib/drop-notes";
 import { useAct } from "../lib/act";
 import { useWords } from "../lib/wording";
 import type { MenuAction } from "./RowMenu";
@@ -12,13 +14,13 @@ import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
 /** The row menu's "Drop" entry for an action, and the small form it opens. `onClosed` runs when the form goes, so the row
  * can take focus back. */
-export function useDropAction(action: { id: string; told_names?: string[] }, onClosed?: () => void): { entry: MenuAction; form: ReactNode } {
-  const { t } = useWords();
+export function useDropAction(action: { id: string; drop_notes?: S["DropNotesView"] | null }, onClosed?: () => void): { entry: MenuAction; form: ReactNode } {
+  const { t, tn } = useWords();
   const act = useAct();
   const id = useId();
   const [asking, setAsking] = useOneEditor(`${action.id}:drop`);
   const [reason, setReason] = useState("");
-  const told = action.told_names ?? [];
+  const notes = notesWords(action.drop_notes, "before", { t, tn });
   const close = () => {
     setAsking(false);
     setReason("");
@@ -35,7 +37,7 @@ export function useDropAction(action: { id: string; told_names?: string[] }, onC
         void act(
           () => api.dropAction(action.id, why),
           (done) => ({
-            message: done.acts.length > 0 ? t("toast.action_dropped_note", { names: told.join(", ") }) : t("toast.action_dropped"),
+            ...dropToast(done, t("toast.action_dropped"), (said) => t("toast.action_dropped_note", { notes: said }), { t, tn }),
             undo: () => api.undo(done.changeset),
           }),
         ).then((done) => done && close());
@@ -48,13 +50,13 @@ export function useDropAction(action: { id: string; told_names?: string[] }, onC
         {t("action.drop_label")}
       </label>
       <input id={id} type="text" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} />
-      {told.length > 0 && <p className="hint">{t("action.drop_tell_hint", { names: told.join(", ") })}</p>}
+      {notes && <p className="hint">{t("action.drop_tell_hint", { notes })}</p>}
       <Actions align="end">
         <Button variant="quiet" onClick={close}>
           {t("action.cancel")}
         </Button>
         <Button variant="primary" type="submit" disabled={!reason.trim()}>
-          {t(told.length > 0 ? "action.drop_go_tell" : "action.drop_go")}
+          {t(draftsNotes(action.drop_notes) ? "action.drop_go_tell" : "action.drop_go")}
         </Button>
       </Actions>
     </form>

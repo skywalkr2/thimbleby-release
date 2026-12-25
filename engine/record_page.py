@@ -10,7 +10,7 @@ from typing import Any, Literal, get_args, get_origin
 from zoneinfo import ZoneInfo
 
 from engine import agenda as agenda_module
-from engine import closes, entry_ties, person_facts, repeats, sides
+from engine import closes, entry_ties, person_facts, question_sent, repeats, sides
 from engine.entry_state import stands
 from engine.followups import ABOUT_THE_APP, ROUTING
 from engine.history import changes_for_person
@@ -199,6 +199,7 @@ def page(
                 "to": q.data.get("to"),
                 "to_name": name_of("person", q.data["to"]) if q.data.get("to") else None,
                 "status": q.data.get("status"),
+                "unsent": question_sent.unsent(q.data, pm),
                 "kind": q.data.get("kind"),
                 "origin": question_origin[q.id],
                 **meeting(q.data),
@@ -465,6 +466,10 @@ def _activity(
             made_in[changeset] = {r["record_id"] for r in view.changes_of(changeset) if r["version"] == 1}
         return made_in[changeset]
 
+    def unsent_of(question: str) -> str | None:
+        found = view.get("question", question, include_deleted=True)
+        return question_sent.unsent(found.data, pm) if found is not None else None
+
     for ref_kind, ref_id in [(kind, record_id), *related]:
         rows = changes_for_person(view, ref_kind, ref_id, second_move_days, here)
         making = {r["changeset"] for r in rows if r["version"] == 1 and r.get("changeset")}
@@ -492,6 +497,7 @@ def _activity(
                     "by_assistant": row["actor"] not in ("pm",) and not persons(row.get("changeset")),
                     "moved_again": None,
                     "moved_since": None,
+                    "unsent": unsent_of(ref_id) if ref_kind == "question" and part_of_making else None,
                 },
             )
             entry["seq"] = row["seq"]

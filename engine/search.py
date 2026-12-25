@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from engine import document_author, fold, proposals, provenance
+from engine import document_author, fold, proposals, provenance, question_sent
 from engine.ai.router import LEVELS
 from engine.knowledge import KINDS as KNOWLEDGE_KINDS
 from engine.language_words import language_words, shipped
@@ -625,12 +625,18 @@ class _States:
     def _question(self, doc: _Doc) -> list[str]:
         data = doc.stored.data
         status = data["status"]
-        states = {"open": "not asked yet", "sent": "asked, no answer yet"}
+        states = {
+            "open": "waiting for the person's answer"
+            if data["to"] == self.people(doc.untrusted).pm
+            else "not sent yet",
+            "sent": "asked, no answer yet",
+        }
         state = states.get(status) or f"{status}{self._set_on(doc, status)}"
         needed = data.get("needed_by")
+        people = self.people(doc.untrusted)
         return [
             state,
-            f"asked of {self.people(doc.untrusted).name(data['to'])}",
+            f"{'for' if question_sent.unsent(data, people.pm) else 'asked of'} {people.name(data['to'])}",
             f"needed by {needed}" if needed else "",
         ]
 

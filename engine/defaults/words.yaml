@@ -136,7 +136,7 @@ entry.called_off.waiting: "a new date for {title}"
 slow_screen.name.today: Today
 slow_screen.name.todos: To-dos
 slow_screen.name.people: People
-slow_screen.name.changes: What changed
+slow_screen.name.changes: Changes
 slow_screen.report_title: "{screen} is slow to open"
 slow_screen.report_text: "The {screen} screen took {seconds} seconds to open, three times in a row; the limit set for a screen is {limit} seconds. The workspace holds {held}."
 

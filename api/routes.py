@@ -74,6 +74,7 @@ from api.schemas import (
     DocumentBlock,
     DocumentView,
     DropDone,
+    DropNotesView,
     EndingAnswer,
     EntryTodoMade,
     FieldView,
@@ -294,6 +295,7 @@ from engine import (
     person_same,
     promises,
     provenance,
+    question_sent,
     repeats,
     restore_in_app,
     review_batches,
@@ -1077,7 +1079,9 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
             asked = [line, *sides.asked_with(line)]
             return QueueLineView(
                 **data,
-                told_names=endings.told_names(view, cfg, people, about) if about is not None else [],
+                drop_notes=DropNotesView.of(
+                    endings.drop_notes(view, cfg, people, [about]) if about is not None else None
+                ),
                 items=[shown(item) for item in line.items],
                 parts=[shown(part) for part in line.parts],
                 title=_title_view(line.title, people),
@@ -2406,7 +2410,8 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                     source_title=sources.get(d.get("source"), {}).get("title"),
                     approval=d.get("approval"),
                     stage_task=bool(d.get("stage_start")),
-                    own=d.get("origin") == "pm" and not d.get("source"),
+                    # What the assistant read and worked from the person's words is its work, whoever handed it in.
+                    own=d.get("origin") == "pm" and not d.get("source") and not (cs is not None and cs.data.get("run")),
                     first_go=waits_on_first_go(d),
                     estimate_usd=d.get("estimate_usd"),
                     range_usd=d.get("range_usd"),
@@ -2568,7 +2573,12 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         held_copies.settle_others(store, cfg, cs_id, index, ws=ws)
         drafted = note_the_drops(store, cfg, cs_id, [record] if body.ending == "called_off" and record else [])
         wrote()
-        return DropDone(changeset=cs_id, drafts=drafted.changesets, acts=drafted.acts)
+        return DropDone(
+            changeset=cs_id,
+            drafts=drafted.changesets,
+            acts=drafted.acts,
+            notes=DropNotesView.of(drafted.notes(People(store, cfg))),
+        )
 
     @r.get("/changesets/{cs_id}/ops/{index}/project-ending")
     def project_ending(cs_id: str, index: int) -> ProjectEndingView:
@@ -2593,12 +2603,16 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
             project_name=project.data["name"] if project is not None else found.project,
             index=found.index,
             items=[ProjectEndingItem(index=i.index, kind=i.kind, id=i.id, text=i.text) for i in found.items],
-            told_names=list(
-                dict.fromkeys(
-                    name
-                    for i in found.items
-                    if i.kind == "action" and (record := view.get("action", i.id)) is not None
-                    for name in endings.told_names(view, cfg, People(store, cfg), record)
+            drop_notes=DropNotesView.of(
+                endings.drop_notes(
+                    view,
+                    cfg,
+                    People(store, cfg),
+                    [
+                        record
+                        for i in found.items
+                        if i.kind == "action" and (record := view.get("action", i.id)) is not None
+                    ],
                 )
             ),
             left_open=[
@@ -2630,12 +2644,11 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         else:
             guard(lambda: endings.decline_ending(store, cs_id, index))
         wrote()
-        people = People(store, cfg)
         return ProjectEndingDone(
             changeset=cs_id,
             drafts=drafted.changesets,
             acts=drafted.acts,
-            names=[people.name(person) for person in drafted.people],
+            notes=DropNotesView.of(drafted.notes(People(store, cfg))),
         )
 
     @r.post("/changesets/{cs_id}/ops/{index}/decline")
@@ -5062,7 +5075,7 @@ def _op_view(
             group=o["group"],
             answer_group=o.get("answer_group"),
             title=title,
-            meta=OpMeta(),
+            meta=OpMeta(unsent=_unsent(o, record, people)),
             record={"kind": record[0], "id": record[1].id} if record else None,
             ask=_ask(store, people, o.get("question"), cfg, in_full=False),
         )
@@ -5079,6 +5092,7 @@ def _op_view(
             meta["to_send"] = rec.id in (to_send or ())
         if kind == "question":
             meta["to"] = people.name(d.get("to"))
+            meta["unsent"] = _unsent(o, record, people)
         if kind == "note":
             meta["project"] = projects.get(d.get("project"))
             meta["side_name"] = _side_name(store, cfg, d.get("project"))
@@ -5145,6 +5159,13 @@ def _op_view(
         ask=_ask(store, people, o.get("question"), cfg),
         read_back=o.get("read_back"),
     )
+
+
+def _unsent(outcome: dict[str, Any], record: tuple[str, Any] | None, people: People) -> question_sent.Unsent | None:
+    """How a question the op made for someone else stands while it hasn't gone out; None for any other op."""
+    if outcome["op"]["op"] != "question.add" or record is None or record[0] != "question":
+        return None
+    return question_sent.unsent(record[1].data, people.pm, undone=outcome["status"] == "undone")
 
 
 def _written_by_op(entries: list[dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
@@ -5216,9 +5237,9 @@ def _nudge_view(
     )
 
 
-def _told_names(store: Any, cfg: Any, people: People, action_id: str) -> list[str]:
+def _drop_notes(store: Any, cfg: Any, people: People, action_id: str) -> DropNotesView | None:
     found = store.read().get("action", action_id)
-    return endings.told_names(store.read(), cfg, people, found) if found is not None else []
+    return DropNotesView.of(endings.drop_notes(store.read(), cfg, people, [found])) if found is not None else None
 
 
 def _section(
@@ -5283,7 +5304,7 @@ def _section(
                 to_send=a["to_send"],
                 out=a["out"],
                 told_days=a["told_days"],
-                told_names=_told_names(store, cfg, people, a["id"]),
+                drop_notes=_drop_notes(store, cfg, people, a["id"]),
                 ready_since=a.get("ready_since"),
                 held_until=a.get("held_until"),
                 followed_up=a["followed_up"],

@@ -79,6 +79,9 @@ def title_for(
         if request.get("task") == "action-work":
             # The drafting of a to-do is titled by that to-do.
             return Title("task", None, None, assistant, "action-work", subject)
+        if request.get("origin") == "pm" and request.get("task") == "ask":
+            # What the person put to the assistant is their question, not a note they wrote down.
+            return Title("question", None, None, _topic(assistant, note, skipping, min_words))
         if request.get("origin") == "pm":
             # A change the person made on a screen (setting something up, an edit) carries its own summary as the
             # request's note: it is worded by what it did, not as a note they wrote.

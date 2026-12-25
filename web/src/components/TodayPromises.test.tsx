@@ -303,16 +303,17 @@ test("No longer needed answers the choice as called off, from the menu, with Und
 
 test("No longer needed for something that reached people reads No longer needed, and draft a note to them, names them in the toast, and Undo takes the note and the answer back", async () => {
   const user = userEvent.setup();
-  const { calls } = show([ending({ ask: "ending", quote: "mark it closed", told: ["Casey Moor"], told_on: "2026-10-10" })], {
-    "POST changesets/CS-1/ops/0/ending": () => ({ changeset: "CS-1", drafts: ["CS-30"], acts: ["XACT-1"] }),
+  const { calls } = show([ending({ ask: "ending", quote: "mark it closed", told: ["Casey Moor"], told_on: "2026-10-10", drop_notes: { to: ["Casey Moor"], no_address: [] } })], {
+    "POST changesets/CS-1/ops/0/ending": () => ({ changeset: "CS-1", drafts: ["CS-30"], acts: ["XACT-1"], notes: { to: ["Casey Moor"], no_address: [] } }),
     "POST changesets/CS-1/ops/0/unrelease": () => ({ restored: [0], skipped: [] }),
     "POST changesets/CS-30/undo": () => ({ restored: [0], skipped: [] }),
   });
   const row = await rowOf("Done by Robin Sample, or no longer needed? 'Send the floor plan'");
+  expect(row).toHaveTextContent("If it's no longer needed instead: A note to Casey Moor is drafted, and goes only after you approve it separately.");
   await menuOf(user, row);
   expect(screen.queryByRole("menuitem", { name: "No longer needed" })).toBeNull();
   await user.click(screen.getByRole("menuitem", { name: "No longer needed, and draft a note to them" }));
-  expect(await screen.findByText("No longer needed: 'Send the floor plan'. A note to Casey Moor is waiting for your yes.")).toBeInTheDocument();
+  expect(await screen.findByText("No longer needed: 'Send the floor plan'. A note to Casey Moor is drafted, and goes only after you approve it.")).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/unrelease")).map((c) => c.route)).toEqual(["POST changesets/CS-1/ops/0/unrelease"]));
 });

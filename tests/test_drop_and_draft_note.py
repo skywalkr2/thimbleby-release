@@ -12,10 +12,12 @@ from datetime import UTC, datetime
 
 import pytest
 
+from engine import held_ask
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.dispatcher import process
 from engine.intake import hand_in
+from engine.names import People
 from engine.storage import WriteContext
 from tests.conftest import DEMO_B
 from tests.test_act_draft_api import client  # noqa: F401  (the API fixture with a mailbox account that can act)
@@ -210,12 +212,12 @@ def test_a_project_ending_drafts_one_note_to_each_person_told_listing_every_drop
     index = next(o["index"] for o in store.read().get("changeset", cs_id).data["ops"] if o["op"]["op"] == "record.set")
     before = questions(client)
     shown = client.get(f"/api/changesets/{cs_id}/ops/{index}/project-ending").json()
-    assert len(shown["told_names"]) == 1
+    assert len(shown["drop_notes"]["to"]) == 1 and shown["drop_notes"]["no_address"] == []
     done = client.post(f"/api/changesets/{cs_id}/ops/{index}/project-ending", json={"end": True, "keep": []})
     assert done.status_code == 200, done.text
     body = done.json()
     assert store.read().get("project", PROJECT["id"]).data["status"] == ending_status(cfg, store)
-    assert body["names"] == shown["told_names"]
+    assert body["notes"] == shown["drop_notes"]
     (act_id,) = body["acts"]
     assert len(body["drafts"]) == 1 and questions(client) == before, "one note, and no copyable line"
     parts = client.get(f"/api/acts/{act_id}").json()["parts"]
@@ -269,7 +271,7 @@ def test_keeping_the_project_drafts_no_note(client):  # noqa: F811
     )
     index = next(o["index"] for o in store.read().get("changeset", cs_id).data["ops"] if o["op"]["op"] == "record.set")
     body = client.post(f"/api/changesets/{cs_id}/ops/{index}/project-ending", json={"end": False, "keep": []}).json()
-    assert body["drafts"] == [] and body["acts"] == [] and body["names"] == []
+    assert body["drafts"] == [] and body["acts"] == [] and body["notes"] is None
 
 
 # ---- the person's own note, read by the worker, and the links Undo follows -------------------------------------------
@@ -453,3 +455,52 @@ def test_withdraw_it_on_a_note_that_went_or_may_have_gone_is_refused_and_leaves_
     refused = client.post(f"/api/acts/{note}/withdraw")
     assert refused.status_code == 409
     assert client.get(f"/api/acts/{note}").json()["status"] == status
+
+
+def two_told_one_with_no_address(client):  # noqa: F811
+    """An open to-do two people were told about, one of them with no address on file: its id, and both names."""
+    store = client.store
+    people = People(store, client.cfg)
+    other = next(p.id for p in store.read().list("person") if p.id not in (client.person, people.pm))
+    action = OPEN[0]["id"]
+    with store.transaction() as tx:
+        found = tx.get("person", other)
+        tx.update("person", other, {"how_to_reach": {}, "stance": "alongside"}, _CTX, read_version=found.version)
+        found = tx.get("action", action)
+        told = {client.person: TODAY, other: TODAY}
+        tx.update("action", action, {"told": told}, _CTX, read_version=found.version)
+    return action, people.name(client.person), people.name(other)
+
+
+def test_a_note_is_promised_only_to_who_it_can_be_drafted_to_and_the_drop_says_the_same_after_it(client):  # noqa: F811
+    """The words before the press and after it come from one rule: who has an address gets the note, and who has none is
+    named as having none, never as getting one."""
+    action, reached, unreachable = two_told_one_with_no_address(client)
+    expected = {"to": [reached], "no_address": [unreachable]}
+    row = next(a for a in client.get("/api/open-items").json()["actions"] if a["id"] == action)
+    assert row["drop_notes"] == expected
+    done = client.post(f"/api/actions/{action}/drop", json={"reason": "Not needed"})
+    assert done.status_code == 200, done.text
+    assert done.json()["notes"] == expected
+    assert len(done.json()["acts"]) == 1
+
+
+def test_a_held_drop_names_who_a_note_reaches_and_who_has_no_address_before_and_after(client):  # noqa: F811
+    action, reached, unreachable = two_told_one_with_no_address(client)
+    cs_id, statuses = from_input(client.store, client.cfg, [drop_op(action)])
+    assert statuses == ["held"]
+    expected = {"to": [reached], "no_address": [unreachable]}
+    people = People(client.store, client.cfg)
+    asked = held_ask.describe(client.store.read(), people, drop_op(action), cfg=client.cfg)
+    assert asked["drop_notes"] == expected and sorted(asked["told"]) == sorted([reached, unreachable])
+    done = client.post(f"/api/changesets/{cs_id}/ops/0/release-with-note", json={})
+    assert done.status_code == 200, done.text
+    assert done.json()["notes"] == expected and len(done.json()["acts"]) == 1
+
+
+def test_a_to_do_nobody_was_told_about_names_nobody(client):  # noqa: F811
+    action = next(a["id"] for a in OPEN if not a.get("told") and not a.get("followed_up"))
+    row = next(a for a in client.get("/api/open-items").json()["actions"] if a["id"] == action)
+    assert row["drop_notes"] is None
+    done = client.post(f"/api/actions/{action}/drop", json={"reason": "Not needed"}).json()
+    assert done["notes"] is None and done["acts"] == []

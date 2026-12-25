@@ -481,7 +481,7 @@ function saidAlready(words: string, title: string): boolean {
 export function changeTitle(item: S["ChangeItem"], t: T, has: (key: string) => boolean): string {
   // The whole title: a row cuts it by its own width (two lines, then an ellipsis, the whole on hover), never by a count of characters.
   // Words the person typed whose first line is too long for a topic are titled by their own first words, not "Your note".
-  const typed = item.title?.kind === "note" && !item.title.topic ? shortTitle(item.source_title || firstLine(item.note)) : "";
+  const typed = (item.title?.kind === "note" || item.title?.kind === "question") && !item.title.topic ? shortTitle(item.source_title || firstLine(item.note)) : "";
   return fullTitle(typed || titleWords(item.title, t, has) || item.source_title || (item.changeset ? "" : firstLine(item.note)) || t("changes.untitled"));
 }
 
@@ -608,6 +608,7 @@ function kindIcon(kind: NonNullable<S["ChangeItem"]["title"]>["kind"] | undefine
     case "pasted":
       return "book";
     case "answer":
+    case "question":
       return "chat";
     default:
       return null;
@@ -618,14 +619,27 @@ function kindIcon(kind: NonNullable<S["ChangeItem"]["title"]>["kind"] | undefine
 function useChangeSub(item: S["ChangeItem"]): string {
   const { t, tn } = useWords();
   const estimate = useEstimate();
-  return waitsForGo(item) ? (estimate(item.estimate_usd) ?? t("changes.sub.go_waiting", { when: dayAndTime(item.created_at) })) : subLine(item, t, tn);
+  return waitsForGo(item) ? (estimate(item.estimate_usd) ?? t(`changes.sub.go_waiting${isQuestion(item) ? ".question" : ""}`, { when: dayAndTime(item.created_at) })) : subLine(item, t, tn);
 }
+
+/** Whether an item of a change waits for the person: held for their yes, or asked about on Today. */
+const opWaits = (o: S["OpView"]): boolean => o.status === "held" || o.ask?.status === "open";
+
+/** Whether a finished change still holds something that waits for the person. */
+const waitsForYou = (item: S["ChangeItem"]): boolean => !item.dismissed && (item.changeset?.ops ?? []).some(opWaits);
+
+/** Whether a row is what the person put to the assistant, which they asked and closed rather than handed in and dismissed. */
+const isQuestion = (item: S["ChangeItem"]): boolean => item.title?.kind === "question";
+/** A question the assistant answered: reading the answer is what takes it off Today, so nobody closed it. */
+const wasAnswered = (item: S["ChangeItem"]): boolean => isQuestion(item) && !!item.changeset;
 
 /** The word a row's state is written in: what happened, never an instruction. A finished change the person hasn't been shown yet
  * is "New". */
 function stateWord(item: S["ChangeItem"], gated: boolean): string {
-  if (item.dismissed) return "changes.state.dismissed";
+  if (item.dismissed) return wasAnswered(item) ? "changes.state.answered" : isQuestion(item) ? "changes.state.closed" : "changes.state.dismissed";
   if (gated) return "changes.state.cost_go";
+  // A row with something in it still waiting for the person is not done, whatever else in it is.
+  if (waitsForYou(item)) return "changes.state.needs_you";
   // Work the person took back is not done, whatever its request says.
   if (item.changeset?.status === "undone") return "changes.state.undone";
   if (item.changeset?.status === "partly_undone") return "changes.state.partly_undone";
@@ -719,7 +733,7 @@ function ChangeListRow(props: ChangeListRowProps) {
 /** What a row says about its state: a dot and a word on every row, Done and Needs you among them, so no state is read from the
  * group the row sits in. */
 function statusOf(item: S["ChangeItem"], gated: boolean, t: T): { tone: PillTone; word: string } {
-  return { tone: TONE[item.state], word: t(stateWord(item, gated)) };
+  return { tone: waitsForYou(item) ? TONE.needs_you : TONE[item.state], word: t(stateWord(item, gated)) };
 }
 
 function SingleChangeListRow(props: ChangeListRowProps) {
@@ -886,8 +900,7 @@ export function ChangeRow(props: {
       {undoAllDialog}
     </Actions>
   );
-  const statusWord = t(stateWord(item, gated));
-  const status = { tone: TONE[item.state], word: statusWord };
+  const status = statusOf(item, gated, t);
   const secondOpinion = light?.second_opinion ? <span className="second-opinion">{t(`changes.second.${light.second_opinion}`)}</span> : null;
   // The assistant's own sentence leads the card, and the list of what it did folds behind it until opened; a change that
   // holds a question or a held item, or was opened to be sent back, shows the list at once.
@@ -915,7 +928,7 @@ export function ChangeRow(props: {
   );
   const opened = (
     <>
-          {full && cs && cs.ops.length > 0 && account && <AssistantAccount summary={account} untrusted={cs.trust === "untrusted"} you={item.own === true} typed={item.title?.kind === "note" || item.title?.kind === "answer"} />}
+          {full && cs && cs.ops.length > 0 && account && <AssistantAccount summary={account} untrusted={cs.trust === "untrusted"} you={item.own === true} typed={["note", "question", "answer"].includes(item.title?.kind ?? "")} />}
           {/* The first line of why it stopped is on the row's own line under the title; the card's body holds only what follows it (the detail pane has no such line, so it holds the whole), so no sentence is said twice in one card. */}
           {item.waiting && item.state !== "review" && (props.pane ? item.waiting : restOf(item.waiting)) && <p data-waiting-reason="">{props.pane ? item.waiting : restOf(item.waiting)}</p>}
           {item.unread_parts?.map((part, n) => (
@@ -923,9 +936,9 @@ export function ChangeRow(props: {
               {part.line}
             </p>
           ))}
-          {item.note?.trim() && !said(item.note) && (
+          {item.note?.trim() && item.title?.kind !== "screen" && !said(item.note) && (
             <div className="your-note">
-              <span className="what">{item.title?.kind === "answer" ? t("queue.title.answer") : t("changes.your_note")}</span>
+              <span className="what">{item.title?.kind === "answer" || isQuestion(item) ? t(`queue.title.${item.title!.kind}`) : t("changes.your_note")}</span>
               <p>{item.note}</p>
             </div>
           )}
@@ -1094,7 +1107,9 @@ const DID: Record<string, string> = {
   "report.draft": "drafts",
   "text.propose": "drafts",
 };
-const DID_ORDER = ["actions_added", "actions_closed", "questions", "notes", "recorded", "people", "projects", "drafts"];
+/** The group an op counts in. A question for someone else that hasn't gone out was only written: it is never counted as asked. */
+const didGroup = (op: S["OpView"]): string | undefined => (op.op === "question.add" && op.meta.unsent ? `questions_${op.meta.unsent}` : DID[op.op]);
+const DID_ORDER = ["actions_added", "actions_closed", "questions", "questions_waits", "questions_never", "notes", "recorded", "people", "projects", "drafts"];
 
 /** What the changes did, said as what they were: "Added 3 to-dos, Filed 1 note". Ops of a kind with no words here are
  * counted as "did N things", so nothing is left out. */
@@ -1102,13 +1117,15 @@ function didText(ops: S["OpView"][], t: T, tn: TN, own = false): string {
   const counts = new Map<string, number>();
   let other = 0;
   for (const op of ops) {
-    const group = DID[op.op];
+    // A question that waits for the person's yes was never put to anyone.
+    if (op.op === "question.add" && op.status === "held") continue;
+    const group = didGroup(op);
     if (group) counts.set(group, (counts.get(group) ?? 0) + 1);
     else other += 1;
   }
   const said = DID_ORDER.filter((g) => counts.has(g)).map((g) => tn(`changes.did_what.${g}`, counts.get(g)!));
   if (other) said.push(tn(own ? "changes.did_own" : "changes.did", other));
-  return said.join(t("changes.did_what.join"));
+  return said.length ? said.join(t("changes.did_what.join")) : t("changes.did_nothing");
 }
 
 /** The most things a change names one by one: more than this and the line counts them by kind. */
@@ -1118,9 +1135,8 @@ const NAMED_MOST = 4;
  * person by its title, so the line never hides which. Null when it has more than a few things, or one with no words of its own. */
 function namedText(ops: S["OpView"][], t: T, tn: TN): { did: string; held: string } | null {
   if (ops.length === 0 || ops.length > NAMED_MOST || ops.some((o) => !DID[o.op] || !o.title.trim())) return null;
-  const waits = (o: S["OpView"]) => o.status === "held" || o.ask?.status === "open";
-  const did = ops.filter((o) => !waits(o)).map((o) => t(`changes.named.${DID[o.op]}`, { title: firstLine(o.title) }));
-  const held = ops.filter(waits);
+  const did = ops.filter((o) => !opWaits(o)).map((o) => t(`changes.named.${didGroup(o)}`, { title: firstLine(o.title) }));
+  const held = ops.filter(opWaits);
   return {
     did: did.join(t("changes.did_what.join")),
     held: held.length === 1 ? t("changes.named.held", { title: firstLine(held[0].title) }) : held.length > 1 ? tn("changes.held", held.length) : "",
@@ -1135,11 +1151,12 @@ function subLine(item: S["ChangeItem"], t: T, tn: TN): string {
 
 function resultLine(item: S["ChangeItem"], t: T, tn: TN): string {
   const when = dayAndTime(item.created_at);
-  if (item.state === "queued" || item.state === "running") return t("changes.sub.waiting", { when });
-  if (item.dismissed) return t("changes.sub.dismissed", { when });
-  if (item.state === "needs_you" || item.state === "failed") return item.waiting ? t("changes.sub.stopped_why", { when, why: firstLine(item.waiting) }) : t("changes.sub.stopped", { when });
+  const key = (name: string) => `changes.sub.${name}${isQuestion(item) ? ".question" : ""}`;
+  if (item.state === "queued" || item.state === "running") return t(key("waiting"), { when });
+  if (item.dismissed) return t(wasAnswered(item) ? "changes.sub.answered.question" : key("dismissed"), { when });
+  if (item.state === "needs_you" || item.state === "failed") return item.waiting ? t(key("stopped_why"), { when, why: firstLine(item.waiting) }) : t(key("stopped"), { when });
   const ops = item.changeset?.ops ?? [];
-  const held = ops.filter((o) => o.status === "held" || o.ask?.status === "open").length;
+  const held = ops.filter(opWaits).length;
   const refused = ops.filter((o) => o.status === "refused").length;
   const applied = ops.filter((o) => o.status === "applied").length;
   // Every item refused: it says so. Some done and some not: it says how many of each.
@@ -1319,7 +1336,7 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
         <div className="title">{op.op === "fact" ? readable(factLine(op.title, op.meta.said_by, op.meta.said_by_you)) : aTodo ? itemWords : readable(itemWords)}</div>
         {heldWords && op.held && !history && (
           <div className="meta" data-effect="">
-            {t("queue.held.detail.will")}: {heldEffect(op.held, t)} {t("queue.held.stays")}
+            {t("queue.held.detail.will")}: {heldEffect(op.held, t, tn)} {t("queue.held.stays")}
           </div>
         )}
         {heldWords && op.held && ruleWords(op.held) && !history && (
@@ -1509,6 +1526,7 @@ function opLabel(op: S["OpView"], t: T, has: (key: string) => boolean, alone = f
   }
   // An entry of what was learned that the person brought back into use says so; any other edit says what it changed on its row.
   if (op.op === "record.edit" && op.meta.edited?.includes("kept_at")) return t("changes.record_edit_used");
+  if (op.op === "question.add" && op.meta.unsent && word === "op") return t("op.question.add.unsent");
   return t(`${word}.${op.op}`);
 }
 
@@ -1518,6 +1536,8 @@ function metaLine(op: S["OpView"], t: T, labelOf: (name: string) => string): str
   if (m.owners?.length) bits.push(m.owners.join(", "));
   if (m.to_send) bits.push(t("action.to_send"));
   if (m.to) bits.push(t("op.meta.to", { name: m.to }));
+  // A question that would only be made once the person says yes has nothing to send yet.
+  if (m.unsent && op.status !== "held") bits.push(t(`op.meta.unsent.${m.unsent}`));
   if (m.due) bits.push(t("op.meta.due", { date: day(m.due) }));
   // A project shows only when the item has one: no chip says "not in a project".
   if (op.op !== "note" && m.project) bits.push(m.project);

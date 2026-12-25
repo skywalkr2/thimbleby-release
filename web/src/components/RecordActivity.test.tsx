@@ -32,3 +32,25 @@ test("a change names every field it changed, in one entry", () => {
   expect(screen.getByText(/changed owners and due date on/i)).toBeInTheDocument();
   expect(document.querySelectorAll("[data-activity] li")).toHaveLength(2);
 });
+
+test("a question to someone is one they were asked only once it was sent; until then it was written and waits for the person to send (S-2673)", () => {
+  fakeApi({});
+  const question = (id: string, title: string, unsent: "waits" | null) => ({ id, title, to: "PER-2", to_name: "Casey Moor", status: unsent ? "open" : "sent", unsent });
+  const made = (id: string, name: string, unsent: "waits" | null) => ({ at: "2026-10-12T09:00:20Z", kind: "question", id, name, op: "question.add#0", fields: [], made: "added", actor: "assistant", by_assistant: true, unsent });
+  renderApp(
+    <RecordActivity
+      page={page({
+        kind: "person",
+        name: "Casey Moor",
+        open_questions: [question("Q-1", "Which paper?", "waits"), question("Q-2", "Which color?", null)] as never,
+        activity: [made("Q-1", "Which paper?", "waits"), made("Q-2", "Which color?", null)] as never,
+      })}
+    />,
+  );
+  const row = (title: string) => screen.getByRole("link", { name: title }).closest("li")!;
+  expect(row("Which paper?")).toHaveTextContent("for Casey Moor, waits in Follow-ups for you to send");
+  expect(row("Which color?")).toHaveTextContent("asked of Casey Moor");
+  const history = [...document.querySelectorAll("[data-activity] li")].map((li) => li.textContent);
+  expect(history.find((h) => h!.includes("Which paper?"))).toContain("Helper wrote the question Which paper?");
+  expect(history.find((h) => h!.includes("Which color?"))).toContain("Helper asked Which color?");
+});

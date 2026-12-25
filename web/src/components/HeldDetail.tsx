@@ -25,7 +25,7 @@ export type HeldLine = Pick<QueueLine, "changeset" | "op" | "held" | "request" |
 
 export function HeldDetail(props: { line: HeldLine }) {
   const { line } = props;
-  const { t, has } = useWords();
+  const { t, tn, has } = useWords();
   const one = useOneChange(line.request);
   const noteButton = useRef<HTMLButtonElement>(null);
   const answers = useHeldAnswers(line.changeset ?? "", line.op ?? 0, line.held ?? null, () => noteButton.current?.focus());
@@ -64,7 +64,7 @@ export function HeldDetail(props: { line: HeldLine }) {
   return (
     <HeldDecision
       label={heldTitle(ask, t)}
-      effect={heldEffect(ask, t)}
+      effect={heldEffect(ask, t, tn)}
       told={heldTold(ask, t)}
       quote={ask.quote}
       quotes={ask.quotes ?? undefined}

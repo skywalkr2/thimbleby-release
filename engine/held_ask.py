@@ -7,6 +7,7 @@ to look at. `of_outcome` is how a screen asks for a held step's question. Reads 
 from __future__ import annotations
 
 import re
+from dataclasses import asdict
 from typing import Any
 
 from engine import held_steps
@@ -44,8 +45,8 @@ def _text(record: Any) -> str:
 
 def _told(view: Any, people: Any, record: Any, cfg: Any = None) -> tuple[list[str], str | None]:
     """The people an action or question already reached, and the earliest day they were told. For an action, given the
-    config, exactly the people a note about it goes to (`endings.told_people`): never the person themself nor anyone
-    they only watch or report to."""
+    config, only the people who are told when it is dropped (`endings.told_people`): never the person themself nor
+    anyone they only watch or report to. Which of them a note can reach is `_notes`."""
     data = record.data
     if record.kind == "action":
         told = {
@@ -62,6 +63,14 @@ def _told(view: Any, people: Any, record: Any, cfg: Any = None) -> tuple[list[st
     if data.get("status") == "sent" or data.get("sent_at"):
         return [people.name(data["to"])], (day_text(data["sent_at"], zone_of(cfg)) if data.get("sent_at") else None)
     return [], None
+
+
+def _notes(view: Any, people: Any, action: Any, cfg: Any) -> dict[str, Any] | None:
+    """Who a note goes to when this action is dropped, and who has no address on file (`endings.drop_notes`)."""
+    from engine import endings
+
+    found = endings.drop_notes(view, cfg, people, [action]) if cfg is not None else None
+    return asdict(found) if found is not None else None
 
 
 def _ending(people: Any, found: Any, op: dict[str, Any], reporter: str | None) -> dict[str, Any]:
@@ -152,7 +161,7 @@ def describe(
     assistant rested it on). An ending of an action also says what the input says happened (see `_ending`);
     `reporter` is who said it. With `choice`, a close or a drop of an action is the one question "done by its owners, or
     no longer needed?" (`ask` is `ending`), whatever op the assistant proposed, and it carries `told` and `told_on` like
-    a drop. With `cfg`, `told` is exactly the people a note about the action goes to. With `contradiction`, a rule that
+    a drop. With `cfg`, `drop_notes` says who gets a note and who has no address. With `contradiction`, a rule that
     names the rules it contradicts is the question of which one wins: `item` is the new rule, `against` the words of
     each active rule it contradicts and `record` the first of them. With `organization` (the hold's `asks`), the
     question of whether the named organization is one already kept: `item` is the name and `choices` the candidates,
@@ -284,6 +293,7 @@ def _shaped(
             "item": _text(found),
             "told": told,
             "told_on": on,
+            "drop_notes": _notes(view, people, found, cfg),
             "quote": quote,
             **_ending(people, found, {"op": "action.close"}, reporter),
         }
@@ -413,7 +423,9 @@ def _shaped(
             return None
         told, on = _told(view, people, found, cfg)
         shown = {"ask": DROP, "item": _text(found), "told": told, "told_on": on, "quote": quote}
-        return shown | _ending(people, found, op, reporter) if kind == "action" else shown
+        if kind == "question":
+            return shown
+        return shown | {"drop_notes": _notes(view, people, found, cfg)} | _ending(people, found, op, reporter)
     return None
 
 

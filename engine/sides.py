@@ -1177,6 +1177,14 @@ def set_hours(ws: Any, store: Any, cfg: Any, side: str, hours: str, *, env: dict
     )
 
 
+def notes_on_removal(view: Any, cfg: Any, people: Any, project_id: str) -> Any:
+    """Who gets a note and who has no address on file when a side goes with everything under it
+    (`endings.notes_when_ended`): the same people `remove_with_work` drafts to."""
+    from engine import endings
+
+    return endings.notes_when_ended(view, cfg, people, [project_id, *_below(view, project_id)])
+
+
 def _below(view: Any, project_id: str) -> list[str]:
     """The ids of every project inside a project, however deep, each after the one it sits in."""
     projects = view.list("project")

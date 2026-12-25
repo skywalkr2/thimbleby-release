@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
+import { dropToast } from "../lib/drop-notes";
 import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { Actions } from "../ui/Actions";
@@ -19,10 +20,16 @@ export function NotShown(props: { list: List; read: number }) {
   if (items.length === 0) return null;
   const remove = (item: S["NotShownView"]) => {
     const reason = t("not_shown.remove_reason");
-    void act(
-      async () => ({ changeset: (item.kind === "action" ? await api.dropAction(item.id, reason) : await api.dropQuestion(item.id, reason)).changeset }),
-      (done) => ({ message: t(item.kind === "action" ? "toast.action_dropped" : "toast.question_dropped"), undo: () => api.undo(done.changeset) }),
-    );
+    if (item.kind === "action")
+      void act(
+        () => api.dropAction(item.id, reason),
+        (done) => ({ ...dropToast(done, t("toast.action_dropped"), (said) => t("toast.action_dropped_note", { notes: said }), { t, tn }), undo: () => api.undo(done.changeset) }),
+      );
+    else
+      void act(
+        () => api.dropQuestion(item.id, reason),
+        (done) => ({ message: t("toast.question_dropped"), undo: () => api.undo(done.changeset) }),
+      );
   };
   return (
     <div className="problem-note" role="status" data-not-shown={props.list}>

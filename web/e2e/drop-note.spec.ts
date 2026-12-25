@@ -1,4 +1,4 @@
-// Drop it and draft a note to them, then Undo, in the real app (S-0991). The drop applies at once and drafts one note that waits
+// Drop it and draft a note to them, then Undo, in the real app (S-0991, S-2673). The drop applies at once and drafts one note that waits
 // for the person's own approval; Undo brings the to-do back and takes the unsent note with it, edited or not, from the row's menu
 // and from the held line on Today. A note the person approved before the Undo is not taken back: the toast says it can still go
 // out and offers Withdraw it, which stops it. The server (`--drop-note`) has the stand-in channel for a plain mailbox, a person
@@ -138,4 +138,53 @@ test("an approved note stays after Undo, the toast says it can still go out, and
   await expectNoNote(page, s.guest.name);
   const delivered = ((await (await page.request.get("__e2e/drop-note")).json()) as { delivered: unknown[] }).delivered;
   expect(delivered, "nothing went out").toEqual([]);
+});
+
+// From the drop to the note in one press (S-2673): the toast that says a note is drafted has the button that opens it, beside Undo.
+test("the toast after a drop on Today names who gets the note and its button opens that note in Follow-ups, with Undo beside it", async ({ page }) => {
+  test.setTimeout(120_000);
+  const s = await seeded(page);
+  const queue = (await (await page.request.get("api/today/queue")).json()) as Array<{ kind: string; held?: { ask?: string; item: string; drop_notes?: { to: string[]; no_address: string[] } | null } }>;
+  const held = queue.find((l) => l.kind === "held" && l.held?.ask === "drop" && (l.held.drop_notes?.to ?? []).length > 0)?.held;
+  expect(held, "Today has a held drop of a to-do that reached someone with an address").toBeTruthy();
+  await openScreen(page, "today");
+  const line = page.getByRole("group", { name: `Drop '${held!.item}'?` });
+  await expect(line).toContainText(`A note to ${held!.drop_notes!.to.join(", ")} is drafted`, LOADED);
+  await line.getByRole("button", { name: DROP, exact: true }).click();
+  await expect(toast(page)).toContainText(`A note to ${held!.drop_notes!.to.join(", ")} is drafted, and goes only after you approve it.`, LOADED);
+  await expect(toast(page).getByRole("button", { name: "Undo" })).toBeVisible();
+  await toast(page).getByRole("button", { name: "Open the note" }).click();
+  // The note itself is open where it waits: its words name the to-do that was dropped.
+  await expect(page).toHaveURL(/#work\/followups/);
+  await expect(page.getByRole("region", { name: "What will go" })).toContainText(held!.item, LOADED);
+  // A pressed button closes its toast; the last change is still undone from the keyboard.
+  await page.keyboard.press("u");
+  await expect(toast(page)).toContainText("Undone.", LOADED);
+  await expectNoNote(page, s.guest.name);
+});
+
+test("a drop told to someone with no address on file promises no note, before the press and after it, and says to tell them yourself", async ({ page }) => {
+  test.setTimeout(120_000);
+  const s = await seeded(page);
+  const person = async () => ((await (await page.request.get("api/people")).json()) as Array<{ id: string; how_to_reach?: Record<string, string[]> }>).find((p) => p.id === s.guest.id);
+  const kept = (await person())?.how_to_reach ?? {};
+  expect((await page.request.post(`api/people/${s.guest.id}`, { data: { how_to_reach: {} } })).ok()).toBe(true);
+  try {
+    const menu = await findRow(page, s.row.text);
+    await menu.click();
+    await page.getByRole("menuitem", { name: "Drop", exact: true }).click();
+    const why = page.getByRole("textbox", { name: "Why isn't it needed?" });
+    await expect(why).toBeFocused(LOADED);
+    await why.fill("Handled another way");
+    await expect(page.getByText(`${s.guest.name} has no address on file, so tell them yourself.`)).toBeVisible();
+    await expect(page.getByRole("button", { name: DROP, exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Drop it", exact: true }).click();
+    await expect(toast(page)).toContainText(`Dropped. ${s.guest.name} has no address on file, so tell them yourself.`, LOADED);
+    await expect(toast(page).getByRole("button", { name: "Open the note" })).toHaveCount(0);
+    expect(await waiting(page)).toEqual([]);
+    await toast(page).getByRole("button", { name: "Undo" }).click();
+    await expect(toast(page)).toContainText("Undone.", LOADED);
+  } finally {
+    await page.request.post(`api/people/${s.guest.id}`, { data: { how_to_reach: kept } });
+  }
 });

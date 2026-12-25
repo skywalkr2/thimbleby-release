@@ -32,6 +32,7 @@ from engine.firm_due import firm_due
 from engine.meeting_guests import guests, window
 from engine.names import entry_parts
 from engine.projects import language_for
+from engine.question_sent import unsent
 
 _ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 
@@ -54,6 +55,8 @@ class Item:
     source: str | None = None
     quiet: int = 0
     since: date | None = None
+    #: For a question to them that hasn't gone out: how it stands (`question_sent.unsent`).
+    unsent: str | None = None
 
 
 @dataclass(frozen=True)
@@ -252,7 +255,9 @@ def open_with(
                 items.append(action_item(view, kind, record, today, here))
                 continue
             made = _made_on(view, "question", record.id, here)
-            items.append(Item(kind, "question", record.id, str(d["title"]), None, None, d.get("source"), 0, made))
+            items.append(
+                Item(kind, "question", record.id, str(d["title"]), None, None, d.get("source"), 0, made, unsent(d, pm))
+            )
         found[kind] = _order(items)
     return found
 

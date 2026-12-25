@@ -19,6 +19,7 @@ from api.schemas import (
     ChangeIn,
     ChangeRequested,
     DropDone,
+    DropNotesView,
     DroppedQuestionView,
     FoldIn,
     ListMergeIn,
@@ -109,7 +110,12 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         drafted = note_the_drops(store, cfg, done.changeset, [action_id])
         if drafted.changesets:
             events.wrote()
-        return DropDone(changeset=done.changeset, drafts=drafted.changesets, acts=drafted.acts)
+        return DropDone(
+            changeset=done.changeset,
+            drafts=drafted.changesets,
+            acts=drafted.acts,
+            notes=DropNotesView.of(drafted.notes(People(store, cfg))),
+        )
 
     @r.post("/not-mine/{kind}/{item_id}")
     def not_mine_to_track(kind: str, item_id: str, body: NotMineIn) -> NotMineDone:

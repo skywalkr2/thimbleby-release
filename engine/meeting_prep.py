@@ -828,7 +828,8 @@ def facts(
             ("The person promised them", one.promised_to),
             ("They promised the person", one.promised_by),
             ("They asked the person (a reply or an answer is owed)", one.asked_by),
-            ("The person asked them", one.asked_of),
+            ("The person asked them", [i for i in one.asked_of if not i.unsent]),
+            ("Questions written for them that the person hasn't sent yet", [i for i in one.asked_of if i.unsent]),
         )
         for label, items in groups:
             if items:

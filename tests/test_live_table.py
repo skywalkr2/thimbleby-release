@@ -60,6 +60,7 @@ LEFT_OUT: dict[tuple[str, str], str] = {
     ("setup", "changeset"): _FEW.format("engine/setup.py"),
     ("business", "request"): _FEW.format("engine/setup.py"),
     ("business", "action"): _FEW.format("engine/setup.py"),
+    ("business", "team"): "who gets a note when a side goes: the Remove question reads it again as it opens",
     ("stages/requests", "request"): _FEW.format("engine/stages.py"),
     **{("acts", kind): _CODES for kind in HOLDS_CODES},
     **{

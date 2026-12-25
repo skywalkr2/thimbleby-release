@@ -480,7 +480,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   if (kind === "person" && memory.data && !isSelf) {
     const first = person?.first_name || (page.data?.name ?? "").split(" ")[0] || "";
     for (const k of ["promised_to", "promised_by", "asked_by", "asked_of"] as const) {
-      for (const item of memory.data[k]) how.set(item.id, t(`person.rel.${k}`, { name: first }));
+      for (const item of memory.data[k]) how.set(item.id, t(item.unsent ? "person.rel.to_ask" : `person.rel.${k}`, { name: first }));
     }
     for (const a of page.data?.open_actions ?? []) {
       if (!how.has(a.id) && (a.owners ?? []).some((o) => o.includes(page.data?.name ?? "\u0000"))) how.set(a.id, t("person.rel.theirs", { name: first }));

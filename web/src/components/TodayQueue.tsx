@@ -5,6 +5,7 @@
 // that has the cursor, and under itself below that. The list holds still while the person is working in it: new lines
 // wait behind "N new · Show", and a line settled somewhere else stays in place until the person moves on.
 import { useReadiness } from "../lib/ai-ready";
+import { draftsNotes } from "../lib/drop-notes";
 import { newPress, stillWithTheLine } from "../lib/asked-focus";
 import { useAim } from "../lib/aim";
 import { narrowCameIn } from "../lib/came-in-window";
@@ -1198,7 +1199,8 @@ export function useLineTitle(): (line: QueueLine) => string {
         if (!(line.count === 1 && line.subject && !reviewParts(line).refusedOnly)) return reviewCount(line);
         // What the assistant did is said as done, never as an order: "<name> dropped 'X'". Under Decide it stays a question.
         const did = line.did;
-        return did && has(`queue.review.did.${did.op}`) ? t(`queue.review.did.${did.op}`, { item: did.item }) : line.subject;
+        const what = did && `queue.review.did.${did.op}${did.unsent ? ".unsent" : ""}`;
+        return did && what && has(what) ? t(what, { item: did.item }) : line.subject;
       }
       case "intake_review":
         return tn("queue.intake_review.title", intakeTotal(line), { source: midSentence(line.subject ?? line.source ?? "") });
@@ -1438,8 +1440,8 @@ function QueueRow(props: {
         return {
           pill: t("queue.pill.waiting"),
           tone: "warn",
-          meta: [heldEffect(ask, t), heldMeta(ask, t), what].filter(Boolean).join(" · "),
-          primary: { ...heldWords.primary, messages: ask.ask === "drop" && (ask.told ?? []).length > 0 },
+          meta: [heldEffect(ask, t, tn), heldMeta(ask, t), what].filter(Boolean).join(" · "),
+          primary: { ...heldWords.primary, messages: ask.ask === "drop" && draftsNotes(ask.drop_notes) },
           other: heldWords.other,
           menu: [
             ...heldWords.menu,
@@ -1532,6 +1534,7 @@ function QueueRow(props: {
       case "moved": {
         const after = line.after_move;
         const others = after?.others ?? [];
+        const toAsk = after?.to_ask ?? [];
         const open: MenuAction[] = [];
         if (after && props.handlers.onOpenRecord) open.push({ id: "meeting", label: t("queue.moved.open", { what: after.title }), run: () => props.handlers.onOpenRecord!(after.kind, after.record) });
         if (line.changeset) {
@@ -1543,7 +1546,8 @@ function QueueRow(props: {
           tone: "warn",
           meta: meta(
             after && t(after.by === "pm" ? "queue.moved.from_you" : "queue.moved.from_input"),
-            others.length > 0 && tn("queue.moved.others", others.length, { names: others.join(", ") }),
+            others.length > 0 && t("queue.moved.others", { names: others.join(", ") }),
+            toAsk.length > 0 && t("queue.moved.to_ask", { names: toAsk.join(", ") }),
           ),
           primary: { label: t("queue.act.look_closer") },
           menu: open,

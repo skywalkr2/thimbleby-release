@@ -316,9 +316,10 @@ test.describe.serial("journeys", () => {
         .toBe(true);
       await page.getByRole("link", { name: /^What .+ did/ }).first().click();
       // The change just handed in is the one that was not listed before.
-      // Choosing the line shows the whole change in the detail pane beside the list, which is what the steps read.
+      // Choosing the line shows the whole change in the detail pane beside the list, which is what the steps read. It is finished,
+      // or says it needs the person when something in it waits for them.
       const fresh = known.filter(Boolean).map((id) => `:not([data-choice="${id}"])`).join("");
-      const line = page.getByRole("main").locator(`[data-row-list] > li[data-row]${fresh}`).filter({ has: page.locator("[data-state-mark]", { hasText: /^\s*(New|Done|Saved)\s*$/ }) }).first();
+      const line = page.getByRole("main").locator(`[data-row-list] > li[data-row]${fresh}`).filter({ has: page.locator("[data-state-mark]", { hasText: /^\s*(New|Done|Saved|Needs you)\s*$/ }) }).first();
       await expect(line).toBeVisible({ timeout: 30_000 });
       const expander = line.locator("[data-expander]").first();
       if ((await expander.getAttribute("aria-expanded")) !== "true") await expander.click();

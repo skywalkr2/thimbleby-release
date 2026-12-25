@@ -181,7 +181,7 @@ function Unknown(props: { rows: S["KnowsUnknown"][] }) {
             meta={
               q ? (
                 <>
-                  {t("knows.unknown.asked", { name: q.to_name, day: monthDay(q.asked_on) })}:{" "}
+                  {q.unsent ? t("knows.unknown.to_ask", { name: q.to_name }) : t("knows.unknown.asked", { name: q.to_name, day: monthDay(q.asked_on) })}:{" "}
                   <a href={viewHref(recordView("question", q.id))}>{q.title}</a>
                 </>
               ) : undefined

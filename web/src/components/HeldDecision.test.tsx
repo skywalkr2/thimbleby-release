@@ -22,7 +22,7 @@ const KINDS: Array<S["HeldAsk"]> = [
   { ask: "date", item: "Send the proofs", value: "2026-10-22", from_value: "2026-10-20", quote: "push it to Thursday" },
   { ask: "owner", item: "Send the proofs", to_name: "Ana Example", quote: "Ana has it" },
   { ask: "routing", item: "Send the proofs", to_name: "Print run", quote: "that is for print" },
-  { ask: "drop", item: "Send the proofs", told: ["Ana Example"], told_on: "2026-10-10", quote: "forget it" },
+  { ask: "drop", item: "Send the proofs", told: ["Ana Example"], drop_notes: { to: ["Ana Example"], no_address: [] }, told_on: "2026-10-10", quote: "forget it" },
   { ask: "move", item: "Send the proofs", value: "2026-10-23", quote: "later this week" },
   { ask: "part", item: "Send the proofs", quote: "that is part of the launch" },
   { ask: "ending", item: "Launch reading", owners: ["Ana Example"], quote: "we are done" },

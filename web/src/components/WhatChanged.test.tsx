@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
@@ -275,7 +275,8 @@ test("a who-is question is answered in the detail, with the same choice its line
   try {
     renderApp(<WhatChanged />);
     const pane = await findPane();
-    expect(await within(pane).findByText("Needs you")).toBeInTheDocument();
+    // The change and the item in it both say so.
+    expect(await within(pane).findAllByText("Needs you")).toHaveLength(2);
     expect(within(pane).getByText("Send spine options")).toBeInTheDocument();
     expect(within(pane).getByText("proof copies will ship on November 5", { exact: false })).toBeInTheDocument();
     // The question is answered here: nothing sends the person to Today to act, and nothing is sent until they choose.
@@ -332,7 +333,77 @@ test("a change's line says what was done, as what it was, not as a count of thin
   item.changeset!.ops = [op(0, "action.add"), op(1, "action.add"), op(2, "action.add"), op(3, "note"), op(4, "question.add", "held"), op(5, "some.other.kind")];
   fakeApi({ "GET changes": () => [item] });
   renderApp(<WhatChanged />);
-  expect(await screen.findByText(/Added 3 to-dos, Asked 1 question, Filed 1 note, Helper did 1 thing/)).toBeInTheDocument();
+  expect(await screen.findByText(/Added 3 to-dos, Filed 1 note, Helper did 1 thing, 1 waits for you/)).toBeInTheDocument();
+});
+
+test("a question for someone else is written until it is sent, and asked once it is; one to the person is asked (S-2673)", async () => {
+  const base = change("REQ-8");
+  const question = (index: number, title: string, meta: Partial<S["OpView"]["meta"]>): S["OpView"] => ({
+    ...base.changeset!.ops[0], index, op: "question.add", status: "applied", group: `op${index}`, title, meta: { owners: [], ...meta },
+  });
+  const row = async (op: S["OpView"]) => {
+    const item = change("REQ-8");
+    item.changeset!.ops = [op];
+    fakeApi({ "GET changes": () => [item] });
+    renderApp(<WhatChanged />);
+    const pane = await findPane();
+    const text = document.body.textContent ?? "";
+    expect(pane).toBeInTheDocument();
+    cleanup();
+    return text;
+  };
+  const waiting = await row(question(0, "Is the proof on time?", { to: "Casey Moor", unsent: "waits" }));
+  expect(waiting).toContain("Wrote “Is the proof on time?” for you to send");
+  expect(waiting).toContain("Wrote a question");
+  expect(waiting).toContain("to Casey Moor · waits in Follow-ups for you to send");
+  expect(waiting).not.toMatch(/Asked “|Asked a question/);
+  const never = await row(question(0, "Is the proof on time?", { to: "Casey Moor", unsent: "never" }));
+  expect(never).toContain("never sent");
+  expect(never).not.toMatch(/Asked “|Asked a question|waits in Follow-ups/);
+  for (const meta of [{ to: "Casey Moor" }, {}]) {
+    const asked = await row(question(0, "Is the proof on time?", meta));
+    expect(asked).toContain("Asked “Is the proof on time?”");
+    expect(asked).not.toMatch(/for you to send|never sent/);
+  }
+});
+
+test("a row with something in it that waits for the person says it needs them, never Done (S-2673)", async () => {
+  const item = change("REQ-8", { state: "done", review: undefined, title: { kind: "email", person_name: "Casey Moor", topic: "The proof" } as S["ItemTitle"] });
+  item.changeset!.ops = [{ ...item.changeset!.ops[0], status: "undone", ask: { id: "Q-9", status: "open", about: "owner", name: null, options: [] } }];
+  fakeApi({ "GET changes": () => [item] });
+  renderApp(<WhatChanged />);
+  await findPane();
+  expect(screen.getAllByText("Needs you").length).toBeGreaterThan(0);
+  expect(screen.queryByText("Done")).toBeNull();
+});
+
+test("what the person asked the assistant is their question, which they asked and closed, not a note they dismissed (S-2673)", async () => {
+  const item = change("REQ-8", { state: "done", dismissed: true, changeset: undefined, note: "What is due on Friday?", title: { kind: "question", topic: "What is due on Friday?" } as S["ItemTitle"] });
+  fakeApi({ "GET changes": () => [item] });
+  renderApp(<WhatChanged />);
+  await findPane();
+  expect(screen.getAllByText(/You asked · What is due on Friday\?/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/^Asked .* · you closed it$/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Closed").length).toBeGreaterThan(0);
+  expect(screen.queryByText(/Your note|dismissed/i)).toBeNull();
+});
+
+test("a question the assistant answered says so and that the person read it, never that they closed it (S-2673)", async () => {
+  const item = change("REQ-8", { state: "done", dismissed: true, note: "What is due on Friday?", title: { kind: "question", topic: "What is due on Friday?" } as S["ItemTitle"] });
+  fakeApi({ "GET changes": () => [item] });
+  renderApp(<WhatChanged />);
+  await findPane();
+  expect(screen.getAllByText(/^Asked .* · you read the answer$/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Answered").length).toBeGreaterThan(0);
+  expect(screen.queryByText(/closed/i)).toBeNull();
+});
+
+test("a change made on a screen shows no note of the person's, since they wrote none (S-2673)", async () => {
+  const item = change("REQ-8", { state: "done", own: true, note: "Moved the day on a screen", title: { kind: "screen", topic: "Changed on screen" } as S["ItemTitle"] });
+  fakeApi({ "GET changes": () => [item] });
+  renderApp(<WhatChanged />);
+  await findPane();
+  expect(screen.queryByText("Your note")).toBeNull();
 });
 
 function noteChange(project: string | null, side_name: string | null = null): S["ChangeItem"] {
@@ -982,7 +1053,7 @@ function heldDrop(): S["ChangeItem"] {
       evidence: { quote: "the seating plan is no longer needed" },
       record: { kind: "action", id: "ACT-5" },
       ask: null,
-      held: { ask: "drop", item: "Confirm the seating plan", record: "ACT-5", owners: ["Robin Sample"], told: ["Casey Moor", "Robin Sample"], told_on: "2026-10-10", quote: "the seating plan is no longer needed" },
+      held: { ask: "drop", item: "Confirm the seating plan", record: "ACT-5", owners: ["Robin Sample"], told: ["Casey Moor", "Robin Sample"], drop_notes: { to: ["Casey Moor", "Robin Sample"], no_address: [] }, told_on: "2026-10-10", quote: "the seating plan is no longer needed" },
     },
   ];
   return item;

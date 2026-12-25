@@ -48,7 +48,7 @@ const FULL = knows({
     { id: "ROUTE-2", topic: "Legal", who: "Dara Keene", negative: true, look_up: "the style sheet" },
   ],
   unknown: [
-    { kind: "term", field: null, term: "Folio", entry: "GLOSS-3", question: { id: "Q-1", title: "What does folio mean here?", to: "PER-1", to_name: "Robin Sample", status: "open", asked_on: "2026-10-12" } },
+    { kind: "term", field: null, term: "Folio", entry: "GLOSS-3", question: { id: "Q-1", title: "What does folio mean here?", to: "PER-1", to_name: "Robin Sample", status: "sent", asked_on: "2026-10-12" } },
   ],
 });
 
@@ -183,6 +183,14 @@ test("what is still unknown lists only what a question was asked about, with who
   expect(within(rows[0]).getByRole("link", { name: "What does folio mean here?" })).toHaveAttribute("href", expect.stringContaining("question"));
   expect(rows[0]).toHaveTextContent("Asked Robin Sample on Oct 12");
   expect(unknown.textContent).not.toContain("Nobody has been asked");
+});
+
+test("a question about it that hasn't gone out is said to wait in Follow-ups, not as asked (S-2673)", async () => {
+  const [row] = FULL.unknown ?? [];
+  show({ ...FULL, unknown: [{ ...row, question: { ...row.question!, status: "open", unsent: "waits" } }] });
+  const unknown = await section("Still unknown");
+  expect(unknown).toHaveTextContent("A question for Robin Sample waits in Follow-ups for you to send");
+  expect(unknown).not.toHaveTextContent("Asked Robin Sample");
 });
 
 test("a project nothing is known about shows no empty part, only one line that says so and who reads it", async () => {

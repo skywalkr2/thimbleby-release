@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type S } from "../lib/api";
 import { useReviewTime } from "../lib/review-time";
 import { useKnowledgeActs } from "../lib/knowledge-acts";
-import { itemsOf, reachWords, sectionsOf, seenWords, usedWords, type Item } from "../lib/knowledge";
+import { isLearned, itemsOf, reachWords, sectionsOf, seenWords, usedWords, type Item } from "../lib/knowledge";
 import { outsideMark } from "../lib/outside-mark";
 import { useReachNames } from "../lib/reach";
 import { useSettingEdits } from "../lib/use-setting-edits";
@@ -56,6 +56,8 @@ export function Knowledge(props: { onOpenReview: () => void }) {
   const failed = entriesFailure.failed || rulesFailure.failed;
   const loading = entries.isPending || rules.isPending;
   const plainWords = settings.item("language.known_terms");
+  // What the person said in their own words, and what came with the app or an add-on, was not learned.
+  const learned = all.some(isLearned);
   // Nothing at all: no lesson, rule, word or past entry, no answer about a document, and none of the person's plain words.
   const empty =
     all.length === 0 && !documents.data?.length && !(plainWords && Array.isArray(plainWords.value) && plainWords.value.length > 0);
@@ -78,8 +80,8 @@ export function Knowledge(props: { onOpenReview: () => void }) {
     <section ref={page} className="panel-section" aria-labelledby="knowledge-title">
       <PageHeader id="knowledge-title" headingRef={heading} focusable title={t("knowledge.title")} />
       <p className={styles.intro}>{t("knowledge.intro")}</p>
-      {/* The page leads with what has been learned, even when nothing has, and the rules to look over are always reachable with their count. */}
-      {!failed && !loading && empty && (
+      {/* The page leads with what has been learned, and says so when nothing has, whatever else is followed; and the rules to look over are always reachable with their count. */}
+      {!failed && !loading && !learned && (
         <section className={styles.part} aria-labelledby="knowledge-learned">
           <h2 id="knowledge-learned">{t("knowledge.learned.title")}</h2>
           <p className={styles.quiet}>{t("knowledge.nothing_yet")}</p>

@@ -3526,6 +3526,22 @@
           "op": {
             "title": "Op",
             "type": "string"
+          },
+          "unsent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waits",
+                  "never"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For the making of a question to someone else that hasn't gone out, as in `OpMeta.unsent`.",
+            "title": "Unsent"
           }
         },
         "required": [
@@ -3641,7 +3657,7 @@
         "type": "object"
       },
       "AfterMove": {
-        "description": "The move a question (or a group of them) came after (design 7.7): the record that moved, by its own name, the day\nit moved to and whether that is earlier than where it was. `others` names the people the same follow-on run asked\nquestions of; those wait in Follow-ups.",
+        "description": "The move a question (or a group of them) came after (design 7.7): the record that moved, by its own name, the day\nit moved to and whether that is earlier than where it was. `others` names the people the same follow-on run asked\nquestions of, and `to_ask` those it wrote a question for that the person hasn't sent yet; both are in Follow-ups.",
         "properties": {
           "by": {
             "description": "Whether the person or the assistant (from an input) moved it.",
@@ -3729,6 +3745,13 @@
             ],
             "description": "The day it moved to, YYYY-MM-DD.",
             "title": "To"
+          },
+          "to_ask": {
+            "items": {
+              "type": "string"
+            },
+            "title": "To Ask",
+            "type": "array"
           }
         },
         "required": [
@@ -14019,6 +14042,17 @@
             },
             "title": "Drafts",
             "type": "array"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DropNotesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who a note was drafted to and who has no address on file; none when nobody had been told."
           }
         },
         "required": [
@@ -14045,6 +14079,17 @@
             },
             "title": "Changesets",
             "type": "array"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DropNotesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who a note was drafted to and who has no address on file; none when nobody had been told."
           }
         },
         "required": [
@@ -14052,6 +14097,31 @@
           "acts"
         ],
         "title": "DropNoteDone",
+        "type": "object"
+      },
+      "DropNotesView": {
+        "description": "The people told about work that is dropped, as shown. `to` gets a note, drafted to wait for the person's yes;\n`no_address` has no address on file, so no note can be drafted and the person tells them themselves. The same rule\nfills it before the drop and after it.",
+        "properties": {
+          "no_address": {
+            "items": {
+              "type": "string"
+            },
+            "title": "No Address",
+            "type": "array"
+          },
+          "to": {
+            "items": {
+              "type": "string"
+            },
+            "title": "To",
+            "type": "array"
+          }
+        },
+        "required": [
+          "to",
+          "no_address"
+        ],
+        "title": "DropNotesView",
         "type": "object"
       },
       "DroppedQuestionView": {
@@ -16789,6 +16859,17 @@
             "description": "For a row the person put off (in Later): the signal that holds it, which POST /api/suggestions/not-now/{signal}/undo takes back so it is chased again at once.",
             "title": "Deferral Signal"
           },
+          "drop_notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DropNotesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The people it reached (told or chased): who gets a note when it is dropped and who has no address on file. None when nobody."
+          },
           "due": {
             "anyOf": [
               {
@@ -17154,14 +17235,6 @@
               }
             ],
             "title": "Told Days"
-          },
-          "told_names": {
-            "description": "The people it reached (told or chased), as shown: who dropping it tells. Empty when nobody.",
-            "items": {
-              "type": "string"
-            },
-            "title": "Told Names",
-            "type": "array"
           },
           "version": {
             "anyOf": [
@@ -20323,6 +20396,17 @@
             "description": "For a way to reach someone (`contact`): what the detail is, such as phone or address.",
             "title": "Detail Kind"
           },
+          "drop_notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DropNotesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a drop or an ending of an action people were told about: who gets a note when it is dropped and who has no address on file. None when nobody, and for a question."
+          },
           "due_words": {
             "anyOf": [
               {
@@ -21692,12 +21776,13 @@
         "description": "An item's title in parts (design 7.14); the screen puts them into words: \"{kind} from {person} \u00b7 {topic}\".",
         "properties": {
           "kind": {
-            "description": "email, calendar or change (another watched item); note: the person's own words; screen: a change the person made on a screen (setting something up, an edit), worded by what it did; answer: the words typed to answer a question; pasted: someone else's words handed in; task: work the app started.",
+            "description": "email, calendar or change (another watched item); note: the person's own words; question: what the person put to the assistant; screen: a change the person made on a screen (setting something up, an edit), worded by what it did; answer: the words typed to answer a question; pasted: someone else's words handed in; task: work the app started.",
             "enum": [
               "email",
               "calendar",
               "change",
               "note",
+              "question",
               "screen",
               "answer",
               "pasted",
@@ -22607,7 +22692,7 @@
         "properties": {
           "asked_on": {
             "default": "",
-            "description": "The day it was asked, as YYYY-MM-DD.",
+            "description": "The day it was asked, or written when it hasn't gone out, as YYYY-MM-DD.",
             "title": "Asked On",
             "type": "string"
           },
@@ -22634,6 +22719,22 @@
           "to_name": {
             "title": "To Name",
             "type": "string"
+          },
+          "unsent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waits",
+                  "never"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a question to someone else that hasn't gone out, as in `OpMeta.unsent`.",
+            "title": "Unsent"
           }
         },
         "required": [
@@ -26496,6 +26597,22 @@
             "description": "For an action: its owner, other than the person, hasn't been told about it yet (design 6.10).",
             "title": "To Send"
           },
+          "unsent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waits",
+                  "never"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a question to someone other than the person that hasn't gone out: waits (written, in Follow-ups for the person to send) or never (dropped or taken back unsent). None once it was sent, and for any other op.",
+            "title": "Unsent"
+          },
           "value": {
             "title": "Value"
           }
@@ -26771,6 +26888,17 @@
               }
             ]
           },
+          "drop_notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DropNotesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The people it reached (told or chased): who gets a note when it is dropped and who has no address on file. None when nobody."
+          },
           "due": {
             "anyOf": [
               {
@@ -27026,14 +27154,6 @@
             "title": "To Send",
             "type": "boolean"
           },
-          "told_names": {
-            "description": "The people it reached (told or chased), as shown: who dropping it tells. Empty when nobody.",
-            "items": {
-              "type": "string"
-            },
-            "title": "Told Names",
-            "type": "array"
-          },
           "untouched_days": {
             "anyOf": [
               {
@@ -27150,6 +27270,22 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "unsent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waits",
+                  "never"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a question to them that hasn't gone out, as in `OpMeta.unsent`.",
+            "title": "Unsent"
           }
         },
         "required": [
@@ -27295,6 +27431,22 @@
               }
             ],
             "title": "To Name"
+          },
+          "unsent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waits",
+                  "never"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a question to someone else that hasn't gone out, as in `OpMeta.unsent`.",
+            "title": "Unsent"
           }
         },
         "required": [
@@ -31815,7 +31967,7 @@
         "type": "object"
       },
       "ProjectEndingDone": {
-        "description": "POST /api/changesets/{id}/ops/{index}/project-ending, and POST /api/sides/{project}/remove: `changeset` is the\nending (or the removal that ended the side's projects). When it was confirmed and\ndropped items that reached people, `drafts` are the changes that drafted one note to each person told (`names`),\n`acts` the notes, each waiting in Waiting to go out for the person's yes; Undo takes the drafts and the ending back\ntogether. All are empty when the project was kept or nobody had been told.",
+        "description": "POST /api/changesets/{id}/ops/{index}/project-ending, and POST /api/sides/{project}/remove: `changeset` is the\nending (or the removal that ended the side's projects). When it was confirmed and\ndropped items that reached people, `drafts` are the changes that drafted one note to each person it could (`notes`),\n`acts` the notes, each waiting in Waiting to go out for the person's yes; Undo takes the drafts and the ending back\ntogether. All are empty when the project was kept or nobody had been told.",
         "properties": {
           "acts": {
             "items": {
@@ -31843,19 +31995,22 @@
             "title": "Drafts",
             "type": "array"
           },
-          "names": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Names",
-            "type": "array"
+          "notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DropNotesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who a note was drafted to and who has no address on file; none when nobody had been told."
           }
         },
         "required": [
           "changeset",
           "drafts",
-          "acts",
-          "names"
+          "acts"
         ],
         "title": "ProjectEndingDone",
         "type": "object"
@@ -31897,6 +32052,17 @@
       "ProjectEndingView": {
         "description": "A project ending that waits for the person (design 6.7): the open `items` it would drop, each of which the person\ncan keep, and what add-ons' records `left_open` on the project whichever way it goes.",
         "properties": {
+          "drop_notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DropNotesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who gets one note, waiting for the person's yes, about the items they were told about that are dropped, and who has no address on file. None when nobody was told about any of them."
+          },
           "index": {
             "description": "The held op that ends the project.",
             "title": "Index",
@@ -31923,14 +32089,6 @@
           "project_name": {
             "title": "Project Name",
             "type": "string"
-          },
-          "told_names": {
-            "description": "The people told about any of the items, as shown: who gets one note, waiting for the person's yes, about the items they were told about that are dropped. Empty when nobody.",
-            "items": {
-              "type": "string"
-            },
-            "title": "Told Names",
-            "type": "array"
           }
         },
         "required": [
@@ -34929,6 +35087,17 @@
             "description": "For a work_draft line: the version of the to-do's text the assistant wrote that waits.",
             "title": "Draft"
           },
+          "drop_notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DropNotesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a line about one action: the people it reached (told or chased): who gets a note when it is dropped and who has no address on file. None when nobody."
+          },
           "due": {
             "anyOf": [
               {
@@ -36264,14 +36433,6 @@
               }
             ],
             "description": "The input the line is about."
-          },
-          "told_names": {
-            "description": "For a line about one action: the people it reached (told or chased), as shown, who dropping it tells. Empty when nobody.",
-            "items": {
-              "type": "string"
-            },
-            "title": "Told Names",
-            "type": "array"
           },
           "travel_minutes": {
             "anyOf": [
@@ -38628,6 +38789,22 @@
           "op": {
             "title": "Op",
             "type": "string"
+          },
+          "unsent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waits",
+                  "never"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a question to someone else that hasn't gone out, as in `OpMeta.unsent`.",
+            "title": "Unsent"
           }
         },
         "required": [
@@ -42872,6 +43049,17 @@
       "SideView": {
         "description": "One side of the person's work beside their own life: the id of its top project, what it is and its name.",
         "properties": {
+          "drop_notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DropNotesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the side is removed with everything under it: who gets a note about a to-do they were told about, and who has no address on file. None when nobody was told about any of them."
+          },
           "filed": {
             "default": 0,
             "description": "How many people, items and other records are filed under the side or the projects inside it, so the screen never says there is nothing under it while something is.",

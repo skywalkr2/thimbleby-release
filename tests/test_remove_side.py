@@ -101,15 +101,22 @@ def test_ending_with_the_business_drafts_one_note_to_each_person_told_and_undo_t
         tx.update(
             "person", who, {"how_to_reach": {"email": "told.person@example.com"}}, _PM, read_version=found.version
         )
+        # Told as well, with no address on file: no note can be drafted to them, so they are named as having none.
+        other = tx.create("person", {"full_name": "Sam Roe"}, _PM).id
         for action in told:
             found = tx.get("action", action)
-            tx.update("action", action, {"told": {who: "2026-10-01"}}, _PM, read_version=found.version)
+            reached = {who: "2026-10-01", other: "2026-10-01"}
+            tx.update("action", action, {"told": reached}, _PM, read_version=found.version)
+    expected = {"to": ["Pat Doe"], "no_address": ["Sam Roe"]}
+    (listed,) = (s for s in c.get("/api/setup/business").json()["sides"] if s["project"] == side)
+    assert listed["drop_notes"] == expected, "the question before the removal names the same people"
     questions = {q.id for q in store.read().list("question")}
     done = _remove(c, side, "end")
     assert done.status_code == 200, done.text
     body = done.json()
     (act_id,) = body["acts"]
-    assert len(body["drafts"]) == 1 and len(body["names"]) == 1, "one note to the one person, however many to-dos"
+    assert len(body["drafts"]) == 1, "one note to the one person with an address, however many to-dos"
+    assert body["notes"] == expected
     assert {q.id for q in store.read().list("question")} == questions, "no copyable line"
     shown = c.get(f"/api/acts/{act_id}").json()
     assert shown["status"] == "draft"
@@ -132,7 +139,7 @@ def test_moving_to_personal_drafts_no_note_even_for_a_told_to_do(tmp_path):
         found = tx.get("action", todos[0])
         tx.update("action", todos[0], {"told": {who: "2026-10-01"}}, _PM, read_version=found.version)
     body = _remove(c, side, "personal").json()
-    assert body["drafts"] == [] and body["acts"] == [] and body["names"] == []
+    assert body["drafts"] == [] and body["acts"] == [] and body["notes"] is None
 
 
 def test_a_job_is_removed_the_same_way_and_the_other_sides_stay_in_order(tmp_path):

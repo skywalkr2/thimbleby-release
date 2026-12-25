@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import UTC
 from typing import Any
 
-from engine import area_readers, areas
+from engine import area_readers, areas, question_sent
 from engine.config import Config
 from engine.facts import told_words
 from engine.knowledge_section import (
@@ -149,7 +149,9 @@ def _routing(view: Any, chain: list[str]) -> list[dict[str, Any]]:
     return rows
 
 
-def _question_for(view: Any, project_id: str, term: str, here: Any = None) -> dict[str, Any] | None:
+def _question_for(
+    view: Any, project_id: str, term: str, here: Any = None, pm: str | None = None
+) -> dict[str, Any] | None:
     """The oldest open or sent question about this project that uses the term, with who it was asked of."""
     asked = [
         q
@@ -160,17 +162,19 @@ def _question_for(view: Any, project_id: str, term: str, here: Any = None) -> di
     ]
     if not asked:
         return None
-    return _asked(view, min(asked, key=_key), here)
+    return _asked(view, min(asked, key=_key), here, pm)
 
 
 def _asked_on(view: Any, q: Any, here: Any = None) -> str:
-    """The day a question was asked: the day it was made."""
+    """The day a question went out; the day it was made for one that has no such day."""
+    if q.data.get("sent_at"):
+        return day_text(q.data["sent_at"], here or UTC)
     first = next(iter(view.ledger(kind="question", record_id=q.id)), None)
     return day_text(first["at"], here or UTC) if first is not None else ""
 
 
-def _asked(view: Any, q: Any, here: Any = None) -> dict[str, Any]:
-    """A question as the unknown list shows it: who it was asked of and the day it was asked."""
+def _asked(view: Any, q: Any, here: Any = None, pm: str | None = None) -> dict[str, Any]:
+    """A question as the unknown list shows it: who it is for, the day it was made and whether it has gone out."""
     person = view.get("person", q.data["to"], include_deleted=True)
     return {
         "id": q.id,
@@ -178,6 +182,7 @@ def _asked(view: Any, q: Any, here: Any = None) -> dict[str, Any]:
         "to": q.data["to"],
         "to_name": person.data["full_name"] if person is not None else q.data["to"],
         "status": q.data["status"],
+        "unsent": question_sent.unsent(q.data, pm),
         "asked_on": _asked_on(view, q, here),
     }
 
@@ -211,8 +216,8 @@ def knows(view: Any, project_id: str, cfg: Config) -> dict[str, Any] | None:
     if project is None:
         return None
     chain = with_ancestors(view, [project_id])
-    here = zone_of(cfg)
-    facts = _facts(view, project_id, chain, here, cfg.workspace.user.person, cfg)
+    here, pm = zone_of(cfg), cfg.workspace.user.person
+    facts = _facts(view, project_id, chain, here, pm, cfg)
     text = _words(view, project_id, facts)
     glossary = _terms(view, project_id, chain, text, kinds=("active",))
     unknown_terms = [
@@ -224,7 +229,7 @@ def knows(view: Any, project_id: str, cfg: Config) -> dict[str, Any] | None:
     # shown (design 6.8).
     unknown: list[dict[str, Any]] = []
     for e in unknown_terms:
-        asked = _question_for(view, project_id, e.data["term"], here)
+        asked = _question_for(view, project_id, e.data["term"], here, pm)
         if asked is not None:
             unknown.append({"kind": "term", "field": None, "term": e.data["term"], "entry": e.id, "question": asked})
     listed = {u["term"].lower() for u in unknown}
@@ -238,7 +243,7 @@ def knows(view: Any, project_id: str, cfg: Config) -> dict[str, Any] | None:
         ):
             listed.add(term.lower())
             unknown.append(
-                {"kind": "term", "field": None, "term": term, "entry": None, "question": _asked(view, q, here)}
+                {"kind": "term", "field": None, "term": term, "entry": None, "question": _asked(view, q, here, pm)}
             )
     return {
         "id": project_id,

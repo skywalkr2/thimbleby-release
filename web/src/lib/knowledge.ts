@@ -92,6 +92,11 @@ export function itemsOf(entries: S["KnowledgeView"][], rules: S["RuleView"][]): 
   return found.filter((i) => i.status !== "proposed").sort((a, b) => (a.learnedAt === b.learnedAt ? b.id.localeCompare(a.id) : a.learnedAt < b.learnedAt ? 1 : -1));
 }
 
+/** Whether the assistant learned it: worked out from what came in or from a correction. What the person said in their own words, and
+ * what came with the app, an add-on or a file, is followed but was not learned. */
+export const isLearned = (item: Item): boolean =>
+  (item.activated !== null && item.activated !== "person_note") || item.learnedFrom === "input" || item.learnedFrom === "assistant";
+
 /** Which kind of work a rule or lesson is limited to decides its group; one place for all of it. */
 const GROUP_OF_TASK: Record<string, Group> = {
   notes: "filed",

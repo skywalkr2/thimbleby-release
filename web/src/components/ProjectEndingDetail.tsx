@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../lib/api";
 import { useAct } from "../lib/act";
+import { dropToast, notesWords } from "../lib/drop-notes";
 import type { QueueLine } from "../lib/today";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
@@ -24,7 +25,7 @@ export function ProjectEndingDetail(props: { line: QueueLine }) {
   if (ending.isPending) return <Skeleton />;
   if (!ending.data) return <p className="hint">{t("queue.detail.gone")}</p>;
   const view = ending.data;
-  const told = view.told_names ?? [];
+  const notes = notesWords(view.drop_notes, "before", { t, tn });
   const toggle = (i: number, on: boolean) => {
     const next = new Set(kept);
     if (on) next.add(i);
@@ -36,7 +37,7 @@ export function ProjectEndingDetail(props: { line: QueueLine }) {
     void act(
       () => api.chooseProjectEnding(cs, index, { end: true, keep: [...kept] }),
       (done) => ({
-        message: done.acts.length > 0 ? t("project_ending.ended_note", { project: view.project_name, names: done.names.join(", ") }) : t("project_ending.ended", { project: view.project_name }),
+        ...dropToast(done, t("project_ending.ended", { project: view.project_name }), (said) => t("project_ending.ended_note", { project: view.project_name, notes: said }), { t, tn }),
         undo: () => api.undo(cs),
       }),
     );
@@ -55,7 +56,7 @@ export function ProjectEndingDetail(props: { line: QueueLine }) {
       {view.items.length > 0 && (
         <>
           <p className="hint">{t("project_ending.intro")}</p>
-          {told.length > 0 && <p className="hint">{t("project_ending.tell", { names: told.join(", ") })}</p>}
+          {notes && <p className="hint">{t("project_ending.tell", { notes })}</p>}
           <label className="check-line">
             <input type="checkbox" checked={all} onChange={(e) => setKept(e.target.checked ? new Set(view.items.map((i) => i.index)) : new Set())} />
             <span>{t("project_ending.keep_all")}</span>

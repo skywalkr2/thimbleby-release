@@ -187,6 +187,15 @@ def test_the_day_a_hold_ends_is_the_day_where_the_person_is(env, monkeypatch):
     assert "; on hold until 2099-03-01; owner " in line(env, "orchard pond")
 
 
+def test_a_question_for_someone_else_is_not_asked_of_them_until_it_is_sent(env):
+    _ws, cfg, store = env
+    other = next(p.id for p in store.read().list("person") if p.id != cfg.workspace.user.person)
+    written = make(store, "question", to=other, title="Who keeps the glacier lantern?", status="open")
+    assert "; not sent yet; for " in line(env, "glacier lantern") and "asked" not in line(env, "glacier lantern")
+    change(store, "question", written, status="sent", sent_at="2026-10-20T09:00:00+00:00")
+    assert "; asked, no answer yet; asked of " in line(env, "glacier lantern")
+
+
 def test_a_question_says_it_was_answered_and_a_meeting_says_it_was_called_off(env):
     ws, cfg, store = env
     asked = make(store, "question", to=cfg.workspace.user.person, title="Who keeps the glacier lantern?", status="sent")
