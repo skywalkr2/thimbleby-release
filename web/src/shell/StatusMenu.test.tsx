@@ -605,6 +605,18 @@ test("the popover holds what was checked: how many connections were read and whe
 const account = (id: string, address: string, over: Partial<S["WatchSourceView"]> = {}) =>
   source({ id, label: `Inbox, ${address}`, account: address, account_state: "signed_in", last: tried("ok"), read_at: "2026-10-13T10:00:00Z", ...over });
 
+test("older mail that waits for the person's choice has the way to make it right under the line that says so", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }), {
+    "GET watch": () => [account("a", "alex@example.com", { older_waits: true })],
+  });
+  const dialog = await open(user);
+  await within(dialog).findByText("alex@example.com: older mail waits for your choice of how far back to read");
+  const way = within(dialog).getByRole("link", { name: "Open Connections" });
+  expect(way).toHaveAttribute("href", expect.stringContaining("settings/connections"));
+  expect(dialog.querySelector("[data-coverage-rows]")!.nextElementSibling).toBe(way);
+});
+
 test("one failing account is one row naming its address in the popover, and the chip counts it: 1 account needs you", async () => {
   const user = userEvent.setup();
   show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }), {

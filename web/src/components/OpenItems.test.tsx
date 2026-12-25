@@ -383,7 +383,7 @@ test("a question that came back open because the answer points at something not 
   stop();
 });
 
-test("a question waiting on you is answered in its row: a box and Send answer, no trip to Today (S-1329)", async () => {
+test("a question waiting on you is answered in its row: a box and Save answer, no trip to Today (S-1329)", async () => {
   const user = userEvent.setup();
   const calls = api({ "POST questions/Q-2/answer": () => ({ ok: "Q-2", request: null }) });
   renderApp(<OpenItems />);
@@ -395,9 +395,9 @@ test("a question waiting on you is answered in its row: a box and Send answer, n
   await user.click(within(yours).getByRole("button", { name: "Answer" }));
   expect(window.location.hash).toBe("");
   const box = within(yours).getByRole("textbox", { name: "Your answer" });
-  expect(within(yours).getByRole("button", { name: "Send answer" })).toBeDisabled();
+  expect(within(yours).getByRole("button", { name: "Save answer" })).toBeDisabled();
   await user.type(box, "Yes, go ahead");
-  await user.click(within(yours).getByRole("button", { name: "Send answer" }));
+  await user.click(within(yours).getByRole("button", { name: "Save answer" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-2/answer")?.body).toEqual({ text: "Yes, go ahead" }));
 });
 
@@ -442,8 +442,8 @@ async function pressedTwice({ list, tab, open, save, route }: { list: string; ta
 test("Save their answer pressed twice hands the reply in once (S-2021)", () =>
   pressedTwice({ list: "Questions you asked", tab: /^Asked by you/, open: "Write down their answer", save: "Save their answer", route: "POST questions/Q-1/reply" }));
 
-test("Send answer pressed twice hands the answer in once (S-2021)", () =>
-  pressedTwice({ list: "Open questions", tab: /Questions/, open: "Answer", save: "Send answer", route: "POST questions/Q-2/answer" }));
+test("Save answer pressed twice hands the answer in once (S-2021)", () =>
+  pressedTwice({ list: "Open questions", tab: /Questions/, open: "Answer", save: "Save answer", route: "POST questions/Q-2/answer" }));
 
 test("project, person and state each narrow the list, from lists to pick from", async () => {
   const user = userEvent.setup();

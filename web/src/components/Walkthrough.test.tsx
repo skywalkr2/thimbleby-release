@@ -3377,7 +3377,7 @@ describe("Mail and calendar", () => {
     expect(within(pat).getByText("Until you pick one, its mail and calendar go to no side.")).toBeInTheDocument();
     // Neither account shows a pick, so the step can't go on past them.
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
-    expect(screen.getByText("Say what each account is for to go on (2 still to say), or skip this step.")).toBeInTheDocument();
+    expect(screen.getByText("Say what each account is for to go on (2 still to say), or choose “I'll say later”.")).toBeInTheDocument();
   });
 
   test("a confirmed I'll say later is still confirmed when the step is opened again after Back and Continue (H4-08)", async () => {
@@ -3810,7 +3810,7 @@ describe("Mail and calendar", () => {
     expect(within(rows).getAllByRole("listitem")).toHaveLength(1);
     expect(rows).toHaveTextContent("Your inbox and the mail you sent");
     expect(within(rows).getAllByRole("button", { name: /^Remove / })).toHaveLength(1);
-    expect(await screen.findByText("Say what ada@example.com is for to go on, or skip this step.")).toBeInTheDocument();
+    expect(await screen.findByText("Say what ada@example.com is for to go on, or choose “I'll say later”.")).toBeInTheDocument();
     expect(screen.queryByText(/mailbox-1/)).toBeNull();
   });
 

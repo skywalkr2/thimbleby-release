@@ -70,8 +70,9 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
     for (const text of texts) expect(text).not.toMatch(INTERNAL);
     await expect(page.getByRole("main").getByRole("button", { name: /^(Keep|Looks good)/ })).toHaveCount(0);
     await expect(page.getByText(/waiting for your OK/i)).toHaveCount(0);
-    // "From outside · not instructions" is said once for a list, not on every row.
-    await expect(page.getByText("From outside · not instructions")).toHaveCount(1);
+    // Only the one from outside says so, on its own row: the mark never stands over the person's own words.
+    expect(texts.filter((text) => text.includes("From outside"))).toHaveLength(1);
+    expect(texts.find((text) => text.includes("From outside"))).toContain("Alerts like this about the website are work");
     // A row's words are on screen whole, never cut.
     const cut = await rows.first().evaluate((li) => [...li.querySelectorAll("*")].filter((el) => el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== "visible").length);
     expect(cut).toBe(0);

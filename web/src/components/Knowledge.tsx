@@ -9,6 +9,7 @@ import { ApiError, api, type S } from "../lib/api";
 import { useReviewTime } from "../lib/review-time";
 import { useKnowledgeActs } from "../lib/knowledge-acts";
 import { itemsOf, reachWords, sectionsOf, seenWords, usedWords, type Item } from "../lib/knowledge";
+import { outsideMark } from "../lib/outside-mark";
 import { useReachNames } from "../lib/reach";
 import { useSettingEdits } from "../lib/use-setting-edits";
 import { useWords } from "../lib/wording";
@@ -59,17 +60,19 @@ export function Knowledge(props: { onOpenReview: () => void }) {
   const empty =
     all.length === 0 && !documents.data?.length && !(plainWords && Array.isArray(plainWords.value) && plainWords.value.length > 0);
   const shown = (item: Item) => ({ item, now, words, reach: reachWords(item.scope, reach.names, words), projects: reach.projectList, onActed: () => setActed((n) => n + 1) });
-  // "From outside · not instructions" is said once for a list, not on every row.
-  const list = (items: Item[], label: string, as: "follows" | "idle" | "retired" | "setAside") => (
-    <>
-      {items.some((i) => i.untrusted) && <p className={styles.quiet}>{t("knowledge.outside")}</p>}
-      <ul className={styles.list} aria-label={label}>
-        {items.map((item) => (
-          <KnowledgeRow key={item.id} {...shown(item)} as={as} />
-        ))}
-      </ul>
-    </>
-  );
+  const list = (items: Item[], label: string, as: "follows" | "idle" | "retired" | "setAside") => {
+    const mark = outsideMark(items.map((i) => i.untrusted));
+    return (
+      <>
+        {mark === "list" && <p className={styles.quiet}>{t("knowledge.outside")}</p>}
+        <ul className={styles.list} aria-label={label}>
+          {items.map((item) => (
+            <KnowledgeRow key={item.id} {...shown(item)} as={as} marked={mark === "rows" && item.untrusted} />
+          ))}
+        </ul>
+      </>
+    );
+  };
 
   return (
     <section ref={page} className="panel-section" aria-labelledby="knowledge-title">
@@ -155,6 +158,8 @@ export function Knowledge(props: { onOpenReview: () => void }) {
 function KnowledgeRow(props: {
   item: Item;
   as: "follows" | "idle" | "retired" | "setAside";
+  /** The row itself says it came from outside, because others in its list didn't. */
+  marked: boolean;
   now: Date;
   words: ReturnType<typeof useWords>;
   reach: string;
@@ -175,6 +180,7 @@ function KnowledgeRow(props: {
     props.as === "retired" ? t("knowledge.status.retired") : "",
     props.as === "setAside" ? t("knowledge.status.set_aside") : "",
     t(`knowledge.from.${item.learnedFrom}`),
+    props.marked ? t("knowledge.outside.row") : "",
     seenWords(item, props.words),
     item.enforced ? t("knowledge.enforced") : "",
     props.reach,

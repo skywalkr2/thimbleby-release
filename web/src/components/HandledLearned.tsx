@@ -6,6 +6,7 @@ import { useId, useRef } from "react";
 import { api, type S } from "../lib/api";
 import { useKnowledgeActs } from "../lib/knowledge-acts";
 import { learnedLine } from "../lib/knowledge";
+import { outsideMark } from "../lib/outside-mark";
 import { useReadable } from "../lib/readable";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
@@ -25,14 +26,14 @@ export function HandledLearned() {
   const page = useRef<HTMLDetailsElement>(null);
   const items: S["KnowledgeView"][] = found.data?.items ?? [];
   if (items.length === 0) return null;
-  const outside = items.some((i) => i.trust === "untrusted");
+  const mark = outsideMark(items.map((i) => i.trust === "untrusted"));
   return (
     <details ref={page} className="more-options" data-learned-today="">
       <summary id={`${id}-title`}>
         {tn("handled.learned.count", items.length)}
       </summary>
       <p className="hint">{t("handled.learned.hint")}</p>
-      {outside && <p className={styles.quiet}>{t("knowledge.outside")}</p>}
+      {mark === "list" && <p className={styles.quiet}>{t("knowledge.outside")}</p>}
       <ul className={styles.list} aria-label={t("handled.learned.list")}>
         {items.map((item) => {
           const line = learnedLine(
@@ -50,6 +51,7 @@ export function HandledLearned() {
               key={item.id}
               data-learned-today-row={item.id}
               title={readable(line)}
+              meta={mark === "rows" && item.trust === "untrusted" ? t("knowledge.outside.row") : undefined}
               primary={
                 <Button
                   size="sm"

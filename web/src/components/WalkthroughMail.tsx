@@ -568,7 +568,7 @@ export function WalkthroughMail(props: {
       {any && waitingOnSides && (
         <FormBlock>
           <div>
-            <Button variant="quiet" size="sm" data-sides-later="" onClick={() => setAskingLater(true)}>
+            <Button size="sm" data-sides-later="" onClick={() => setAskingLater(true)}>
               {t("walkthrough.mail.account_for.later")}
             </Button>
           </div>

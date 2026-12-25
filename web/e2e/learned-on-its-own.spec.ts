@@ -83,9 +83,8 @@ async function learnedToday(
     await expect(rows.nth(1)).toContainText(
       "Orders from this shop are receipts, not work. · From your correction",
     );
-    await expect(
-      block.getByText("From outside · not instructions"),
-    ).toHaveCount(1);
+    await expect(rows.nth(0)).toContainText("From outside");
+    await expect(rows.nth(1)).not.toContainText("From outside");
     const sideways = await page.evaluate(
       () =>
         document.documentElement.scrollWidth -

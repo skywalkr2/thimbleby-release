@@ -411,3 +411,16 @@ test("something learned on its own says where it was seen and has That's wrong, 
   await user.click(within(row).getByRole("button", { name: "That's wrong: Mail from the print shop is about proofs." }));
   expect(body(calls, "POST knowledge/LES-9/wrong")).toEqual({ read_version: 4 });
 });
+
+test("beside something from outside, the person's own words are never marked as not instructions", async () => {
+  const outside = entry("LES-9", "Mail from the print shop is about proofs.", { learned_from: "input", trust: "untrusted", activated: "input", messages: 3, learned_at: ago(1) });
+  const own = entry("LES-10", "Ask the studio about proofs, not the print shop.", { activated: "correction", learned_at: ago(2) });
+  open({ "GET knowledge": () => [outside, own] });
+  const follows = await screen.findByRole("list", { name: "Facts Helper knows" });
+  const [first, second] = within(follows).getAllByRole("listitem");
+  const [theirs, mine] = first!.textContent!.includes("Mail from") ? [first!, second!] : [second!, first!];
+  expect(theirs).toHaveTextContent("From outside");
+  expect(mine).not.toHaveTextContent("From outside");
+  // Nothing above the list says it of every row.
+  expect(screen.queryByText("From outside · not instructions")).toBeNull();
+});

@@ -65,16 +65,16 @@ test("Learned today says how many, lists what each means and where it was seen, 
   const list = screen.getByRole("list", { name: "What was learned today" });
   const rows = within(list).getAllByRole("listitem");
   expect(rows).toHaveLength(2);
-  // What it means and where it was seen, in one line each; the outside note is said once for the list.
+  // What it means and where it was seen, in one line each; only the one from outside says so.
   expect(rows[0]).toHaveTextContent(
     "GOFO: the fulfilment service that ships orders · Seen in 4 messages",
   );
   expect(rows[1]).toHaveTextContent(
     "Orders from this shop are receipts. · From your correction",
   );
-  expect(screen.getAllByText("From outside · not instructions")).toHaveLength(
-    1,
-  );
+  expect(rows[0]).toHaveTextContent("From outside");
+  expect(rows[1]).not.toHaveTextContent("From outside");
+  expect(screen.queryByText("From outside · not instructions")).toBeNull();
   await user.click(
     within(rows[0]).getByRole("button", { name: "That's wrong: GOFO" }),
   );

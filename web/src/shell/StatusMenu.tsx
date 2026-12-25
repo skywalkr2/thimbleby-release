@@ -326,17 +326,18 @@ export function StatusMenu(props: {
                   </p>
                 )}
                 <CoverageRows without={["unread"]} className={`${styles.full} ${styles.coverageRows}`} />
+                {/* Where older mail waits for the person's choice, the way to it stands right under the lines that say so. */}
+                {(!found.complete || found.read.some((s) => s.older_waits && !s.from_now_on)) && (
+                  <ButtonLink size="sm" href={viewHref(settingsView("connections"))} onClick={() => close()}>
+                    {t("status.connections_open")}
+                  </ButtonLink>
+                )}
                 {accounts.length > 0 && (
                   <RowList className={`${styles.full} ${styles.accounts}`} aria-label={t("account.list")} data-accounts="">
                     {[...needing, ...accounts.filter((a) => a.need === null)].map((account) => (
                       <AccountRow key={account.key} account={account} />
                     ))}
                   </RowList>
-                )}
-                {!found.complete && (
-                  <ButtonLink size="sm" href={viewHref(settingsView("connections"))} onClick={() => close()}>
-                    {t("status.connections_open")}
-                  </ButtonLink>
                 )}
               </li>
             )}
