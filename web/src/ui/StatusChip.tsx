@@ -18,7 +18,7 @@ export function StatusChip(props: StatusChipProps) {
     <AriaButton {...rest} className={[styles.chip, tone === "warn" ? styles.warn : "", tone === "danger" ? styles.danger : "", className ?? ""].filter(Boolean).join(" ")} data-tone={tone} data-busy={busy ? "" : undefined}>
       <span className={styles.head}>
         <span className={busy ? styles.ring : styles.dot} aria-hidden="true" data-working={busy ? "" : undefined} />
-        <span className={styles.word}>{children}</span>
+        <span className={styles.word} data-status-word="">{children}</span>
       </span>
     </AriaButton>
   );

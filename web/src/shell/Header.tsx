@@ -288,8 +288,8 @@ export function Header(props: {
       )}
       {!props.narrow && (
         <div className={styles.end}>
-          <Button variant="secondary" icon="plus" onClick={props.onHandIn}>
-            {t("handin.open")}
+          <Button variant="secondary" icon="plus" title={t("handin.open")} onClick={props.onHandIn}>
+            <span className={styles.handInText}>{t("handin.open")}</span>
           </Button>
           <MenuButton groups={helpGroups} trigger={<IconButton icon="help" label={t("header.help")} data-feedback-button="" />} />
         </div>

@@ -43,14 +43,23 @@
 }
 
 @media (max-width: 1023px) {
-  .ask { min-width: 40px; flex: 1 1 40px; }
+  .ask { min-width: 96px; flex: 1 10 96px; }
+  /* The search field is never drawn over "Filter by side": the keycap goes, so its words have the room. */
+  .ask [data-key-hint] { display: none; }
+  .ask input { width: 100%; min-width: 0; }
   .spacer { flex: 1 1 0; }
   /* The gaps narrow as on a phone, so the longest status word and a wide font still leave every control inside the window. */
   .header { gap: var(--space-2); }
   /* With no Ask field to give up width, the name does. */
   .brand { flex: 0 1 auto; }
-  /* The status chip keeps its whole word; the name above gives up room before it does. */
-  .status { flex: none; }
+  /* The status chip gives up room after the name above: a long state ("Backup waiting for your answer") is cut with an
+     ellipsis, its full words staying its name and its popover, so no control is covered or pushed out of the window. */
+  .brand { flex-shrink: 10000; }
+  .status { flex: 0 1 auto; min-width: 88px; }
+}
+/* In half a window the hand-in button keeps its icon and its name for screen readers, and its words are not drawn. */
+@media (max-width: 859.98px) {
+  .handInText { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 /* On the narrowest phones a wider font can leave no room for the whole status word, so it is cut with an ellipsis (its
    full words stay its name and its popover) and the menu button stays inside the window. */

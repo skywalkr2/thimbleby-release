@@ -54,6 +54,37 @@ test.describe("The icon rail and Filter by side (S-1655)", () => {
     }
   });
 
+  // Half a window beside another program: the search field, the side filter, the status and the buttons each keep a place of
+  // their own, also under a long state. The chip's words are set on the page, since they are the longest the app has.
+  test("in half a window no control in the header covers another, and Filter by side still names the side picked", async ({ page }) => {
+    for (const width of [1023, 960, 860, 859, 820, 768, 700, 640]) {
+      await page.setViewportSize({ width, height: 800 });
+      await openScreen(page, "today");
+      await expect(control(page)).toBeVisible(LOADED);
+      const header = page.getByRole("banner");
+      for (const long of [false, true]) {
+        const status = header.getByRole("button", { name: /^App status: / });
+        if (long) await status.locator("[data-status-word]").evaluate((el) => (el.textContent = "Backup waiting for your answer"));
+        const controls = {
+          "the search field": header.getByRole("searchbox"),
+          "the side filter": control(page),
+          "the status": status,
+          "Hand something in": header.getByRole("button", { name: "Hand something in" }),
+          Help: header.getByRole("button", { name: "Help" }),
+          "the person's menu": header.getByRole("button", { name: /^Menu for / }),
+        };
+        const boxes = await Promise.all(Object.entries(controls).map(async ([name, c]) => ({ name, box: (await c.boundingBox())! })));
+        for (const [i, a] of boxes.entries()) {
+          expect(a.box.x + a.box.width, `${a.name} inside a ${width}px window`).toBeLessThanOrEqual(width);
+          const b = boxes[i + 1];
+          if (b) expect(a.box.x + a.box.width, `${a.name} ends before ${b.name} at ${width}px${long ? " under a long state" : ""}`).toBeLessThanOrEqual(b.box.x + 0.5);
+        }
+        const side = control(page).locator("[data-side-current]");
+        expect((await side.boundingBox())!.width, `the side's name at ${width}px`).toBeGreaterThanOrEqual(20);
+      }
+    }
+  });
+
   test("the rail's icons are 44px targets, one is marked as the open page by more than color, and each has its name", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 800 });
     await openScreen(page, "today");
