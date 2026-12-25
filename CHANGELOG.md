@@ -3,7 +3,7 @@
 Each version has one section, headed `## <version> (<date>)`. A release's notes are its section. Until the version is
 tagged its heading says `(unreleased)`; the date is set to the tag's day in the commit that is tagged.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-25)
 
 The first alpha. It is for people who want to try it and say what is wrong: expect rough edges, and keep your own copies of
 anything you cannot lose. The installers are not signed yet, so macOS and Windows will show a warning the first time you
@@ -21,8 +21,8 @@ What you can do now:
 - **See what needs you on Today.** Each line starts with what to do. The assistant reads what you hand in (notes,
   minutes, messages, files, and mail and calendar through an add-on) and proposes actions with owners and dates,
   questions for people, facts and notes.
-- **Review the assistant's work.** Keep a proposal, change it, send it back with a note, or undo it. The assistant learns
-  from each correction, and what it learned is listed for you to keep or drop.
+- **Review the assistant's work.** Change what it did, send it back with a note, or undo it. The assistant learns from
+  each correction, and what it learned is listed so you can take out anything that's wrong.
 - **Send nothing by accident.** Messages, pages and files wait under Follow-ups until you approve exactly what will go. By
   default you copy a message and send it from your own mail or chat.
 - **Keep a schedule.** The Schedule shows meetings and what is due by day, week, month or on a timeline, with days off and

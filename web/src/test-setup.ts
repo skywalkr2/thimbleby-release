@@ -47,6 +47,21 @@ beforeEach(() => {
 // What one test saved was not saved by the person in the next.
 beforeEach(() => void answeredWrites.entries.splice(0));
 
+// A drawer still open as a test ends steps the browser back a moment later. jsdom drops that step when the next test adds an entry of its
+// own, and what waited for it could then put an old address over a page opened up to half a second later. So the step is let through first.
+// The timer is the real one, whatever clock a test left behind.
+const realTimer = window.setTimeout.bind(window);
+const stepsBack = () => (window.history.state as { backCloses?: number } | null)?.backCloses !== undefined;
+beforeEach(async () => {
+  if (!stepsBack()) return;
+  await new Promise<void>((done) => {
+    window.addEventListener("popstate", () => realTimer(done, 0), { once: true });
+    realTimer(done, 600);
+  });
+  // What the step was waited for with runs one turn after it.
+  await new Promise<void>((done) => realTimer(done, 0));
+});
+
 // And an editor one test left open is not open in the next.
 beforeEach(() => closeEveryEditor());
 
