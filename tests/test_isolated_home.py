@@ -25,9 +25,10 @@ def test_no_place_a_test_resolves_by_default_is_under_the_real_home(_isolated_ho
     for system in ("Windows",) if WINDOWS else ("Linux", "Darwin"):
         place = Path(app_dirs(system, os.environ, Path.home(), "thimbleby").data)
         assert place.is_relative_to(_isolated_home)
-    assert not Path(addons.default_folder()).is_relative_to(REAL_HOME)
-    found = cli.last_workspace()
-    assert found is None or not found.is_relative_to(REAL_HOME)
+    # A temporary folder can itself be under the real home, as it is on Windows.
+    temporary = _isolated_home.parent
+    for found in (Path(addons.default_folder()), cli.last_workspace()):
+        assert found is None or found.is_relative_to(temporary) or not found.is_relative_to(REAL_HOME)
 
 
 def test_the_deployments_overrides_do_not_reach_a_test():

@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.files import read_bytes
-from engine.state_file import write_beside
+from engine.state_file import put_in_place, write_beside
 from engine.storage import StoreError
 
 #: The folder inside the private folder that holds the copies handed to the computer's programs.
@@ -126,7 +126,7 @@ def _put(path: Path, data: bytes) -> None:
     part = path.with_name(f".{os.getpid()}.{threading.get_ident()}{PART}")
     try:
         part.write_bytes(data)
-        part.replace(path)
+        put_in_place(part, path)
     except BaseException:
         with contextlib.suppress(OSError):
             part.unlink(missing_ok=True)

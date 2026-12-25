@@ -2,6 +2,7 @@
 asked from outside, and a system that ends the app or can't draw its window."""
 
 import errno
+import os
 import socket
 import threading
 from datetime import UTC, datetime, timedelta
@@ -297,16 +298,17 @@ def test_leftovers_that_can_not_all_be_moved_are_put_back(tmp_path, monkeypatch)
     root.mkdir()
     for name in ("a", "b"):
         (root / name).write_text(name, encoding="utf-8")
-    real, moved = Path.rename, []
+    real, moved, stuck = os.replace, [], []
 
-    def rename(self, target):
-        if len(moved) == 1:
-            moved.append("refused")
+    def replace(source, target):
+        if len(moved) == 1 and not stuck:
+            stuck.append(source)
+        if source in stuck:  # in use for as long as the move tries
             raise PermissionError("in use")
-        moved.append(self.name)
-        return real(self, target)
+        moved.append(source)
+        return real(source, target)
 
-    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr(os, "replace", replace)
     with pytest.raises(PermissionError):
         startup_recovery.set_aside(root)
     assert {p.name for p in root.iterdir()} == {"a", "b"}

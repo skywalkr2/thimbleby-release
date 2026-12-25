@@ -68,6 +68,8 @@ extend-exclude = ["docs", "workspaces", "tests/workspaces"]
 select = ["E", "F", "I", "B", "UP", "SIM"]
 
 [tool.pytest.ini_options]
+# A test still running after this many seconds writes where it stands, and goes on: a stuck run then names its cause.
+faulthandler_timeout = 240
 testpaths = ["tests"]
 addopts = "-q -n auto"  # parallel (pytest-xdist); add -n0 to run one test with a debugger or print output
 # A full run makes several gigabytes of throwaway workspaces: keep only the failed tests' ones, from the last run.

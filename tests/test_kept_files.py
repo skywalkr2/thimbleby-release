@@ -297,7 +297,7 @@ def test_a_copy_is_never_left_half_written(env, monkeypatch):
         raise OSError(28, "No space left on device")
 
     with monkeypatch.context() as patched:
-        patched.setattr("pathlib.Path.replace", full)
+        patched.setattr("os.replace", full)
         with pytest.raises(OSError):
             opener(env, kept.id)
     assert list((ws.private_dir / kept_files.FOLDER / kept.id).iterdir()) == []

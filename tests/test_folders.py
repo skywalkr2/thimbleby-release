@@ -81,6 +81,16 @@ def test_the_app_removes_folders_only_through_the_one_place():
     assert around == []
 
 
+def test_the_app_puts_files_in_place_only_through_the_one_place_that_waits_for_a_reader():
+    """`put_in_place` in `engine/state_file.py`; a workspace folder's own rename says what to do when it is refused."""
+    around = []
+    for path, node in [*calls("engine"), *calls("api")]:
+        by_system = isinstance(node.func.value, ast.Name) and node.func.value.id == "os"
+        if node.func.attr in ("replace", "rename") and (by_system or (len(node.args) == 1 and not node.keywords)):
+            around.append(path)
+    assert set(around) <= {"engine/state_file.py", "engine/folder_rename.py"}
+
+
 @pytest.mark.parametrize("folder", ["engine", "api", "plugins", "deploy", "tests"])
 def test_every_file_read_or_written_as_text_names_its_encoding(folder):
     """Left out, it is the computer's own, which on Windows is not the one these files are in."""

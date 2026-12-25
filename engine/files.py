@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from engine.config import Config
 from engine.plain_errors import reason_of
+from engine.state_file import put_in_place
 from engine.storage import Store, Stored, StoreError, WriteContext
 
 
@@ -202,7 +203,7 @@ def store_blob(store: Store, data: bytes) -> str:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.part")  # one name per writer
         tmp.write_bytes(data)
-        tmp.replace(path)
+        put_in_place(tmp, path)
     return digest
 
 

@@ -427,35 +427,76 @@ def _applescript_text(text: str) -> str:
 
 
 def press_script(label: str, starts: bool = False) -> str:
-    """AppleScript that presses the first button or link in the app's window whose name (or, for a web page's
-    control, its description) is `label`, or starts with it; it says "pressed" or "not found". A press through the
-    system's accessibility is a press by the person to the page, not a script's click."""
+    """AppleScript that presses the first button or link in the app's windows whose name, title or (for a web page's
+    control) description is `label`, or starts with it; it says "pressed" or "not found" with what it saw. A press
+    through the system's accessibility is a press by the person to the page, not a script's click. The parts are walked
+    one level at a time, since a list of everything in the window leaves out the page, which another process draws."""
     test = "starts with" if starts else "is"
     wanted = _applescript_text(label)
-    return f"""tell application "System Events" to tell process "{PROCESS_NAME}"
-  set frontmost to true
-  set seen to ""
-  repeat with found in (entire contents of window 1)
+    return f"""global seen, trouble, counted
+set seen to ""
+set trouble to ""
+set counted to 0
+
+on nameOf(thePart, whichName)
+  tell application "System Events"
     try
-      if role of found is in {{"AXButton", "AXLink"}} then
-        set said to ""
-        try
-          set said to (name of found) as text
-        end try
-        set told to ""
-        try
-          set told to (description of found) as text
-        end try
-        if said {test} {wanted} or told {test} {wanted} then
-          perform action "AXPress" of found
-          return "pressed"
-        end if
-        set seen to seen & said & told & " | "
-      end if
+      if whichName is 1 then set theWords to name of thePart
+      if whichName is 2 then set theWords to description of thePart
+      if whichName is 3 then set theWords to title of thePart
+      if theWords is not missing value then return theWords as text
     end try
+  end tell
+  return ""
+end nameOf
+
+on walk(thePart, theDepth)
+  global seen, trouble, counted
+  set counted to counted + 1
+  if theDepth > 60 then return false
+  set theRole to ""
+  set theParts to {{}}
+  tell application "System Events"
+    try
+      set theRole to (role of thePart) as text
+    on error theReason
+      set trouble to trouble & "role: " & theReason & "; "
+    end try
+  end tell
+  if theRole is "AXButton" or theRole is "AXLink" then
+    repeat with whichName from 1 to 3
+      set theWords to my nameOf(thePart, whichName)
+      if theWords {test} {wanted} then
+        tell application "System Events" to perform action "AXPress" of thePart
+        return true
+      end if
+      if theWords is not "" then set seen to seen & theWords & " | "
+    end repeat
+  end if
+  tell application "System Events"
+    try
+      set theParts to UI elements of thePart
+    on error theReason
+      set trouble to trouble & theRole & " parts: " & theReason & "; "
+    end try
+  end tell
+  repeat with thisPart in theParts
+    if my walk(contents of thisPart, theDepth + 1) then return true
   end repeat
-  return "not found; on the screen: " & seen
+  return false
+end walk
+
+tell application "System Events" to tell process "{PROCESS_NAME}"
+  set frontmost to true
+  set theWindows to windows
+  set theTitles to name of windows
 end tell
+repeat with thisPart in theWindows
+  if my walk(contents of thisPart, 0) then return "pressed"
+end repeat
+set AppleScript's text item delimiters to ", "
+set summary to "not found; windows: " & (count of theWindows) & " (" & (theTitles as text) & "); parts: " & counted
+return summary & "; on the screen: " & seen & "; trouble: " & trouble
 """
 
 
@@ -517,6 +558,7 @@ def copy_in_window(app: str, pictures: Path, port: int = 8800) -> None:
         subprocess.run(["pbcopy"], input=CLIPBOARD_BEFORE.encode("utf-8"), check=True)
         # The link's name goes on with what it counts ("Follow-ups, 1 follow-up to send"). The one person's message is
         # open when the screen is.
+        capture(system, pictures / "copy-window.png")
         press("Follow-ups", starts=True)
         capture(system, pictures / "copy-message-open.png")
         press("Copy message")

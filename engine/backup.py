@@ -158,7 +158,7 @@ def set_aside_unusable(config_dir: Path) -> list[str]:
         kept, n = path.with_name(f"{path.name}.set-aside"), 2
         while kept.exists():
             kept, n = path.with_name(f"{path.name}.set-aside-{n}"), n + 1
-        path.rename(kept)
+        put_in_place(path, kept)
         key = "routes.restore_settings_kept_aside" if keys else "routes.restore_settings_file_kept_aside"
         said_of.append(said(key, file=path.name, keys=", ".join(keys), kept=kept.name))
     return said_of

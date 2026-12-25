@@ -1141,6 +1141,17 @@ def test_the_copy_run_seeds_a_message_to_copy_and_judges_the_clipboard_against_i
     assert "runner.os == 'macOS'" in step["if"]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="only a Mac reads AppleScript")
+@pytest.mark.parametrize("starts", [True, False])
+def test_the_script_that_presses_a_control_can_be_read_by_the_mac(tmp_path, starts):
+    import session_check
+
+    script = session_check.press_script('Say "hi" \\ now', starts=starts)
+    made = ["osacompile", "-o", str(tmp_path / "press.scpt"), "-e", script]
+    done = subprocess.run(made, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+
+
 def test_the_failure_paths_run_after_every_normal_check_once_the_installer_is_kept_and_keep_their_pictures():
     """S-1673: the failure-path steps come after the update and low-end checks, each runs whatever failed before it
     once the installer is kept, and their pictures are kept even when one fails."""

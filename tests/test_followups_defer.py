@@ -387,6 +387,7 @@ def test_defer_through_the_route_holds_the_item_on_todays_nudge_and_follow_ups_u
 # ---- The "To send" row seen on Later in the put-off journey: where it comes from ----
 
 
+@pytest.mark.usefixtures("in_november")  # a working day: nobody is asked again on a day off
 def test_on_the_put_off_journeys_seed_a_to_do_never_sent_and_overdue_is_not_put_off_and_routes_to_to_send(env):
     """Traces the row the put-off journey showed on Later under the person's "due soon" band: a to-do of theirs that was
     never sent and is overdue. It has no deferral, so it stays a To send row in `actions` (the band shows it on every

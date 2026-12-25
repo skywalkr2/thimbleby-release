@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
-from engine.state_file import changing, write_whole
+from engine.state_file import changing, put_in_place, write_whole
 
 #: How long a started sign-in waits for the service's answer.
 PENDING_SECONDS = 600
@@ -118,7 +118,7 @@ def set_aside_app(keys: Path, sign_in: SignIn) -> bool:
     moved = False
     for secret in (sign_in.client_id, sign_in.client_secret):
         if secret and pasted_path(keys, secret).is_file():
-            pasted_path(keys, secret).replace(keys / f"{secret}.set-aside")
+            put_in_place(pasted_path(keys, secret), keys / f"{secret}.set-aside")
             moved = True
     if moved:
         forget(keys, sign_in)
@@ -131,7 +131,7 @@ def bring_back_app(keys: Path, sign_in: SignIn) -> bool:
     for secret in (sign_in.client_id, sign_in.client_secret):
         aside = keys / f"{secret}.set-aside" if secret else None
         if aside is not None and aside.is_file():
-            aside.replace(pasted_path(keys, secret))
+            put_in_place(aside, pasted_path(keys, secret))
             moved = True
     if moved:
         forget(keys, sign_in)

@@ -34,7 +34,8 @@ def no_certificate_file(monkeypatch, tmp_path):
     """OpenSSL's own certificate file and folder are out of reach, as on a computer without the builder's Python."""
     monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "no-such-file.pem"))
     monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path / "no-such-folder"))
-    assert ssl.create_default_context().cert_store_stats()["x509_ca"] == 0
+    if sys.platform != "win32":  # there Python reads the computer's own store beside them
+        assert ssl.create_default_context().cert_store_stats()["x509_ca"] == 0
 
 
 def _trusting(monkeypatch, authority: str) -> None:

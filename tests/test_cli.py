@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -100,7 +101,7 @@ def test_backup_needs_a_target_then_copies(tmp_path, demo, capsys, monkeypatch):
     main(["init", str(ws), "--from", str(demo), "--no-git"])
     monkeypatch.setenv("COCKPIT__STORAGE__BACKUPS__TARGETS", "[]")
     assert main(["backup", "-w", str(ws)]) == 1
-    monkeypatch.setenv("COCKPIT__STORAGE__BACKUPS__TARGETS", f'[{{"path": "{tmp_path / "offsite"}"}}]')
+    monkeypatch.setenv("COCKPIT__STORAGE__BACKUPS__TARGETS", json.dumps([{"path": str(tmp_path / "offsite")}]))
     assert main(["backup", "-w", str(ws)]) == 1  # the folder isn't there: never created on this computer's disk
     (tmp_path / "offsite").mkdir()
     assert main(["backup", "-w", str(ws)]) == 0

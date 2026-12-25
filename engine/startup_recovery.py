@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from engine.legacy_names import HELD_FILES, OLD_PRIVATE_DIR, PRIVATE_DIR, db_file, db_names, private_dir
+from engine.state_file import put_in_place
 
 #: Files an operating system puts in any folder on its own, which say nothing about who made the folder.
 SYSTEM_FILES = frozenset({".DS_Store", ".localized", "Icon\r", "desktop.ini", "Thumbs.db"})
@@ -101,11 +102,11 @@ def set_aside(root: Path, now: datetime | None = None) -> Path:
     try:
         for now_at, to in moves:
             to.parent.mkdir(parents=True, exist_ok=True)
-            now_at.rename(to)
+            put_in_place(now_at, to)
             done.append((now_at, to))
     except BaseException:
         for was_at, now_at in reversed(done):
-            now_at.rename(was_at)
+            put_in_place(now_at, was_at)
         raise
     return target
 
