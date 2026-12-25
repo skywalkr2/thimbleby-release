@@ -129,14 +129,14 @@ def test_a_kit_stage_without_checks_under_moves_by_rule_turns_the_kit_off_and_th
     ws, cfg, store = kit_workspace(tmp_path)
     store.close()
     path = ws.config_dir / "plugins" / "kit.yaml"
-    settings = yaml.safe_load(path.read_text())
+    settings = yaml.safe_load(path.read_text(encoding="utf-8"))
     for kind in settings["types"]:
         for stage in kind.get("stages", []):
             stage["checks"] = []
-    path.write_text(yaml.safe_dump(settings))
+    path.write_text(yaml.safe_dump(settings), encoding="utf-8")
     stages = ws.config_dir / "stages.yaml"
-    data = yaml.safe_load(stages.read_text()) if stages.exists() else {}
-    stages.write_text(yaml.safe_dump({**(data or {}), "moves": "rule"}))
+    data = yaml.safe_load(stages.read_text(encoding="utf-8")) if stages.exists() else {}
+    stages.write_text(yaml.safe_dump({**(data or {}), "moves": "rule"}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:
@@ -157,9 +157,9 @@ def broken_manifest(ws, enabled):
     (folder / "plugin.yaml").write_text("name: brokenpack\nversion: [0.1\n", encoding="utf-8")
     if enabled:
         path = ws.config_dir / "workspace.yaml"
-        settings = yaml.safe_load(path.read_text())
+        settings = yaml.safe_load(path.read_text(encoding="utf-8"))
         settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "brokenpack"]
-        path.write_text(yaml.safe_dump(settings))
+        path.write_text(yaml.safe_dump(settings), encoding="utf-8")
 
 
 def test_an_enabled_add_on_whose_plugin_yaml_isnt_yaml_is_turned_off_and_the_workspace_opens(tmp_path):

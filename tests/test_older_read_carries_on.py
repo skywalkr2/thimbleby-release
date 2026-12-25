@@ -269,9 +269,9 @@ def test_the_routes_show_where_a_read_stopped_and_the_button_on_today_carries_it
     )
     store.close()
     path = ws.config_dir / "watch.yaml"
-    watching = yaml.safe_load(path.read_text())
+    watching = yaml.safe_load(path.read_text(encoding="utf-8"))
     watching.update(look_back_max_items=3, full_read_page_items=3, full_read_max_items=100, older_read_tries=1)
-    path.write_text(yaml.safe_dump(watching))
+    path.write_text(yaml.safe_dump(watching), encoding="utf-8")
     app = create_app(ws, ws.config(env={}), "t", ui_dist=tmp_path / "no-ui", start_worker=False)
     with TestClient(app, headers={"Authorization": "Bearer t"}) as client:
         assert client.post("/api/watch/m/read").status_code == 200

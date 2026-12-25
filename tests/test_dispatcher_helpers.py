@@ -212,8 +212,10 @@ def test_apply_live_with_a_new_size_replaces_the_helpers_and_add_ons_changed_reb
         first = set(pool.pids())
         assert len(first) == 1
         steward = ws.config_dir / "steward.yaml"
-        steward.write_text(steward.read_text().replace("packet_helpers: 1", "packet_helpers: 2"))
-        assert "packet_helpers: 2" in steward.read_text()
+        steward.write_text(
+            steward.read_text(encoding="utf-8").replace("packet_helpers: 1", "packet_helpers: 2"), encoding="utf-8"
+        )
+        assert "packet_helpers: 2" in steward.read_text(encoding="utf-8")
         assert worker.apply_live()
         assert pool.size == 2
         pool.start()

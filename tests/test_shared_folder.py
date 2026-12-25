@@ -12,7 +12,10 @@ def test_edits_from_a_shared_folder_are_untrusted_content_the_person_still_revie
     _, section = book(env)
     write(env)
     cfg.storage.sync.shared = True
-    page(folder).write_text(page(folder).read_text().replace("at dawn", "before dawn").replace("order: 3", "order: 4"))
+    page(folder).write_text(
+        page(folder).read_text(encoding="utf-8").replace("at dawn", "before dawn").replace("order: 3", "order: 4"),
+        encoding="utf-8",
+    )
     assert outside.pick_up(store, ws, cfg)
     view = store.read()
     version = [v for v in view.list("text_version") if v.data["status"] == "pending"][-1]
@@ -37,7 +40,9 @@ def test_edits_from_a_folder_only_the_person_uses_stay_the_persons_own(env):  # 
     book(env)
     write(env)
     assert cfg.storage.sync.shared is False
-    page(folder).write_text(page(folder).read_text().replace("at dawn", "before dawn"))
+    page(folder).write_text(
+        page(folder).read_text(encoding="utf-8").replace("at dawn", "before dawn"), encoding="utf-8"
+    )
     outside.pick_up(store, ws, cfg)
     changeset = [c for c in store.read().list("changeset") if c.data["summary"].startswith("Edited outside")][-1]
     assert changeset.data["trust"] == "trusted"
@@ -54,7 +59,7 @@ def test_a_working_copy_from_a_shared_folder_is_untrusted_too(env):  # noqa: F81
     cfg.storage.sync.shared = True
     handed = store.read().get("file", copy.data["file"]).data["name"]
     path = folder / "Lake Ferries" / "working" / handed
-    path.write_text(path.read_text().replace("at dawn", "at noon"))
+    path.write_text(path.read_text(encoding="utf-8").replace("at dawn", "at noon"), encoding="utf-8")
     pick_up(env)
     back = store.read().get("working_copy", copy.id)
     assert back.data["status"] == "returned"

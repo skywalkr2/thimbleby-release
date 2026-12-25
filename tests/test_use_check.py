@@ -42,7 +42,7 @@ def test_only_the_restored_copys_own_work_passes():
 
 def test_a_pretend_tool_call_that_was_carried_out_is_named(tmp_path):
     assert use_check.folder_problem(tmp_path) is None
-    (tmp_path / "written-by-a-tool.txt").write_text("x")
+    (tmp_path / "written-by-a-tool.txt").write_text("x", encoding="utf-8")
     assert "written-by-a-tool.txt" in use_check.folder_problem(tmp_path)
 
 

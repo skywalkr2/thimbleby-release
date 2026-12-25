@@ -27,7 +27,9 @@ def make(tmp_path, sources, **watch):
     from engine.workspace import init_workspace
 
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources, **watch}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": sources, **watch}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -50,7 +52,7 @@ def mail_source(files):
 def handed_text(ws, store, request_id):
     request = store.read().get("request", request_id)
     source = store.read().get("source", request.data["source"])
-    return (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text()
+    return (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8")
 
 
 # ---- the readers -----------------------------------------------------------------------------------------------------
@@ -193,7 +195,7 @@ def register(registrar):
 def plugin(tmp_path):
     folder = tmp_path / "p21"
     folder.mkdir()
-    (folder / "fixture.py").write_text(PLUGIN % DOCUMENT)
+    (folder / "fixture.py").write_text(PLUGIN % DOCUMENT, encoding="utf-8")
     manifest = {
         "name": "p21",
         "version": "0.1.0",
@@ -203,7 +205,7 @@ def plugin(tmp_path):
         "config_schema": "fixture:Config",
         "provides": {"extractors": ["p21/documents"]},
     }
-    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     return folder
 
 
@@ -302,9 +304,9 @@ def test_a_mail_attachments_text_is_in_the_packet_as_outside_content(tmp_path):
 def set_files(ws, **values):
     """Change the files limits in the workspace's settings and read them again."""
     path = ws.config_dir / "storage.yaml"
-    storage = yaml.safe_load(path.read_text())
+    storage = yaml.safe_load(path.read_text(encoding="utf-8"))
     storage["files"].update(values)
-    path.write_text(yaml.safe_dump(storage))
+    path.write_text(yaml.safe_dump(storage), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return cfg, Store(ws.db_path, cfg=cfg)
 
@@ -333,7 +335,7 @@ def test_a_change_in_an_attachment_is_a_change_in_the_item(tmp_path):
         refresh(ws, store, cfg, "mail", NOW)
         store.close()
         source = mail_source([attached("plan.docx", DOCUMENT, fixtures.document(body="The new plan is in."))])
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}), encoding="utf-8")
         cfg = load_config(ws.config_dir, env={})
         store = Store(ws.db_path, cfg=cfg)
         again = refresh(ws, store, cfg, "mail", NOW.replace(hour=10))
@@ -362,7 +364,7 @@ def test_a_watched_document_in_a_folder_is_read_by_the_core(tmp_path):
     try:
         (folder / "plan.docx").write_bytes(fixtures.document())
         (folder / "plan.pdf").write_bytes(fixtures.pdf())
-        (folder / "note.md").write_text("A plain note")
+        (folder / "note.md").write_text("A plain note", encoding="utf-8")
         result = refresh(ws, store, cfg, "shared", NOW)
         texts = [handed_text(ws, store, r) for r in result.new]
         assert len(texts) == 3
@@ -403,7 +405,7 @@ def test_a_type_nothing_reads_is_named_in_its_item_and_never_asked_about(tmp_pat
         }
         source = mail_source(first)
         source["settings"]["items"].append(more)
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}), encoding="utf-8")
         cfg = load_config(ws.config_dir, env={})
         store = Store(ws.db_path, cfg=cfg)
         refresh(ws, store, cfg, "mail", NOW.replace(hour=10))
@@ -471,7 +473,7 @@ def test_a_file_put_away_stays_away_when_its_mail_is_read_again_and_comes_back_w
         assert c.post(f"{api}/files/unread/put-away", json={"files": line["unread"]}).status_code == 200
         assert lines() == []
         source["settings"]["items"][0]["text"] = "See the plan, as I said."
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}), encoding="utf-8")
         again = refresh(ws, app.state.store, load_config(ws.config_dir, env={}), "mail", NOW.replace(hour=10))
         assert again.changed and lines() == []
         assert c.post(f"{api}/files/unread/put-back", json={"files": line["unread"]}).status_code == 200
@@ -502,7 +504,7 @@ def test_a_file_that_was_forgotten_or_removed_has_no_line_and_leaves_no_name(tmp
     try:
         refresh(ws, store, cfg, "mail", NOW)
         (kept,) = store.read().list("file")
-        assert "receipt" not in (ws.private_dir / health.STATE_FILE).read_text()
+        assert "receipt" not in (ws.private_dir / health.STATE_FILE).read_text(encoding="utf-8")
         forget_file(ws, store, cfg, kept.id, read_version=kept.version, summary="Forget it")
         assert reading_lines(ws, store, cfg) == []
     finally:
@@ -542,7 +544,7 @@ def test_what_an_earlier_version_said_of_a_whole_kind_because_of_one_file_is_gon
     store.close()
     old = {"problems": {"pdf": {"reason": "no text", "since": NOW.isoformat(), "from": "file"}}, "unsupported": []}
     ws.private_dir.mkdir(parents=True, exist_ok=True)
-    (ws.private_dir / health.STATE_FILE).write_text(json.dumps(old))
+    (ws.private_dir / health.STATE_FILE).write_text(json.dumps(old), encoding="utf-8")
     assert health.problems(ws) == []
 
 

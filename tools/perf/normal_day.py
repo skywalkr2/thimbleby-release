@@ -234,7 +234,7 @@ def rss_mb(pid: int) -> float | None:
 
 def watched_folder(copy: Path) -> tuple[str, Path]:
     """The first watched source's id and its folder in the copy, from the copy's own watch settings."""
-    sources = yaml.safe_load((copy / "config" / "watch.yaml").read_text())["sources"]
+    sources = yaml.safe_load((copy / "config" / "watch.yaml").read_text(encoding="utf-8"))["sources"]
     first = sources[0]
     folder = Path(first["settings"]["path"])
     return first["id"], folder if folder.is_absolute() else copy / folder
@@ -272,7 +272,7 @@ class Intake:
         )
         name = f"arrival-{self.number:04d}.txt"
         written = time.time()
-        (self.folder / name).write_text(text)
+        (self.folder / name).write_text(text, encoding="utf-8")
         view, sent, answered, _ = call(self.port, f"/api/watch/{self.source}/read", "POST")
         return {
             "n": self.number,
@@ -517,7 +517,7 @@ class Run:
             meta["rss_mb_end"] = rss_mb(server.pid)
             meta["sizes_end"] = self.sizes()
             dump = self.pages.ask("dump")
-            (self.out / "pages-dump.json").write_text(json.dumps(dump))
+            (self.out / "pages-dump.json").write_text(json.dumps(dump), encoding="utf-8")
             if a.arrivals:
                 self.settle_arrivals(dump)
             self.exit_codes["pages"] = self.pages.quit()
@@ -530,13 +530,17 @@ class Run:
                 self.exit_codes["server"] = -9
         meta["ended"] = time.time()
         meta["exit_codes"] = self.exit_codes
-        (self.out / "run.json").write_text(json.dumps(meta, indent=1))
+        (self.out / "run.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
 
     def worker_quiet(self, steps: Path, quiet_s: float = 15.0, limit_s: float = 600.0) -> float:
         """Wait (at most `limit_s`) until no worker step has been open or ended for `quiet_s`; the seconds waited."""
         began = time.time()
         while time.time() - began < limit_s:
-            rows = [json.loads(x) for x in steps.read_text().splitlines() if x.strip()] if steps.exists() else []
+            rows = (
+                [json.loads(x) for x in steps.read_text(encoding="utf-8").splitlines() if x.strip()]
+                if steps.exists()
+                else []
+            )
             opened = {r["thread"]: r["begin"] for r in rows if "begin" in r}
             for r in rows:
                 if "end" in r and opened.get(r["thread"]) == r["start"]:
@@ -664,7 +668,7 @@ class Run:
             if seen and seen[0] - done < 5:
                 arrival["list_changed_after_ms"] = round((seen[0] - done) * 1000, 1)
             final.append(arrival)
-        (self.out / "arrivals.json").write_text(json.dumps(final, indent=1))
+        (self.out / "arrivals.json").write_text(json.dumps(final, indent=1), encoding="utf-8")
 
     def between_counts(self) -> dict[str, int]:
         return self._counts("between")

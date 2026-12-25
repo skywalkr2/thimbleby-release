@@ -266,7 +266,7 @@ def test_an_open_promise_says_who_it_is_promised_to_and_a_plain_to_do_says_nothi
 
 @pytest.mark.parametrize("template", [DEMO_A, DEMO_B], ids=lambda p: p.name)
 def test_both_fictional_workspaces_carry_the_date_readers_words(template):
-    language = yaml.safe_load((template / "config" / "language.yaml").read_text())
+    language = yaml.safe_load((template / "config" / "language.yaml").read_text(encoding="utf-8"))
     assert language["due_lead_words"] == list(DEFAULT_LEAD_WORDS)
     assert language["due_ordinal_suffixes"] == list(DEFAULT_ORDINAL_SUFFIXES)
     assert language["due_condition_words"] == list(DEFAULT_CONDITION_WORDS)

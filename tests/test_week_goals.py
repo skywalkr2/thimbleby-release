@@ -411,7 +411,7 @@ def test_the_evaluation_cases_offer_the_proposal_among_goals_and_none_when_nothi
     shutil.copytree(DEMO_A, copy)
     path = copy / "evals" / f"{only[0]}.yaml"
     extra = "\n".join(f"    - {{words: Extra goal {n}}}" for n in range(8))
-    path.write_text(path.read_text() + extra + "\n")
+    path.write_text(path.read_text(encoding="utf-8") + extra + "\n", encoding="utf-8")
     assert not evaluate(copy, stub=True, runs=1, env={}, only=only[:1]).results[0].passed
 
 

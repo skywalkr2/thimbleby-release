@@ -240,7 +240,7 @@ def test_an_evaluate_run_with_the_stand_in_fills_the_matrix(tmp_path):
     main(
         ["evaluate", "-w", str(ws.root), "--from", str(DEMO_B), "--stub", "--pairs", "--case", "acronym", "--runs", "1"]
     )
-    stored = json.loads((ws.private_dir / matrix.MATRIX_FILE).read_text())["models"]["stub/scripted"]
+    stored = json.loads((ws.private_dir / matrix.MATRIX_FILE).read_text(encoding="utf-8"))["models"]["stub/scripted"]
     case = next(c for c in load_cases(DEMO_B) if c["id"] == "answer-question")
     assert {s: stored[s]["runs"] for s in case["skills"]} == {
         s: 2 for s in case["skills"] if s not in ("use-term", "use-lesson")

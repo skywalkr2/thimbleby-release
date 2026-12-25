@@ -64,13 +64,13 @@ def test_a_new_key_that_works_is_checked_on_each_model_it_will_use_and_the_row_s
 )
 def test_a_key_that_does_not_work_is_refused_with_why_and_the_old_one_stays(saved, failure, why):
     ws, _, _, services, replace = saved
-    before = (ws.config_dir / "ai.yaml").read_text()
+    before = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
     services.refused["mistyped"] = failure
     refused = replace("mistyped")
     assert refused.status_code == 400
     assert why in refused.json()["detail"] and "keeps the key it had" in refused.json()["detail"]
     assert "mistyped" not in refused.text
-    assert (ws.config_dir / "ai.yaml").read_text() == before and kept(ws) == ("first-key", ["mine"])
+    assert (ws.config_dir / "ai.yaml").read_text(encoding="utf-8") == before and kept(ws) == ("first-key", ["mine"])
     # The next one, typed right, takes its place.
     assert replace("second-key").status_code == 200 and kept(ws)[0] == "second-key"
 

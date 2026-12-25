@@ -343,7 +343,7 @@ def test_a_series_an_earlier_version_knew_only_by_its_first_date_goes_on_by_that
     path = tmp_path / "work.ics"
     settings, context = CalendarSettings(file=str(path)), ConnectorContext(tmp_path, now=NOW, timezone="UTC")
     was, now, _, _ = ODD["t04 a count and an end"]
-    path.write_text(text_of((was, now)))
+    path.write_text(text_of((was, now)), encoding="utf-8")
     state = read_calendar(settings, {}, context).state
     old = {k: v for k, v in state.items() if k in ("listed", "names", "missing", "dates_to")}
     poll = read_calendar(settings, old, context)
@@ -354,11 +354,11 @@ def test_a_state_an_earlier_version_kept_is_enough_to_keep_the_dates(tmp_path):
     """The first read after an update has only what the version before wrote."""
     path = tmp_path / "work.ics"
     settings, context = CalendarSettings(file=str(path)), ConnectorContext(tmp_path, now=NOW, timezone="UTC")
-    path.write_text(text_of())
+    path.write_text(text_of(), encoding="utf-8")
     state = read_calendar(settings, {}, context).state
     old = {k: v for k, v in state.items() if k in ("listed", "names", "missing", "dates_to")}
     was, now, _, _ = ODD["t01 a left-out date that is no date"]
-    path.write_text(text_of((was, now)))
+    path.write_text(text_of((was, now)), encoding="utf-8")
     poll = read_calendar(settings, old, context)
     assert "Standup" not in [i.title for i in poll.items] and poll.removed == []
     assert [u.key for u in poll.unreadable] == ["standup-1@example.com"]

@@ -222,10 +222,10 @@ def test_the_settings_grouping_applies_when_none_is_asked_for(tmp_path):
     ws, cfg, store, client, base = start(tmp_path, [promo("one", SHOP_LIST, 1)])
     try:
         assert get(client, base)["group"] == "kind"
-        (ws.config_dir / "ui.yaml").write_text("version: 1\nhandled_group: sender\n")
+        (ws.config_dir / "ui.yaml").write_text("version: 1\nhandled_group: sender\n", encoding="utf-8")
         assert get(client, base)["group"] == "sender"
         assert get(client, base, group="reason")["group"] == "reason"
-        (ws.config_dir / "ui.yaml").write_text("version: 1\nhandled_group: reason\n")
+        (ws.config_dir / "ui.yaml").write_text("version: 1\nhandled_group: reason\n", encoding="utf-8")
         assert get(client, base)["group"] == "reason"
     finally:
         store.close()
@@ -380,9 +380,9 @@ def test_a_row_carries_the_one_side_its_source_serves_and_the_side_filter_narrow
     unassigned = get(client, base, tab="set_aside", side=sides.UNASSIGNED)
     assert titles(unassigned) == titles(everything) and unassigned["counts"] == everything["counts"]
     path = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(path.read_text())
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
     config["sources"][0]["sides"] = [side]
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
     # A side set later moves the mail already read: no new read is needed.
     assert titles(get(client, base, tab="set_aside", side=sides.UNASSIGNED)) == []
     mine = get(client, base, tab="set_aside", side=side)
@@ -392,7 +392,7 @@ def test_a_row_carries_the_one_side_its_source_serves_and_the_side_filter_narrow
     # A source that serves two sides says neither alone: its mail shows under each of the two, and under no other choice
     # (H4-03: it used to show under every side, even one the connection does not serve).
     config["sources"][0]["sides"] = [side, personal]
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
     for chosen in (personal, side):
         both = get(client, base, tab="set_aside", side=chosen)
         assert titles(both) == titles(everything) and {i["side"] for g in both["groups"] for i in g["items"]} == {None}
@@ -410,10 +410,10 @@ def test_the_handled_count_follows_the_side_choice_as_the_lists_do(app):
     side = sides.set_business(ws, store, cfg, BUSINESS_NAME, kind="business").project
     personal = sides.personal_project(store.read(), cfg)
     path = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(path.read_text())
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
     for serves in ([], [side], [personal], [side, personal]):
         config["sources"][0]["sides"] = serves
-        path.write_text(yaml.safe_dump(config))
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
         for chosen in (None, side, personal, sides.UNASSIGNED):
             query = f"?side={chosen}" if chosen else ""
             counted = client.get(f"{base}/handled/counts{query}").json()
@@ -422,7 +422,7 @@ def test_the_handled_count_follows_the_side_choice_as_the_lists_do(app):
                 assert {k: counted[k] for k in ("work", "set_aside", "read")} == listed, (serves, chosen)
     # The one thing the count must never do: count under a side what the lists leave out of it.
     config["sources"][0]["sides"] = [side]
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
     assert client.get(f"{base}/handled/counts?side={personal}").json()["set_aside"] == 0
     assert client.get(f"{base}/handled/counts?side={side}").json()["set_aside"] > 0
 
@@ -665,11 +665,11 @@ def test_the_side_of_a_source_is_not_assigned_when_it_serves_none_and_there_is_m
     side = sides.set_business(ws, store, cfg, BUSINESS_NAME, kind="business").project
     personal = sides.personal_project(store.read(), cfg)
     path = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(path.read_text())
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
 
     def side_now(held):
         config["sources"][0]["sides"] = held
-        path.write_text(yaml.safe_dump(config))
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
         return sides.watch_source_side(store.read(), ws.config(env={}), source)
 
     assert side_now([]) == sides.UNASSIGNED
@@ -692,11 +692,11 @@ def test_watch_source_in_side_is_one_rule_for_a_source_serving_one_several_or_no
     assert sides.watch_source_in_side(view, ws.config(env={}), source, personal)
     side = sides.set_business(ws, store, cfg, BUSINESS_NAME, kind="business").project
     path = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(path.read_text())
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
 
     def holds(held, choice):
         config["sources"][0]["sides"] = held
-        path.write_text(yaml.safe_dump(config))
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
         return sides.watch_source_in_side(store.read(), ws.config(env={}), source, choice)
 
     assert holds([], sides.UNASSIGNED) and not holds([], side) and not holds([], personal)

@@ -25,7 +25,6 @@ import contextlib
 import hashlib
 import json
 import math
-import os
 import shutil
 import socket
 import sqlite3
@@ -38,7 +37,7 @@ from typing import Any
 
 from engine import sync_lock
 from engine.legacy_names import DB_NAME, OLD_TEMP_SUFFIX
-from engine.state_file import changing, write_whole
+from engine.state_file import changing, put_in_place, write_whole
 from engine.sync import INDEX, MACHINE, MANIFEST, TEMP_SUFFIX, _write_atomic, folder_problem, placement_problem
 
 LEASE = f"{MACHINE}/lease.json"
@@ -523,7 +522,7 @@ def load_from_folder(ws: Any, cfg: Any) -> str | None:
     held_before = _file_hashes(ws.db_path)
     texts_before = _held_texts(ws.db_path)
     forgotten = _forgotten_plans(ws, cfg, loading)
-    os.replace(loading, ws.db_path)
+    put_in_place(loading, ws.db_path)
     for leftover in (Path(f"{loading}-wal"), Path(f"{loading}-shm")):
         leftover.unlink(missing_ok=True)
     _forget_replayed(ws, held_before)

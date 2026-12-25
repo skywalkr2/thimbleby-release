@@ -87,7 +87,7 @@ def register(registrar):
 def plugin(ws, name, code, manifest):
     folder = ws.root / "plugins" / name
     folder.mkdir(parents=True)
-    (folder / "fixture.py").write_text(code)
+    (folder / "fixture.py").write_text(code, encoding="utf-8")
     base = {
         "name": name,
         "version": "0.1.0",
@@ -96,7 +96,7 @@ def plugin(ws, name, code, manifest):
         "entry": "fixture:register",
         "config_schema": "fixture:Config",
     }
-    (folder / "plugin.yaml").write_text(yaml.safe_dump({**base, **manifest}))
+    (folder / "plugin.yaml").write_text(yaml.safe_dump({**base, **manifest}), encoding="utf-8")
 
 
 DEFINER_MANIFEST = {
@@ -116,9 +116,9 @@ def workspace(tmp_path, *, definer=DEFINER_MANIFEST, provider=PROVIDER_MANIFEST,
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin(ws, "p16", DEFINER, definer)
     plugin(ws, "p17", code or PROVIDER, provider)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], *enabled]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 

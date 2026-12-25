@@ -21,8 +21,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
-import shutil
 import sqlite3
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -40,8 +38,9 @@ from engine.backup import (
     restore_backup,
 )
 from engine.backup_crypto import encrypted
+from engine.folders import remove as remove_folder
 from engine.legacy_names import backup_database, db_names, private_dir
-from engine.state_file import write_whole
+from engine.state_file import put_in_place, write_whole
 from engine.workspace import Workspace
 
 PENDING = "restore-pending"
@@ -72,7 +71,7 @@ Move = Callable[[Path, Path], None]
 
 
 def _move(source: Path, target: Path) -> None:
-    os.replace(source, target)
+    put_in_place(source, target)
 
 
 @dataclass(frozen=True)
@@ -134,7 +133,7 @@ def stage(
     now = now or datetime.now(UTC)
     private = ws.private_dir
     staging, ready = private / STAGING, private / PENDING
-    shutil.rmtree(staging, ignore_errors=True)
+    remove_folder(staging, ignore_errors=True)
     try:
         private.mkdir(parents=True, exist_ok=True)
         restored = restore_backup(source, staging, key)
@@ -142,12 +141,12 @@ def stage(
         if other_workspace and not encrypted(source) and (staging / "plugins").exists():
             # Add-on code runs inside the app. From a copy another workspace made, it comes only when the copy is
             # locked: anyone who can write to an unlocked copy's folder could have changed it.
-            shutil.rmtree(staging / "plugins")
+            remove_folder(staging / "plugins")
             notes.append(ADD_ONS_LEFT_NOTE)
         (ready / READY).unlink(missing_ok=True)  # an earlier one stops being ready before it goes
         if ready.exists():
-            shutil.rmtree(ready)
-        os.replace(staging, ready)
+            remove_folder(ready)
+        put_in_place(staging, ready)
         found = Pending(
             str(source),
             made_at,
@@ -159,10 +158,10 @@ def stage(
         )
         write_whole(ready / READY, json.dumps(asdict(found), indent=2) + "\n")
     except RestoreError:
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_folder(staging, ignore_errors=True)
         raise
     except OSError as err:
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_folder(staging, ignore_errors=True)
         raise RestoreError(f"The restore couldn't be made ready: {err.strerror or err}.") from None
     _clear_failure(private)
     return found
@@ -173,8 +172,8 @@ def cancel(ws: Workspace) -> bool:
     ready = ws.private_dir / PENDING
     found = ready.exists()
     (ready / READY).unlink(missing_ok=True)
-    shutil.rmtree(ready, ignore_errors=True)
-    shutil.rmtree(ws.private_dir / STAGING, ignore_errors=True)
+    remove_folder(ready, ignore_errors=True)
+    remove_folder(ws.private_dir / STAGING, ignore_errors=True)
     _clear_failure(ws.private_dir)
     return found
 
@@ -245,7 +244,7 @@ def swap_pending(root: Path, now: datetime | None = None, move: Move = _move) ->
             _drop_if_only_plan(kept)
         _note(private, NOT_RESTORED, made_at, reason=_reason(err, None if undone else kept))
         return NOT_RESTORED
-    shutil.rmtree(staged, ignore_errors=True)
+    remove_folder(staged, ignore_errors=True)
     _note(private, RESTORED, made_at, kept=str(kept), kind=found.kind if found else None)
     return RESTORED
 

@@ -15,11 +15,11 @@ import release_tools  # noqa: E402
 
 def test_a_stamped_build_reads_its_number_and_commit_and_a_source_run_says_it_has_none(tmp_path):
     assert stamp(tmp_path) == (None, "")
-    (tmp_path / "build.yaml").write_text("number: 52\ncommit: 630a595abcdef\n")
+    (tmp_path / "build.yaml").write_text("number: 52\ncommit: 630a595abcdef\n", encoding="utf-8")
     assert stamp(tmp_path) == (52, "630a595abcde")
-    (tmp_path / "build.yaml").write_text("number: banana\ncommit: 5\n")
+    (tmp_path / "build.yaml").write_text("number: banana\ncommit: 5\n", encoding="utf-8")
     assert stamp(tmp_path) == (None, "")
-    (tmp_path / "build.yaml").write_text("{ not: [valid")
+    (tmp_path / "build.yaml").write_text("{ not: [valid", encoding="utf-8")
     assert stamp(tmp_path) == (None, "")
     assert current(tmp_path).number is None
 
@@ -86,7 +86,7 @@ def test_the_release_build_stamps_the_maker_and_the_app_reads_it_and_a_source_ru
     assert current(tmp_path).maker == maker["maker"] and current(tmp_path).number is None
     # A source run, or a stamp with no maker, names none.
     assert current(tmp_path / "nowhere").maker == ""
-    path.write_text("number: 52\ncommit: 630a595\n")
+    path.write_text("number: 52\ncommit: 630a595\n", encoding="utf-8")
     assert current(tmp_path).maker == ""
 
 
@@ -110,7 +110,7 @@ def test_the_runtime_config_carries_the_maker_only_from_the_stamp(tmp_path, monk
 def test_an_installer_cannot_be_built_without_a_publisher_or_a_copyright_line(tmp_path):
     bad = tmp_path / "maker.json"
     for text in ("", "[]", '{"maker": "", "copyright": "x"}', '{"maker": "x"}', '{"maker": "x", "copyright": " "}'):
-        bad.write_text(text)
+        bad.write_text(text, encoding="utf-8")
         with pytest.raises(SystemExit):
             release_tools.read_maker(bad)
     with pytest.raises(SystemExit):

@@ -296,7 +296,7 @@ def test_a_mailbox_with_no_settings_answers_with_no_folders_and_a_reason_not_a_s
     c, api = client(ws, cfg, store)
     add_mailbox(c, api, monkeypatch)
     path = ws.config_dir / "watch.yaml"
-    path.write_text(path.read_text(encoding="utf-8").replace(', "password": "env:MAIL_PASSWORD"', ""))
+    path.write_text(path.read_text(encoding="utf-8").replace(', "password": "env:MAIL_PASSWORD"', ""), encoding="utf-8")
     c, api = client(ws, load_config(ws.config_dir, env={}), store)
     got = c.get(f"{api}/watch/work-mail/folders")
     assert got.status_code == 200, got.text

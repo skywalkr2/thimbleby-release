@@ -28,7 +28,7 @@ def test_the_test_data_is_found_only_where_a_checkout_holds_it(tmp_path):
     assert made_up_workspace_found(checkout=tmp_path, packaged=tmp_path) is None  # a public build has none
     inside = tmp_path / "made-up" / "made-up-b" / "config"
     inside.mkdir(parents=True)
-    (inside / "workspace.yaml").write_text("x: 1\n")
+    (inside / "workspace.yaml").write_text("x: 1\n", encoding="utf-8")
     assert made_up_workspace_found(checkout=tmp_path, packaged=tmp_path) == tmp_path / "made-up" / "made-up-b"
 
 
@@ -46,10 +46,10 @@ def test_a_build_with_the_sandbox_module_carries_the_made_up_data_and_one_withou
     hook = _hook(monkeypatch)
     ws = tmp_path / "tests" / "workspaces" / "made-up-a" / "config"
     ws.mkdir(parents=True)
-    (ws / "workspace.yaml").write_text("x: 1\n")
+    (ws / "workspace.yaml").write_text("x: 1\n", encoding="utf-8")
     assert hook.made_up_files(tmp_path) == {}  # no sandbox module in the tree: a public build
     (tmp_path / "engine").mkdir()
-    (tmp_path / "engine" / "sandbox_command.py").write_text("")
+    (tmp_path / "engine" / "sandbox_command.py").write_text("", encoding="utf-8")
     assert list(hook.made_up_files(tmp_path).values()) == ["engine/_shipped/made-up/made-up-a/config/workspace.yaml"]
 
 
@@ -61,7 +61,7 @@ def test_the_build_hook_skips_runtime_files(tmp_path, monkeypatch):
     hook = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hook)
     (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "workspace.yaml").write_text("demo: true\n")
+    (tmp_path / "config" / "workspace.yaml").write_text("demo: true\n", encoding="utf-8")
     for name in (
         "thimbleby.db",
         "thimbleby.db-wal",
@@ -72,7 +72,7 @@ def test_the_build_hook_skips_runtime_files(tmp_path, monkeypatch):
         "data/__pycache__/x.pyc",
     ):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text("")
+        (tmp_path / name).write_text("", encoding="utf-8")
     assert [rel for _, rel in hook._files(tmp_path)] == [Path("config/workspace.yaml")]
 
 
@@ -83,9 +83,9 @@ def test_product_facts_come_from_the_shipped_catalog(tmp_path):
     # Report a problem goes to the maintainers' form at an https address the build names.
     assert str(product().get("report_to", "")).startswith("https://")
     (tmp_path / "catalog").mkdir()
-    (tmp_path / "catalog" / "product.yaml").write_text("feedback_to: someone@example.com\n")
+    (tmp_path / "catalog" / "product.yaml").write_text("feedback_to: someone@example.com\n", encoding="utf-8")
     assert product(packaged=tmp_path)["feedback_to"] == "someone@example.com"
-    (tmp_path / "catalog" / "product.yaml").write_text(": not yaml [")
+    (tmp_path / "catalog" / "product.yaml").write_text(": not yaml [", encoding="utf-8")
     assert product(packaged=tmp_path) == {}
 
 

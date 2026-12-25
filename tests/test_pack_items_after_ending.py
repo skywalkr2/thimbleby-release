@@ -79,14 +79,14 @@ def env(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "pk"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(FIXTURE)
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(MANIFEST))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(MANIFEST), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "pk"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
-    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text())
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text(encoding="utf-8"))
     storage["backups"]["automatic"] = False
-    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
+    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("pk"), store.plugins.status["pk"].reason

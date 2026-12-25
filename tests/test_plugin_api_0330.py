@@ -79,9 +79,9 @@ def test_an_actions_queued_work_has_its_own_limit(tmp_path):
     store.close()
     with_manifest(ws, actions=["p18/close", "p18/make"])
     path = ws.config_dir / "workspace.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data.setdefault("plugins", {}).setdefault("actions", {}).update({"max_requests": 2, "max_items": 2000})
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     cfg, store = reopen(ws, cfg)
     try:
         with pytest.raises(StoreError, match="more than 2 requests"):

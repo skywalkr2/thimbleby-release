@@ -50,12 +50,12 @@ def _streaming(ws, in_code=True, in_manifest=True):
     """The add-on with a source of mail whose name doesn't say so, declaring what it reads in the code, the manifest
     or both."""
     plugin = ws.root / "plugins" / "p18"
-    (plugin / "fixture.py").write_text(STREAM if in_code else STREAM.replace(", reads='mail'", ""))
-    manifest = yaml.safe_load((plugin / "plugin.yaml").read_text())
+    (plugin / "fixture.py").write_text(STREAM if in_code else STREAM.replace(", reads='mail'", ""), encoding="utf-8")
+    manifest = yaml.safe_load((plugin / "plugin.yaml").read_text(encoding="utf-8"))
     manifest["provides"]["connectors"] = ["p18/stream"]
     if in_manifest:
         manifest["provides"]["connector_reads"] = {"p18/stream": "mail"}
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
 
 
 def _steps(c, api):
@@ -77,11 +77,11 @@ def test_an_add_on_that_declares_what_its_connector_reads_is_a_mail_service_what
     # A source of that connector, read by the workspace, is mail being read.
     assert not _steps(c, api)["mail"]["done"]
     path = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(path.read_text()) or {}
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     config["sources"] = [
         {"id": "mine", "label": "My mail", "connector": "p18/stream", "settings": {"folders": ["INBOX"]}}
     ]
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
     c, api = _app(ws, cfg)
     assert _steps(c, api)["mail"]["done"]
     assert [s["reads"] for s in c.get(f"{api}/watch").json() if s["id"] == "mine"] == [["mail"]]

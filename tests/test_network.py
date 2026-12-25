@@ -19,7 +19,7 @@ NOW = datetime(2030, 3, 4, 9, 0, tzinfo=UTC)
 FIXTURES = Path(__file__).parent / "fixtures" / "network"
 RSS = (FIXTURES / "rss.xml").read_bytes()
 ATOM = (FIXTURES / "atom.xml").read_bytes()
-N = yaml.safe_load((FIXTURES / "network.yaml").read_text())
+N = yaml.safe_load((FIXTURES / "network.yaml").read_text(encoding="utf-8"))
 NEWS, API, OTHER, ELSEWHERE, EVIL = (
     N[k] for k in ("news_host", "api_host", "other_host", "elsewhere_host", "evil_host")
 )
@@ -262,7 +262,7 @@ def plugin_workspace(tmp_path, monkeypatch, *, elsewhere=False, secrets=None):
     store.close()
     folder = ws.root / "plugins" / "p20"
     folder.mkdir(parents=True)
-    (folder / "fixture.py").write_text(PLUGIN)
+    (folder / "fixture.py").write_text(PLUGIN, encoding="utf-8")
     manifest = {
         "name": "p20",
         "version": "0.1.0",
@@ -273,12 +273,12 @@ def plugin_workspace(tmp_path, monkeypatch, *, elsewhere=False, secrets=None):
         "provides": {"connectors": ["p20/board"]},
         "requires": {"network": [API], "secrets": ["token"]},
     }
-    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p20"]
     if secrets is not None:
         settings["plugins"]["secrets"] = {"p20": secrets}
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p20"), store.plugins.status["p20"].reason
@@ -289,13 +289,13 @@ def test_a_plugin_connector_reaches_its_host_with_its_secret(tmp_path, monkeypat
     from engine.watch import refresh
 
     token_file = tmp_path / "token.txt"
-    token_file.write_text("abc")
+    token_file.write_text("abc", encoding="utf-8")
     ws, cfg, store, seen = plugin_workspace(tmp_path, monkeypatch, secrets={"token": f"file:{token_file}"})
     try:
         result = refresh(ws, store, cfg, "b", NOW)
         assert len(result.new) == 1 and seen["auth"] == "Bearer abc"
         kept = ws.private_dir / "keys" / "p20" / "token"
-        assert kept.read_text().strip() == "abc-refreshed" and oct(kept.stat().st_mode)[-3:] == "600"
+        assert kept.read_text(encoding="utf-8").strip() == "abc-refreshed" and oct(kept.stat().st_mode)[-3:] == "600"
     finally:
         store.close()
 

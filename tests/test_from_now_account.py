@@ -228,7 +228,7 @@ def test_a_first_read_that_is_throttled_and_retried_after_from_now_on_was_answer
     from tests import test_first_sign_in as sign_in
 
     marker = tmp_path / "throttle-on"
-    marker.write_text("x")
+    marker.write_text("x", encoding="utf-8")
     throttling = (
         sign_in.KEPT_WHERE.replace(
             "from engine.plugin_api import MessageDetails, Poll, Settings, SourceItem",

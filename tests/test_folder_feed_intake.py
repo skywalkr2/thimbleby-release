@@ -29,21 +29,23 @@ from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
 
 NOW = datetime(2030, 3, 4, 9, 0, tzinfo=UTC)
-NEWS = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text())["news_host"]
+NEWS = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text(encoding="utf-8"))[
+    "news_host"
+]
 KB = 1024
 
 
 def make(tmp_path, sources, *, files=None, dispatch=None):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}), encoding="utf-8")
     for name, values in (("storage.yaml", {"files": files}), ("dispatch.yaml", dispatch)):
         if not values or not any(values.values()):
             continue
         path = ws.config_dir / name
-        data = yaml.safe_load(path.read_text()) or {}
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         for key, value in values.items():
             data[key] = {**(data.get(key) or {}), **value} if isinstance(value, dict) else value
-        path.write_text(yaml.safe_dump(data))
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "UTC"})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -72,7 +74,7 @@ def snapshot_keys(store, source="drop"):
 
 def handed_text(ws, store, request_id):
     source = store.read().get("source", store.read().get("request", request_id).data["source"])
-    return (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text()
+    return (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8")
 
 
 def parts_of(text):
@@ -129,10 +131,10 @@ def test_a_document_larger_than_the_plain_text_limit_dropped_in_a_capture_folder
 def test_files_too_large_to_read_in_a_capture_folder_are_named_once_get_no_snapshot_and_are_taken_in_later(tmp_path):
     folder = tmp_path / "drop"
     folder.mkdir()
-    (folder / "long-notes.txt").write_text("Call the dentist.\n" + "x" * (620 * KB))
+    (folder / "long-notes.txt").write_text("Call the dentist.\n" + "x" * (620 * KB), encoding="utf-8")
     (folder / "memo.m4a").write_bytes(b"\x00\x01fake sound" * 200)
     (folder / "contract.docx").write_bytes(padded_document(40 * KB))
-    (folder / "ideas.txt").write_text("Renew the parking permit.")
+    (folder / "ideas.txt").write_text("Renew the parking permit.", encoding="utf-8")
     ws, cfg, store = make(tmp_path, [folder_source(folder, max_audio_mb=0.001)], files={"read_max_mb": 0.02})
     try:
         result = refresh(ws, store, cfg, "drop", NOW)
@@ -148,7 +150,7 @@ def test_files_too_large_to_read_in_a_capture_folder_are_named_once_get_no_snaps
         again = refresh(ws, store, cfg, "drop", NOW + timedelta(hours=1))
         assert again.new == [] and again.changed == [] and len(asked(store, "watch_unreadable")) == 1
         # Made small enough, the note is taken in.
-        (folder / "long-notes.txt").write_text("Call the dentist.")
+        (folder / "long-notes.txt").write_text("Call the dentist.", encoding="utf-8")
         later = refresh(ws, store, cfg, "drop", NOW + timedelta(hours=2))
         assert [handed_text(ws, store, r) for r in later.new] == ["Call the dentist."]
     finally:
@@ -158,11 +160,11 @@ def test_files_too_large_to_read_in_a_capture_folder_are_named_once_get_no_snaps
 def test_a_capture_note_that_grows_too_large_is_named_and_not_taken_as_gone(tmp_path):
     folder = tmp_path / "drop"
     folder.mkdir()
-    (folder / "ideas.txt").write_text("Renew the parking permit.")
+    (folder / "ideas.txt").write_text("Renew the parking permit.", encoding="utf-8")
     ws, cfg, store = make(tmp_path, [folder_source(folder, max_kb=1)])
     try:
         refresh(ws, store, cfg, "drop", NOW)
-        (folder / "ideas.txt").write_text("Renew the parking permit.\n" + "y" * (2 * KB))
+        (folder / "ideas.txt").write_text("Renew the parking permit.\n" + "y" * (2 * KB), encoding="utf-8")
         result = refresh(ws, store, cfg, "drop", NOW + timedelta(hours=1))
         assert result.new == [] and result.changed == []
         assert snapshot_keys(store) == ["ideas.txt"]
@@ -175,8 +177,8 @@ def test_a_capture_note_that_grows_too_large_is_named_and_not_taken_as_gone(tmp_
 def test_a_watched_folder_never_spends_a_run_on_a_file_it_cant_read_and_a_dropped_question_isnt_asked_again(tmp_path):
     folder = tmp_path / "shared"
     folder.mkdir()
-    (folder / "plan.md").write_text("Line one\n")
-    (folder / "big.txt").write_text("z" * (600 * KB))
+    (folder / "plan.md").write_text("Line one\n", encoding="utf-8")
+    (folder / "big.txt").write_text("z" * (600 * KB), encoding="utf-8")
     ws, cfg, store = make(tmp_path, [folder_source(folder, connector="folder")])
     try:
         result = refresh(ws, store, cfg, "drop", NOW)
@@ -276,7 +278,7 @@ def test_a_file_that_cant_be_opened_is_named_and_a_link_to_nothing_too(tmp_path,
     folder = tmp_path / "drop"
     folder.mkdir()
     for name in ("one.txt", "locked.txt"):
-        (folder / name).write_text("The van is booked.")
+        (folder / name).write_text("The van is booked.", encoding="utf-8")
     (folder / "gone.txt").symlink_to(tmp_path / "nowhere.txt")
     real = Path.read_bytes
 
@@ -302,7 +304,7 @@ def test_a_file_that_cant_be_opened_is_named_and_a_link_to_nothing_too(tmp_path,
 def test_a_computer_with_no_open_files_left_fails_the_read_and_names_no_file(tmp_path, monkeypatch, met):
     folder = tmp_path / "drop"
     folder.mkdir()
-    (folder / "one.txt").write_text("The van is booked.")
+    (folder / "one.txt").write_text("The van is booked.", encoding="utf-8")
     ws, cfg, store = make(tmp_path, [folder_source(folder, connector="folder")])
     real = getattr(Path, met)
 
@@ -425,12 +427,12 @@ def test_an_entry_too_long_to_share_an_input_is_handed_in_on_its_own(tmp_path):
 def test_an_edited_capture_note_hands_in_only_its_new_lines_marked_as_an_update(tmp_path):
     folder = tmp_path / "drop"
     folder.mkdir()
-    (folder / "inbox.md").write_text("Remember to renew the parking permit.\n")
+    (folder / "inbox.md").write_text("Remember to renew the parking permit.\n", encoding="utf-8")
     ws, cfg, store = make(tmp_path, [folder_source(folder)])
     try:
         refresh(ws, store, cfg, "drop", NOW)
         assistant_reads(store)
-        (folder / "inbox.md").write_text("Remember to renew the parking permit.\nCall the dentist.\n")
+        (folder / "inbox.md").write_text("Remember to renew the parking permit.\nCall the dentist.\n", encoding="utf-8")
         result = refresh(ws, store, cfg, "drop", NOW + timedelta(hours=1))
         (request,) = result.changed
         text = handed_text(ws, store, request)
@@ -442,9 +444,9 @@ def test_an_edited_capture_note_hands_in_only_its_new_lines_marked_as_an_update(
         assert source.data["trust"] == "trusted"
         # Taking a line out adds nothing to read: no run, and the next addition is compared with what is there now.
         assistant_reads(store)
-        (folder / "inbox.md").write_text("Call the dentist.\n")
+        (folder / "inbox.md").write_text("Call the dentist.\n", encoding="utf-8")
         assert refresh(ws, store, cfg, "drop", NOW + timedelta(hours=2)).changed == []
-        (folder / "inbox.md").write_text("Call the dentist.\nBook the car in.\n")
+        (folder / "inbox.md").write_text("Call the dentist.\nBook the car in.\n", encoding="utf-8")
         (last,) = refresh(ws, store, cfg, "drop", NOW + timedelta(hours=3)).changed
         parts = parts_of(handed_text(ws, store, last))
         assert parts["Added or changed"] == ["Book the car in."] and parts["Already read"] == ["Call the dentist."]
@@ -756,7 +758,7 @@ def test_an_entry_saved_under_the_key_of_the_version_before_is_not_read_again(fe
         mark = hashlib.sha256(date.encode()).hexdigest()[:10]
         text = text or entry["text"]
         digest = hashlib.sha256(text.encode()).hexdigest()
-        (feed.ws.sources_dir / f"{digest}.txt").write_text(text)
+        (feed.ws.sources_dir / f"{digest}.txt").write_text(text, encoding="utf-8")
         data = {"source": "news", "key": f"{base}#{mark}", "title": entry["title"], "content_hash": digest}
         with feed.store.transaction() as tx:
             tx.create(
@@ -826,8 +828,8 @@ def test_every_visible_file_a_folder_doesnt_take_is_named_once_by_kind_and_hidde
     (drop.folder / ".cache").mkdir()
     (drop.folder / ".cache" / "deep").mkdir()
     (drop.folder / ".cache" / "deep" / "a").mkdir()
-    (drop.folder / ".cache" / "deep" / "a" / "kept.txt").write_text("Hidden.")
-    (drop.folder / "ideas.txt").write_text("Renew the parking permit.")
+    (drop.folder / ".cache" / "deep" / "a" / "kept.txt").write_text("Hidden.", encoding="utf-8")
+    (drop.folder / "ideas.txt").write_text("Renew the parking permit.", encoding="utf-8")
     assert len(drop().new) == 1
     named = ["invite.eml", "no-ending", "old.doc", "photo.HEIC", "scans.zip", "sub/map.png", "trip.jpg"]
     assert drop.named() == named
@@ -854,7 +856,7 @@ def test_a_sound_file_in_an_ordinary_folder_is_named_and_one_in_a_capture_folder
 def test_a_folder_inside_a_hidden_one_is_read(tmp_path):
     folder = tmp_path / ".private" / "drop"
     folder.mkdir(parents=True)
-    (folder / "ideas.txt").write_text("Renew the parking permit.")
+    (folder / "ideas.txt").write_text("Renew the parking permit.", encoding="utf-8")
     ws, cfg, store = make(tmp_path, [folder_source(folder)])
     try:
         assert len(refresh(ws, store, cfg, "drop", NOW).new) == 1
@@ -866,7 +868,7 @@ def test_a_folder_set_to_read_fewer_kinds_names_only_documents_it_cant_read(tmp_
     folder = tmp_path / "drop"
     folder.mkdir()
     for name in ("trip.jpg", "plan.txt", "old.doc"):
-        (folder / name).write_text("x")
+        (folder / name).write_text("x", encoding="utf-8")
     ws, cfg, store = make(tmp_path, [folder_source(folder, connector="folder", patterns=["*.md"])])
     try:
         refresh(ws, store, cfg, "drop", NOW)
@@ -922,10 +924,10 @@ def test_a_document_whose_reading_stops_the_app_is_opened_once_and_never_again(d
 
 def test_an_empty_text_file_makes_no_input_and_is_read_once_it_has_words(drop):
     (drop.folder / "new.txt").write_bytes(b"\xef\xbb\xbf \n\n")
-    (drop.folder / "blank.md").write_text("")
+    (drop.folder / "blank.md").write_text("", encoding="utf-8")
     result = drop()
     assert result.new == [] and drop.named() == [] and snapshot_keys(drop.store) == []
-    (drop.folder / "new.txt").write_text("Call the dentist.")
+    (drop.folder / "new.txt").write_text("Call the dentist.", encoding="utf-8")
     (request,) = drop(1).new
     assert "Call the dentist." in handed_text(drop.ws, drop.store, request)
 
@@ -995,7 +997,7 @@ def test_many_files_that_arent_read_make_one_question_a_person_can_read(drop):
 
 @pytest.mark.parametrize("name", ["note.txt", "brief.docx"])
 def test_a_file_taken_away_while_the_folder_is_read_is_only_gone(drop, monkeypatch, name):
-    (drop.folder / "ideas.txt").write_text("Renew the parking permit.")
+    (drop.folder / "ideas.txt").write_text("Renew the parking permit.", encoding="utf-8")
     (drop.folder / name).write_bytes(fixtures.document() if name.endswith("docx") else b"Call the dentist.")
 
     def gone(real):
@@ -1016,8 +1018,8 @@ def test_a_file_taken_away_while_the_folder_is_read_is_only_gone(drop, monkeypat
 def test_a_link_that_leads_out_of_the_folder_is_named_and_never_followed(drop, tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "private.txt").write_text("The alarm code.")
-    (drop.folder / "ideas.txt").write_text("Renew the parking permit.")
+    (outside / "private.txt").write_text("The alarm code.", encoding="utf-8")
+    (drop.folder / "ideas.txt").write_text("Renew the parking permit.", encoding="utf-8")
     (drop.folder / "linked.txt").symlink_to(outside / "private.txt")
     (drop.folder / "linked-folder").symlink_to(outside, target_is_directory=True)
     (drop.folder / "same.txt").symlink_to(drop.folder / "ideas.txt")

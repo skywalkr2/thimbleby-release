@@ -61,7 +61,8 @@ def seed_repeating(ws, store, cfg, folder):
             (folder / f"{name}.ics").write_text(
                 "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Fictional//Calendar//EN\n"
                 + "".join(events)
-                + "END:VCALENDAR\n"
+                + "END:VCALENDAR\n",
+                encoding="utf-8",
             )
 
     def read(moment: datetime) -> None:

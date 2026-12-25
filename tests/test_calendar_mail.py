@@ -13,8 +13,8 @@ from engine.connectors.calendar import CalendarSettings, items, read_calendar
 from engine.connectors.mailbox import MailboxSettings, message_item, read_mailbox
 
 FIXTURES = Path(__file__).parent / "fixtures" / "network"
-N = yaml.safe_load((FIXTURES / "network.yaml").read_text())
-ICS = (FIXTURES / "calendar.ics").read_text()
+N = yaml.safe_load((FIXTURES / "network.yaml").read_text(encoding="utf-8"))
+ICS = (FIXTURES / "calendar.ics").read_text(encoding="utf-8")
 MESSAGE = (FIXTURES / "message.eml").read_bytes()
 NOW = datetime(2030, 3, 4, 9, 0, tzinfo=UTC)
 

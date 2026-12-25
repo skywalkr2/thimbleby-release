@@ -218,7 +218,9 @@ def test_the_catalog_lists_a_wheel_the_app_installs(tmp_path):
     done = pack_install.install(wheel.read_bytes(), place)
     assert (done.name, done.version) == ("journey-panel", "0.1.0")
     assert (place / "journey_panel" / "plugin.yaml").is_file()
-    assert "thimbleby.plugins" in (place / "journey_panel-0.1.0.dist-info" / "entry_points.txt").read_text()
+    assert "thimbleby.plugins" in (place / "journey_panel-0.1.0.dist-info" / "entry_points.txt").read_text(
+        encoding="utf-8"
+    )
     assert pack_install.installed_here("journey-panel", place)
     pack_install.remove("journey-panel", place)
     assert not (place / "journey_panel").exists()

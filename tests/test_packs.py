@@ -15,8 +15,8 @@ from tests.conftest import DEMO_B
 from tests.test_sign_in import signing as signing  # noqa: F401 - the fixture
 
 FIXTURES = Path(__file__).parent / "fixtures" / "network"
-N = yaml.safe_load((FIXTURES / "network.yaml").read_text())
-FEED_TEXT = (FIXTURES / "packs.yaml").read_text()
+N = yaml.safe_load((FIXTURES / "network.yaml").read_text(encoding="utf-8"))
+FEED_TEXT = (FIXTURES / "packs.yaml").read_text(encoding="utf-8")
 FEED = f"https://{N['catalog_host']}/packs.yaml"
 #: A feed the person marked as their own, so it needs no signature; a signature file is never found.
 OWN = packs.Trust((), own=True)
@@ -161,10 +161,10 @@ def test_the_add_ons_routes_list_available_and_installed(tmp_path, monkeypatch):
 
     monkeypatch.setattr(engine.net, "TRANSPORT", feed_only(FEED_TEXT))
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["catalog"]["feeds"] = [FEED]
     settings["plugins"]["catalog"]["own_feeds"] = [FEED]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     c = TestClient(create_app(ws, cfg, "t", start_worker=False))
     c.headers["Authorization"] = "Bearer t"
@@ -180,7 +180,7 @@ def test_the_add_ons_routes_list_available_and_installed(tmp_path, monkeypatch):
     assert installed["example"]["what"]["adds"]["item_types"] == ["reminder"]
     assert c.post(f"{api}/packs/refresh").status_code == 200
     settings["plugins"]["catalog"]["enabled"] = False
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     off = TestClient(create_app(ws, load_config(ws.config_dir, env={}), "t", start_worker=False))
     off.headers["Authorization"] = "Bearer t"
     assert off.get(f"{api}/packs").json()["available"] == []
@@ -194,10 +194,10 @@ def test_the_app_s_own_catalog_is_marked_and_the_ones_the_person_added_are_not(t
     monkeypatch.setattr(engine.net, "TRANSPORT", httpx.MockTransport(lambda r: httpx.Response(200, text=FEED_TEXT)))
     monkeypatch.setattr("api.pack_routes.product", lambda: {"pack_catalog": shipped})
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["catalog"]["feeds"] = [FEED]
     settings["plugins"]["catalog"]["shipped_feed"] = True
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     c = TestClient(create_app(ws, cfg, "t", start_worker=False))
     c.headers["Authorization"] = "Bearer t"
@@ -227,10 +227,10 @@ def test_a_saved_former_shipped_catalog_is_read_at_the_current_address(tmp_path,
         lambda: {"pack_catalog": current, "pack_catalog_former": [former]},
     )
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["catalog"]["feeds"] = [former, FEED]
     settings["plugins"]["catalog"]["shipped_feed"] = True
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     c = TestClient(create_app(ws, cfg, "t", start_worker=False))
     c.headers["Authorization"] = "Bearer t"
@@ -245,7 +245,7 @@ def test_a_saved_former_shipped_catalog_is_read_at_the_current_address(tmp_path,
     assert set(by_address) == {current, FEED}
     assert by_address[current]["own"] is True and by_address[current]["removable"] is False
     assert by_address[FEED]["own"] is False and by_address[FEED]["removable"] is True
-    saved = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    saved = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     assert saved["plugins"]["catalog"]["feeds"] == [former, FEED]
 
 
@@ -269,10 +269,10 @@ def test_a_saved_former_shipped_catalog_is_still_read_when_the_shipped_feed_is_o
         lambda: {"pack_catalog": current, "pack_catalog_former": [former]},
     )
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["catalog"]["feeds"] = [former, FEED]
     settings["plugins"]["catalog"]["shipped_feed"] = False
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     c = TestClient(create_app(ws, cfg, "t", start_worker=False))
     c.headers["Authorization"] = "Bearer t"
@@ -306,10 +306,10 @@ def _worker_with_catalog(tmp_path, monkeypatch, transport):
     monkeypatch.setattr(engine.net, "TRANSPORT", transport)
     monkeypatch.setattr("engine.worker.shipped_product", lambda *a, **k: {})
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["catalog"]["feeds"] = [FEED]
     settings["plugins"]["catalog"]["own_feeds"] = [FEED]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     app = create_app(ws, cfg, "t", start_worker=False)
     return ws, cfg, app.state.worker
@@ -323,7 +323,7 @@ def test_a_start_reads_the_catalogs_in_the_background_so_a_newer_entry_is_listed
     import time
 
     (ws.private_dir / packs.CACHE_FILE).write_text(
-        json.dumps({FEED: {"text": older, "read_at": time.time(), "sig": None}})
+        json.dumps({FEED: {"text": older, "read_at": time.time(), "sig": None}}), encoding="utf-8"
     )
     before = worker.events.version
     thread = worker.read_catalogs_soon()
@@ -340,7 +340,7 @@ def test_a_start_offline_keeps_the_copy_and_says_why(tmp_path, monkeypatch):
 
     ws, cfg, worker = _worker_with_catalog(tmp_path, monkeypatch, httpx.MockTransport(lambda r: httpx.Response(503)))
     (ws.private_dir / packs.CACHE_FILE).write_text(
-        json.dumps({FEED: {"text": FEED_TEXT, "read_at": time.time(), "sig": None}})
+        json.dumps({FEED: {"text": FEED_TEXT, "read_at": time.time(), "sig": None}}), encoding="utf-8"
     )
     thread = worker.read_catalogs_soon()
     thread.join(timeout=30)
@@ -384,9 +384,9 @@ def test_asking_again_for_the_catalogs_ends_when_the_app_stops(tmp_path, monkeyp
 
 def test_a_start_with_no_catalog_listed_reads_nothing(tmp_path, monkeypatch):
     ws, cfg, worker = _worker_with_catalog(tmp_path, monkeypatch, httpx.MockTransport(lambda r: httpx.Response(500)))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["catalog"]["enabled"] = False
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     assert worker.read_catalogs_soon() is None
 
 

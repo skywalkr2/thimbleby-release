@@ -58,9 +58,9 @@ def test_after_signing_in_the_sent_mail_is_counted_by_who_it_went_to_and_no_rule
     store.close()
     _with_sources(ws, READING)
     manifest_path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     manifest["provides"]["connector_reads"] = {"p18/inbox": "mail"}
-    manifest_path.write_text(yaml.safe_dump(manifest))
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     c, api = _app(ws, cfg)
     sign_in(c, api)
     cfg2, store2 = _reopen(ws, cfg)

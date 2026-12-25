@@ -123,9 +123,9 @@ def test_a_message_two_sources_of_one_account_both_list_is_one_item(signing):  #
     ws, c, api = _signed_in(signing)
     inbox = next(s for s in sources(ws) if s["label"] == "Your inbox")
     # A twin the review found already there: the same account and folder, read by a second source.
-    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     config["sources"].append({**inbox, "id": "twin", "label": "Twin of the inbox"})
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:
@@ -193,12 +193,12 @@ def test_one_message_held_by_the_mailboxes_of_several_accounts_is_one_item(signi
     c, api = _app(ws, cfg)
     sign_in(c, api)
     inbox = next(s for s in sources(ws) if s["label"] == "Your inbox")
-    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     for n in (2, 3):
         config["sources"].append(
             {**inbox, "id": f"mailbox-{n}", "label": f"Mailbox {n}", "account": f"person{n}@example.com"}
         )
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:
@@ -226,12 +226,12 @@ def test_one_message_held_by_the_mailboxes_of_several_accounts_is_taken_in_once_
     c, api = _app(ws, cfg)
     sign_in(c, api)
     inbox = next(s for s in sources(ws) if s["label"] == "Your inbox")
-    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     for n in (2, 3):
         config["sources"].append(
             {**inbox, "id": f"mailbox-{n}", "label": f"Mailbox {n}", "account": f"person{n}@example.com"}
         )
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:

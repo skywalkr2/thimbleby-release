@@ -203,7 +203,7 @@ def busy_lines(uid, *lines):
 )
 def test_the_calendar_file_says_whether_the_person_is_free(tmp_path, lines, free):
     path = tmp_path / "one.ics"
-    path.write_text(calendar_of(busy_lines("a", *lines)))
+    path.write_text(calendar_of(busy_lines("a", *lines)), encoding="utf-8")
     (item,) = read_calendar(CalendarSettings(file=str(path)), {}, context(tmp_path)).items
     assert item.event.free is free
     assert EventDetails.from_dict({"start": item.event.start}).free is None  # an item saved before this was read

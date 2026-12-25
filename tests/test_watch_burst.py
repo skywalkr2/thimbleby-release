@@ -18,7 +18,9 @@ def make(tmp_path, source, **watch):
     from engine.workspace import init_workspace
 
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source], **watch}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": [source], **watch}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -44,7 +46,7 @@ def inputs(store):
 
 def text_of(ws, store, request):
     source = store.read().get("source", request.data["source"])
-    return (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(), source
+    return (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8"), source
 
 
 def test_more_items_than_the_limit_are_one_input_with_each_item_its_own_block(tmp_path):
@@ -93,7 +95,7 @@ def test_a_burst_from_a_source_with_a_project_is_filed_under_it(tmp_path):
     project = store.read().list("project")[0].id
     store.close()
     (ws.config_dir / "watch.yaml").write_text(
-        yaml.safe_dump({"version": 1, "sources": [board(many(6), project=project)]})
+        yaml.safe_dump({"version": 1, "sources": [board(many(6), project=project)]}), encoding="utf-8"
     )
     from engine.storage import Store
 

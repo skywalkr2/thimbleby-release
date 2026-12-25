@@ -382,9 +382,9 @@ def _damage_history(folder, *, manifest_matches):
     raw[len(raw) // 2] ^= 0x01
     path.write_bytes(bytes(raw))
     if manifest_matches:
-        manifest = json.loads(manifest_path.read_text())
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest[".cockpit/export/ledger.jsonl"] = hashlib.sha256(bytes(raw)).hexdigest()
-        manifest_path.write_text(json.dumps(manifest))
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     return good
 
 

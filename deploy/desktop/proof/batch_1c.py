@@ -52,13 +52,14 @@ def fake_hanging_agent(home: Path, program: str, python: str) -> None:
         "counter.write_text(str(calls + 1))\n"
         "if calls < 2:\n"
         f"    time.sleep({HANG_SECONDS}); sys.exit(1)\n"
-        'print(json.dumps({"result": "not the shape asked"}))\n'
+        'print(json.dumps({"result": "not the shape asked"}))\n',
+        encoding="utf-8",
     )
     agent.chmod(0o755)
 
 
 def configure(app: Packaged, program: str) -> None:
-    ai = yaml.safe_load(app.settings("ai").read_text()) or {}
+    ai = yaml.safe_load(app.settings("ai").read_text(encoding="utf-8")) or {}
     ai.setdefault("providers", {})["fakeagent"] = {
         "adapter": "cli-agent",
         "models": {"default": "default"},
@@ -77,10 +78,10 @@ def configure(app: Packaged, program: str) -> None:
     for tier in ("routine", "deep"):
         ai.setdefault("tiers", {}).setdefault(tier, {})["use"] = "fakeagent/default"
     ai.setdefault("budgets", {})["first_go"] = False
-    app.settings("ai").write_text(yaml.safe_dump(ai, sort_keys=False))
-    steward = yaml.safe_load(app.settings("steward").read_text()) or {}
+    app.settings("ai").write_text(yaml.safe_dump(ai, sort_keys=False), encoding="utf-8")
+    steward = yaml.safe_load(app.settings("steward").read_text(encoding="utf-8")) or {}
     steward.update({"background_stuck_after_minutes": 2, "ai_step_deadline_minutes": 10})
-    app.settings("steward").write_text(yaml.safe_dump(steward, sort_keys=False))
+    app.settings("steward").write_text(yaml.safe_dump(steward, sort_keys=False), encoding="utf-8")
 
 
 def sample(app: Packaged, began: float) -> dict:
@@ -150,7 +151,7 @@ def main(executable: str, port: int, out: Path) -> dict:
         ]
         report["B_requests"] = [{k: r.get(k) for k in ("state", "waiting", "task")} for r in requests]
     finally:
-        (out / "report.json").write_text(json.dumps(report, indent=2, default=str))
+        (out / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
         app.close()
     return report
 

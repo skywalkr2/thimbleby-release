@@ -61,11 +61,11 @@ def store(tmp_path):
         "config_schema": "fixture:Config",
         "provides": {"record_types": [KIND], "ops": [ADD], "stage_checks": [CHECK]},
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    (plugin / "fixture.py").write_text(PLUGIN)
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (plugin / "fixture.py").write_text(PLUGIN, encoding="utf-8")
     config_dir = root / "config"
     config_dir.mkdir()
-    (config_dir / "workspace.yaml").write_text("plugins:\n  enabled: [before-test]\n")
+    (config_dir / "workspace.yaml").write_text("plugins:\n  enabled: [before-test]\n", encoding="utf-8")
     found = Store(root / "thimbleby.db", cfg=load_config(config_dir, env={}))
     assert found.plugins.active("before-test"), found.plugins.status.get("before-test")
     yield found

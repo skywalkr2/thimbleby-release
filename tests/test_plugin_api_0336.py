@@ -17,7 +17,7 @@ from tests.test_plugin_api_0329 import reopen
 from tests.test_sign_in import landing
 from tests.test_today_panels_jobs import FIXTURE, workspace
 
-N = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text())
+N = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text(encoding="utf-8"))
 AUTH = f"https://{N['auth_host']}"
 
 SIGNING = FIXTURE.replace(
@@ -43,13 +43,13 @@ def signing(tmp_path, monkeypatch):
     ws, cfg, store = workspace(tmp_path, SIGNING)
     store.close()
     path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(path.read_text())
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     manifest["provides"]["sign_ins"] = ["p18/service"]
     manifest["requires"] = {"network": [N["auth_host"]], "secrets": ["client-id"]}
-    path.write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["secrets"] = {"p18": {"client-id": "env:P18_CLIENT_ID"}}
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     monkeypatch.setenv("P18_CLIENT_ID", "app-123")
     asked = []
 
@@ -112,7 +112,9 @@ def test_a_refused_renewal_shows_at_once_and_asks_once(signing):
     api = cfg.server.base_path.rstrip("/") + "/api"
     sign_in(c, api)
     kept = next((ws.root / ".thimbleby" / "keys" / "p18").glob("sign-in-service--*.json"))  # kept under its account
-    kept.write_text(json.dumps({**json.loads(kept.read_text()), "expires_at": time.time() - 1}))
+    kept.write_text(
+        json.dumps({**json.loads(kept.read_text(encoding="utf-8")), "expires_at": time.time() - 1}), encoding="utf-8"
+    )
     context = store.plugins.connector_context("p18", ws.root)
     for _ in range(2):
         with pytest.raises(ConnectorError) as refused:

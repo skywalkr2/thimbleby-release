@@ -32,7 +32,12 @@ def _flip(ws, cfg, to=None):
     """Save the restart-needing key as the opposite of the value in use (or `to`); returns the original value."""
     path = ws.config_dir / "storage.yaml"
     path.write_text(
-        set_key(path.read_text(), ["export", "commit"], (not cfg.storage.export.commit) if to is None else to)
+        set_key(
+            path.read_text(encoding="utf-8"),
+            ["export", "commit"],
+            (not cfg.storage.export.commit) if to is None else to,
+        ),
+        encoding="utf-8",
     )
 
 
@@ -82,7 +87,7 @@ def test_putting_the_setting_back_clears_the_prompt_and_releases_the_held_work(s
 def test_a_change_that_needs_no_restart_never_sets_the_prompt_without_a_reason(setup):
     ws, cfg, store, worker, _ = setup
     path = ws.config_dir / "storage.yaml"
-    path.write_text(path.read_text() + "\n# a note the person added\n")
+    path.write_text(path.read_text(encoding="utf-8") + "\n# a note the person added\n", encoding="utf-8")
     assert worker.needs_restart() is False
     assert worker.restart_needed is None and worker.restart_for == []
     # a stale prompt with nothing to name is dropped, never kept
@@ -97,11 +102,11 @@ def test_a_failed_read_after_a_valid_one_keeps_the_reasons_and_the_hold(setup):
     _flip(ws, cfg)
     assert worker.needs_restart()
     worker._hold_queued()
-    good = (ws.config_dir / "storage.yaml").read_text()
-    (ws.config_dir / "storage.yaml").write_text("export: [this does not load\n")
+    good = (ws.config_dir / "storage.yaml").read_text(encoding="utf-8")
+    (ws.config_dir / "storage.yaml").write_text("export: [this does not load\n", encoding="utf-8")
     assert worker.needs_restart() is True and worker.restart_for == [KEY]
     assert _waiting(store, request) == RESTART_NEEDED
-    (ws.config_dir / "storage.yaml").write_text(good)
+    (ws.config_dir / "storage.yaml").write_text(good, encoding="utf-8")
     assert worker.needs_restart() is True and worker.restart_for == [KEY]
     _flip(ws, cfg, to=original)
     assert worker.needs_restart() is False and _waiting(store, request) is None
@@ -109,7 +114,7 @@ def test_a_failed_read_after_a_valid_one_keeps_the_reasons_and_the_hold(setup):
 
 def test_a_failed_read_with_nothing_waiting_starts_no_hold(setup):
     ws, cfg, store, worker, _ = setup
-    (ws.config_dir / "storage.yaml").write_text("export: [this does not load\n")
+    (ws.config_dir / "storage.yaml").write_text("export: [this does not load\n", encoding="utf-8")
     assert worker.needs_restart() is False and worker.restart_needed is None and worker.restart_for == []
 
 
@@ -179,7 +184,7 @@ def test_a_live_change_beside_a_restart_setting_is_taken_in_and_the_reason_still
     ws, cfg, store, worker, _ = setup
     original = cfg.storage.export.commit
     name = ws.config_dir / "workspace.yaml"
-    name.write_text(set_key(name.read_text(), ["name"], "Changed"))
+    name.write_text(set_key(name.read_text(encoding="utf-8"), ["name"], "Changed"), encoding="utf-8")
     _flip(ws, cfg)
     assert worker.needs_restart() and cfg.workspace.name == "Changed" and worker.restart_for == [KEY]
     _flip(ws, cfg, to=original)

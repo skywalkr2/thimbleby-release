@@ -17,8 +17,8 @@ from engine.config import ConfigError, load_config
 from tests.conftest import DEMO_B
 
 FIXTURES = Path(__file__).parent / "fixtures" / "network"
-N = yaml.safe_load((FIXTURES / "network.yaml").read_text())
-FEED_TEXT = (FIXTURES / "packs.yaml").read_text()
+N = yaml.safe_load((FIXTURES / "network.yaml").read_text(encoding="utf-8"))
+FEED_TEXT = (FIXTURES / "packs.yaml").read_text(encoding="utf-8")
 FEED = f"https://{N['catalog_host']}/packs.yaml"
 
 
@@ -120,13 +120,13 @@ def test_a_refused_read_never_replaces_the_good_copy_kept_earlier(tmp_path, monk
     private, key = make_key()
     trust = packs.Trust((key,))
     assert read(tmp_path, monkeypatch, FEED_TEXT, sign(private, FEED_TEXT), trust).entries
-    good = (tmp_path / packs.CACHE_FILE).read_text()
+    good = (tmp_path / packs.CACHE_FILE).read_text(encoding="utf-8")
     tampered = read(
         tmp_path, monkeypatch, FEED_TEXT + "\n# changed", sign(private, FEED_TEXT), trust, refresh=True, now=5000.0
     )
     # The kept copy, which verified, is shown with a note; what is on disk is still that copy's text.
     assert tampered.entries and not tampered.error and tampered.notes[0] == packs.REFUSED_NOTE
-    assert "# changed" not in (tmp_path / packs.CACHE_FILE).read_text() and FEED_TEXT[:40] in good
+    assert "# changed" not in (tmp_path / packs.CACHE_FILE).read_text(encoding="utf-8") and FEED_TEXT[:40] in good
     # The signature file can't be reached: the copy kept earlier shows, with the reason.
     monkeypatch.setattr(engine.net, "TRANSPORT", httpx.MockTransport(lambda r: httpx.Response(503)))
     (offline,) = packs.read_feeds([FEED], tmp_path, 24, refresh=True, now=9000.0, trust=lambda _u: trust)
@@ -193,13 +193,13 @@ def _client(tmp_path, monkeypatch, *, own: bool, key: str | None, transport):
 
     monkeypatch.setattr(engine.net, "TRANSPORT", transport)
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     catalog = settings["plugins"]["catalog"]
     catalog["shipped_feed"] = False
     catalog["feeds"] = [FEED]
     catalog["own_feeds"] = [FEED] if own else []
     catalog["keys"] = [key] if key else []
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     c = TestClient(create_app(ws, cfg, "t", start_worker=False))
     c.headers["Authorization"] = "Bearer t"
@@ -240,7 +240,7 @@ def test_adding_a_catalog_as_ones_own_lists_it_and_marks_it_and_removing_takes_b
     c, api = start(ws, cfg)
 
     def catalog():
-        return yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())["plugins"]["catalog"]
+        return yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))["plugins"]["catalog"]
 
     added = c.post(f"{api}/packs/catalogs", json={"address": FEED, "own": True, "fingerprint": fingerprint(c, api)})
     assert added.status_code == 200, added.text
@@ -277,4 +277,4 @@ def test_a_catalog_caught_mid_release_shows_the_kept_copy_and_waits_before_readi
         [FEED], tmp_path, 1, now=later + 11 * 60, trust=lambda _u: trust, refused_retry_minutes=10
     )
     assert settled.entries and packs.REFUSED_NOTE not in settled.notes and len(calls) == 6
-    assert "the next release" in (tmp_path / packs.CACHE_FILE).read_text()
+    assert "the next release" in (tmp_path / packs.CACHE_FILE).read_text(encoding="utf-8")

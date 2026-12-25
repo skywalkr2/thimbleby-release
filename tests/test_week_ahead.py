@@ -627,11 +627,12 @@ def test_the_evaluation_case_gives_one_sentence_and_a_sourced_row_for_each_thing
     shutil.copytree(DEMO_A, copy)
     path = copy / "evals" / f"{only[0]}.yaml"
     path.write_text(
-        path.read_text().replace(
+        path.read_text(encoding="utf-8").replace(
             "    - {from_day: '2026-11-20', words: The shelf",
             "    - {from_day: '2026-11-16', words: Send the notes, source: ACT-90}\n"
             "    - {from_day: '2026-11-20', words: The shelf",
-        )
+        ),
+        encoding="utf-8",
     )
     assert not evaluate(copy, stub=True, runs=1, env={}, only=only).results[0].passed
 

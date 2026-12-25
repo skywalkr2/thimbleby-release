@@ -296,7 +296,7 @@ def test_the_image_is_opened_read_only_the_new_app_is_copied_beside_the_old_and_
     assert (install.executable).read_bytes() == b"old"  # the installed app is untouched
     # The mount folder is gone; what is left is what the script checks the new app against.
     assert sorted(p.name for p in scratch.iterdir()) == [app_update.STAGED_FILE, app_update.SUMS_FILE]
-    assert (scratch / app_update.SUMS_FILE).read_text() == app_update.tree_facts(staged)[0]
+    assert (scratch / app_update.SUMS_FILE).read_text(encoding="utf-8") == app_update.tree_facts(staged)[0]
 
 
 @pytest.mark.parametrize(
@@ -383,7 +383,7 @@ def test_the_hand_over_writes_its_plan_and_script_and_starts_the_script_detached
         now=NOW,
     )
     assert started == [["/bin/sh", str(script)]]
-    text = script.read_text()
+    text = script.read_text(encoding="utf-8")
     assert "PID=4242" in text and "CLOSE_WAIT=30" in text and "ANSWER_WAIT=60" in text
     assert "--env THIMBLEBY__SERVER__PORT=8793" in text and "HOME=/x" not in text  # only the app's own settings pass
     plan = app_update.read_plan(ws)
@@ -394,7 +394,7 @@ def test_the_hand_over_writes_its_plan_and_script_and_starts_the_script_detached
     sums, files, links = app_update.tree_facts(app_update.new_bundle_path(install))
     assert f"SUMS={helper_folder(ws) / app_update.SUMS_FILE}" in text
     assert f"FILES={files}" in text and f"LINKS={links}" in text
-    assert (helper_folder(ws) / app_update.SUMS_FILE).read_text() == sums
+    assert (helper_folder(ws) / app_update.SUMS_FILE).read_text(encoding="utf-8") == sums
     assert mode(helper_folder(ws)) == 0o700
 
 
@@ -406,7 +406,7 @@ def test_the_hand_over_on_windows_runs_powershell_with_the_setup_program(ws, tmp
         spawn=started.append, pid=7, now=NOW, sha256=SHA.upper(),
     )  # fmt: skip
     assert started[0][0] == "powershell.exe" and started[0][-2:] == ["-File", str(script)]
-    text = script.read_text()
+    text = script.read_text(encoding="utf-8")
     assert str(setup) in text and "Wait-Process" in text
     assert f"$Sha = '{SHA}'" in text and f"$Attempt = '{app_update.read_plan(ws)['attempt']}'" in text
 
@@ -452,7 +452,7 @@ def test_a_hand_over_that_cannot_start_leaves_no_plan_and_says_so(ws, tmp_path):
 
 
 def test_a_new_hand_over_clears_the_result_of_the_one_before(ws, tmp_path):
-    (ws.private_dir / app_update.RESULT_FILE).write_text('{"status":"failed"}')
+    (ws.private_dir / app_update.RESULT_FILE).write_text('{"status":"failed"}', encoding="utf-8")
     app_update.hand_over(
         ws, windows_install(tmp_path), tmp_path / "n", from_version="0.1.0", version="0.2.0", page=None, notes=[],
         settings=SETTINGS, spawn=lambda _a: None, pid=1, now=NOW, sha256=SHA,
@@ -603,7 +603,7 @@ def test_the_new_version_writes_the_result_the_script_waits_for_and_clears_what_
     hand_over_windows(ws, tmp_path)
     attempt = app_update.read_plan(ws)["attempt"]
     assert app_update.record_started(ws, "0.2.0", NOW) is True
-    raw = (ws.private_dir / app_update.RESULT_FILE).read_text()
+    raw = (ws.private_dir / app_update.RESULT_FILE).read_text(encoding="utf-8")
     # The exact form the scripts look for: the status, and this attempt's id.
     assert '"status":"ok"' in raw and f'"attempt":"{attempt}"' in raw
     assert app_update.read_plan(ws) is None and not (ws.private_dir / app_update.DOWNLOAD_FOLDER).exists()
@@ -634,7 +634,7 @@ def test_a_version_that_is_not_the_one_the_update_was_for_never_says_the_update_
         assert (found["status"], found["attempt"], found["version"], found["expected"]) == (
             "wrong", attempt, other, "0.2.0",
         )  # fmt: skip
-        assert '"status":"ok"' not in (ws.private_dir / app_update.RESULT_FILE).read_text()
+        assert '"status":"ok"' not in (ws.private_dir / app_update.RESULT_FILE).read_text(encoding="utf-8")
         assert app_update.read_plan(ws)["attempt"] == attempt  # the plan stays: the script is still deciding
         assert (ws.private_dir / app_update.DOWNLOAD_FOLDER).exists()
         assert app_update.updated(ws) is None  # Today never says the app was updated
@@ -652,10 +652,10 @@ def test_each_attempt_has_its_own_id_and_the_same_version_written_another_way_is
 def test_a_plan_written_by_a_version_from_before_attempts_had_ids_is_still_answered_by_the_right_version(ws):
     """The version being updated from wrote the plan and its script; that script looks for `ok` alone."""
     plan = {"version": "0.2.0", "from": "0.1.0", "page": None, "notes": [], "at": NOW.isoformat()}
-    (ws.private_dir / app_update.PLAN_FILE).write_text(json.dumps(plan))
+    (ws.private_dir / app_update.PLAN_FILE).write_text(json.dumps(plan), encoding="utf-8")
     assert app_update.record_started(ws, "0.1.0", NOW) is False
     assert app_update.record_started(ws, "0.2.0", NOW) is True
-    assert '"status":"ok"' in (ws.private_dir / app_update.RESULT_FILE).read_text()
+    assert '"status":"ok"' in (ws.private_dir / app_update.RESULT_FILE).read_text(encoding="utf-8")
 
 
 def test_a_result_the_windows_script_wrote_with_a_byte_order_mark_still_reads(ws):
@@ -766,7 +766,7 @@ def test_the_folders_an_update_keeps_its_files_in_are_private_and_a_link_or_anot
 ):
     made = app_update.private_folder(tmp_path / "private" / app_update.DOWNLOAD_FOLDER)
     assert mode(made) == 0o700
-    (made / "kept").write_text("x")
+    (made / "kept").write_text("x", encoding="utf-8")
     assert app_update.private_folder(made) == made and (made / "kept").exists()  # a private folder is used again
     assert list(app_update.private_folder(made, fresh=True).iterdir()) == []  # unless a new one is asked for
 
@@ -783,7 +783,7 @@ def test_the_folders_an_update_keeps_its_files_in_are_private_and_a_link_or_anot
     link = tmp_path / "link"
     link.symlink_to(elsewhere, target_is_directory=True)
     plain = tmp_path / "a-file"
-    plain.write_text("x")
+    plain.write_text("x", encoding="utf-8")
     for bad in (link, plain):
         with pytest.raises(UpdateFailed) as caught:
             app_update.private_folder(bad)

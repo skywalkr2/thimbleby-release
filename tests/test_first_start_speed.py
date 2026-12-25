@@ -43,9 +43,9 @@ def test_a_changed_settings_file_is_read_again_at_once(tmp_path, monkeypatch):
     first = load_config_now(ws.config_dir, env={})
     assert load_config_now(ws.config_dir, env={}) is first
     path = ws.config_dir / "workspace.yaml"
-    data = yaml.safe_load(path.read_text()) or {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     data["name"] = "Another name"
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     again = load_config_now(ws.config_dir, env={})
     assert again is not first and again.workspace.name == "Another name"
     # An environment variable that overrides a setting is a change too.
@@ -125,11 +125,11 @@ def test_settings_that_cannot_be_read_are_never_held(tmp_path):
     ws, cfg, store = make(tmp_path)
     good = load_config_now(ws.config_dir, env={})
     path = ws.config_dir / "workspace.yaml"
-    kept = path.read_text()
-    path.write_text("name: [unclosed\n")
+    kept = path.read_text(encoding="utf-8")
+    path.write_text("name: [unclosed\n", encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config_now(ws.config_dir, env={})
-    path.write_text(kept)
+    path.write_text(kept, encoding="utf-8")
     assert load_config_now(ws.config_dir, env={}).workspace.name == good.workspace.name
 
 

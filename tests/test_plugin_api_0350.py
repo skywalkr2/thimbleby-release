@@ -46,7 +46,9 @@ def test_the_kit_shows_what_a_plugin_registered_and_its_status(plugin, tmp_path)
 def test_a_plugin_that_doesnt_start_raises_a_typed_error_or_opens_to_look_at(plugin, tmp_path):  # noqa: F811
     from engine.plugin_api.testing import PluginDidNotStart, plugin_workspace
 
-    (plugin / "fixture.py").write_text("def register(registrar):\n    raise RuntimeError('broken on purpose')\n")
+    (plugin / "fixture.py").write_text(
+        "def register(registrar):\n    raise RuntimeError('broken on purpose')\n", encoding="utf-8"
+    )
     with pytest.raises(PluginDidNotStart) as failed, plugin_workspace(plugin, root=tmp_path / "strict"):
         pass
     assert failed.value.plugin == "p18" and failed.value.reason
@@ -78,7 +80,7 @@ def test_stage_status_names_the_stages_and_computed_cells_share_a_listing(tmp_pa
         "stages": ["p18/goal"],
         "setup_steps": ["p18/unpriced", "p18/levels"],
     }
-    path.write_text(yaml.safe_dump(manifest))
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     from engine.applier import apply_as_person
     from engine.plugin_api import ReadView
     from tests.test_plugin_api_0329 import reopen

@@ -124,7 +124,9 @@ def built(tmp_path):
     ):
         (folder / target).mkdir(parents=True)
         (folder / target / name).write_bytes(body)
-        (folder / target / "SHA256SUMS.txt").write_text(f"{hashlib.sha256(body).hexdigest()}  {name}\n")
+        (folder / target / "SHA256SUMS.txt").write_text(
+            f"{hashlib.sha256(body).hexdigest()}  {name}\n", encoding="utf-8"
+        )
     return folder
 
 
@@ -145,11 +147,11 @@ def test_the_list_the_build_makes_and_signs_is_the_one_the_app_reads(built, tmp_
     assert (build_script.MANIFEST_NAME, build_script.SIGNATURE_NAME, build_script.FORMAT) == (
         release_manifest.MANIFEST_NAME, release_manifest.SIGNATURE_NAME, release_manifest.FORMAT,
     )  # fmt: skip
-    found = release_manifest.listed(out.read_bytes(), sig.read_text(), [PUBLIC], "0.2.0", SETUP)
+    found = release_manifest.listed(out.read_bytes(), sig.read_text(encoding="utf-8"), [PUBLIC], "0.2.0", SETUP)
     body = (built / "Thimbleby-0.2.0-windows-x64-unsigned" / SETUP).read_bytes()
     assert found == release_manifest.Listed(SETUP, len(body), hashlib.sha256(body).hexdigest())
     assert json.loads(out.read_bytes())["version"] == "0.2.0" and len(json.loads(out.read_bytes())["files"]) == 2
-    assert private_text(release_signing.KEY) not in out.read_text() + sig.read_text()
+    assert private_text(release_signing.KEY) not in out.read_text(encoding="utf-8") + sig.read_text(encoding="utf-8")
 
 
 def test_the_build_refuses_a_missing_key_a_key_that_is_not_the_apps_pair_and_a_checksum_that_is_not_the_files(
@@ -183,10 +185,10 @@ def test_a_new_key_pair_keeps_the_private_half_in_a_file_only_its_owner_reads_an
     assert release_manifest.verify(b"x", "", [public]) is False  # a key the app's reader takes
     from engine.catalog_signature import is_public_key
 
-    assert is_public_key(public) and kept.read_text().strip() != public
+    assert is_public_key(public) and kept.read_text(encoding="utf-8").strip() != public
     assert kept.stat().st_mode & 0o777 == 0o600 or os.name != "posix"
-    monkeypatch.setenv(build_script.KEY_VARIABLE, kept.read_text())
-    signature = build_script.sign(b"a list", kept.read_text(), public)
+    monkeypatch.setenv(build_script.KEY_VARIABLE, kept.read_text(encoding="utf-8"))
+    signature = build_script.sign(b"a list", kept.read_text(encoding="utf-8"), public)
     assert release_manifest.verify(b"a list", signature, [public])
     with pytest.raises(FileExistsError):  # a key file is never written over
         build_script.main(["keygen", "--private-out", str(kept)])
@@ -196,10 +198,12 @@ def test_this_build_and_both_made_up_workspaces_carry_no_key_of_their_own():
     """No signing key, real or stand-in, is in the repository; the build's public half is the maintainers' to fill."""
     import yaml
 
-    facts = yaml.safe_load((REPO / "catalog" / "product.yaml").read_text())
+    facts = yaml.safe_load((REPO / "catalog" / "product.yaml").read_text(encoding="utf-8"))
     assert "release_key" in facts
     for demo in ("made-up-a", "made-up-b"):
-        settings = yaml.safe_load((REPO / "tests" / "workspaces" / demo / "config" / "updates.yaml").read_text())
+        settings = yaml.safe_load(
+            (REPO / "tests" / "workspaces" / demo / "config" / "updates.yaml").read_text(encoding="utf-8")
+        )
         assert settings["trusted_keys"] == []
 
 
@@ -208,9 +212,9 @@ def test_the_release_signs_with_the_first_key_the_build_carries_and_a_spare_writ
 
     facts = tmp_path / "product.yaml"
     for kept, first in ((PUBLIC, PUBLIC), ([PUBLIC, OTHER_PUBLIC], PUBLIC), ("", ""), ([], "")):
-        facts.write_text(yaml.safe_dump({"release_key": kept}))
+        facts.write_text(yaml.safe_dump({"release_key": kept}), encoding="utf-8")
         build_script.main(["shipped-key", "--facts", str(facts)])
         assert capsys.readouterr().out.strip() == first
-    facts.write_text(yaml.safe_dump({"release_key": [PUBLIC, "not a key"]}))
+    facts.write_text(yaml.safe_dump({"release_key": [PUBLIC, "not a key"]}), encoding="utf-8")
     with pytest.raises(SystemExit):
         build_script.main(["shipped-key", "--facts", str(facts)])

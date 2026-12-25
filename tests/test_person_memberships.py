@@ -192,7 +192,9 @@ def test_forgetting_a_person_blanks_every_side_they_were_on_and_what_they_were_t
     assert marker not in repr(rows), "the role is gone from the record and the ledger"
     out = four.store.path.parent / "forget-export"
     files = export_data(four.store, out)
-    assert files and not any(marker in f.read_text(errors="replace") for f in files if f.is_file()), "and the export"
+    assert files and not any(marker in f.read_text(errors="replace", encoding="utf-8") for f in files if f.is_file()), (
+        "and the export"
+    )
 
 
 # The person's own membership changes.
@@ -530,7 +532,7 @@ def test_no_module_reads_a_persons_memberships_around_the_door():
             rel = path.relative_to(root).as_posix()
             if rel in allowed or rel.startswith("engine/storage/"):
                 continue
-            for number, line in enumerate(path.read_text().splitlines(), 1):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if pattern.search(line):
                     found.append(f"{rel}:{number}: {line.strip()}")
     assert not found, "read a person's memberships through person_facts.on_side:\n" + "\n".join(found)

@@ -33,7 +33,7 @@ TOKEN = "e2e-token"
 def use_stand_in(root: Path) -> None:
     """Configure the stand-in AI account and point both tiers at it, so the worker can drain the queued backlog."""
     path = root / "config" / "ai.yaml"
-    data = yaml.safe_load(path.read_text()) or {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     data["providers"] = {
         "stub": {
             "adapter": "stub",
@@ -48,7 +48,7 @@ def use_stand_in(root: Path) -> None:
         "routine": {"use": "stub/default", "fallback": [], "escalate_to": "deep"},
         "deep": {"use": "stub/default"},
     }
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
 
 import contextvars  # noqa: E402

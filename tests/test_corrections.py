@@ -600,7 +600,7 @@ def test_the_stake_is_kept_on_the_question_and_both_lints_default_to_return_in_b
     assert record.data["to"] == other_of(cfg)
     assert Question.model_fields["matters_for"].default is None
     for template in (DEMO_A, DEMO_B):
-        workspace_checks = (template / "config" / "checks.yaml").read_text()
+        workspace_checks = (template / "config" / "checks.yaml").read_text(encoding="utf-8")
         assert "several-questions: return" in workspace_checks and "question-without-stake: return" in workspace_checks
         assert "several_questions:" in workspace_checks and "owner_suggestion:" in workspace_checks
 

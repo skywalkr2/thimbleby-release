@@ -69,7 +69,7 @@ class Packaged:
 
     def quit(self) -> dict[str, Any]:
         """Quit as the menu's Quit does, through the launcher's loopback control; a kill only if that fails."""
-        details = json.loads((self.workspace / ".thimbleby" / "launcher.json").read_text())
+        details = json.loads((self.workspace / ".thimbleby" / "launcher.json").read_text(encoding="utf-8"))
         request = urllib.request.Request(f"http://127.0.0.1:{details['control_port']}/quit", data=b"", method="POST")
         request.add_header("Authorization", f"Bearer {self.install_token()}")
         try:
@@ -92,7 +92,7 @@ class Packaged:
         shutil.rmtree(self.home, ignore_errors=True)
 
     def install_token(self) -> str:
-        return (self.workspace / ".thimbleby" / "token").read_text().strip()
+        return (self.workspace / ".thimbleby" / "token").read_text(encoding="utf-8").strip()
 
     # ---- what it answers ------------------------------------------------------------------------------------------
 
@@ -157,7 +157,8 @@ def fake_agent(home: Path, program: str, python: str) -> Path:
         '    print(json.dumps({"account": "rowan@example.com"}))\n'
         "else:\n"
         "    sys.stdin.read()\n"
-        '    print(json.dumps({"result": json.dumps({"ok": True})}))\n'
+        '    print(json.dumps({"result": json.dumps({"ok": True})}))\n',
+        encoding="utf-8",
     )
     script.chmod(0o755)
     folder = home / ".local" / "bin"
@@ -165,6 +166,6 @@ def fake_agent(home: Path, program: str, python: str) -> Path:
     link = folder / program
     link.symlink_to(Path("..") / ".." / ".fake-agent" / "lib" / "cli.js")
     interpreter = folder / "fakenode"
-    interpreter.write_text(f'#!/bin/sh\nexec "{python}" "$@"\n')
+    interpreter.write_text(f'#!/bin/sh\nexec "{python}" "$@"\n', encoding="utf-8")
     interpreter.chmod(0o755)
     return link

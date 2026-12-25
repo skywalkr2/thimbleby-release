@@ -146,10 +146,11 @@ def test_a_kind_the_counts_had_quieted_before_the_question_stays_quiet(env):
     steward.write_text(
         "\n".join(
             line
-            for line in steward.read_text().splitlines()
+            for line in steward.read_text(encoding="utf-8").splitlines()
             if not line.strip().startswith(("quieted_kinds", "stopped_kinds"))
         )
-        + "\n"
+        + "\n",
+        encoding="utf-8",
     )
     cfg = ws.config(env={**ZONE_UTC, "COCKPIT__STEWARD__ATTENTION__DAILY_CAP": "20"})
     attention_learning.keep_earlier_choices(ws, store.read(), cfg, NOW)

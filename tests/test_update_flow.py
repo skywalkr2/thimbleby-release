@@ -194,12 +194,14 @@ def test_every_way_an_update_can_fail_has_words_and_an_unknown_one_still_has_som
 
 
 def write_result(ws, **body):
-    (ws.private_dir / app_update.RESULT_FILE).write_text(json.dumps(body))
+    (ws.private_dir / app_update.RESULT_FILE).write_text(json.dumps(body), encoding="utf-8")
 
 
 def new_version_opened(ws, version="0.2.0"):
     """The version the update opened got as far as opening the workspace, before the script put the old one back."""
-    (ws.private_dir / app_update.PLAN_FILE).write_text(json.dumps({"from": "0.1.0", "version": version}))
+    (ws.private_dir / app_update.PLAN_FILE).write_text(
+        json.dumps({"from": "0.1.0", "version": version}), encoding="utf-8"
+    )
     app_update.note_opened(ws, version)
 
 
@@ -455,7 +457,7 @@ def test_the_failed_screen_rolls_a_database_back_only_through_the_one_restore(ws
 
 def waiting_plan(ws, made):
     (ws.private_dir / app_update.PLAN_FILE).write_text(
-        json.dumps({"from": "0.1.0", "version": "0.2.0", "at": made.isoformat()})
+        json.dumps({"from": "0.1.0", "version": "0.2.0", "at": made.isoformat()}), encoding="utf-8"
     )
 
 

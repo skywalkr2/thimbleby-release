@@ -205,7 +205,7 @@ def test_nothing_is_said_when_that_it_was_said_cant_be_kept(tmp_path):
     """Said without being kept, it would be said at every start."""
     from engine.desktop import first_close
 
-    (tmp_path / "file").write_text("")
+    (tmp_path / "file").write_text("", encoding="utf-8")
     assert first_close(tmp_path / "file" / "closed") is False
 
 
@@ -663,7 +663,7 @@ def test_the_tray_library_still_keeps_its_answers_where_the_app_puts_its_own():
     found = importlib.util.find_spec("pystray")
     if found is None or not found.submodule_search_locations:
         pytest.skip("pystray is in the desktop extra")
-    source = (Path(found.submodule_search_locations[0]) / "_win32.py").read_text()
+    source = (Path(found.submodule_search_locations[0]) / "_win32.py").read_text(encoding="utf-8")
     assert "self._message_handlers = {" in source and "icon._message_handlers.get(" in source
 
 

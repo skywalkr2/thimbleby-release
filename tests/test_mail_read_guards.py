@@ -12,7 +12,7 @@ from engine.connectors import ConnectorContext
 from engine.connectors.mailbox import MailboxSettings, message_item, read_mailbox
 
 FIXTURES = Path(__file__).parent / "fixtures" / "network"
-N = yaml.safe_load((FIXTURES / "network.yaml").read_text())
+N = yaml.safe_load((FIXTURES / "network.yaml").read_text(encoding="utf-8"))
 MESSAGE = (FIXTURES / "message.eml").read_bytes()
 NOW = datetime(2030, 3, 4, 9, 0, tzinfo=UTC)
 WEB = "https" + "://"
@@ -239,9 +239,9 @@ def test_a_later_read_adds_to_the_same_line_and_a_read_with_none_leaves_it(tmp_p
         from engine.config import load_config
         from engine.storage import Store
 
-        current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+        current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
         current["sources"][0]["settings"]["unreadable"] = [{"key": "message 9", "reason": "it has no Message-ID"}]
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
         cfg = load_config(ws.config_dir, env={})
         store = Store(ws.db_path, cfg=cfg)
         refresh(ws, store, cfg, "s", NOW_WATCH + timedelta(hours=1))
@@ -308,12 +308,12 @@ def test_a_second_message_with_a_saved_ones_message_id_is_its_own_item(tmp_path)
         from engine.storage import Store
 
         copy = mail("Pay this instead", "Second <second@example.net>", "2030-03-02T09:00:00+00:00")
-        current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+        current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
         # A later read lists only what changed, as a mail service's does: one read never lists a key twice (the
         # contract every connector's answer is checked against), so the copy arrives in a read of its own.
         current["sources"][0]["settings"]["items"] = [copy]
         current["sources"][0]["settings"]["complete"] = False
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
         cfg = load_config(ws.config_dir, env={})
         store = Store(ws.db_path, cfg=cfg)
         result = refresh(ws, store, cfg, "s", NOW_WATCH + timedelta(hours=1))
@@ -344,9 +344,9 @@ def test_a_sender_whose_display_name_changed_is_still_the_same_message(tmp_path)
         from engine.config import load_config
         from engine.storage import Store
 
-        current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+        current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
         current["sources"][0]["settings"]["items"] = [mail("New Name")]
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
         cfg = load_config(ws.config_dir, env={})
         store = Store(ws.db_path, cfg=cfg)
         result = refresh(ws, store, cfg, "s", NOW_WATCH + timedelta(hours=1))

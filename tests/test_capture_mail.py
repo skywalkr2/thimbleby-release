@@ -136,7 +136,7 @@ def workspace(tmp_path, **source):
         },
         **source,
     }
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [mailbox]}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [mailbox]}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "UTC"})
     cfg.workspace.user.accounts.append(ME)
     return ws, cfg, Store(ws.db_path, cfg=cfg)
@@ -147,7 +147,7 @@ def inputs_of(store, result):
 
 
 def words_of(ws, source) -> str:
-    return (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text()
+    return (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8")
 
 
 def test_mail_in_a_capture_folder_from_the_persons_own_address_is_handed_in_as_their_own_words(tmp_path):

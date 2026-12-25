@@ -269,7 +269,7 @@ def test_the_refusal_when_the_token_is_missing_names_no_command(tmp_path):
 
 
 def test_the_web_wording_test_lists_the_command_lines_own_subcommands():
-    source = (Path(__file__).parent.parent / "web" / "src" / "wording" / "wording.test.ts").read_text()
+    source = (Path(__file__).parent.parent / "web" / "src" / "wording" / "wording.test.ts").read_text(encoding="utf-8")
     listed = re.search(r"const COMMANDS = \[(.*?)\];", source, re.S)
     assert listed, "the web wording test lists the commands it screens for"
     # A source checkout may also carry the private sandbox command (`engine/sandbox_command.py`).

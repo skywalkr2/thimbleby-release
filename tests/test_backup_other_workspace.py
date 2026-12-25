@@ -64,7 +64,7 @@ def test_the_page_lists_it_and_the_route_stages_the_restore_and_says_sign_ins_ar
     assert SIGN_INS_NOTE in response.json()["pending"]["note"]
     assert worker.restart_for == ["restore"]
     staged = new.private_dir / restore_in_app.PENDING
-    assert (staged / "texts" / "note.md").read_text() == "from the old computer\n"
+    assert (staged / "texts" / "note.md").read_text(encoding="utf-8") == "from the old computer\n"
     # its prompts came with the copy; its add-on code did not, since anyone who can write to an unlocked copy's folder
     # could have changed it, and the note says so
     assert (staged / "prompts" / "mine.md").is_file() and not (staged / "plugins").exists()

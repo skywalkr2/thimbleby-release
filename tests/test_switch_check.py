@@ -36,7 +36,7 @@ def env(tmp_path, monkeypatch):
     """A workspace with two accounts, `stub` doing the work and `other` ready to take it, and a client on its app."""
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["providers"]["stub"]["flat_rate"] = False  # these tests spend money: a flat plan's cost never counts
     raw["providers"][OTHER] = {
         "adapter": "stub",
@@ -45,7 +45,7 @@ def env(tmp_path, monkeypatch):
         "allowed_data": ["open", "internal", "restricted"],
     }
     raw["prices"] = {f"{OTHER}/default": {"input_per_million": 1.0, "output_per_million": 1.0}}
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     cfg = ws.config(env={})
     store = Store(ws.db_path, cfg=cfg)
     store.close()
@@ -171,9 +171,10 @@ def test_the_estimate_prices_a_few_real_packets_and_scales_with_the_runs(tmp_pat
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
     path.write_text(
-        path.read_text().replace(
+        path.read_text(encoding="utf-8").replace(
             "prices: {}", "prices: {stub/default: {input_per_million: 100, output_per_million: 100}}"
-        )
+        ),
+        encoding="utf-8",
     )
     once, cases = estimate_cases(DEMO_B, account="stub/default", runs=1, ai_config=path, env={})
     twice, _ = estimate_cases(DEMO_B, account="stub/default", runs=2, ai_config=path, env={})
@@ -191,9 +192,10 @@ def test_the_estimate_is_corrected_by_what_the_workspace_measured_about_the_acco
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
     path.write_text(
-        path.read_text().replace(
+        path.read_text(encoding="utf-8").replace(
             "prices: {}", "prices: {stub/default: {input_per_million: 100, output_per_million: 0}}"
-        )
+        ),
+        encoding="utf-8",
     )
     unmeasured, _ = estimate_cases(DEMO_B, account="stub/default", runs=1, ai_config=path, env={}, calibrated_by=ws)
     # The account's model counts twice what the app does: every packet is priced at about twice its own count.
@@ -445,7 +447,7 @@ def test_the_check_adds_its_runs_to_the_capability_matrix_for_the_cases_and_the_
     monkeypatch.setattr(pairs, "evaluate_pairs", lambda *a, **k: learning)
     assert not (ws.private_dir / matrix.MATRIX_FILE).exists()
     switch_check.evaluate_on(ref, cfg, ws, {})
-    stored = json.loads((ws.private_dir / matrix.MATRIX_FILE).read_text())["models"][ref]
+    stored = json.loads((ws.private_dir / matrix.MATRIX_FILE).read_text(encoding="utf-8"))["models"][ref]
     assert (stored[one]["runs"], stored[one]["passes"]) == (1, 1) and set(stored[one]["sets"]) == {"cases:x"}
     assert (stored[two]["runs"], stored[two]["passes"]) == (1, 0) and set(stored[two]["sets"]) == {"pairs:x"}
 
@@ -499,9 +501,9 @@ def test_a_check_of_an_account_that_can_see_no_case_is_skipped_and_today_offers_
     from engine.today_queue import queue
 
     ws, app, _client = env
-    raw = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())
+    raw = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))
     raw["providers"][OTHER]["allowed_data"] = ["open"]
-    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = app.state.worker.store
     before = deepcopy(cfg)

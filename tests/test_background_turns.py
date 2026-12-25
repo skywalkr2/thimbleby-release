@@ -343,5 +343,5 @@ def test_the_held_sortings_eligibility_follows_pauses_and_account_settings(drain
     pauses.clear("any-account")
     assert drain.worker._sort_eligibility() == first
     settings = drain.ws.config_dir / "ai.yaml"
-    settings.write_text(settings.read_text() + "\n")
+    settings.write_text(settings.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     assert drain.worker._sort_eligibility() != first

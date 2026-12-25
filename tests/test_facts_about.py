@@ -197,6 +197,6 @@ def test_the_fields_the_person_and_the_fact_added_survive_the_export_round_trip(
     record_fact(store, cfg, todo)
     report = round_trip(store, cfg, tmp_path / "work")
     assert report["differences"] == []
-    exported = (tmp_path / "work" / "export-1" / "action.json").read_text()
+    exported = (tmp_path / "work" / "export-1" / "action.json").read_text(encoding="utf-8")
     assert '"lead_days": 3' in exported
-    assert todo in (tmp_path / "work" / "export-1" / "fact.json").read_text()
+    assert todo in (tmp_path / "work" / "export-1" / "fact.json").read_text(encoding="utf-8")

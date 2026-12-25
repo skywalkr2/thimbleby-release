@@ -231,7 +231,7 @@ def test_an_address_typed_on_the_screen_is_kept_as_a_reference_and_never_sent_ba
     assert done.status_code == 200, done.text
     assert SECRET_PATH not in done.text
     kept = ws.private_dir / "keys" / "notify-webhook"
-    assert SECRET_PATH in kept.read_text()
+    assert SECRET_PATH in kept.read_text(encoding="utf-8")
     held = load_config(ws.config_dir, env={}).ui.notifications.webhook
     assert held == f"file:{kept.resolve()}"
     assert SECRET_PATH not in c.get(f"{base}/notifications").text + c.get(f"{base}/settings").text

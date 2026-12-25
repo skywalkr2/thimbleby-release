@@ -42,7 +42,7 @@ def test_no_engine_or_api_code_cuts_ten_characters_off_a_timestamp():
     found = []
     for folder in ("engine", "api"):
         for path in sorted((ROOT / folder).rglob("*.py")):
-            for number, line in enumerate(path.read_text().splitlines(), 1):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if re.search(r"\[:10\]", line):
                     found.append(f"{path.relative_to(ROOT)}:{number}")
     assert found == [], "turn a timestamp into the person's day with engine.local_day, never by slicing: " + ", ".join(
@@ -56,7 +56,7 @@ def test_no_screen_code_cuts_ten_characters_off_a_timestamp():
     for path in sorted((ROOT / "web" / "src").rglob("*.ts*")):
         if ".test." in path.name or path.name == "test-utils.tsx":
             continue
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if re.search(r"\.(?:slice|substring|substr)\(\s*0\s*,\s*10\s*\)", line):
                 found.append(f"{path.relative_to(ROOT)}:{number}")
     assert found == [], "take a day with the date helpers in web/src/lib/dates.ts, never by slicing: " + ", ".join(
@@ -167,7 +167,7 @@ def test_no_browser_spec_takes_its_date_from_the_machines_clock():
     for path in sorted((ROOT / "web" / "e2e").rglob("*.ts")):
         if path.name in ("clock.ts", "test.ts"):
             continue
-        found += [f"{path.relative_to(ROOT)}:{n}" for n in machine_clock_dates(path.read_text())]
+        found += [f"{path.relative_to(ROOT)}:{n}" for n in machine_clock_dates(path.read_text(encoding="utf-8"))]
     assert found == [], (
         "a spec's day comes from the project's server: `serverDay(baseURL)` or `serverNow` when a page exists, "
         "`momentAt` or `daytimeAt` (web/e2e/clock.ts) before one does, `wallClockStamp()` for a log line: "
@@ -188,7 +188,7 @@ def test_no_python_test_cuts_a_day_off_the_clock():
     for path in sorted((ROOT / "tests").rglob("*.py")):
         if path.name == "test_local_day.py":
             continue
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if any(re.search(p, line) for p in patterns):
                 found.append(f"{path.relative_to(ROOT)}:{number}")
     assert found == [], (

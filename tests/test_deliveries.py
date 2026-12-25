@@ -569,7 +569,7 @@ def test_a_title_written_with_the_number_is_kept_without_it(env):
 def test_the_prompt_that_writes_a_deliverys_title_says_to_leave_the_number_out():
     from pathlib import Path
 
-    text = (Path(__file__).parent.parent / "engine" / "prompts" / "notes.md").read_text()
+    text = (Path(__file__).parent.parent / "engine" / "prompts" / "notes.md").read_text(encoding="utf-8")
     assert "never with a tracking number" in text
 
 

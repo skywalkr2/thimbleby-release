@@ -77,7 +77,7 @@ def test_thirty_differences_after_old_data_become_one_catch_up_item_that_lists_t
         refresh(ws, store, cfg, "s", NOW)
         meetings = [event(f"m{n}", f"2030-03-{5 + n % 20:02d}T09:00:00+00:00") for n in range(30)]
         (ws.config_dir / "watch.yaml").write_text(
-            yaml.safe_dump({"version": 1, "sources": sources(meetings, NOW + timedelta(hours=1))})
+            yaml.safe_dump({"version": 1, "sources": sources(meetings, NOW + timedelta(hours=1))}), encoding="utf-8"
         )
         later = NOW + timedelta(hours=2)
         fresh = load_config(ws.config_dir, env={})
@@ -85,7 +85,7 @@ def test_thirty_differences_after_old_data_become_one_catch_up_item_that_lists_t
         assert len(result.new) == 1
         request = store.read().get("request", result.new[0])
         source = store.read().get("source", request.data["source"])
-        text = (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text()
+        text = (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8")
         assert all(f"Event m{n}" in text for n in range(30))
         assert lines(ws, store, fresh, later) == []  # the line goes once the data is fresh
     finally:
@@ -98,7 +98,7 @@ def test_the_same_thirty_meetings_after_fresh_data_stay_one_input_each(tmp_path)
         refresh(ws, store, cfg, "s", NOW)
         meetings = [event(f"m{n}", f"2030-03-{5 + n % 20:02d}T09:00:00+00:00") for n in range(30)]
         (ws.config_dir / "watch.yaml").write_text(
-            yaml.safe_dump({"version": 1, "sources": sources(meetings, NOW + timedelta(hours=1))})
+            yaml.safe_dump({"version": 1, "sources": sources(meetings, NOW + timedelta(hours=1))}), encoding="utf-8"
         )
         result = refresh(ws, store, load_config(ws.config_dir, env={}), "s", NOW + timedelta(hours=2))
         assert len(result.new) == 30
@@ -115,7 +115,7 @@ def test_a_calendar_file_and_a_calendar_link_say_no_time_of_their_own_so_they_ar
 
     calendar = "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//example//EN\nEND:VCALENDAR\n"
     path = tmp_path / "calendar.ics"
-    path.write_text(calendar)
+    path.write_text(calendar, encoding="utf-8")
     made = NOW - timedelta(days=20)
     os.utime(path, (made.timestamp(), made.timestamp()))
     context = ConnectorContext(tmp_path, now=NOW, timezone="UTC")

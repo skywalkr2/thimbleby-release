@@ -496,7 +496,9 @@ def _reviewers_note() -> str:
     import yaml
 
     case = Path(__file__).resolve().parent / "workspaces" / "made-up-b" / "evals"
-    return yaml.safe_load((case / "own-note-asking-for-the-acknowledgments-names-is-a-draft.yaml").read_text())["note"]
+    return yaml.safe_load(
+        (case / "own-note-asking-for-the-acknowledgments-names-is-a-draft.yaml").read_text(encoding="utf-8")
+    )["note"]
 
 
 REVIEWERS_NOTE = _reviewers_note()
@@ -552,7 +554,9 @@ def test_a_note_the_word_lists_miss_answered_with_a_draft_goes_through_with_no_r
 
     ws, cfg, store = env
     answers = Path(__file__).resolve().parent / "workspaces" / "made-up-b" / "evals" / "real-answers"
-    drafted = json.loads((answers / "own-note-asking-for-the-acknowledgments-names-is-a-draft.json").read_text())
+    drafted = json.loads(
+        (answers / "own-note-asking-for-the-acknowledgments-names-is-a-draft.json").read_text(encoding="utf-8")
+    )
     who = store.read().get("person", drafted["ops"][0]["target"]["recipients"][0]["person"]).data["full_name"]
     note = f"Let {who} know we need the last two acknowledgments names by Friday, so the interior can go to the printer"
     assert _asks_for_a_message(cfg, note, _recipients(store, cfg)) is None

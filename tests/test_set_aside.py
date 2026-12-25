@@ -54,7 +54,7 @@ def make(tmp_path, items, first_run="all", **watch):
     source = {"id": "m", "connector": "fake", "label": "Inbox", "first_run": first_run, "settings": {"items": items}}
     # These tests are about the rules; the assistant's own sorting has its tests in test_mail_sorting.py.
     (ws.config_dir / "watch.yaml").write_text(
-        yaml.safe_dump({"version": 1, "sources": [source], "sorting": "rules", **watch})
+        yaml.safe_dump({"version": 1, "sources": [source], "sorting": "rules", **watch}), encoding="utf-8"
     )
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
@@ -193,7 +193,7 @@ def test_a_workspace_with_its_own_rules_or_written_earlier_still_sets_aside_bulk
     for watch in ({"triage": own}, {}):  # a filled list, and a file with no triage list at all
         ws, cfg, store = make(tmp_path / ("own" if watch else "old"), items, **watch)
         try:
-            assert "set_aside_defaults" not in (ws.config_dir / "watch.yaml").read_text()
+            assert "set_aside_defaults" not in (ws.config_dir / "watch.yaml").read_text(encoding="utf-8")
             result = refresh(ws, store, cfg, "m", NOW)
             sections = {
                 store.read().get("source", store.read().get("request", r).data["source"]).data["title"]: store.read()
@@ -606,9 +606,9 @@ def test_a_rule_written_by_the_corrections_route_applies_to_the_next_matching_it
         ("Sales mail you set aside", "sales", {"senders": [WORK]})
     ]
     # The next mail from that sender, which says nothing about itself, is set aside as sales mail.
-    settings = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     settings["sources"][0]["settings"]["items"].append(mail("later", WORK, hours=0))
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     read(ws, store)
     later = next(s for s in store.read().list("snapshot") if s.data["key"] == "later")
     assert later.data["set_aside"]["section"] == "sales" and "colleague" in later.data["set_aside"]["reason"]
@@ -665,9 +665,9 @@ def public_domain():
 
 
 def add_items(ws, items):
-    settings = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     settings["sources"][0]["settings"]["items"] += items
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
 
 
 def test_a_public_mail_domain_is_the_shipped_list_plus_the_persons_own_and_matches_exactly(tmp_path):
@@ -736,8 +736,10 @@ def test_a_set_aside_row_and_this_is_work_offer_no_domain_for_a_public_domain(ap
 def test_a_domain_rule_for_a_public_domain_is_refused_in_plain_words_and_nothing_is_saved(app):
     ws, cfg, store, client, base = app
     own = OWN
-    settings = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({**settings, "public_mail_domains_extra": [own]}))
+    settings = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({**settings, "public_mail_domains_extra": [own]}), encoding="utf-8"
+    )
 
     def save(domains):
         body = {"fingerprint": fingerprint(client, base), "choice": "sales", "senders": [], "domains": domains}
@@ -752,9 +754,9 @@ def test_a_domain_rule_for_a_public_domain_is_refused_in_plain_words_and_nothing
     assert load_config(ws.config_dir, env={}).watch.triage == [], "the stale screen wrote nothing"
     assert save([SHOP]).status_code == 200, "a company domain is still saved"
     # A domain the person adds to the setting is refused at once, with no restart.
-    settings = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     settings["public_mail_domains_extra"] = [own, LISTS]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     assert save([LISTS]).status_code == 400
 
 
@@ -779,7 +781,10 @@ def all_text(ws):
 def test_after_the_undo_time_no_text_of_a_confirmed_message_remains_and_it_is_never_handed_in_again(app):
     ws, cfg, store, client, base = app
     (ws.config_dir / "watch.yaml").write_text(
-        yaml.safe_dump({**yaml.safe_load((ws.config_dir / "watch.yaml").read_text()), "set_aside_keep_seconds": 60})
+        yaml.safe_dump(
+            {**yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8")), "set_aside_keep_seconds": 60}
+        ),
+        encoding="utf-8",
     )
     read(ws, store)
     assert UNIQUE in all_text(ws)
@@ -814,7 +819,10 @@ def test_after_the_undo_time_no_text_of_a_confirmed_message_remains_and_it_is_ne
 def test_with_no_wait_a_confirmed_message_is_deleted_at_once(app):
     ws, cfg, store, client, base = app
     (ws.config_dir / "watch.yaml").write_text(
-        yaml.safe_dump({**yaml.safe_load((ws.config_dir / "watch.yaml").read_text()), "set_aside_keep_seconds": 0})
+        yaml.safe_dump(
+            {**yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8")), "set_aside_keep_seconds": 0}
+        ),
+        encoding="utf-8",
     )
     read(ws, store)
     ids = [i["id"] for i in folder(client, base)["items"]]

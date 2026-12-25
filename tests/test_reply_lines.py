@@ -825,7 +825,8 @@ def test_reading_the_sent_folder_notes_the_candidates_when_the_mail_is_taken_in_
                     }
                 ],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     cfg = ws.config(env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "UTC"})
     store = Store(ws.db_path, cfg=cfg)
@@ -839,7 +840,8 @@ def test_reading_the_sent_folder_notes_the_candidates_when_the_mail_is_taken_in_
         (folder / "reply.txt").write_text(
             mail(
                 ("The person", MY_ADDRESS), [named(ASKER, address_of(ASKER))], "Re: " + SUBJECT, "Ships on November 3."
-            )
+            ),
+            encoding="utf-8",
         )
         watch.refresh(ws, store, cfg, "sent", NOW)
         assert status(store, action) == "open"

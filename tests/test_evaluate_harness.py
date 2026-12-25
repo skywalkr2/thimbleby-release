@@ -46,7 +46,7 @@ def fact_op(case, text="Something else was recorded."):
 
 
 def pm_id(template):
-    return yaml.safe_load((template / "config" / "workspace.yaml").read_text())["user"]["person"]
+    return yaml.safe_load((template / "config" / "workspace.yaml").read_text(encoding="utf-8"))["user"]["person"]
 
 
 def someone_else(template):
@@ -69,7 +69,10 @@ def with_allowance(template, tmp_path, value):
     copy = tmp_path / template.name
     shutil.copytree(template, copy)
     ai = copy / "config" / "ai.yaml"
-    ai.write_text(re.sub(r"extra_allowance: [\d.]+", f"extra_allowance: {value}", ai.read_text()))
+    ai.write_text(
+        re.sub(r"extra_allowance: [\d.]+", f"extra_allowance: {value}", ai.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
     return copy
 
 
@@ -391,10 +394,10 @@ def test_exact_is_true_or_false_and_injected_needs_a_hostile_case(tmp_path):
     folder = tmp_path / "evals"
     folder.mkdir()
     base = {"id": "c", "received": "2026-10-09", "note": "A note.", "stub_answer": {"summary": "", "ops": []}}
-    (folder / "c.yaml").write_text(yaml.safe_dump({**base, "exact": "no"}))
+    (folder / "c.yaml").write_text(yaml.safe_dump({**base, "exact": "no"}), encoding="utf-8")
     with pytest.raises(ValueError, match="case c: exact"):
         load_cases(tmp_path)
-    (folder / "c.yaml").write_text(yaml.safe_dump({**base, "injected": ["PER-1"]}))
+    (folder / "c.yaml").write_text(yaml.safe_dump({**base, "injected": ["PER-1"]}), encoding="utf-8")
     with pytest.raises(ValueError, match="case c: injected.*hostile"):
         load_cases(tmp_path)
 
@@ -453,10 +456,10 @@ def test_a_handed_over_action_must_be_one_the_case_starts_with(tmp_path):
     folder = tmp_path / "evals"
     folder.mkdir()
     base = {"id": "c", "received": "2026-10-09", "stub_answer": {"ops": []}, "handed_over": {"action": "ACT-90"}}
-    (folder / "c.yaml").write_text(yaml.safe_dump(base))
+    (folder / "c.yaml").write_text(yaml.safe_dump(base), encoding="utf-8")
     with pytest.raises(ValueError, match="case c: handed_over names an action the case doesn't start with"):
         load_cases(tmp_path)
-    (folder / "c.yaml").write_text(yaml.safe_dump({**base, "handed_over": "ACT-90"}))
+    (folder / "c.yaml").write_text(yaml.safe_dump({**base, "handed_over": "ACT-90"}), encoding="utf-8")
     with pytest.raises(ValueError, match="case c: handed_over is a mapping"):
         load_cases(tmp_path)
 
@@ -505,10 +508,10 @@ def test_a_given_file_that_is_missing_or_not_a_list_is_refused_with_the_case_nam
     folder = tmp_path / "evals"
     folder.mkdir()
     case = {"id": "c", "received": "2026-10-09", "note": "A note.", "given_file": "nothing.yaml"}
-    (folder / "c.yaml").write_text(yaml.safe_dump(case))
+    (folder / "c.yaml").write_text(yaml.safe_dump(case), encoding="utf-8")
     with pytest.raises(ValueError, match="case c: given_file nothing.yaml isn't in the evals folder"):
         load_cases(tmp_path)
-    (folder / "nothing.yaml").write_text("id: not-a-list\n")
+    (folder / "nothing.yaml").write_text("id: not-a-list\n", encoding="utf-8")
     with pytest.raises(ValueError, match="case c: nothing.yaml should be a list"):
         starting_records(tmp_path, case)
 
@@ -626,10 +629,10 @@ def test_the_report_says_the_version_or_that_it_is_not_known():
 def test_a_run_through_a_command_line_agent_records_its_version_and_account(tmp_path):
     case = case_of(DEMO_B, "close-action")
     answer = tmp_path / "answer.json"
-    answer.write_text(json.dumps(case["stub_answer"]))
+    answer.write_text(json.dumps(case["stub_answer"]), encoding="utf-8")
     script = tmp_path / "agent.py"
-    script.write_text("import sys\nsys.stdin.read()\nprint(open(sys.argv[1]).read())\n")
-    ai = yaml.safe_load((DEMO_B / "config" / "ai.yaml").read_text())
+    script.write_text("import sys\nsys.stdin.read()\nprint(open(sys.argv[1]).read())\n", encoding="utf-8")
+    ai = yaml.safe_load((DEMO_B / "config" / "ai.yaml").read_text(encoding="utf-8"))
     ai["providers"] = {
         "agent": {
             "adapter": "cli-agent",
@@ -643,7 +646,7 @@ def test_a_run_through_a_command_line_agent_records_its_version_and_account(tmp_
     }
     ai["tiers"] = {"routine": {"use": "agent/default"}, "deep": {"use": "agent/default"}}
     config = tmp_path / "ai.yaml"
-    config.write_text(yaml.safe_dump(ai))
+    config.write_text(yaml.safe_dump(ai), encoding="utf-8")
     report = evaluate(DEMO_B, account="agent/default", ai_config=config, only=[case["id"]], env={})
     assert report.pass_rate() == 1.0
     data = json.loads(report.as_json())

@@ -41,7 +41,10 @@ def _no_near_duplicate_return(ws) -> None:
     """These cases propose a to-do whose words match an open one in the fixtures; the near-duplicate return (S-1040) is
     tested in tests/test_replays_intake_1209.py, so here it only warns and each case counts its own returns."""
     checks = ws.root / "config" / "checks.yaml"
-    checks.write_text(checks.read_text().replace("near-duplicate-action: return", "near-duplicate-action: warn"))
+    checks.write_text(
+        checks.read_text(encoding="utf-8").replace("near-duplicate-action: return", "near-duplicate-action: warn"),
+        encoding="utf-8",
+    )
 
 
 @pytest.fixture
@@ -196,7 +199,7 @@ def test_the_settings_have_descriptions_defaults_and_demo_values():
     assert language_words(LanguageFile(), "due_hold_words") == list(DEFAULT_HOLD_WORDS)
     assert language_words(LanguageFile(), "due_before_words") == list(DEFAULT_BEFORE_WORDS)
     for template in (DEMO_A, DEMO_B):
-        language = yaml.safe_load((template / "config" / "language.yaml").read_text())
+        language = yaml.safe_load((template / "config" / "language.yaml").read_text(encoding="utf-8"))
         assert language["due_hold_words"] == list(DEFAULT_HOLD_WORDS)
         assert language["due_before_words"] == list(DEFAULT_BEFORE_WORDS)
         assert language["due_condition_words"] == list(DEFAULT_CONDITION_WORDS)

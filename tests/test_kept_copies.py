@@ -24,7 +24,7 @@ def env(tmp_path):
     offsite = tmp_path / "offsite"
     offsite.mkdir()
     (ws.config_dir / "storage.yaml").write_text(
-        f"version: 1\nbackups:\n  targets:\n    - path: {offsite}\n      label: The drive\n"
+        f"version: 1\nbackups:\n  targets:\n    - path: {offsite}\n      label: The drive\n", encoding="utf-8"
     )
     return ws, ws.config(env={}), offsite
 
@@ -40,7 +40,7 @@ def aside(ws, at: datetime, kind=RESTORE, done=True):
     path = ws.private_dir / restore_in_app.KEPT / stamp
     path.mkdir(parents=True)
     if done:
-        (path / restore_in_app.DONE).write_text("{}")
+        (path / restore_in_app.DONE).write_text("{}", encoding="utf-8")
     return path
 
 
@@ -139,7 +139,7 @@ def test_a_place_whose_fresh_copy_failed_keeps_its_older_ones_and_is_named(env, 
 def test_the_copy_an_update_may_still_need_stays(env):
     ws, cfg, _offsite = env
     updating.copy_database(ws, "0.1.0")
-    (ws.private_dir / app_update.PLAN_FILE).write_text('{"from": "0.1.0", "version": "0.2.0"}')
+    (ws.private_dir / app_update.PLAN_FILE).write_text('{"from": "0.1.0", "version": "0.2.0"}', encoding="utf-8")
     left = kept_copies.renew(ws, cfg, datetime.now(UTC) + timedelta(minutes=1))
     assert UPDATE in {g.kind for g in left} and (ws.private_dir / updating.FOLDER).is_dir()
 

@@ -237,9 +237,14 @@ def handled_app(tmp_path):
                 "settings": {"items": items},
             }
         )
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}), encoding="utf-8"
+    )
     ui = ws.config_dir / "ui.yaml"
-    ui.write_text(ui.read_text() + "\nhandled_rows_shown: 5   # the smallest page, so the longer list pages\n")
+    ui.write_text(
+        ui.read_text(encoding="utf-8") + "\nhandled_rows_shown: 5   # the smallest page, so the longer list pages\n",
+        encoding="utf-8",
+    )
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     base = datetime.now(UTC).replace(microsecond=0)

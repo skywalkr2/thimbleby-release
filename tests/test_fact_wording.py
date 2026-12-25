@@ -68,7 +68,9 @@ def test_a_real_models_fact_for_the_storage_notice_passes_the_lint_and_is_applie
 
     from engine.applier import apply_changeset
 
-    answer = json.loads(Path("tests/fixtures/real_answers/storage-autopay-fact-as-a-sentence.json").read_text())
+    answer = json.loads(
+        Path("tests/fixtures/real_answers/storage-autopay-fact-as-a-sentence.json").read_text(encoding="utf-8")
+    )
     (fact,) = answer["ops"]
     assert _lints(env, fact["text"]) == []
     _, cfg, store = env

@@ -47,8 +47,9 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from engine import update_scripts
+from engine.folders import remove as remove_folder
 from engine.release_check import address_ok as _address_ok
-from engine.state_file import write_whole
+from engine.state_file import put_in_place, write_whole
 from engine.tls import certificate_problem, trusted, why
 
 PLAN_FILE = "update-plan.json"
@@ -243,7 +244,7 @@ def record_started(ws: Any, version: str, now: datetime | None = None) -> bool:
     if not right:
         return False
     clear(ws, PLAN_FILE, OPENED_FILE)
-    shutil.rmtree(_file(ws, DOWNLOAD_FOLDER), ignore_errors=True)
+    remove_folder(_file(ws, DOWNLOAD_FOLDER), ignore_errors=True)
     return True
 
 
@@ -319,7 +320,7 @@ def private_folder(path: Path, *, fresh: bool = False) -> Path:
                 raise UpdateFailed("unsafe", f"{path.name} belongs to another account")
             open_to_others = os.name == "posix" and stat.S_IMODE(found.st_mode) != 0o700
             if fresh or open_to_others:
-                shutil.rmtree(path)
+                remove_folder(path)
                 found = None
         if found is None:
             path.mkdir(mode=0o700, parents=True)
@@ -383,7 +384,7 @@ def download(
             return target
         for stale in folder.iterdir():
             if stale.is_dir() and not stale.is_symlink():
-                shutil.rmtree(stale)
+                remove_folder(stale)
             else:
                 stale.unlink()
     except OSError as err:
@@ -450,7 +451,7 @@ def download(
         part.unlink(missing_ok=True)
         raise UpdateFailed("mismatch", "the file's SHA-256 is not the one the release lists")
     try:
-        os.replace(part, target)
+        put_in_place(part, target)
     except OSError as err:
         part.unlink(missing_ok=True)
         raise UpdateFailed("download", f"the file couldn't be kept: {err.__class__.__name__}") from None
@@ -565,22 +566,22 @@ def stage_mac(
             raise UpdateFailed("unreadable", f"the disk image couldn't be read: {err.__class__.__name__}") from None
         if staged.is_symlink():
             staged.unlink()
-        shutil.rmtree(staged, ignore_errors=True)
+        remove_folder(staged, ignore_errors=True)
         if staged.exists():
             raise UpdateFailed("install", "what an earlier update left beside the app couldn't be removed")
         code, said = run(["ditto", str(source), str(staged)], wait)
         if code != 0:
-            shutil.rmtree(staged, ignore_errors=True)
+            remove_folder(staged, ignore_errors=True)
             raise UpdateFailed("install", f"the new app couldn't be copied ({code}): {said[:300]}")
         if not (staged / "Contents" / "MacOS" / install.executable.name).is_file():
-            shutil.rmtree(staged, ignore_errors=True)
+            remove_folder(staged, ignore_errors=True)
             raise UpdateFailed("install", "the copied app is incomplete")
         try:
             same = not staged.is_symlink() and tree_facts(staged) == wanted
         except (OSError, UpdateFailed):
             same = False
         if not same:
-            shutil.rmtree(staged, ignore_errors=True)
+            remove_folder(staged, ignore_errors=True)
             raise UpdateFailed("mismatch", "the copied app is not what the disk image holds")
         write_whole(scratch / SUMS_FILE, wanted[0], mode=0o600)
         facts = {"files": wanted[1], "links": wanted[2]}
@@ -590,7 +591,7 @@ def stage_mac(
         code, _ = run(["hdiutil", "detach", str(mount)], 60)
         if code != 0:
             run(["hdiutil", "detach", "-force", str(mount)], 60)
-        shutil.rmtree(mount, ignore_errors=True)
+        remove_folder(mount, ignore_errors=True)
 
 
 # ---- step 4: the hand-over -----------------------------------------------------------------------------------------

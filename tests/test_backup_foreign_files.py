@@ -20,7 +20,7 @@ def test_an_encrypted_copy_with_added_files_restores_and_counts_them(tmp_path):
     (copy / "config" / "desktop.ini").write_text("[.ShellClassInfo]\n", encoding="utf-8")
     (copy / "texts" / "note (conflicted copy).md").write_text("plain text from a sync client\n", encoding="utf-8")
     restored = restore_backup(copy, tmp_path / "restored", SECRET)
-    assert (tmp_path / "restored" / "texts" / "note.md").read_text() == "kept text\n"
+    assert (tmp_path / "restored" / "texts" / "note.md").read_text(encoding="utf-8") == "kept text\n"
     assert not (tmp_path / "restored" / "texts" / "note (conflicted copy).md").exists()
     assert "3 files were in the backup's folder but not part of it" in restored.note
     assert restored.checked  # the sealed list was there, so the copy is still known to be whole
@@ -40,7 +40,7 @@ def test_a_copy_without_a_list_skips_system_files_and_files_without_the_seal_hea
     (copy / "texts" / "stray.txt").write_text("no seal header here\n", encoding="utf-8")
     opened = backup_crypto.open_tree(sealer, copy, tmp_path / "opened")
     assert (opened.listed, opened.ignored) == (False, 3)
-    assert (tmp_path / "opened" / "texts" / "note.md").read_text() == "kept text\n"
+    assert (tmp_path / "opened" / "texts" / "note.md").read_text(encoding="utf-8") == "kept text\n"
     assert not (tmp_path / "opened" / ".DS_Store").exists()
 
 

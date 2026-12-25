@@ -361,7 +361,9 @@ def probe_powershell(folder: Path) -> list[str]:
     folder.mkdir(parents=True, exist_ok=True)
     marker_file = folder / "probe.log"
     script = folder / "probe.ps1"
-    script.write_text(f"Add-Content -LiteralPath '{marker_file}' -Value 'ran'\nWrite-Output 'probe ran'\nexit 5\n")
+    script.write_text(
+        f"Add-Content -LiteralPath '{marker_file}' -Value 'ran'\nWrite-Output 'probe ran'\nexit 5\n", encoding="utf-8"
+    )
     base = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
     hidden = ["-WindowStyle", "Hidden"]
     flags = DETACHED | NEW_GROUP | NO_WINDOW

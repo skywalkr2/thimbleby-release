@@ -309,10 +309,10 @@ def test_setup_naming_the_cheaper_and_the_harder_model_makes_the_cheaper_one_esc
     kind = preset_kind()
     ws, c, api, original = route
     ai = ws.config_dir / "ai.yaml"
-    data = yaml.safe_load(ai.read_text())
+    data = yaml.safe_load(ai.read_text(encoding="utf-8"))
     for name in data["tiers"]:
         data["tiers"][name]["escalate_to"] = None
-    ai.write_text(yaml.safe_dump(data))
+    ai.write_text(yaml.safe_dump(data), encoding="utf-8")
     models = short_names(ids_for(kind))
     cheap, dear = list(models)[:2]
     done = add(c, api, "picked", kind, models, use={"routine": cheap, "deep": dear})

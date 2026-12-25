@@ -41,7 +41,7 @@ def test_a_hand_in_names_its_project_for_the_reading_and_the_candidates(tmp_path
 
     ws, cfg, store = workspace(tmp_path, NAMING)
     store.close()
-    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(MANIFEST))
+    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(MANIFEST), encoding="utf-8")
     cfg, store = reopen(ws, cfg)
     try:
         project = store.read().list("project")[0]

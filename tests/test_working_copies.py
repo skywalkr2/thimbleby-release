@@ -62,7 +62,7 @@ def env(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "p11"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(FIXTURE)
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
     manifest = {
         "name": "p11",
         "version": "0.1.0",
@@ -76,10 +76,10 @@ def env(tmp_path):
             "working_copies": ["p11/lines"],
         },
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p11"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p11"), store.plugins.status["p11"].reason

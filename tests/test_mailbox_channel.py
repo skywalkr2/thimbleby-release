@@ -70,7 +70,8 @@ class Outgoing:
 
 def smtp_class(server: Outgoing, kind: str):
     class Connection:
-        def __init__(self, host, port, timeout=None, context=None):
+        def __init__(self, host, port, local_hostname=None, timeout=None, context=None):
+            assert local_hostname == "[127.0.0.1]"  # else the computer's own name is looked up and sent
             if server.connect_error is not None:
                 raise server.connect_error
             server.calls.append((kind, host, port, timeout))

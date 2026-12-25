@@ -53,7 +53,7 @@ def make(tmp_path, now=NOW, **extra):
     """One account of the add-on, three sources: its inbox, its sent mail and a second inbox of another account."""
     ws, cfg, store = workspace(tmp_path, PLUGIN)
     store.close()
-    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(_manifest()))
+    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(_manifest()), encoding="utf-8")
     first = [from_person(f"a{i}", 0, 1 + i, now=now) for i in range(3)]
     older = [
         from_person("o8", 0, 8, now=now),
@@ -78,7 +78,9 @@ def make(tmp_path, now=NOW, **extra):
             "settings": {"items": sent, "older": sent_older},
         },
     ]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     use = cfg.ai.tiers["routine"].use
     cfg.ai.prices[use] = Price(input_per_million=50.0, output_per_million=50.0)

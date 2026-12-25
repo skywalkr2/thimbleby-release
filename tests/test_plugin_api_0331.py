@@ -18,13 +18,14 @@ def test_a_plugins_wording_reaches_the_screens_under_the_workspaces(tmp_path):
     (folder / "wording.yaml").write_text(
         yaml.safe_dump(
             {"stages.group.p18/goal": "Goals", "followups.title": "Not mine to rename", "panel.p18/goals": "x" * 500}
-        )
+        ),
+        encoding="utf-8",
     )
     with_manifest(ws, wording=["wording.yaml"])
     ui = ws.config_dir / "ui.yaml"
-    data = yaml.safe_load(ui.read_text()) or {}
+    data = yaml.safe_load(ui.read_text(encoding="utf-8")) or {}
     data["wording"] = {"panel.p18/other": "Mine"}
-    ui.write_text(yaml.safe_dump(data))
+    ui.write_text(yaml.safe_dump(data), encoding="utf-8")
     cfg, store = reopen(ws, cfg)
     try:
         words = store.plugins.wording()

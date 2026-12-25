@@ -1,0 +1,2 @@
+# Every text file has the same line endings on every computer, whatever its git does by default.
+* text=auto eol=lf

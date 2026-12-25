@@ -178,12 +178,12 @@ def test_a_folder_holding_other_files_is_not_made_over_and_the_reason_is_logged_
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     root.mkdir(parents=True)
-    (root / "mine.txt").write_text("keep")
+    (root / "mine.txt").write_text("keep", encoding="utf-8")
     logs = tmp_path / "state" / "thimbleby" / "logs"
     shell = Shell()
     assert desktop.run(root, logs, shell, environ=env_for(tmp_path)) == 1
-    assert (root / "mine.txt").read_text() == "keep"
-    assert "already holds other files" in (logs / desktop.LOG_FILE).read_text()
+    assert (root / "mine.txt").read_text(encoding="utf-8") == "keep"
+    assert "already holds other files" in (logs / desktop.LOG_FILE).read_text(encoding="utf-8")
     assert [kind for kind, _ in shell.problems] == ["other"]
 
 
@@ -199,8 +199,8 @@ def test_a_folder_holding_only_the_apps_own_leftovers_is_set_aside_and_a_fresh_w
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     (root / PRIVATE_DIR).mkdir(parents=True)
-    (root / PRIVATE_DIR / "launcher.lock").write_text("")
-    (root / PRIVATE_DIR / "usage.json").write_text("{}")
+    (root / PRIVATE_DIR / "launcher.lock").write_text("", encoding="utf-8")
+    (root / PRIVATE_DIR / "usage.json").write_text("{}", encoding="utf-8")
     sqlite3.connect(root / DB_NAME).close()
     (root / ".DS_Store").write_bytes(b"\0")
 
@@ -340,7 +340,7 @@ def test_find_program_prints_the_resolved_path_and_starts_no_workspace(tmp_path,
     home = tmp_path / "home"
     program = home / ".local" / "bin" / "agent-program"
     program.parent.mkdir(parents=True)
-    program.write_text("#!/bin/sh\n")
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
     assert desktop.main(env, argv=["--find-program", "agent-program"]) == 0
     assert capsys.readouterr().out.strip() == str(program)

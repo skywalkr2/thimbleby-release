@@ -12,6 +12,7 @@ SIGINT (Ctrl+C) is the web server's own, and an end that gives no notice (a kill
 from __future__ import annotations
 
 import contextlib
+import itertools
 import signal
 import socket
 import sys
@@ -27,6 +28,7 @@ CONSOLE_ENDS = (2, 5, 6)
 #: What Windows tells every window as a session ends: first the question whether it may, then that it does.
 MAY_END, ENDS = 0x0011, 0x0016
 _CLOSE, _DESTROY = 0x0010, 0x0002
+_watchers = itertools.count(1)
 
 
 class SystemEnd:
@@ -159,6 +161,7 @@ def _watch_session(answer: Callable[[int, int], int | None]) -> Callable[[], Non
     user32.DefWindowProcW.argtypes, user32.DefWindowProcW.restype = message_of, ctypes.c_ssize_t
     user32.PostMessageW.argtypes = message_of
     user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
     user32.CreateWindowExW.restype = wintypes.HWND
     user32.CreateWindowExW.argtypes = [
         *(wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD),
@@ -182,7 +185,9 @@ def _watch_session(answer: Callable[[int, int], int | None]) -> Callable[[], Non
     def listen() -> None:
         called = procedure(told)
         instance = kernel32.GetModuleHandleW(None)
-        kind = WindowClass(procedure=called, instance=instance, name="ThimblebySystemEnd")
+        # A name of its own: under a name already in use the window would answer with the earlier window's procedure,
+        # which is gone once that one stopped listening.
+        kind = WindowClass(procedure=called, instance=instance, name=f"ThimblebySystemEnd{next(_watchers)}")
         user32.RegisterClassW(ctypes.byref(kind))
         handle = user32.CreateWindowExW(0, kind.name, "", 0, 0, 0, 0, 0, None, None, instance, None)
         if not handle:
@@ -191,6 +196,7 @@ def _watch_session(answer: Callable[[int, int], int | None]) -> Callable[[], Non
         message = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
             user32.DispatchMessageW(ctypes.byref(message))
+        user32.UnregisterClassW(kind.name, instance)
 
     threading.Thread(target=listen, name="session-end", daemon=True).start()
     return lambda: window and user32.PostMessageW(window[0], _CLOSE, 0, 0)

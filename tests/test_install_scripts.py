@@ -30,7 +30,8 @@ def box(tmp_path):
         'if [ "$1 $2" = "tool install" ] && grep -qx "install" "$FAIL" 2>/dev/null; then\n'
         '  case "$*" in *new.whl*) exit 1;; esac\n'
         "fi\n"
-        "exit 0\n"
+        "exit 0\n",
+        encoding="utf-8",
     )
     for name in ("thimbleby", "cockpit"):
         command = bin_dir / name
@@ -39,14 +40,15 @@ def box(tmp_path):
             f'echo "{name} $*" >> "$LOG"\n'
             'step="$2"\n'
             'if grep -qx "$step" "$FAIL" 2>/dev/null; then exit 1; fi\n'
-            "exit 0\n"
+            "exit 0\n",
+            encoding="utf-8",
         )
         command.chmod(command.stat().st_mode | stat.S_IEXEC)
     uv.chmod(uv.stat().st_mode | stat.S_IEXEC)
     downloads = tmp_path / "downloads"
     downloads.mkdir()
-    (downloads / "new.whl").write_text("new package")
-    (downloads / "constraints.txt").write_text("fastapi==1.0.0\n")
+    (downloads / "new.whl").write_text("new package", encoding="utf-8")
+    (downloads / "constraints.txt").write_text("fastapi==1.0.0\n", encoding="utf-8")
     store = tmp_path / "store"
     env = {
         **os.environ,
@@ -63,8 +65,8 @@ def box(tmp_path):
     def run(*args, installed="thimbleby", fails=(), environment=None):
         """`installed` is the program the computer already has: `thimbleby`, `cockpit` (from before the rename; the
         new program appears when the install runs) or nothing."""
-        fail.write_text("\n".join(fails) + "\n")
-        log.write_text("")
+        fail.write_text("\n".join(fails) + "\n", encoding="utf-8")
+        log.write_text("", encoding="utf-8")
         hidden = {"thimbleby": ("cockpit",), "cockpit": ("thimbleby",), None: ("thimbleby", "cockpit")}[
             installed or None
         ]
@@ -81,7 +83,7 @@ def box(tmp_path):
             for name in hidden:
                 if (bin_dir / f"{name}.off").exists():
                     (bin_dir / f"{name}.off").rename(bin_dir / name)
-        return done, log.read_text().splitlines()
+        return done, log.read_text(encoding="utf-8").splitlines()
 
     run.env = env
     return run, downloads, store
@@ -94,8 +96,8 @@ def test_a_first_install_passes_the_constraints_and_keeps_the_package_for_a_way_
     install = next(c for c in calls if c.startswith("uv tool install"))
     assert f"--constraints {downloads / 'constraints.txt'}" in install and install.endswith("new.whl")
     assert not any(c.startswith(("thimbleby", "cockpit")) for c in calls)  # nothing to copy or check on a first install
-    assert (store / "new.whl").exists() and (store / "current").read_text().strip() == "new.whl"
-    assert (store / "new.whl.constraints.txt").read_text() == "fastapi==1.0.0\n"
+    assert (store / "new.whl").exists() and (store / "current").read_text(encoding="utf-8").strip() == "new.whl"
+    assert (store / "new.whl.constraints.txt").read_text(encoding="utf-8") == "fastapi==1.0.0\n"
 
 
 def test_without_the_constraints_file_nothing_is_installed(box):
@@ -108,7 +110,7 @@ def test_without_the_constraints_file_nothing_is_installed(box):
 def test_an_update_copies_the_records_first_opens_the_workspace_after_and_keeps_what_worked(box):
     run, downloads, store = box
     store.mkdir()
-    (store / "current").write_text("old.whl\n")
+    (store / "current").write_text("old.whl\n", encoding="utf-8")
     done, calls = run(str(downloads / "new.whl"))
     assert done.returncode == 0, done.stderr
     kinds = [c.split()[0] + " " + " ".join(c.split()[1:3]) for c in calls]
@@ -116,15 +118,15 @@ def test_an_update_copies_the_records_first_opens_the_workspace_after_and_keeps_
     assert "--version v0.1.0" in calls[1]
     check = calls.index("thimbleby update-step check")
     assert calls[check - 1].startswith("uv tool install") and check > 1
-    assert (store / "current").read_text().strip() == "new.whl"
+    assert (store / "current").read_text(encoding="utf-8").strip() == "new.whl"
 
 
 def test_a_workspace_the_new_version_cannot_open_puts_the_records_and_the_version_back(box):
     run, downloads, store = box
     store.mkdir()
-    (store / "old.whl").write_text("old package")
-    (store / "old.whl.constraints.txt").write_text("fastapi==0.9.0\n")
-    (store / "current").write_text("old.whl\n")
+    (store / "old.whl").write_text("old package", encoding="utf-8")
+    (store / "old.whl.constraints.txt").write_text("fastapi==0.9.0\n", encoding="utf-8")
+    (store / "current").write_text("old.whl\n", encoding="utf-8")
     done, calls = run(str(downloads / "new.whl"), fails=("check",))
     assert done.returncode == 1 and "was not kept" in done.stderr and "Put back the copy" in done.stderr
     assert "thimbleby update-step restore" in calls
@@ -135,15 +137,15 @@ def test_a_workspace_the_new_version_cannot_open_puts_the_records_and_the_versio
     again = calls[-1]
     assert again.startswith("uv tool install") and again.endswith(f"{store / 'old.whl'}")
     assert f"--constraints {store / 'old.whl.constraints.txt'}" in again
-    assert (store / "current").read_text().strip() == "old.whl"
+    assert (store / "current").read_text(encoding="utf-8").strip() == "old.whl"
 
 
 def test_an_install_that_fails_puts_the_version_back_without_touching_the_records(box):
     run, downloads, store = box
     store.mkdir()
-    (store / "old.whl").write_text("old package")
-    (store / "old.whl.constraints.txt").write_text("fastapi==0.9.0\n")
-    (store / "current").write_text("old.whl\n")
+    (store / "old.whl").write_text("old package", encoding="utf-8")
+    (store / "old.whl.constraints.txt").write_text("fastapi==0.9.0\n", encoding="utf-8")
+    (store / "current").write_text("old.whl\n", encoding="utf-8")
     done, calls = run(str(downloads / "new.whl"), fails=("install",))
     assert done.returncode == 1
     assert "thimbleby update-step restore" not in calls and "thimbleby update-step check" not in calls
@@ -164,16 +166,16 @@ def test_the_package_folder_is_read_under_the_old_name_when_the_new_one_is_absen
     environment = {"HOME": str(home), "THIMBLEBY_PACKAGES": "", "COCKPIT_PACKAGES": ""}
     old = home / ".pm-cockpit" / "packages"
     old.mkdir(parents=True)
-    (old / "earlier.whl").write_text("earlier package")
-    (old / "earlier.whl.constraints.txt").write_text("fastapi==0.9.0\n")
-    (old / "current").write_text("earlier.whl\n")
+    (old / "earlier.whl").write_text("earlier package", encoding="utf-8")
+    (old / "earlier.whl.constraints.txt").write_text("fastapi==0.9.0\n", encoding="utf-8")
+    (old / "current").write_text("earlier.whl\n", encoding="utf-8")
     done, calls = run(str(downloads / "new.whl"), environment=environment)
     assert done.returncode == 0, done.stderr
-    assert (old / "current").read_text().strip() == "new.whl" and not (home / ".thimbleby").exists()
+    assert (old / "current").read_text(encoding="utf-8").strip() == "new.whl" and not (home / ".thimbleby").exists()
     # The old environment variable still names the folder when the new one is not set.
     named = tmp_path / "named"
     done, _ = run(str(downloads / "new.whl"), environment={**environment, "COCKPIT_PACKAGES": str(named)})
-    assert done.returncode == 0 and (named / "current").read_text().strip() == "new.whl"
+    assert done.returncode == 0 and (named / "current").read_text(encoding="utf-8").strip() == "new.whl"
     # With nothing from before, the current name is made.
     fresh = tmp_path / "fresh"
     done, _ = run(str(downloads / "new.whl"), environment={**environment, "HOME": str(fresh)})
@@ -184,7 +186,7 @@ def test_a_copy_installed_under_the_old_package_name_is_taken_away_after_the_new
     run, downloads, _ = box
     old_tool = tmp_path / "tools" / "pm-cockpit"
     old_tool.mkdir(parents=True)
-    (old_tool / "uv-receipt.toml").write_text("")
+    (old_tool / "uv-receipt.toml").write_text("", encoding="utf-8")
     done, calls = run(str(downloads / "new.whl"), fails=("install",))
     assert done.returncode == 1 and old_tool.is_dir()  # a failed update leaves it as it was
     done, calls = run(str(downloads / "new.whl"))
@@ -206,12 +208,12 @@ def test_the_release_constraints_pin_every_library_in_the_lock(tmp_path):
     subprocess.run(["sh", str(DEPLOY / "constraints.sh"), str(out)], check=True, cwd=DEPLOY.parent)
     pinned = {
         line.split("==")[0].lower()
-        for line in out.read_text().splitlines()
+        for line in out.read_text(encoding="utf-8").splitlines()
         if "==" in line and not line.startswith("#")
     }
     locked = {
         line.split('"')[1].lower()
-        for line in (DEPLOY.parent / "uv.lock").read_text().splitlines()
+        for line in (DEPLOY.parent / "uv.lock").read_text(encoding="utf-8").splitlines()
         if line.startswith('name = "')
     }
     locked.discard("thimbleby")
@@ -219,10 +221,14 @@ def test_the_release_constraints_pin_every_library_in_the_lock(tmp_path):
     for needed in ("fastapi", "pydantic", "uvicorn", "cryptography", "pyyaml"):
         assert needed in pinned and needed in locked
     assert "pytest" not in pinned and "ruff" not in pinned
-    assert all("==" in line for line in out.read_text().splitlines() if line and not line.startswith(("#", " ")))
-    workflow = (DEPLOY.parent / ".github" / "workflows" / "release.yml").read_text()
+    assert all(
+        "==" in line
+        for line in out.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith(("#", " "))
+    )
+    workflow = (DEPLOY.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert (
         "deploy/constraints.sh dist/constraints.txt" in workflow and "pip install -c dist/constraints.txt" in workflow
     )
     for script in ("install.sh", "install.ps1"):
-        assert "--constraints" in (DEPLOY / script).read_text()
+        assert "--constraints" in (DEPLOY / script).read_text(encoding="utf-8")

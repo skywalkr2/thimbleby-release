@@ -115,7 +115,7 @@ def test_a_crash_of_python_itself_under_serve_leaves_its_trace_in_the_logs_folde
     assert _until(lambda: _answers(port))
     run.send_signal(signal.SIGSEGV)
     assert run.wait(60) == -signal.SIGSEGV
-    assert "Segmentation fault" in (private / "logs" / run_record.FAULTS).read_text()
+    assert "Segmentation fault" in (private / "logs" / run_record.FAULTS).read_text(encoding="utf-8")
     assert (private / run_record.MARK).exists(), "a crash is still told as an end nobody asked for"
 
 
@@ -144,7 +144,7 @@ def test_the_installed_app_quits_as_its_menu_does_when_the_system_asks(tmp_path,
         def run(self, work):
             assert signal.getsignal(getattr(signal, name)) is not before
             mark.parent.mkdir(parents=True, exist_ok=True)
-            mark.write_text(json.dumps({"build": "x"}))
+            mark.write_text(json.dumps({"build": "x"}), encoding="utf-8")
             signal.raise_signal(getattr(signal, name))
             return 0 if self.quit_event.wait(10) else 1
 
@@ -203,3 +203,28 @@ def test_a_stop_that_fails_still_gives_windows_its_answer():
         assert watched.window_message(system_end.ENDS, 1) == 0
     finally:
         watched.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Only Windows has windows that are told of the session's end")
+def test_a_later_watching_window_answers_for_itself_once_the_first_one_is_gone(monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32")
+    user32.FindWindowW.argtypes, user32.FindWindowW.restype = [wintypes.LPCWSTR, wintypes.LPCWSTR], wintypes.HWND
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    for number in (9001, 9002, 9003):
+        monkeypatch.setattr(system_end, "_watchers", iter([number]))
+        stopped = threading.Event()
+        before = set(threading.enumerate())
+        watched = system_end.SystemEnd(stopped.set, answer_within=0.05)
+        try:
+            [thread] = [t for t in threading.enumerate() if t.name == "session-end" and t not in before]
+            assert _until(lambda n=number: user32.FindWindowW(f"ThimblebySystemEnd{n}", None), 10)
+            window = user32.FindWindowW(f"ThimblebySystemEnd{number}", None)
+            assert user32.SendMessageW(window, system_end.ENDS, 1, 0) == 0
+            assert stopped.is_set()
+        finally:
+            watched.close()
+        thread.join(10)
+        assert not thread.is_alive()

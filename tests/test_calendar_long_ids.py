@@ -32,10 +32,10 @@ def peak_of_second_read(tmp_path, length: int) -> int:
     path = tmp_path / f"{length}.ics"
     settings, context = CalendarSettings(file=str(path)), ConnectorContext(tmp_path, now=NOW, timezone="UTC")
     odd = event("#" * length, "Odd one", at(8))
-    path.write_text(calendar_of(odd, SUPPLIER, FAR))
+    path.write_text(calendar_of(odd, SUPPLIER, FAR), encoding="utf-8")
     state = read_calendar(settings, {}, context).state
     broken = event("", "Unnamed", at(9))  # an event that may be any of them has every known id looked at
-    path.write_text(calendar_of(broken, SUPPLIER, FAR))
+    path.write_text(calendar_of(broken, SUPPLIER, FAR), encoding="utf-8")
     tracemalloc.start()
     try:
         read_calendar(settings, state, context)

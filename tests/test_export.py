@@ -32,7 +32,7 @@ def test_fixture_round_trips(demo):
 
 def test_import_loads_every_fixture_record(demo, store):
     count = import_data(store, demo / "data")
-    expected = sum(len(json.loads(p.read_text())) for p in (demo / "data").rglob("*.json"))
+    expected = sum(len(json.loads(p.read_text(encoding="utf-8"))) for p in (demo / "data").rglob("*.json"))
     assert count == expected
 
 

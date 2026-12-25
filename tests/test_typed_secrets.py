@@ -77,7 +77,7 @@ def test_a_pasted_password_is_kept_in_a_private_file_and_only_the_reference_is_w
     assert added.status_code == 200, added.text
     assert TYPED not in added.text
     kept = ws.private_dir / "keys" / secret_name("source", "work-mail", "password")
-    assert kept.read_text().strip() == TYPED
+    assert kept.read_text(encoding="utf-8").strip() == TYPED
     assert stat.S_IMODE(kept.stat().st_mode) == 0o600 and stat.S_IMODE(kept.parent.stat().st_mode) == 0o700
     source = next(s for s in sources(ws) if s.id == "work-mail")
     assert source.settings["password"] == f"file:{kept.resolve()}"
@@ -108,7 +108,7 @@ def test_a_changed_password_is_kept_beside_the_old_one_and_a_reference_the_perso
     assert changed.status_code == 200, changed.text
     first = ws.private_dir / "keys" / secret_name("source", "work-mail", "password")
     kept = first.with_name(first.name + "-2")
-    assert kept.read_text().strip() == again and first.read_text().strip() == TYPED
+    assert kept.read_text(encoding="utf-8").strip() == again and first.read_text(encoding="utf-8").strip() == TYPED
     source = next(s for s in sources(ws) if s.id == "work-mail")
     assert source.settings["host"] == "mail.example.com" and source.settings["password"] == f"file:{kept.resolve()}"
     # Giving where it is kept instead changes the reference, and says so on the list.
@@ -136,7 +136,7 @@ def test_a_calendars_private_address_can_be_pasted_too(tmp_path):
     )
     assert added.status_code == 200, added.text
     assert address not in added.text and everywhere_but_the_keys(ws, address) == []
-    assert (ws.private_dir / "keys" / "source-team-address").read_text().strip() == address
+    assert (ws.private_dir / "keys" / "source-team-address").read_text(encoding="utf-8").strip() == address
 
 
 def test_a_hosted_app_refuses_a_pasted_secret(tmp_path):
@@ -227,7 +227,7 @@ def test_a_refused_save_leaves_the_kept_password_and_the_settings_as_they_were(t
     assert next(s for s in sources(ws) if s.id == "work-mail").settings["password"] == before
     kept = sorted(p.name for p in (ws.private_dir / "keys").iterdir())
     assert kept == [secret_name("source", "work-mail", "password")]
-    assert (ws.private_dir / "keys" / kept[0]).read_text().strip() == TYPED
+    assert (ws.private_dir / "keys" / kept[0]).read_text(encoding="utf-8").strip() == TYPED
 
 
 @pytest.mark.usefixtures("mail_server_out_of_reach")
@@ -246,7 +246,7 @@ def test_undoing_a_password_change_brings_back_the_password_that_worked(tmp_path
     assert c.post(f"{api}/settings", json=undo).status_code == 200
     restored = next(s for s in sources(ws) if s.id == "work-mail").settings["password"]
     assert restored == before
-    assert Path(restored.removeprefix("file:")).read_text().strip() == TYPED
+    assert Path(restored.removeprefix("file:")).read_text(encoding="utf-8").strip() == TYPED
 
 
 # ---- an add-on's own secrets ----------------------------------------------------------------------------------------
@@ -281,12 +281,12 @@ def addon_workspace(tmp_path, hosted=False):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     folder = ws.root / "plugins" / ADDON
     folder.mkdir(parents=True)
-    (folder / "fixture.py").write_text(ADDON_CODE)
-    (folder / "plugin.yaml").write_text(yaml.safe_dump(ADDON_MANIFEST))
+    (folder / "fixture.py").write_text(ADDON_CODE, encoding="utf-8")
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(ADDON_MANIFEST), encoding="utf-8")
     file = ws.config_dir / "workspace.yaml"
-    settings = yaml.safe_load(file.read_text())
+    settings = yaml.safe_load(file.read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], ADDON]
-    file.write_text(yaml.safe_dump(settings))
+    file.write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     if hosted:
         update = {"mode": "hosted", "public_url": "https" + "://app.example.com"}
@@ -324,7 +324,7 @@ def test_an_addons_secret_typed_on_the_screen_is_kept_privately_and_only_the_ref
     assert done.status_code == 200, done.text
     assert TYPED not in done.text
     kept = ws.private_dir / "keys" / secret_name("addon", ADDON, "api-key")
-    assert kept.read_text().strip() == TYPED
+    assert kept.read_text(encoding="utf-8").strip() == TYPED
     assert stat.S_IMODE(kept.stat().st_mode) == 0o600 and stat.S_IMODE(kept.parent.stat().st_mode) == 0o700
     assert workspace_secrets(ws) == {"api-key": f"file:{kept.resolve()}"}
     assert everywhere_but_the_keys(ws, TYPED) == []
@@ -355,7 +355,7 @@ def test_replacing_an_addons_secret_keeps_the_old_file_and_undo_brings_the_old_o
     assert changed.status_code == 200, changed.text
     old = ws.private_dir / "keys" / secret_name("addon", ADDON, "api-key")
     new = old.with_name(old.name + "-2")
-    assert old.read_text().strip() == TYPED and new.read_text().strip() == again
+    assert old.read_text(encoding="utf-8").strip() == TYPED and new.read_text(encoding="utf-8").strip() == again
     assert workspace_secrets(ws)["api-key"] == f"file:{new.resolve()}"
     undo = {"changes": {c_["key"]: c_["before"] for c_ in changed.json()["changes"]}, "reset": []}
     assert c.post(f"{api}/settings", json={**undo, "fingerprint": changed.json()["fingerprint"]}).status_code == 200
@@ -432,7 +432,7 @@ def test_a_backup_key_typed_on_the_screen_is_kept_privately_and_only_the_referen
     assert done.status_code == 200, done.text
     assert TYPED not in done.text and done.json()["made"] is None
     kept = ws.private_dir / "keys" / "backup-key"
-    assert kept.read_text().strip() == TYPED
+    assert kept.read_text(encoding="utf-8").strip() == TYPED
     assert stat.S_IMODE(kept.stat().st_mode) == 0o600 and stat.S_IMODE(kept.parent.stat().st_mode) == 0o700
     assert encrypt_setting(ws) == f"file:{kept.resolve()}"
     assert everywhere_but_the_keys(ws, TYPED) == []
@@ -462,7 +462,7 @@ def test_replacing_the_backup_key_keeps_the_old_one_so_older_backups_can_still_b
     assert second.status_code == 200, second.text
     old = ws.private_dir / "keys" / "backup-key"
     new = old.with_name("backup-key-2")
-    assert old.read_text().strip() == TYPED and new.read_text().strip() == again
+    assert old.read_text(encoding="utf-8").strip() == TYPED and new.read_text(encoding="utf-8").strip() == again
     assert encrypt_setting(ws) == f"file:{new.resolve()}"
 
 
@@ -490,7 +490,7 @@ def test_make_one_for_me_keeps_a_strong_key_and_shows_it_once_in_that_answer_onl
     key = made.json()["made"]
     assert isinstance(key, str) and len(key) >= 32
     kept = ws.private_dir / "keys" / "backup-key"
-    assert kept.read_text().strip() == key and stat.S_IMODE(kept.stat().st_mode) == 0o600
+    assert kept.read_text(encoding="utf-8").strip() == key and stat.S_IMODE(kept.stat().st_mode) == 0o600
     assert encrypt_setting(ws) == f"file:{kept.resolve()}"
     # Shown once: nothing else the app answers or writes holds it, and the log doesn't.
     assert everywhere_but_the_keys(ws, key) == []
@@ -500,8 +500,11 @@ def test_make_one_for_me_keeps_a_strong_key_and_shows_it_once_in_that_answer_onl
     assert key not in str(made.json()["changes"])
     # A second one is a different key, kept beside the first.
     again = c.post(f"{api}/backup-key", json={"make": True, "fingerprint": made.json()["fingerprint"]})
-    assert again.json()["made"] != key and (kept.with_name("backup-key-2")).read_text().strip() == again.json()["made"]
-    assert kept.read_text().strip() == key
+    assert (
+        again.json()["made"] != key
+        and (kept.with_name("backup-key-2")).read_text(encoding="utf-8").strip() == again.json()["made"]
+    )
+    assert kept.read_text(encoding="utf-8").strip() == key
 
 
 def test_a_hosted_app_refuses_a_typed_or_made_backup_key(tmp_path, named):
@@ -559,7 +562,9 @@ def test_the_mailbox_password_and_the_calendars_private_address_are_typed_kept_a
         assert text not in c.get(f"{api}/settings").text + c.get(f"{api}/watch").text
     keys = ws.private_dir / "keys"
     for name, text in (("source-work-mail-password", TYPED), ("source-team-address", address)):
-        assert (keys / name).read_text().strip() == text and stat.S_IMODE((keys / name).stat().st_mode) == 0o600
+        assert (keys / name).read_text(encoding="utf-8").strip() == text and stat.S_IMODE(
+            (keys / name).stat().st_mode
+        ) == 0o600
     by_id = {s.id: s for s in sources(ws)}
     assert by_id["work-mail"].settings["password"] == f"file:{(keys / 'source-work-mail-password').resolve()}"
     assert by_id["team"].settings["address"] == f"file:{(keys / 'source-team-address').resolve()}"
@@ -584,7 +589,7 @@ def test_a_calendar_takes_a_typed_address_or_a_file_on_this_computer_not_both(tm
     assert both.status_code == 400 and address not in both.text
     assert not (ws.private_dir / "keys").exists() and "team" not in source_ids(ws)
     # A file needs no secret, so nothing is kept for it.
-    (tmp_path / "team.ics").write_text("BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR\n")
+    (tmp_path / "team.ics").write_text("BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR\n", encoding="utf-8")
     file_only = c.post(
         f"{api}/watch/sources",
         json={
@@ -607,7 +612,7 @@ def test_a_calendar_takes_a_typed_address_or_a_file_on_this_computer_not_both(tm
     )
     assert changed.status_code == 200, changed.text
     assert address not in changed.text and everywhere_but_the_keys(ws, address) == []
-    assert (ws.private_dir / "keys" / "source-team-address").read_text().strip() == address
+    assert (ws.private_dir / "keys" / "source-team-address").read_text(encoding="utf-8").strip() == address
 
 
 # ---- a key pasted where only a place is taken is refused, never saved ------------------------------------------------
@@ -670,7 +675,7 @@ def test_the_places_a_secret_can_be_kept_are_still_taken_on_the_settings_screen(
 def ai_settings_files(ws):
     """The text of the settings file the AI accounts are written to, empty when there is none."""
     path = ws.config_dir / "ai.yaml"
-    return path.read_text() if path.is_file() else ""
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
 @pytest.mark.parametrize("pasted", PASTED_KEYS)

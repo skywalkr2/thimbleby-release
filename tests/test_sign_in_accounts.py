@@ -72,15 +72,15 @@ def world(tmp_path, monkeypatch):
     ws, cfg, store = workspace(tmp_path, CODE)
     store.close()
     path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(path.read_text())
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     manifest["provides"]["sign_ins"] = ["p18/service"]
     manifest["provides"]["connectors"] = ["p18/inbox"]
     manifest["provides"]["connector_reads"] = {"p18/inbox": "mail"}
     manifest["requires"] = {"network": [N["auth_host"]], "secrets": ["client-id"]}
-    path.write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["secrets"] = {"p18": {"client-id": "env:P18_CLIENT_ID"}}
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     monkeypatch.setenv("P18_CLIENT_ID", "app-123")
 
     def service(request):
@@ -145,7 +145,7 @@ def read(ws, source_id):
 
 def seen(ws):
     path = ws.root / "seen.txt"
-    return path.read_text().splitlines() if path.exists() else []
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
 
 def test_two_accounts_of_one_sign_in_are_kept_apart(world):
@@ -158,7 +158,7 @@ def test_two_accounts_of_one_sign_in_are_kept_apart(world):
     row = c.get(f"{api}/sign-ins").json()[0]
     assert [(a["address"], a["status"]) for a in row["accounts"]] == [(ALICE, "signed_in"), (BOB, "signed_in")]
     assert row["status"] == "signed_in" and row["several"] is True
-    assert json.loads((KEYS(ws) / files[0]).read_text())["access_token"].startswith("tok-")
+    assert json.loads((KEYS(ws) / files[0]).read_text(encoding="utf-8"))["access_token"].startswith("tok-")
 
 
 def test_signing_in_again_to_a_signed_in_account_comes_back_as_refreshed_and_a_new_one_does_not(world):
@@ -175,7 +175,8 @@ def test_the_old_single_file_is_the_first_account_and_is_migrated(world):
     legacy = KEYS(ws) / "sign-in-service.json"
     legacy.parent.mkdir(parents=True)
     legacy.write_text(
-        json.dumps({"access_token": "tok-alice", "expires_at": 9e9, "refresh_token": "r", "account": ALICE})
+        json.dumps({"access_token": "tok-alice", "expires_at": 9e9, "refresh_token": "r", "account": ALICE}),
+        encoding="utf-8",
     )
     legacy.chmod(0o600)
     row = c.get(f"{api}/sign-ins").json()[0]
@@ -190,7 +191,9 @@ def test_an_old_file_whose_account_was_never_named_is_still_one_account(world):
     ws, c, api = world
     legacy = KEYS(ws) / "sign-in-service.json"
     legacy.parent.mkdir(parents=True)
-    legacy.write_text(json.dumps({"access_token": "tok-carol", "expires_at": 9e9, "refresh_token": "r"}))
+    legacy.write_text(
+        json.dumps({"access_token": "tok-carol", "expires_at": 9e9, "refresh_token": "r"}), encoding="utf-8"
+    )
     row = c.get(f"{api}/sign-ins").json()[0]
     assert row["status"] == "signed_in" and [a["address"] for a in row["accounts"]] == [None]
     assert legacy.is_file()  # nothing to key it by: it stays where it is
@@ -203,7 +206,9 @@ def test_signing_in_with_a_named_account_replaces_one_kept_before_its_address_co
     ws, c, api = world
     legacy = KEYS(ws) / "sign-in-service.json"
     legacy.parent.mkdir(parents=True)
-    legacy.write_text(json.dumps({"access_token": "tok-old", "expires_at": 9e9, "refresh_token": "r"}))
+    legacy.write_text(
+        json.dumps({"access_token": "tok-old", "expires_at": 9e9, "refresh_token": "r"}), encoding="utf-8"
+    )
     sign_in(c, api, "alice")
     assert not legacy.exists()
     assert [a["address"] for a in c.get(f"{api}/sign-ins").json()[0]["accounts"]] == [ALICE]
@@ -254,14 +259,15 @@ def test_a_second_sign_in_starts_sources_for_the_new_account_and_pins_the_old_on
     legacy = KEYS(ws) / "sign-in-service.json"
     legacy.parent.mkdir(parents=True)
     legacy.write_text(
-        json.dumps({"access_token": "tok-alice", "expires_at": 9e9, "refresh_token": "r", "account": ALICE})
+        json.dumps({"access_token": "tok-alice", "expires_at": 9e9, "refresh_token": "r", "account": ALICE}),
+        encoding="utf-8",
     )
-    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     config["sources"] = [
         *config.get("sources", []),
         {"id": "mine", "label": "My inbox", "connector": "p18/inbox", "settings": {}},
     ]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     result, run = read(ws, "mine")
     assert result.outcome in ("ok", "baseline"), run
     assert seen(ws) == [f"tok-alice {ALICE}"]  # the only account, and context.account says so
@@ -278,7 +284,7 @@ def test_the_same_address_twice_is_one_account(world):
     row = c.get(f"{api}/sign-ins").json()[0]
     assert [a["address"] for a in row["accounts"]] == [ALICE]
     assert len(list(KEYS(ws).glob("sign-in-*"))) == 1
-    assert json.loads(next(KEYS(ws).glob("sign-in-*")).read_text())["access_token"] == "tok-alice2"
+    assert json.loads(next(KEYS(ws).glob("sign-in-*")).read_text(encoding="utf-8"))["access_token"] == "tok-alice2"
     assert len([s for s in sources(ws) if s["connector"] == "p18/inbox"]) == 1  # started once
 
 
@@ -409,7 +415,9 @@ def test_an_unnamed_account_already_kept_is_not_deleted_by_a_named_one(world):
     folder = KEYS(ws)
     sign_in(c, api, "alice")
     unnamed = folder / (next(folder.glob("*--*.json")).name.split("--")[0] + ".json")
-    unnamed.write_text(json.dumps({"access_token": "tok-old", "expires_at": 9e9, "refresh_token": "other"}))
+    unnamed.write_text(
+        json.dumps({"access_token": "tok-old", "expires_at": 9e9, "refresh_token": "other"}), encoding="utf-8"
+    )
     sign_in(c, api, "bob")
     assert unnamed.exists(), "a named account never deletes a different unnamed one"
 
@@ -418,11 +426,11 @@ def test_signing_in_again_with_no_new_renewal_credential_keeps_the_earlier_one_o
     ws, c, api = world
     sign_in(c, api, "alice")
     (path,) = KEYS(ws).glob("*--*.json")
-    first = json.loads(path.read_text())
+    first = json.loads(path.read_text(encoding="utf-8"))
     first["refresh_expires_at"] = 5e9
-    path.write_text(json.dumps(first))
+    path.write_text(json.dumps(first), encoding="utf-8")
     sign_in(c, api, "alice7")
-    again = json.loads(path.read_text())
+    again = json.loads(path.read_text(encoding="utf-8"))
     assert again["access_token"] == "tok-alice7"
     assert again["refresh_token"] == "r" and again["refresh_expires_at"] == 5e9
 
@@ -431,11 +439,11 @@ def test_a_renewal_credential_made_for_another_app_registration_is_not_carried_o
     ws, c, api = world
     sign_in(c, api, "alice")
     (path,) = KEYS(ws).glob("*--*.json")
-    other = json.loads(path.read_text())
+    other = json.loads(path.read_text(encoding="utf-8"))
     other["client_id"] = "some-other-app"
-    path.write_text(json.dumps(other))
+    path.write_text(json.dumps(other), encoding="utf-8")
     sign_in(c, api, "alice7")
-    assert json.loads(path.read_text())["refresh_token"] is None
+    assert json.loads(path.read_text(encoding="utf-8"))["refresh_token"] is None
 
 
 def test_signing_in_again_after_a_renewal_keeps_the_renewal_credential(world):
@@ -446,7 +454,7 @@ def test_signing_in_again_after_a_renewal_keeps_the_renewal_credential(world):
     sign_in(c, api, "alice")
     s = flow.SignIn("p18", "p18/service", "The service", f"{AUTH}/authorize", f"{AUTH}/token", ("read",), "client-id")
     (path,) = KEYS(ws).glob("*--*.json")
-    first = json.loads(path.read_text())
+    first = json.loads(path.read_text(encoding="utf-8"))
 
     class Renewing:
         def post(self, url, data):
@@ -455,8 +463,8 @@ def test_signing_in_again_after_a_renewal_keeps_the_renewal_credential(world):
 
     later = float(first["expires_at"]) + 1
     assert flow.access_token(KEYS(ws), s, Renewing(), "app-123", None, now=later, account=ALICE) == "renewed"
-    renewed = json.loads(path.read_text())
+    renewed = json.loads(path.read_text(encoding="utf-8"))
     assert renewed["refresh_token"] == "r1" and renewed["client_id"] == "app-123"
     sign_in(c, api, "alice7")
-    again = json.loads(path.read_text())
+    again = json.loads(path.read_text(encoding="utf-8"))
     assert again["access_token"] == "tok-alice7" and again["refresh_token"] == "r1"

@@ -792,7 +792,9 @@ def test_the_stand_in_answers_the_story_tally_with_the_four_people_and_not_the_n
     from tests.conftest import DEMO_B
 
     case = yaml.safe_load(
-        (DEMO_B / "evals" / "weekly-look-offers-people-whatever-their-address-and-name-look-like.yaml").read_text()
+        (DEMO_B / "evals" / "weekly-look-offers-people-whatever-their-address-and-name-look-like.yaml").read_text(
+            encoding="utf-8"
+        )
     )
     lines = "\n".join(case["person_look"]["tally"])
     answer = stand_in.knowledge_person(f'<untrusted source="contact-tally">\n{lines}\n</untrusted>')
@@ -1082,7 +1084,7 @@ def test_the_real_models_answers_pass_through_the_guard_unchanged(env):
     _, cfg, store, _ = env
     folder = Path(__file__).parent / "fixtures" / "people_look"
     for path in sorted(folder.glob("answer-*.json")):
-        body = json.loads(path.read_text())
+        body = json.loads(path.read_text(encoding="utf-8"))
         found = body["people"] if "people" in body else [p for op in body["ops"] for p in op["people"]]
         for person in found:
             assert person_look.plain_reason(person["why"], store.read(), cfg) == person["why"], path.name

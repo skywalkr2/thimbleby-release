@@ -117,9 +117,9 @@ def test_checking_a_key_never_widens_what_an_account_may_read(tmp_path, monkeypa
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
     kind = HOSTED[0]
-    before = (ws.config_dir / "ai.yaml").read_text()
+    before = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
     got = c.post(f"{api}/ai/account-check", json=check_body(kind)).json()
-    assert got["ok"] and (ws.config_dir / "ai.yaml").read_text() == before
+    assert got["ok"] and (ws.config_dir / "ai.yaml").read_text(encoding="utf-8") == before
     assert not (ws.private_dir / "keys").exists()  # nothing is kept before the account is added
 
 
@@ -451,7 +451,7 @@ def test_how_far_an_address_carries_a_key_unprotected(address, far):
 def test_a_plain_address_on_the_internet_is_refused_wherever_it_is_typed_and_nothing_is_sent(tmp_path, services_answer):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
-    before = (ws.config_dir / "ai.yaml").read_text()
+    before = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
     for accepted in ({}, {"accept_unencrypted": True}):
         listed, tried = _checks(c, api, f"{PLAIN}models.example.com/v1", **accepted)
         assert "Use the service's https:// address" in listed["problem"] and listed["models"] == []
@@ -473,7 +473,7 @@ def test_a_plain_address_on_the_internet_is_refused_wherever_it_is_typed_and_not
         },
     )
     assert saved.status_code == 400 and "https:// address" in saved.json()["detail"]
-    assert services_answer.asked == [] and (ws.config_dir / "ai.yaml").read_text() == before
+    assert services_answer.asked == [] and (ws.config_dir / "ai.yaml").read_text(encoding="utf-8") == before
     assert not (ws.private_dir / "keys").exists()
 
 

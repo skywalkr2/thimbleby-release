@@ -24,11 +24,11 @@ def env(tmp_path):
     offsite.mkdir()
     synced = tmp_path / "synced"
     synced.mkdir()
-    (synced / "book.md").write_text("shared with another computer")
+    (synced / "book.md").write_text("shared with another computer", encoding="utf-8")
     path = ws.config_dir / "storage.yaml"
-    text = set_key(path.read_text(), ["backups", "targets"], [{"path": str(offsite), "label": ""}])
+    text = set_key(path.read_text(encoding="utf-8"), ["backups", "targets"], [{"path": str(offsite), "label": ""}])
     text = set_key(text, ["backups", "automatic"], False)
-    path.write_text(set_key(text, ["sync", "folder"], str(synced)))
+    path.write_text(set_key(text, ["sync", "folder"], str(synced)), encoding="utf-8")
     cfg = ws.config(env={})
     backup.run_backup(ws, cfg)
     backup.run_backup(ws, cfg)
@@ -165,7 +165,10 @@ def test_places_used_earlier_are_named_while_they_hold_copies_or_cannot_be_read(
     newer = tmp_path / "newer"
     newer.mkdir()
     path = ws.config_dir / "storage.yaml"
-    path.write_text(set_key(path.read_text(), ["backups", "targets"], [{"path": str(newer), "label": ""}]))
+    path.write_text(
+        set_key(path.read_text(encoding="utf-8"), ["backups", "targets"], [{"path": str(newer), "label": ""}]),
+        encoding="utf-8",
+    )
     cfg = ws.config(env={})
     backup.note_started(ws)  # as the app does at every start
     backup.run_backup(ws, cfg)

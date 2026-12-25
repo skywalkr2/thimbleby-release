@@ -68,7 +68,9 @@ def make(
         "settings": {"items": items, **(settings_extra or {})},
         **source,
     }
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [entry], "sorting": "rules"}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": [entry], "sorting": "rules"}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     use = cfg.ai.tiers["routine"].use
     cfg.ai.prices.pop(use, None)

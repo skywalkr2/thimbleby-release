@@ -25,7 +25,9 @@ LIMIT_UNTIL = NOW + timedelta(hours=5)
 
 def _make(tmp_path, sources):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 

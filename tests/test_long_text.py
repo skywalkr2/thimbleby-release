@@ -79,7 +79,7 @@ def env(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "p08"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(FIXTURE)
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
     manifest = {
         "name": "p08",
         "version": "0.1.0",
@@ -93,10 +93,10 @@ def env(tmp_path):
             "text_formats": ["p08/scenes"],
         },
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p08"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p08"), store.plugins.status["p08"].reason

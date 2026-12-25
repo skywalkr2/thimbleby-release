@@ -83,7 +83,7 @@ def year_of_headers() -> list[dict]:
 def make(tmp_path, *, connector="p18/inbox", headers=None, **settings):
     ws, cfg, store = workspace(tmp_path, WITH_HEADERS)
     store.close()
-    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(_manifest()))
+    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(_manifest()), encoding="utf-8")
     log = tmp_path / "calls.log"
     entry = {
         "id": "m",
@@ -99,7 +99,9 @@ def make(tmp_path, *, connector="p18/inbox", headers=None, **settings):
             **settings,
         },
     }
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [entry], "sorting": "rules"}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": [entry], "sorting": "rules"}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     use = cfg.ai.tiers["routine"].use
     cfg.ai.prices[use] = Price(input_per_million=50.0, output_per_million=50.0)
@@ -111,7 +113,7 @@ def make(tmp_path, *, connector="p18/inbox", headers=None, **settings):
 
 
 def calls(log):
-    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
 
 
 @pytest.fixture

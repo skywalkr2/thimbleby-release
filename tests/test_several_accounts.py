@@ -33,12 +33,12 @@ def two_sources(tmp_path, first, second, **watch_options):
     """A workspace that reads two stand-in sources, "a" and "b", each with its own items."""
     ws, cfg, store = make(tmp_path, first, **watch_options)
     path = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(path.read_text())
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
     config["sources"] = [
         {**config["sources"][0], "id": "a", "label": "First"},
         {**config["sources"][0], "id": "b", "label": "Second", "settings": {"items": second}},
     ]
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
     store.close()
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
@@ -145,9 +145,9 @@ def test_a_second_account_names_every_source_by_its_account_and_a_name_the_perso
     ws, c, api = world
     sign_in(c, api, "alice")
     assert [s["label"] for s in sources(ws) if s["connector"] == "p18/inbox"] == ["Your inbox"]
-    own = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    own = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     next(x for x in own["sources"] if x.get("account") == ALICE)["label"] = "Work mail"
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(own))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(own), encoding="utf-8")
     sign_in(c, api, "bob")
     found = inboxes(ws)
     assert found[ALICE]["label"] == "Work mail"  # the person's own name stands
@@ -158,10 +158,10 @@ def test_sources_made_before_a_second_account_are_named_by_their_account_at_star
     ws, c, api = world
     sign_in(c, api, "alice")
     sign_in(c, api, "bob")
-    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     for source in config["sources"]:
         source["label"] = "Your inbox"  # as an earlier version named them
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     from engine.sign_in_sources import start_signed_in
 
     cfg = load_config(ws.config_dir, env={})
@@ -201,9 +201,9 @@ def test_each_source_says_where_its_own_account_stands(world):
 
 def test_a_folder_source_signs_in_to_nothing(world):
     ws, c, api = world
-    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     config["sources"] = [{"id": "docs", "connector": "folder", "label": "Docs", "settings": {"path": str(ws.root)}}]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     assert next(s for s in as_started(ws).get(f"{api}/watch").json() if s["id"] == "docs")["account_state"] is None
 
 
@@ -211,12 +211,12 @@ def test_one_failing_account_is_one_line_on_today_naming_the_account_and_not_one
     ws, c, api = world
     sign_in(c, api, "alice")
     sign_in(c, api, "bob")
-    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     config["sources"] = [
         *config["sources"],
         {"id": "bob-more", "label": "More mail", "connector": "p18/inbox", "account": BOB, "settings": {"folder": "x"}},
     ]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     long_ago = NOW_UTC - timedelta(days=3)
@@ -236,7 +236,7 @@ def test_one_failing_account_is_one_line_on_today_naming_the_account_and_not_one
 
 def test_calendars_get_a_color_each_unless_the_person_picked_one(world):
     ws, c, api = world
-    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     calendar = {"connector": "calendar", "settings": {"address": "env:WORK_CALENDAR_ADDRESS"}}
     config["sources"] = [
         {"id": "one", "label": "One", **calendar},
@@ -244,7 +244,7 @@ def test_calendars_get_a_color_each_unless_the_person_picked_one(world):
         {"id": "three", "label": "Three", **calendar},
         {"id": "docs", "connector": "folder", "label": "Docs", "settings": {"path": str(ws.root)}},
     ]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     shown = {s["id"]: s["shown_color"] for s in as_started(ws).get(f"{api}/watch").json()}
     # The picked color is kept and the others take the first colors no calendar holds.
     assert shown == {"one": "teal", "two": "blue", "three": "green", "docs": None}

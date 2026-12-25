@@ -55,7 +55,7 @@ def test_mail_from_a_removed_mailbox_is_handed_in_from_the_copy_kept_here(app, p
     done = client.post(f"{base}/{path.format(id=item['id'])}", json=body)
     assert done.status_code == 200, done.text
     ((request, source),) = brought_in(store)
-    assert "Subject of old" in (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text()
+    assert "Subject of old" in (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8")
     assert source.data["trust"] == "untrusted" and source.data["watched"]["source"] == "m"
     if path.startswith("handled"):
         assert done.json()["request"] == request.id and request.data["person_note"] == NOTE
@@ -68,11 +68,11 @@ def test_mail_from_a_removed_mailbox_is_as_private_as_what_the_mailbox_handed_in
     the message is restricted."""
     ws, store, client, base = app
     file = ws.config_dir / "watch.yaml"
-    watch = yaml.safe_load(file.read_text())
+    watch = yaml.safe_load(file.read_text(encoding="utf-8"))
     watch["sources"][0]["data_level"] = earlier or "open"
     if earlier is None:
         watch["sources"][0]["settings"]["items"] = watch["sources"][0]["settings"]["items"][:1]
-    file.write_text(yaml.safe_dump(watch))
+    file.write_text(yaml.safe_dump(watch), encoding="utf-8")
     client.post(f"{base}/settings/reload")
     item = set_aside_mail(ws, store, client, base)
     remove_the_mailbox(client, base)

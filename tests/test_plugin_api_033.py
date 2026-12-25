@@ -17,8 +17,8 @@ def test_an_editable_install_is_found_in_its_checkout(tmp_path, monkeypatch):
 
     package = tmp_path / "src" / "devplugin"
     package.mkdir(parents=True)
-    (package / "__init__.py").write_text("")
-    (package / "plugin.yaml").write_text("name: devplugin\n")
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "plugin.yaml").write_text("name: devplugin\n", encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path / "src"))
     site = tmp_path / "site-packages"
     entry = SimpleNamespace(value="devplugin:register", dist=SimpleNamespace(locate_file=lambda m: site / m))
@@ -52,7 +52,8 @@ def test_a_file_kind_narrowed_by_the_workspace_says_so(tmp_path):
         "class Config(Settings):\n    pass\n"
         "def register(registrar):\n"
         "    registrar.file_kind('p06/art', accept=('image/svg+xml', 'image/png'))\n"
-        "    registrar.file_kind('p06/scan', accept=('image/tiff',))\n"
+        "    registrar.file_kind('p06/scan', accept=('image/tiff',))\n",
+        encoding="utf-8",
     )
     manifest = {
         "name": "p06",
@@ -63,10 +64,10 @@ def test_a_file_kind_narrowed_by_the_workspace_says_so(tmp_path):
         "config_schema": "fixture:Config",
         "provides": {"file_kinds": ["p06/art", "p06/scan"]},
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p06"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     store = Store(ws.db_path, cfg=load_config(ws.config_dir, env={}))
     notes = store.plugins.status["p06"].notes
     assert store.plugins.active("p06")

@@ -20,13 +20,13 @@ _TEST = WriteContext(actor="engine", trust="trusted", op="test.notice-routes")
 
 def build(tmp_path, *, acting=True):
     ws, cfg, store = make(tmp_path)
-    watch = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    watch = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     watch["sources"] = [{"id": "work-mail", "connector": "mailbox", "label": "Work mail", "settings": {}}]
     watch["acting"] = ["mailbox:work-mail"] if acting else []
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(watch))
-    ui = yaml.safe_load((ws.config_dir / "ui.yaml").read_text())
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(watch), encoding="utf-8")
+    ui = yaml.safe_load((ws.config_dir / "ui.yaml").read_text(encoding="utf-8"))
     ui["notifications"]["enabled"] = True
-    (ws.config_dir / "ui.yaml").write_text(yaml.safe_dump(ui))
+    (ws.config_dir / "ui.yaml").write_text(yaml.safe_dump(ui), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store.close()
     app = create_app(ws, cfg, "t", start_worker=False)

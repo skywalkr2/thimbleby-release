@@ -281,16 +281,16 @@ def test_a_replace_the_system_refuses_for_a_moment_is_tried_again_and_the_write_
     write waits that out a few times, so a click that saves never fails for it; the old file stays until it lands."""
     target = tmp_path / "state.json"
     target.write_text("old", encoding="utf-8")
-    real = Path.replace
+    real = os.replace
     refused = {"left": 3}
 
-    def replace(self, destination):
+    def replace(finished, destination):
         if refused["left"]:
             refused["left"] -= 1
             raise PermissionError(13, "The process cannot access the file because it is being used by another process")
-        return real(self, destination)
+        return real(finished, destination)
 
-    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(os, "replace", replace)
     write_whole(target, "new")
     assert target.read_text(encoding="utf-8") == "new"
     assert refused["left"] == 0
@@ -301,10 +301,10 @@ def test_a_replace_that_stays_refused_fails_in_the_end_and_leaves_the_old_file(t
     target = tmp_path / "state.json"
     target.write_text("old", encoding="utf-8")
 
-    def replace(self, destination):
+    def replace(finished, destination):
         raise PermissionError(13, "in use")
 
-    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(os, "replace", replace)
     with pytest.raises(PermissionError):
         write_whole(target, "new")
     assert target.read_text(encoding="utf-8") == "old"

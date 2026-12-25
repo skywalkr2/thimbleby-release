@@ -89,7 +89,7 @@ def _mailbox_workspace(tmp_path, monkeypatch, reply):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     mailbox = {"host": N["mail_host"], "user": N["mail_user"], "password": "env:MAIL_PASSWORD"}
     source = {"id": "m", "connector": "mailbox", "label": "Work mail", "settings": mailbox}
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     monkeypatch.setattr(imaplib, "IMAP4_SSL", refusing(reply))
     monkeypatch.setenv("MAIL_PASSWORD", "wrong")

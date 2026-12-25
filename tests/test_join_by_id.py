@@ -96,9 +96,9 @@ def test_a_rule_that_names_a_source_keeps_matching_when_the_source_is_relabeled(
     ws, cfg, store = make(tmp_path, [fake(items)], triage=[rule])
     try:
         refresh(ws, store, cfg, "s", NOW)
-        current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+        current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
         current["sources"][0]["label"] = "A renamed board"
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
         cfg, store, spaced = reread(tmp_path, ws, store, [{**items[0], "text": "One  budget."}])
         assert state_of(store, spaced.changed[0])["auto_closed"]["rule"] == "Spacing"
     finally:
@@ -246,7 +246,7 @@ def test_a_starting_rule_in_the_rules_file_that_filters_by_name_is_seeded_with_t
             }
         ],
     }
-    (ws.config_dir / "rules.yaml").write_text(yaml.safe_dump(rules))
+    (ws.config_dir / "rules.yaml").write_text(yaml.safe_dump(rules), encoding="utf-8")
     cfg = ws.config(env={})
     store = Store(ws.db_path, cfg=cfg)
     try:
@@ -269,7 +269,7 @@ def test_names_already_stored_in_the_watch_settings_and_in_rules_become_ids_when
         ],
         "triage": [{**NOT_OURS, "projects": [PROJECT["name"], "No such project"]}],
     }
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(stale))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(stale), encoding="utf-8")
     with store.transaction() as tx:
         tx.create(
             "rule",
@@ -285,7 +285,7 @@ def test_names_already_stored_in_the_watch_settings_and_in_rules_become_ids_when
         )
     changed = references.join_stored_names(ws, store)
     assert changed
-    after = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    after = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     assert after["sources"][0]["project"] == PROJECT["id"]
     # A name nothing matches is left as it was (the rule closes nothing on it), not guessed at.
     assert after["triage"][0]["projects"] == [PROJECT["id"], "No such project"]

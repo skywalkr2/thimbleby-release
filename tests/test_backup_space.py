@@ -104,8 +104,8 @@ def test_leftover_temporary_copies_are_swept_once_and_nothing_else_in_the_privat
     for name in ("verify-abc", "backup-xyz"):
         (ws.private_dir / name).mkdir()
         (ws.private_dir / name / "thimbleby.db").write_bytes(b"plain copy")
-    (ws.private_dir / "backup-key-pending.json").write_text("{}")
-    (ws.private_dir / "workspace-id").write_text("kept\n")
+    (ws.private_dir / "backup-key-pending.json").write_text("{}", encoding="utf-8")
+    (ws.private_dir / "workspace-id").write_text("kept\n", encoding="utf-8")
     assert sweep_temporary(ws) == 2
     assert [p.name for p in ws.private_dir.iterdir() if p.name.startswith(("verify-", "backup-"))] == [
         "backup-key-pending.json"

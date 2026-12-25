@@ -26,9 +26,13 @@ WORDS = (
     "Any incoming Acme Pay mails should record reminders on the schedule, "
     "but are automatically paid so they should not be to dos"
 )
-RECORDED = json.loads((Path(__file__).parent / "fixtures" / "hand_over" / "model-answer-1.json").read_text())
-RECORDED_3 = (Path(__file__).parent / "fixtures" / "hand_over" / "model-answer-3.json").read_text()
-RECORDED_2 = json.loads((Path(__file__).parent / "fixtures" / "hand_over" / "model-answer-2.json").read_text())
+RECORDED = json.loads(
+    (Path(__file__).parent / "fixtures" / "hand_over" / "model-answer-1.json").read_text(encoding="utf-8")
+)
+RECORDED_3 = (Path(__file__).parent / "fixtures" / "hand_over" / "model-answer-3.json").read_text(encoding="utf-8")
+RECORDED_2 = json.loads(
+    (Path(__file__).parent / "fixtures" / "hand_over" / "model-answer-2.json").read_text(encoding="utf-8")
+)
 
 
 @pytest.fixture

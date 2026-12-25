@@ -91,13 +91,13 @@ if os.environ.get("COCKPIT_TEST_CORE_ONLY") == "1":
         target = Path(_CORE_FIXTURES.name) / original.name
         shutil.copytree(original, target)
         settings = target / "config" / "workspace.yaml"
-        raw = yaml.safe_load(settings.read_text())
+        raw = yaml.safe_load(settings.read_text(encoding="utf-8"))
         raw["plugins"]["enabled"] = []
-        settings.write_text(yaml.safe_dump(raw))
+        settings.write_text(yaml.safe_dump(raw), encoding="utf-8")
         stages_path = target / "config" / "stages.yaml"
-        stages = yaml.safe_load(stages_path.read_text())
+        stages = yaml.safe_load(stages_path.read_text(encoding="utf-8"))
         stages["types"] = {kind: value for kind, value in stages["types"].items() if "/" not in kind}
-        stages_path.write_text(yaml.safe_dump(stages))
+        stages_path.write_text(yaml.safe_dump(stages), encoding="utf-8")
         for child in (target / "data").iterdir():
             if child.is_dir():
                 shutil.rmtree(child)
@@ -142,7 +142,7 @@ def without_first_go(config_dir: Path) -> None:
     """Let AI runs start on their own in a workspace's copy of the fixture settings. The first runs wait for one go
     by default (`first_go`), which only the tests about that wait should see."""
     path = config_dir / "ai.yaml"
-    path.write_text(path.read_text().replace("first_go: true", "first_go: false"))
+    path.write_text(path.read_text(encoding="utf-8").replace("first_go: true", "first_go: false"), encoding="utf-8")
 
 
 @pytest.fixture
@@ -201,7 +201,7 @@ def _isolated_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest
             monkeypatch.setenv(name, str(kept))
     # What git reads from the home folder: an identity of its own, so a commit never depends on the developer's.
     (home / ".gitconfig").write_text(
-        "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n"
+        "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n", encoding="utf-8"
     )
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     before = _stamp(_REAL_LAST_WORKSPACE)
@@ -517,11 +517,13 @@ def add_example_account(ai_yaml: Path | dict) -> tuple[str, str, str]:
     tests about keys and model names add this one. Returns (name, model, env var)."""
     import yaml
 
-    example = yaml.safe_load((Path(__file__).parent / "fixtures" / "ai" / "example-account.yaml").read_text())
-    data = yaml.safe_load(ai_yaml.read_text()) if isinstance(ai_yaml, Path) else ai_yaml
+    example = yaml.safe_load(
+        (Path(__file__).parent / "fixtures" / "ai" / "example-account.yaml").read_text(encoding="utf-8")
+    )
+    data = yaml.safe_load(ai_yaml.read_text(encoding="utf-8")) if isinstance(ai_yaml, Path) else ai_yaml
     data.setdefault("providers", {})[example["name"]] = example["provider"]
     if isinstance(ai_yaml, Path):
-        ai_yaml.write_text(yaml.safe_dump(data, sort_keys=False))
+        ai_yaml.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return example["name"], example["model"], example["env"]
 
 
@@ -557,7 +559,7 @@ MADE_UP_BACKUP_KEY = "made-up backup key for tests only"
 def lock_with_a_key(ws, storage: dict, *, key: str = MADE_UP_BACKUP_KEY, name: str = "made-up-backup-key") -> dict:
     """`storage` (the parsed storage.yaml) with the backup key set from a file beside the workspace's folder."""
     key_file = ws.root.parent / name
-    key_file.write_text(key)
+    key_file.write_text(key, encoding="utf-8")
     storage.setdefault("backups", {})["encrypt"] = f"file:{key_file}"
     return storage
 

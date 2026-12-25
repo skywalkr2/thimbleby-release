@@ -275,7 +275,9 @@ def test_the_export_leaves_out_the_number_a_fact_kept_before(env, tmp_path):
         made = tx.create("fact", {**kept, "numbers": []}, _PM)
         tx.update("fact", made.id, {"numbers": ["KQ7731XZ"]}, _PM, read_version=made.version)
     export_data(store, tmp_path / "out")
-    held = [p.name for p in (tmp_path / "out").rglob("*") if p.is_file() and "KQ7731XZ" in p.read_text()]
+    held = [
+        p.name for p in (tmp_path / "out").rglob("*") if p.is_file() and "KQ7731XZ" in p.read_text(encoding="utf-8")
+    ]
     assert held == []
 
 

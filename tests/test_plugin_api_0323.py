@@ -36,7 +36,7 @@ def item_workspace(tmp_path):
     }
     ws, cfg, store = interfaces.workspace(tmp_path, provider=provider, code=ITEM_PROVIDER)
     store.close()
-    (ws.root / "plugins" / "p16" / "fixture.py").write_text(ITEM_DEFINER)
+    (ws.root / "plugins" / "p16" / "fixture.py").write_text(ITEM_DEFINER, encoding="utf-8")
     store = Store(ws.db_path, cfg=cfg)
     for name in ("p16", "p17"):
         assert store.plugins.active(name), store.plugins.status[name].reason
@@ -88,9 +88,9 @@ def test_a_refused_item_shows_why_and_starts_dropped(tmp_path):
     ws, cfg, store = workspace(tmp_path, code)
     store.close()
     manifest_path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     manifest["provides"]["actions"].append("p18/projects")
-    manifest_path.write_text(yaml.safe_dump(manifest))
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     from engine.storage import Store
 
     store = Store(ws.db_path, cfg=cfg)
@@ -152,10 +152,10 @@ def test_a_stage_that_doesnt_apply_is_passed_over(tmp_path):
     ws, cfg, store = workspace(tmp_path, code)
     store.close()
     manifest_path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     manifest["provides"]["stage_checks"] = ["p18/big"]
     manifest["provides"]["stages"] = ["p18/goal"]
-    manifest_path.write_text(yaml.safe_dump(manifest))
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     from engine.storage import Store
 
     store = Store(ws.db_path, cfg=cfg)

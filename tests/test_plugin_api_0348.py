@@ -122,7 +122,7 @@ def env(tmp_path):
         "stages": ["p18/goal"],
         "setup_steps": ["p18/unpriced", "p18/levels"],
     }
-    path.write_text(yaml.safe_dump(manifest))
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     from tests.test_plugin_api_0329 import reopen
 
     cfg, store = reopen(ws, cfg)
@@ -173,9 +173,9 @@ def test_stage_status_reads_the_effective_stages_and_isnt_open_to_stage_checks(e
     status = view.stage_status(goal)
     assert status.current is None and status.next == "new" and status.stages == ("new", "done")
     assert not status.ready and status.checks["p18/big"].reason == "Only big goals are done."
-    stages = yaml.safe_load((ws.config_dir / "stages.yaml").read_text()) or {}
+    stages = yaml.safe_load((ws.config_dir / "stages.yaml").read_text(encoding="utf-8")) or {}
     stages.setdefault("types", {})["p18/goal"] = {"stages": [{"id": "new", "label": "New"}]}
-    (ws.config_dir / "stages.yaml").write_text(yaml.safe_dump(stages))
+    (ws.config_dir / "stages.yaml").write_text(yaml.safe_dump(stages), encoding="utf-8")
     store.close()
     from tests.test_plugin_api_0329 import reopen
 
@@ -197,20 +197,20 @@ def test_setup_done_sees_effective_settings_accounts_and_mappings_merge(env):
     assert set(state.accounts) == {"write", "check", "research"}
     assert all(isinstance(n, int) for n in state.accounts.values())
     assert not state.tool_available("anything")
-    budgets = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())
+    budgets = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))
     budgets.setdefault("budgets", {})["confirm_unpriced"] = False
-    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(budgets))
+    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(budgets), encoding="utf-8")
     assert not store.plugins.setup_step_done("p18", steps["p18/unpriced"])
     budgets["budgets"]["confirm_unpriced"] = True
-    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(budgets))  # a hand edit, no restart
+    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(budgets), encoding="utf-8")  # a hand edit, no restart
     assert store.plugins.setup_step_done("p18", steps["p18/unpriced"])
 
-    before = dict(yaml.safe_load((ws.config_dir / "ai.yaml").read_text()).get("content_levels") or {})
+    before = dict(yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8")).get("content_levels") or {})
     c, api = _client(ws, cfg, store)
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
     applied = c.post(f"{api}/setup/p18/levels/apply-settings", json={"fingerprint": fingerprint})
     assert applied.status_code == 200, applied.text
-    after = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())["content_levels"]
+    after = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))["content_levels"]
     assert after == {**before, "p18-level": "A level this add-on uses."}
 
 

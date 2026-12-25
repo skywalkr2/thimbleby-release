@@ -61,7 +61,7 @@ def test_a_copy_that_fails_midway_is_removed_and_never_counted_or_offered(env, m
 
     def broken(workspace, dest):
         real(workspace, dest)
-        (dest / "half").write_text("x")
+        (dest / "half").write_text("x", encoding="utf-8")
         raise OSError("the drive went away")
 
     monkeypatch.setattr(backup, "_copy", broken)
@@ -77,7 +77,7 @@ def test_a_copy_that_fails_midway_is_removed_and_never_counted_or_offered(env, m
 def test_a_copy_an_earlier_run_left_unfinished_is_removed_only_when_it_says_this_workspace_made_it(env):
     ws, cfg, _, target = env
     left = made(target, ".thimbleby-20260101-000000.part")
-    (left / backup.ORIGIN).write_text(json.dumps({"workspace": backup.workspace_id(ws)}))
+    (left / backup.ORIGIN).write_text(json.dumps({"workspace": backup.workspace_id(ws)}), encoding="utf-8")
     other = made(target, ".thimbleby-work-20260101-000000.part")  # another workspace's, maybe still being made
     assert [c.name for c in overview(ws, cfg, NOW, limit=10).copies] == []
     run_backup(ws, cfg, NOW)
@@ -143,7 +143,7 @@ def test_an_unfinished_copy_of_the_other_workspace_is_never_removed_by_this_one(
     # A's copy is being made when B runs: the folder says whose it is, whatever the two folders are called.
     building = shared / ".work-20261009-140000.part"
     building.mkdir()
-    (building / backup.ORIGIN).write_text(json.dumps({"workspace": backup.workspace_id(a)}))
+    (building / backup.ORIGIN).write_text(json.dumps({"workspace": backup.workspace_id(a)}), encoding="utf-8")
     run_backup(b, cfg_b, NOW)
     assert building.is_dir()
     # A's own later run does remove its own leftover.

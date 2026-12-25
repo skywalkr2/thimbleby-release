@@ -47,7 +47,7 @@ def workspace(
     """A workspace whose own account is the fake service, with a price for its model."""
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["providers"]["paid"] = {
         "adapter": GENERIC_ADAPTER,
         "base_url": url,
@@ -61,7 +61,7 @@ def workspace(
     raw["evaluation"] = {**(raw.get("evaluation") or {}), "runs": 1}
     # The service says one count for every call, whatever it was sent: it stands for a price, not for a cut request.
     raw["estimates"] = {**(raw.get("estimates") or {}), "cut_share": 0}
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     return ws
 
 
@@ -94,9 +94,9 @@ def switch(ws: Any, store: Store, agreed: float | None = 50.0) -> None:
     before = deepcopy(after)
     after.ai.tiers["routine"].use = REF
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["tiers"]["routine"]["use"] = REF
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     found = switch_check.switches(before, after)
     switch_check.begin(store, found, [], check=True, agreed={"routine": agreed})
 
@@ -251,7 +251,7 @@ def test_a_check_cut_off_goes_on_with_only_what_is_missing_and_adds_nothing_twic
 
 def runs_held(ws: Any) -> int:
     path = ws.private_dir / matrix.MATRIX_FILE
-    models = json.loads(path.read_text())["models"] if path.is_file() else {}
+    models = json.loads(path.read_text(encoding="utf-8"))["models"] if path.is_file() else {}
     return sum(entry["runs"] for entry in models.get("paid/m-1", {}).values())
 
 
@@ -347,10 +347,14 @@ def body(client: TestClient, base: str, **more: Any) -> dict[str, Any]:
 
 def test_a_switch_and_check_is_refused_without_the_persons_go_and_changes_nothing(client, ai):
     ws, app, http, base, store = client
-    before = (ws.config_dir / "ai.yaml").read_text()
+    before = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
     refused = http.post(f"{base}/ai/accounts/paid/switch-check", json=body(http, base))
     assert refused.status_code == 409 and "confirmation" in refused.json()["detail"]
-    assert (ws.config_dir / "ai.yaml").read_text() == before and switch_check.read(store) == {} and not ai.requests
+    assert (
+        (ws.config_dir / "ai.yaml").read_text(encoding="utf-8") == before
+        and switch_check.read(store) == {}
+        and not ai.requests
+    )
     done = http.post(f"{base}/ai/accounts/paid/switch-check", json=body(http, base, confirmed=True))
     assert done.status_code == 200 and done.json()["checking"] is True
     app.state.worker._switching.join(timeout=60)
@@ -414,10 +418,10 @@ def test_a_running_check_of_a_switch_shows_what_it_spent_and_can_be_stopped(clie
 def change(ws: Any, **ai: Any) -> None:
     """Change the accounts file as the person does while a check runs."""
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     for key, value in ai.items():
         raw[key] = {**raw[key], **value} if key == "budgets" else value(raw[key])
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
 
 
 def other_model(ws: Any) -> None:

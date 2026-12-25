@@ -769,6 +769,6 @@ def test_an_add_ons_mail_source_is_told_a_first_window_of_at_most_the_cap_whatev
             )
         )
         done = watch.refresh(ws.ws, ws.store, ws.cfg, "proof-inbox", now=NOW)
-        told = [json.loads(line) for line in (ws.root / "proof-window.jsonl").read_text().splitlines()]
+        told = [json.loads(line) for line in (ws.root / "proof-window.jsonl").read_text(encoding="utf-8").splitlines()]
         assert told == [MAIL_IMPORT_MAX_DAYS], "the add-on is told the window the core takes in, not the year asked for"
         assert len(ws.store.read().list("snapshot")) == 3 and len(done.taken_in) == 3

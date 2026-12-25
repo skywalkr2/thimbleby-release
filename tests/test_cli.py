@@ -23,20 +23,20 @@ def test_init_from_a_fixture_loads_records_and_commits(tmp_path, demo, capsys):
     assert (target / "data" / "ledger.jsonl").exists()
     log = subprocess.run(["git", "-C", str(target), "log", "--oneline"], capture_output=True, text=True)
     assert "Create workspace" in log.stdout
-    ignored = (target / ".gitignore").read_text()
+    ignored = (target / ".gitignore").read_text(encoding="utf-8")
     assert "thimbleby.db" in ignored and ".thimbleby/" in ignored
 
 
 def test_init_without_a_template_writes_commented_defaults(tmp_path):
     target = tmp_path / "fresh"
     assert main(["init", str(target), "--no-git"]) == 0
-    text = (target / "config" / "server.yaml").read_text()
+    text = (target / "config" / "server.yaml").read_text(encoding="utf-8")
     assert "# " in text and "port: 8765" in text
 
 
 def test_init_refuses_a_folder_with_files(tmp_path, capsys):
     (tmp_path / "x").mkdir()
-    (tmp_path / "x" / "file.txt").write_text("hi")
+    (tmp_path / "x" / "file.txt").write_text("hi", encoding="utf-8")
     assert main(["init", str(tmp_path / "x")]) == 1
     assert "isn't empty" in capsys.readouterr().err
 
@@ -81,14 +81,14 @@ def test_evaluate_with_a_missing_key_fails_and_says_so(tmp_path, capsys):
 
     from tests.conftest import DEMO_B, add_example_account
 
-    ai = yaml.safe_load((DEMO_B / "config" / "ai.yaml").read_text())
+    ai = yaml.safe_load((DEMO_B / "config" / "ai.yaml").read_text(encoding="utf-8"))
     real, model, _ = add_example_account(ai)
     ai["providers"][real]["auth"] = "env:COCKPIT_TEST_KEY_THAT_IS_NOT_SET"
     # The case's input is on no side in a workspace with several sides, so it is restricted; the account may see it,
     # and the missing key is what stops the run.
     ai["providers"][real]["allowed_data"] = ["open", "internal", "restricted"]
     path = tmp_path / "ai.yaml"
-    path.write_text(yaml.safe_dump(ai))
+    path.write_text(yaml.safe_dump(ai), encoding="utf-8")
     args = ["evaluate", "--from", str(DEMO_B), "--account", f"{real}/{model}", "--ai-config", str(path), "--runs", "1"]
     assert main([*args, "--case", "close-action", "--json"]) == 1
     assert "wasn't found" in capsys.readouterr().out
@@ -122,9 +122,9 @@ def test_a_fresh_workspace_knows_who_you_are(tmp_path):
     me = store.read().get("person", cfg.workspace.user.person)
     store.close()
     assert me.data["full_name"] == "Pat Example"  # the one place the name is kept
-    assert "  full_name:" not in (target / "config" / "workspace.yaml").read_text()
+    assert "  full_name:" not in (target / "config" / "workspace.yaml").read_text(encoding="utf-8")
     assert cfg.workspace.name == "My Press" and cfg.workspace.assistant_name == "Ada"
-    assert "# " in (target / "config" / "workspace.yaml").read_text()
+    assert "# " in (target / "config" / "workspace.yaml").read_text(encoding="utf-8")
 
 
 def test_a_workspace_in_a_temporary_folder_gets_a_notice(tmp_path):
@@ -164,19 +164,19 @@ def test_the_web_screens_notice_compares_the_build_with_the_sources(tmp_path):
     src = tmp_path / "web" / "src"
     src.mkdir(parents=True)
     page = src / "App.tsx"
-    page.write_text("x")
+    page.write_text("x", encoding="utf-8")
     assert web_build_notice(tmp_path) == NO_WEB_TOOLS  # never built, and the web tools aren't installed either
     (tmp_path / "web" / "node_modules").mkdir()
     assert web_build_notice(tmp_path) == STALE_BUILD  # never built
     built = tmp_path / "web" / "dist" / "index.html"
     built.parent.mkdir(parents=True)
-    built.write_text("x")
+    built.write_text("x", encoding="utf-8")
     os.utime(page, (1_000, 1_000))
     os.utime(built, (2_000, 2_000))
     assert web_build_notice(tmp_path) is None
     nested = src / "components"
     nested.mkdir()
-    (nested / "New.tsx").write_text("x")
+    (nested / "New.tsx").write_text("x", encoding="utf-8")
     os.utime(nested / "New.tsx", (3_000, 3_000))
     assert web_build_notice(tmp_path) == STALE_BUILD
 
@@ -196,17 +196,17 @@ def test_ai_test_says_where_a_failing_key_was_read_from_and_never_shows_it(tmp_p
     from tests.conftest import add_example_account
 
     path = target / "config" / "ai.yaml"
-    ai = yaml.safe_load(path.read_text())
+    ai = yaml.safe_load(path.read_text(encoding="utf-8"))
     real, model, name = add_example_account(ai)
     ai["tiers"]["deep"]["use"] = f"{real}/{model}"
-    path.write_text(yaml.safe_dump(ai))
+    path.write_text(yaml.safe_dump(ai), encoding="utf-8")
     monkeypatch.delenv(name, raising=False)
     assert main(["ai", "test", "-w", str(target)]) == 1
     assert f"key from the secret named {name}" in capsys.readouterr().out
     key_file = tmp_path / "key.txt"
-    key_file.write_text("a-secret-value")
+    key_file.write_text("a-secret-value", encoding="utf-8")
     ai["providers"][real]["auth"] = f"file:{tmp_path / 'missing.txt'}"
-    path.write_text(yaml.safe_dump(ai))
+    path.write_text(yaml.safe_dump(ai), encoding="utf-8")
     assert main(["ai", "test", "-w", str(target)]) == 1
     out = capsys.readouterr().out
     assert f"key from the file {tmp_path / 'missing.txt'}" in out and "a-secret-value" not in out
@@ -250,9 +250,9 @@ def test_a_workspace_with_an_untested_ai_account_gets_the_note(tmp_path):
 
     ws = init_workspace(tmp_path / "with-account", git=False)
     provider, model, _ = add_example_account(ws.config_dir / "ai.yaml")
-    ai = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())
+    ai = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))
     ai.setdefault("tiers", {})["routine"] = {"use": f"{provider}/{model}"}
-    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(ai))
+    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(ai), encoding="utf-8")
     cfg = ws.config(env={})
     store = Store(ws.db_path, cfg=cfg)
     try:
@@ -314,7 +314,7 @@ def test_a_workspace_in_a_temporary_folder_is_never_the_one_cockpit_reopens(tmp_
     assert not (tmp_path / "home" / cli.LAST_FILE).exists()
     # One remembered before this rule (a test run's) is passed over as well.
     (tmp_path / "home" / cli.LAST_FILE).parent.mkdir(parents=True)
-    (tmp_path / "home" / cli.LAST_FILE).write_text(str(throwaway) + "\n")
+    (tmp_path / "home" / cli.LAST_FILE).write_text(str(throwaway) + "\n", encoding="utf-8")
     assert main([]) == 0
     assert served == [tmp_path / "home" / DEFAULT_FOLDER]
 
@@ -335,7 +335,7 @@ def test_a_demo_workspace_is_never_the_one_thimbleby_on_its_own_reopens(tmp_path
     assert not (tmp_path / "home" / cli.LAST_FILE).exists()
     # One remembered before this rule is passed over as well.
     (tmp_path / "home" / cli.LAST_FILE).parent.mkdir(parents=True)
-    (tmp_path / "home" / cli.LAST_FILE).write_text(str(sandbox) + "\n")
+    (tmp_path / "home" / cli.LAST_FILE).write_text(str(sandbox) + "\n", encoding="utf-8")
     assert main([]) == 0
     assert served == [tmp_path / "home" / DEFAULT_FOLDER]
 
@@ -354,7 +354,7 @@ def test_cockpit_on_its_own_never_makes_a_workspace_in_a_folder_with_other_files
     served = _start_without_serving(monkeypatch, tmp_path)
     folder = tmp_path / "home" / DEFAULT_FOLDER
     folder.mkdir()
-    (folder / "notes.txt").write_text("mine")
+    (folder / "notes.txt").write_text("mine", encoding="utf-8")
     assert main([]) == 1
     assert served == []
     assert "already holds other files" in capsys.readouterr().err
@@ -366,7 +366,7 @@ def _checkout_with_script(tmp_path):
     (root / ".git").mkdir(parents=True)
     script = root / ".venv" / "bin" / "cockpit"
     script.parent.mkdir(parents=True)
-    script.write_text("#!/bin/sh\n")
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
     return root, script
 
 
@@ -396,10 +396,10 @@ def test_the_command_link_never_replaces_an_installed_cockpit_and_says_when_a_ne
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     installed = bin_dir / "cockpit"
-    installed.write_text("#!/bin/sh\n# an installed copy\n")
+    installed.write_text("#!/bin/sh\n# an installed copy\n", encoding="utf-8")
     said: list[str] = []
     link_command(root, script, {"HOME": str(tmp_path), "XDG_BIN_HOME": str(bin_dir), "PATH": ""}, said.append)
-    assert not installed.is_symlink() and "installed copy" in installed.read_text() and said == []
+    assert not installed.is_symlink() and "installed copy" in installed.read_text(encoding="utf-8") and said == []
 
     other = tmp_path / "bin2"
     said.clear()
@@ -437,7 +437,7 @@ def test_open_prints_the_sign_in_link_under_the_base_path(tmp_path, capsys, monk
     monkeypatch.setattr("webbrowser.open", opened.append)
     assert main(["open", "-w", str(target)]) == 0
     out = capsys.readouterr().out
-    token = (target / ".thimbleby" / "token").read_text().strip()
+    token = (target / ".thimbleby" / "token").read_text(encoding="utf-8").strip()
     assert f"http://127.0.0.1:8123/tools/?token={token}" in out
     assert opened == [f"http://127.0.0.1:8123/tools/?token={token}"]
     assert main(["open", "-w", str(target), "--print-only"]) == 0

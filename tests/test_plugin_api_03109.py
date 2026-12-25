@@ -46,7 +46,7 @@ def register(registrar):
 def make_pack(tmp_path, name, code, requires=None):
     path = tmp_path / name
     path.mkdir()
-    (path / "fixture.py").write_text(code)
+    (path / "fixture.py").write_text(code, encoding="utf-8")
     (path / "plugin.yaml").write_text(
         yaml.safe_dump(
             {
@@ -59,7 +59,8 @@ def make_pack(tmp_path, name, code, requires=None):
                 "provides": {"record_types": ["fv/sheet"], "ops": ["fv/add-sheet"], "op_validators": ["fv/add-sheet"]},
                 "requires": requires or {},
             }
-        )
+        ),
+        encoding="utf-8",
     )
     return path
 
@@ -144,7 +145,7 @@ def _window_world(tmp_path, first_run="intake", days=None):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     folder = ws.root / "plugins" / "fw"
     folder.mkdir(parents=True)
-    (folder / "fixture.py").write_text(WINDOW_PACK)
+    (folder / "fixture.py").write_text(WINDOW_PACK, encoding="utf-8")
     (folder / "plugin.yaml").write_text(
         yaml.safe_dump(
             {
@@ -157,21 +158,22 @@ def _window_world(tmp_path, first_run="intake", days=None):
                 "provides": {"connectors": ["fw/inbox"], "connector_reads": {"fw/inbox": "mail"}},
                 "requires": {},
             }
-        )
+        ),
+        encoding="utf-8",
     )
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [n for n in settings["plugins"]["enabled"] if n != "parcels"] + ["fw"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
-    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text())
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text(encoding="utf-8"))
     storage["backups"]["automatic"] = False
-    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
+    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage), encoding="utf-8")
     watch_file = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(watch_file.read_text()) or {}
+    config = yaml.safe_load(watch_file.read_text(encoding="utf-8")) or {}
     source = {"id": "fw-inbox", "connector": "fw/inbox", "label": "Inbox", "settings": {}, "first_run": first_run}
     if days is not None:
         source["first_run_days"] = days
     config["sources"] = [source]
-    watch_file.write_text(yaml.safe_dump(config))
+    watch_file.write_text(yaml.safe_dump(config), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -180,7 +182,7 @@ def _seen(ws):
     import json
 
     path = ws.root / "window.jsonl"
-    return [json.loads(line) for line in path.read_text().splitlines()]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 def test_a_connectors_first_read_is_told_the_window_the_core_takes_in_and_a_later_read_is_not(tmp_path):

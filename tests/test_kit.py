@@ -18,9 +18,9 @@ def workspace(tmp_path, template="client-work"):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     # Start from the demo without the kit, so each test sets it up itself.
     (ws.config_dir / "plugins" / "kit.yaml").unlink(missing_ok=True)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [p for p in settings["plugins"]["enabled"] if p != "kit"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     if template:
         assert templates.apply(ws, template) == ["kit"]
     cfg = load_config(ws.config_dir, env={})
@@ -121,9 +121,9 @@ def test_bad_settings_keep_the_kit_off_with_the_reason(tmp_path):
     ws, cfg, store = workspace(tmp_path)
     store.close()
     path = ws.config_dir / "plugins" / "kit.yaml"
-    settings = yaml.safe_load(path.read_text())
+    settings = yaml.safe_load(path.read_text(encoding="utf-8"))
     settings["types"][0]["fields"][4]["options"] = []
-    path.write_text(yaml.safe_dump(settings))
+    path.write_text(yaml.safe_dump(settings), encoding="utf-8")
     from engine.storage import Store
 
     store = Store(ws.db_path, cfg=load_config(ws.config_dir, env={}))
@@ -139,10 +139,10 @@ def test_applying_a_second_template_adds_types_and_keeps_the_first(tmp_path):
     ws, cfg, store = workspace(tmp_path)
     store.close()
     templates.apply(ws, "content-calendar")
-    settings = yaml.safe_load((ws.config_dir / "plugins" / "kit.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "plugins" / "kit.yaml").read_text(encoding="utf-8"))
     assert [t["id"] for t in settings["types"]] == ["request", "piece"]
     templates.apply(ws, "client-work")
-    again = yaml.safe_load((ws.config_dir / "plugins" / "kit.yaml").read_text())
+    again = yaml.safe_load((ws.config_dir / "plugins" / "kit.yaml").read_text(encoding="utf-8"))
     assert [t["id"] for t in again["types"]] == ["request", "piece"]
 
 
@@ -152,7 +152,7 @@ def test_a_template_that_doesnt_fit_writes_nothing(tmp_path):
     ws, cfg, store = workspace(tmp_path, template=None)
     store.close()
     bad = tmp_path / "bad.yaml"
-    bad.write_text(yaml.safe_dump({"name": "Bad", "plugins": {"kit": {"types": [{"id": "x"}]}}}))
+    bad.write_text(yaml.safe_dump({"name": "Bad", "plugins": {"kit": {"types": [{"id": "x"}]}}}), encoding="utf-8")
     with pytest.raises(templates.TemplateError, match="don't fit"):
         templates.apply(ws, str(bad))
     assert not (ws.config_dir / "plugins" / "kit.yaml").exists()
@@ -164,7 +164,7 @@ def test_a_workspace_saves_its_settings_as_a_template(tmp_path):
     ws, cfg, store = workspace(tmp_path)
     store.close()
     saved = templates.save(ws, tmp_path / "mine.yaml", "Mine", "My own setup.", ["kit"])
-    data = yaml.safe_load(saved.read_text())
+    data = yaml.safe_load(saved.read_text(encoding="utf-8"))
     assert data["name"] == "Mine" and data["plugins"]["kit"]["types"][0]["id"] == "request"
     shipped = [t["id"] for t in templates.shipped()]
     assert shipped == ["client-work", "content-calendar", "home-fixes", "trips-and-plans"]

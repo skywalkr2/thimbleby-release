@@ -78,7 +78,7 @@ def test_every_question_a_fixture_answer_asks_names_what_it_would_change():
     for template in (DEMO_A, DEMO_B):
         for folder in ("evals", "pairs", "scenarios", "replays"):
             for file in sorted((template / folder).glob("*.yaml")):
-                for doc in yaml.safe_load_all(file.read_text()):
+                for doc in yaml.safe_load_all(file.read_text(encoding="utf-8")):
                     walk(doc, [], f"{template.name}/{folder}/{file.name}")
     assert bare == []
 

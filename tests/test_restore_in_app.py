@@ -89,7 +89,7 @@ def test_staging_makes_the_restored_workspace_and_the_marker_and_changes_nothing
     ready = ws.private_dir / PENDING
     assert (ready / READY).is_file() and (ready / "thimbleby.db").is_file() and (ready / "config").is_dir()
     assert counts(ready / "thimbleby.db") == at_copy
-    assert (ready / "texts" / "note.md").read_text() == "as it was\n"
+    assert (ready / "texts" / "note.md").read_text(encoding="utf-8") == "as it was\n"
     assert pending(ws) == staged and staged.made_at == "2026-10-09T14:00:00+00:00" and staged.kind == "backup"
     assert staged.records == sum(at_copy[0].values())
     assert snapshot(ws.root) == before  # the workspace itself is as it was until the next start
@@ -121,7 +121,7 @@ def test_a_failed_second_restore_keeps_the_first(made, tmp_path):
 def test_cancel_removes_the_staged_restore_and_a_second_restore_replaces_the_first(made):
     ws, _, copy, _ = made
     first = stage(ws, copy, made_at="first")
-    (ws.private_dir / PENDING / "marker-of-the-first").write_text("x")
+    (ws.private_dir / PENDING / "marker-of-the-first").write_text("x", encoding="utf-8")
     second = stage(ws, copy, made_at="second")
     assert pending(ws) == second and second.made_at == "second"
     assert not (ws.private_dir / PENDING / "marker-of-the-first").exists()
@@ -148,7 +148,7 @@ def test_the_swap_sets_the_current_files_aside_and_puts_the_copy_in_and_the_work
     assert swap_pending(ws.root) == RESTORED
     # The workspace is the copy's, and opens with its records.
     assert counts(ws.db_path) == at_copy
-    assert (ws.root / "texts" / "note.md").read_text() == "as it was\n" and not (
+    assert (ws.root / "texts" / "note.md").read_text(encoding="utf-8") == "as it was\n" and not (
         ws.root / "texts" / "later.md"
     ).exists()
     store = Store(ws.db_path, cfg=ws.config())
@@ -159,7 +159,7 @@ def test_the_swap_sets_the_current_files_aside_and_puts_the_copy_in_and_the_work
     # What was there is kept, whole, and the staged restore is gone.
     (kept,) = kept_folders(ws)
     assert counts(kept / "thimbleby.db") == now_counts
-    assert (kept / "texts" / "later.md").read_text() == "only later\n" and (kept / "config").is_dir()
+    assert (kept / "texts" / "later.md").read_text(encoding="utf-8") == "only later\n" and (kept / "config").is_dir()
     assert (kept / DONE).is_file() and not (ws.private_dir / PENDING).exists()
     done = note(ws)
     assert done.state == RESTORED and done.made_at == "2026-10-09T14:00:00+00:00" and done.kept == str(kept)
@@ -241,7 +241,7 @@ def test_a_computer_that_stopped_in_the_middle_finishes_the_same_plan_at_the_nex
     assert counts(ws.db_path) == at_copy
     (kept,) = kept_folders(ws)  # one folder holds all that was set aside
     assert counts(kept / "thimbleby.db") == before_counts and (kept / "texts" / "later.md").is_file()
-    assert (ws.root / "texts" / "note.md").read_text() == "as it was\n"
+    assert (ws.root / "texts" / "note.md").read_text(encoding="utf-8") == "as it was\n"
 
 
 def test_an_incomplete_staged_restore_is_not_swapped_and_the_workspace_stays(made):
@@ -290,8 +290,8 @@ def test_put_back_stages_the_kept_files_and_a_second_swap_restores_what_changed_
     assert counts(ws.private_dir / PENDING / "thimbleby.db") == after_copy
     assert swap_pending(ws.root) == RESTORED
     assert counts(ws.db_path) == after_copy
-    assert (ws.root / "texts" / "later.md").read_text() == "only later\n"
-    assert (ws.root / "texts" / "note.md").read_text() == "changed later\n"
+    assert (ws.root / "texts" / "later.md").read_text(encoding="utf-8") == "only later\n"
+    assert (ws.root / "texts" / "note.md").read_text(encoding="utf-8") == "changed later\n"
     # What the first restore left is kept in turn, so each way is reversible and nothing was deleted.
     assert len(kept_folders(ws)) == 2
     assert counts(kept_folders(ws)[-1] / "thimbleby.db") == at_copy

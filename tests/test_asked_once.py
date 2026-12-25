@@ -81,7 +81,9 @@ def refuse(ws, cfg, store, c, api):
     from engine.connectors import ConnectorError
 
     kept = next((ws.root / ".thimbleby" / "keys" / "p18").glob("sign-in-service--*.json"))
-    kept.write_text(json.dumps({**json.loads(kept.read_text()), "expires_at": time.time() - 1}))
+    kept.write_text(
+        json.dumps({**json.loads(kept.read_text(encoding="utf-8")), "expires_at": time.time() - 1}), encoding="utf-8"
+    )
     context = store.plugins.connector_context("p18", ws.root)
     with pytest.raises(ConnectorError):
         context.access_token("p18/service")

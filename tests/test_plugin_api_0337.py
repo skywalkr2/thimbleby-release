@@ -22,13 +22,13 @@ def test_a_setup_step_sees_which_secrets_are_set(tmp_path, monkeypatch):
     ws, cfg, store = workspace(tmp_path, STEPPED)
     store.close()
     path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(path.read_text())
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     manifest["provides"]["setup_steps"] = ["p18/registration"]
     manifest["requires"] = {"secrets": ["client-id"]}
-    path.write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["secrets"] = {"p18": {"client-id": "env:P18_ID"}}
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     monkeypatch.delenv("P18_ID", raising=False)
     cfg, store = reopen(ws, cfg)
     try:
@@ -44,10 +44,12 @@ def test_only_wording_keys_the_screens_read_are_taken(tmp_path):
     ws, cfg, store = workspace(tmp_path)
     store.close()
     folder = ws.root / "plugins" / "p18"
-    (folder / "wording.yaml").write_text(yaml.safe_dump({"op.p18/add-goal": "Add a goal", "nav.p18/goals": "Goals"}))
-    manifest = yaml.safe_load((folder / "plugin.yaml").read_text())
+    (folder / "wording.yaml").write_text(
+        yaml.safe_dump({"op.p18/add-goal": "Add a goal", "nav.p18/goals": "Goals"}), encoding="utf-8"
+    )
+    manifest = yaml.safe_load((folder / "plugin.yaml").read_text(encoding="utf-8"))
     manifest["provides"]["wording"] = ["wording.yaml"]
-    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     cfg, store = reopen(ws, cfg)
     try:
         words = store.plugins.wording()
@@ -61,12 +63,12 @@ def test_a_linked_plugin_imports_its_own_package_by_name(tmp_path):
     ws, cfg, store = workspace(tmp_path)
     store.close()
     folder = ws.root / "plugins" / "p18"
-    (folder / "parts.py").write_text((folder / "fixture.py").read_text())
+    (folder / "parts.py").write_text((folder / "fixture.py").read_text(encoding="utf-8"), encoding="utf-8")
     (folder / "fixture.py").unlink()
-    (folder / "__init__.py").write_text("from p18.parts import Config, register  # noqa: F401\n")
-    manifest = yaml.safe_load((folder / "plugin.yaml").read_text())
+    (folder / "__init__.py").write_text("from p18.parts import Config, register  # noqa: F401\n", encoding="utf-8")
+    manifest = yaml.safe_load((folder / "plugin.yaml").read_text(encoding="utf-8"))
     manifest["entry"], manifest["config_schema"] = "p18:register", "p18:Config"
-    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     cfg, store = reopen(ws, cfg)
     try:
         assert "p18" in sys.modules and "p18.parts" in sys.modules

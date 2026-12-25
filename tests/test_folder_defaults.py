@@ -22,7 +22,7 @@ def test_a_docx_in_a_default_watched_folder_becomes_an_input(tmp_path):
 
     folder = tmp_path / "shared"
     folder.mkdir()
-    (folder / "plan.md").write_text("Line one\n")
+    (folder / "plan.md").write_text("Line one\n", encoding="utf-8")
     ws, cfg, store = make(
         tmp_path,
         [
@@ -51,7 +51,7 @@ def test_a_document_of_a_kind_that_cant_be_read_is_listed_with_why(tmp_path):
     folder = tmp_path / "shared"
     folder.mkdir()
     (folder / "old.doc").write_bytes(b"x")
-    (folder / "plan.md").write_text("Line one\n")
+    (folder / "plan.md").write_text("Line one\n", encoding="utf-8")
     ws, cfg, store = make(
         tmp_path,
         [
@@ -80,7 +80,7 @@ def test_a_file_with_an_upper_case_ending_is_read_like_its_lower_case_kin(tmp_pa
 
     folder = tmp_path / "shared"
     (folder / "Sub").mkdir(parents=True)
-    (folder / "plan.md").write_text("Line one\n")
+    (folder / "plan.md").write_text("Line one\n", encoding="utf-8")
     ws, cfg, store = make(
         tmp_path,
         [
@@ -96,7 +96,7 @@ def test_a_file_with_an_upper_case_ending_is_read_like_its_lower_case_kin(tmp_pa
     try:
         refresh(ws, store, cfg, "shared", NOW)
         (folder / "Report.DOCX").write_bytes(fixtures.document())
-        (folder / "Sub" / "NOTES.TXT").write_text("Notes\n")
+        (folder / "Sub" / "NOTES.TXT").write_text("Notes\n", encoding="utf-8")
         result = refresh(ws, store, cfg, "shared", NOW + timedelta(hours=1))
         assert len(result.new) == 2
         keys = {s.data["key"] for s in store.read().find("snapshot", {"source": "shared"})}

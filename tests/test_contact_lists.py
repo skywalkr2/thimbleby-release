@@ -179,14 +179,14 @@ def test_lists_survive_export_and_import_and_an_old_export_loads_as_lists(served
     assert (tmp_path / "out" / "person.json").read_bytes() == (tmp_path / "again" / "person.json").read_bytes()
     fresh.close()
     # An export written before a kind could hold several has one text each.
-    old = json.loads((tmp_path / "out" / "person.json").read_text())
+    old = json.loads((tmp_path / "out" / "person.json").read_text(encoding="utf-8"))
     for record in old:
         if record["id"] == who:
             record["how_to_reach"] = {"email": WORK, "phone": PHONE}
     (tmp_path / "old").mkdir()
     for path in (tmp_path / "out").iterdir():
         (tmp_path / "old" / path.name).write_bytes(path.read_bytes())
-    (tmp_path / "old" / "person.json").write_text(json.dumps(old))
+    (tmp_path / "old" / "person.json").write_text(json.dumps(old), encoding="utf-8")
     loaded = Store(tmp_path / "loaded.db", cfg=cfg)
     import_data(loaded, tmp_path / "old")
     assert _held(loaded, who) == {"email": [WORK], "phone": [PHONE]}

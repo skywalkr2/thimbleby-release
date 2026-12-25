@@ -45,13 +45,13 @@ def world(tmp_path, monkeypatch, *, revoke: str | None):
     ws, cfg, store = workspace(tmp_path, code_for(f"{AUTH}/revoke" if revoke != "none" else None))
     store.close()
     path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(path.read_text())
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     manifest["provides"]["sign_ins"] = ["p18/service"]
     manifest["requires"] = {"network": [N["auth_host"]], "secrets": ["client-id"]}
-    path.write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["secrets"] = {"p18": {"client-id": "env:P18_CLIENT_ID"}}
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     monkeypatch.setenv("P18_CLIENT_ID", "app-123")
     asked = []
 
@@ -210,12 +210,12 @@ def test_the_sign_in_view_reads_the_saved_files_even_before_the_running_settings
     ws, c, api, _ = world(tmp_path, monkeypatch, revoke="ok")
     sign_in(c, api, "wide", True)
     path = ws.config_dir / "watch.yaml"
-    held = yaml.safe_load(path.read_text()) or {}
+    held = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     held["acting"] = [ID]
-    path.write_text(yaml.safe_dump(held))
+    path.write_text(yaml.safe_dump(held), encoding="utf-8")
     assert c.get(f"{api}/sign-ins").json()[0]["accounts"][0]["acting"] is True
     held["acting"] = []
-    path.write_text(yaml.safe_dump(held))
+    path.write_text(yaml.safe_dump(held), encoding="utf-8")
     assert c.get(f"{api}/sign-ins").json()[0]["accounts"][0]["acting"] is False
 
 

@@ -155,9 +155,9 @@ WORDING = {
 def make_pack(tmp_path):
     path = tmp_path / "pb"
     (path / "data" / "looks").mkdir(parents=True)
-    (path / "data" / "looks" / "classic.yaml").write_text(yaml.safe_dump({"title": "Classic"}))
-    (path / "wording.yaml").write_text(yaml.safe_dump(WORDING))
-    (path / "fixture.py").write_text(PACK)
+    (path / "data" / "looks" / "classic.yaml").write_text(yaml.safe_dump({"title": "Classic"}), encoding="utf-8")
+    (path / "wording.yaml").write_text(yaml.safe_dump(WORDING), encoding="utf-8")
+    (path / "fixture.py").write_text(PACK, encoding="utf-8")
     manifest = {
         "name": "pb",
         "version": "0.1.0",
@@ -168,7 +168,7 @@ def make_pack(tmp_path):
         "provides": PROVIDES,
         "requires": {"data_levels": ["internal", "restricted"]},
     }
-    (path / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (path / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     return path
 
 
@@ -706,7 +706,7 @@ def test_a_pack_tier_a_kind_declares_wins_over_its_role_and_falls_back_until_it_
     pack = make_pack(tmp_path)
     code = (
         (pack / "fixture.py")
-        .read_text()
+        .read_text(encoding="utf-8")
         .replace(
             '    registrar.task_kind("pb/long"',
             '    registrar.tier("pb/wide", label="Wide reading", falls_back_to="routine")\n'
@@ -714,11 +714,11 @@ def test_a_pack_tier_a_kind_declares_wins_over_its_role_and_falls_back_until_it_
             '    registrar.task_kind("pb/long"',
         )
     )
-    (pack / "fixture.py").write_text(code)
-    manifest = yaml.safe_load((pack / "plugin.yaml").read_text())
+    (pack / "fixture.py").write_text(code, encoding="utf-8")
+    manifest = yaml.safe_load((pack / "plugin.yaml").read_text(encoding="utf-8"))
     manifest["provides"]["tiers"] = ["pb/wide"]
     manifest["provides"]["ai_task_kinds"] = [*manifest["provides"]["ai_task_kinds"], "pb/wide-read"]
-    (pack / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (pack / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     with plugin_workspace(pack, root=tmp_path / "ws") as ws:
         kind = ws.store.plugins.task_kind("pb/wide-read")
         cfg = copy.deepcopy(ws.cfg)

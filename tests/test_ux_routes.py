@@ -41,9 +41,9 @@ def test_the_synced_folder_state_is_reported(tmp_path):
     assert off["folder"] == "" and off["problem"] is None and not off["stopped"]
     folder = tmp_path / "synced"
     folder.mkdir()
-    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text())
+    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text(encoding="utf-8"))
     storage["sync"] = {"folder": str(folder)}
-    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
+    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage), encoding="utf-8")
     from engine.config import load_config
     from engine.storage import Store
 

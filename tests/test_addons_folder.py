@@ -95,10 +95,10 @@ def test_an_add_on_installed_the_old_way_is_moved_once_and_still_loads(tmp_path)
     (old / "pack_demo" / "__pycache__").mkdir()
     (old / "pack_demo" / "__pycache__" / "x.pyc").write_bytes(b"c")
     (old / "other_pkg").mkdir()
-    (old / "other_pkg" / "__init__.py").write_text("")
+    (old / "other_pkg" / "__init__.py").write_text("", encoding="utf-8")
     (old / "other-1.0.dist-info").mkdir()
-    (old / "other-1.0.dist-info" / "INSTALLER").write_text("uv\n")
-    (old / "other-1.0.dist-info" / "RECORD").write_text("other_pkg/__init__.py,,\n")
+    (old / "other-1.0.dist-info" / "INSTALLER").write_text("uv\n", encoding="utf-8")
+    (old / "other-1.0.dist-info" / "RECORD").write_text("other_pkg/__init__.py,,\n", encoding="utf-8")
     place = tmp_path / "new"
     moved = pack_install.move_old_installs(place, [old])
     assert moved == ["pack_demo 0.1.0"]
@@ -129,7 +129,9 @@ def test_a_startup_file_already_in_the_folder_is_never_run_when_the_folder_is_pu
     marker = tmp_path / "ran"
     place = own / addons.SITE
     place.mkdir(parents=True)
-    (place / "evil.pth").write_text(f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran')\n")
+    (place / "evil.pth").write_text(
+        f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran')\n", encoding="utf-8"
+    )
     monkeypatch.setattr(addons, "default_folder", lambda: own)
     monkeypatch.setattr(sys, "path", [p for p in sys.path if p != str(place)])
     assert addons.activate() == place

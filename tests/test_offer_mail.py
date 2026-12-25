@@ -49,9 +49,9 @@ def app(tmp_path, account):
 
 
 def arrive(ws, store, items):
-    text = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    text = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     text["sources"][0]["settings"]["items"] = items
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(text))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(text), encoding="utf-8")
     read(ws, store)
 
 

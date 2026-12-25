@@ -57,7 +57,7 @@ def _everything_stored(ws) -> str:
 
 
 def _export_text(ws) -> str:
-    return "".join(p.read_text() for p in sorted(ws.data_dir.rglob("*")) if p.is_file())
+    return "".join(p.read_text(encoding="utf-8") for p in sorted(ws.data_dir.rglob("*")) if p.is_file())
 
 
 def _git(ws, *args):

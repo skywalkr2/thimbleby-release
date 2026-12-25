@@ -815,7 +815,7 @@ def test_adding_a_side_later_leaves_a_source_on_personal_and_its_records_where_t
     ws = init_workspace(tmp_path / "fresh", git=False, you="Pat Example")
     folder = tmp_path / "notes"
     folder.mkdir()
-    (folder / "first.md").write_text("First note\n")
+    (folder / "first.md").write_text("First note\n", encoding="utf-8")
     personal = ws.config(env={}).workspace.project.personal
     (ws.config_dir / "watch.yaml").write_text(
         yaml.safe_dump(
@@ -832,13 +832,14 @@ def test_adding_a_side_later_leaves_a_source_on_personal_and_its_records_where_t
                     }
                 ],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:
         refresh(ws, store, cfg, "notes", NOW)
-        (folder / "second.md").write_text("Second note\n")
+        (folder / "second.md").write_text("Second note\n", encoding="utf-8")
         refresh(ws, store, cfg, "notes", NOW.replace(hour=15))
         before = {r.id: r.data.get("project") for r in store.read().list("request") if r.data.get("source")}
         assert before, "the second note was handed in"

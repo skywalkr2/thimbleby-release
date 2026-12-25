@@ -88,7 +88,7 @@ def test_the_packet_tells_the_assistant_the_days_off_and_the_prompt_asks_for_the
     assert "Days off in the week ahead" in text
     assert "2026-11-26 (Thursday): Thanksgiving" in text and "2026-11-27 (Friday): Day After Thanksgiving" in text
     assert "2 working days are left" in text
-    assert "days off" in Path("engine/prompts/week-ahead.md").read_text()
+    assert "days off" in Path("engine/prompts/week-ahead.md").read_text(encoding="utf-8")
 
 
 # ---- S-0696: nobody is chased on a day they are off ------------------------------------------------------------------

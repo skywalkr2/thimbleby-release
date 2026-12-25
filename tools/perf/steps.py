@@ -121,7 +121,7 @@ def read_steps(path: Path, now: float | None = None) -> list[tuple[float, float]
         return []
     finished: list[tuple[float, float]] = []
     begun: list[float] = []
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         row = json.loads(line)
@@ -143,7 +143,7 @@ if __name__ == "__main__":
     import sys
 
     found = read_steps(Path(sys.argv[1]))
-    runs = json.loads(Path(sys.argv[2]).read_text())
+    runs = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
     for run in runs:
         print(
             json.dumps(

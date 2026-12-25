@@ -79,9 +79,9 @@ def test_the_erase_list_says_when_listed_copies_were_made_at_another_place(env):
 def test_a_copy_that_names_no_place_is_not_said_to_be_elsewhere(env):
     ws, flags, target, tmp_path = env
     (copy,) = [p for p in target.iterdir() if p.name == dated(target)[0]]
-    note = json.loads((copy / backup.ORIGIN).read_text())
+    note = json.loads((copy / backup.ORIGIN).read_text(encoding="utf-8"))
     note.pop("place")
-    (copy / backup.ORIGIN).write_text(json.dumps(note))
+    (copy / backup.ORIGIN).write_text(json.dumps(note), encoding="utf-8")
     assert not backup.made_elsewhere(copy, Workspace(ws.root))
 
 

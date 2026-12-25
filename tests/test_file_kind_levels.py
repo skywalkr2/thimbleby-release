@@ -81,7 +81,7 @@ def workspace(tmp_path, levels=("open", "internal", "restricted"), fixture=FIXTU
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "p14"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(fixture)
+    (plugin / "fixture.py").write_text(fixture, encoding="utf-8")
     manifest = {
         "name": "p14",
         "version": "0.1.0",
@@ -92,14 +92,14 @@ def workspace(tmp_path, levels=("open", "internal", "restricted"), fixture=FIXTU
         "requires": {"data_levels": list(levels)},
         "provides": PROVIDES,
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p14"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     ai_file = ws.config_dir / "ai.yaml"
-    data = yaml.safe_load(ai_file.read_text())
+    data = yaml.safe_load(ai_file.read_text(encoding="utf-8"))
     data["budgets"]["confirm_above_usd"] = 100
-    ai_file.write_text(yaml.safe_dump(data))
+    ai_file.write_text(yaml.safe_dump(data), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 

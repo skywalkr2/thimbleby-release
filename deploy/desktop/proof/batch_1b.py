@@ -33,7 +33,7 @@ NOTES_PER_MINUTE = 300
 def configure(app: Packaged, before: bool) -> None:
     """The stand-in account for all the work (allowed the person's material, which notes are), no first go to wait for,
     and the shortest deadlines."""
-    ai = yaml.safe_load(app.settings("ai").read_text()) or {}
+    ai = yaml.safe_load(app.settings("ai").read_text(encoding="utf-8")) or {}
     ai.setdefault("providers", {})["standin"] = {
         "adapter": "stub",
         "models": {"everyday": "x"},
@@ -43,12 +43,12 @@ def configure(app: Packaged, before: bool) -> None:
     for tier in ("routine", "deep"):
         tiers.setdefault(tier, {})["use"] = "standin/everyday"
     ai.setdefault("budgets", {})["first_go"] = False
-    app.settings("ai").write_text(yaml.safe_dump(ai, sort_keys=False))
-    steward = yaml.safe_load(app.settings("steward").read_text()) or {}
+    app.settings("ai").write_text(yaml.safe_dump(ai, sort_keys=False), encoding="utf-8")
+    steward = yaml.safe_load(app.settings("steward").read_text(encoding="utf-8")) or {}
     steward.update({"job_deadline_minutes": 1, "background_stuck_after_minutes": 2})
     if not before:
         steward["requests_turn_seconds"] = 10
-    app.settings("steward").write_text(yaml.safe_dump(steward, sort_keys=False))
+    app.settings("steward").write_text(yaml.safe_dump(steward, sort_keys=False), encoding="utf-8")
 
 
 def hand_in(app: Packaged, number: int) -> bool:
@@ -142,7 +142,7 @@ def main(executable: str, port: int, out: Path, minutes: float, before: bool) ->
             "fds_first_last": [samples[0]["fds"], samples[-1]["fds"]] if samples else None,
         }
     finally:
-        (out / "report.json").write_text(json.dumps(report, indent=2, default=str))
+        (out / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
         app.close()
     return report
 

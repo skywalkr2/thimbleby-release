@@ -17,9 +17,9 @@ from tests.test_walkthrough import FIRST_BUSINESS, _add_side, _fresh
 
 def _sources_file(ws, entries):
     path = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(path.read_text()) or {"version": 1}
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) or {"version": 1}
     config["sources"] = entries
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
     return load_config(ws.config_dir, env={})
 
 
@@ -123,9 +123,9 @@ def test_a_connection_started_by_a_sign_in_serves_the_personal_side_when_there_i
     ws, cfg, store, _ = signing
     store.close()
     _with_sources(ws)
-    config = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     config.setdefault("project", {})["personal"] = "PRJ-1"
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     c, api = _app(ws, load_config(ws.config_dir, env={}))
     sign_in(c, api)
     added = [s for s in sources(ws) if s["connector"] == "p18/inbox"]

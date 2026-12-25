@@ -69,7 +69,7 @@ def env(tmp_path):
         "holds": "absence",
         "settings": {"file": str(path), "days_ahead": 30, "days_back": 1},
     }
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     with store.transaction() as tx:
@@ -84,7 +84,7 @@ def env(tmp_path):
             )
 
     def put(text, at=NOW):
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         return refresh(ws, store, cfg, "away", at)
 
     yield ws, cfg, store, put

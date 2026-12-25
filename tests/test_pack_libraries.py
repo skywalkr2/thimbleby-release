@@ -155,9 +155,9 @@ def test_a_pack_installs_with_exactly_the_libraries_its_release_lists(tmp_path):
     assert (done.name, sorted(done.libraries)) == ("pack-demo", ["alpha-lib 1.0.0", "beta-lib 2.1"])
     for folder in ("pack_demo", "alpha_lib", "beta_lib"):
         assert (tmp_path / folder / "__init__.py").is_file()
-    users = (tmp_path / "alpha_lib-1.0.0.dist-info" / "REQUIRED_BY").read_text().split()
+    users = (tmp_path / "alpha_lib-1.0.0.dist-info" / "REQUIRED_BY").read_text(encoding="utf-8").split()
     assert users == ["pack-demo"]
-    assert (tmp_path / "alpha_lib-1.0.0.dist-info" / "INSTALLER").read_text().strip() == "thimbleby"
+    assert (tmp_path / "alpha_lib-1.0.0.dist-info" / "INSTALLER").read_text(encoding="utf-8").strip() == "thimbleby"
 
 
 def test_a_need_the_app_and_the_list_dont_meet_is_refused_and_nothing_is_written(tmp_path):
@@ -176,7 +176,7 @@ def test_a_library_that_clashes_with_the_apps_own_packages_is_refused(tmp_path):
     assert list(tmp_path.iterdir()) == []
     # One installed another way in the place is refused too.
     pack_install.install(pack(), tmp_path, [built("alpha-lib")], fits=HERE)
-    (tmp_path / "alpha_lib-1.0.0.dist-info" / "INSTALLER").write_text("pip\n")
+    (tmp_path / "alpha_lib-1.0.0.dist-info" / "INSTALLER").write_text("pip\n", encoding="utf-8")
     with pytest.raises(InstallError, match="installed another way"):
         pack_install.install(pack("pack-two"), tmp_path, [built("alpha-lib")], fits=HERE)
 
@@ -215,12 +215,12 @@ def test_remove_takes_out_only_what_no_other_installed_pack_uses(tmp_path):
     shared = built("alpha-lib")
     pack_install.install(pack("pack-one"), tmp_path, [shared, built("only-one-lib")], fits=HERE)
     pack_install.install(pack("pack-two"), tmp_path, [shared], fits=HERE)
-    users = (tmp_path / "alpha_lib-1.0.0.dist-info" / "REQUIRED_BY").read_text().split()
+    users = (tmp_path / "alpha_lib-1.0.0.dist-info" / "REQUIRED_BY").read_text(encoding="utf-8").split()
     assert users == ["pack-one", "pack-two"]
     pack_install.remove("pack-one", tmp_path)
     assert (tmp_path / "alpha_lib" / "__init__.py").is_file()  # pack-two still uses it
     assert not (tmp_path / "only_one_lib").exists() and not (tmp_path / "pack_one").exists()
-    assert (tmp_path / "alpha_lib-1.0.0.dist-info" / "REQUIRED_BY").read_text().split() == ["pack-two"]
+    assert (tmp_path / "alpha_lib-1.0.0.dist-info" / "REQUIRED_BY").read_text(encoding="utf-8").split() == ["pack-two"]
     pack_install.remove("pack-two", tmp_path)
     assert list(tmp_path.iterdir()) == []
 
@@ -324,9 +324,9 @@ def test_a_read_token_goes_only_to_the_releases_own_host_never_to_one_a_library_
     monkeypatch.setattr(packs, "read_feeds", lambda *a, **k: [packs.Feed(HOST, [mixed])])
     monkeypatch.setattr("engine.secrets.resolve_secret", lambda ref: "t0ken")
     path = ws.config_dir / "workspace.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data.setdefault("plugins", {}).setdefault("catalog", {})["release_tokens"] = {"releases.example.com": "env:T"}
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     done = c.post(f"{api}/packs/packdemo/install")
     assert done.status_code == 200, done.text
     assert {u.split("/")[2]: t for u, t in asked} == {"releases.example.com": "t0ken", "files.example.com": None}

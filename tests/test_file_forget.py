@@ -67,18 +67,18 @@ def test_forgetting_deletes_the_bytes_and_the_export_but_leaves_a_blob_another_f
     store = Store(ws.db_path, cfg=cfg)
     export_data(store, ws.data_dir)
     store.close()
-    assert NAME in "".join(p.read_text() for p in ws.data_dir.glob("*.json"))
+    assert NAME in "".join(p.read_text(encoding="utf-8") for p in ws.data_dir.glob("*.json"))
 
     done = _forget(client, api, first)
     assert done.status_code == 200 and done.json()["refused"] is None, done.text
     assert len(_blobs(ws)) == 2, "the twin still holds the copy"
     assert client.get(f"{api}/files/{twin['id']}/content").content == PNG
-    assert NAME not in "".join(p.read_text() for p in ws.data_dir.glob("*.json"))
+    assert NAME not in "".join(p.read_text(encoding="utf-8") for p in ws.data_dir.glob("*.json"))
     assert NAME not in _everything_stored(ws) and SECRET not in _everything_stored(ws)
 
     assert _forget(client, api, twin).status_code == 200
     assert [p.read_bytes() for p in _blobs(ws)] == [PNG + b"\x07"], "no copy of the forgotten bytes is left"
-    assert "twin.png" not in "".join(p.read_text() for p in ws.data_dir.glob("*.json"))
+    assert "twin.png" not in "".join(p.read_text(encoding="utf-8") for p in ws.data_dir.glob("*.json"))
     assert [f["id"] for f in client.get(f"{api}/files").json()] == [other["id"]]
 
 

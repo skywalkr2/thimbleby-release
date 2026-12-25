@@ -27,12 +27,12 @@ NOTE = "The printer says proof copies will ship on the fifth."
 def _only_open(config_dir, *names: str) -> None:
     """Narrow the named accounts to open material, and add each one that isn't there as a copy of the first account."""
     path = config_dir / "ai.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     first = next(iter(data["providers"]))
     for name in names:
         data["providers"].setdefault(name, dict(data["providers"][first]))
         data["providers"][name]["allowed_data"] = ["open"]
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
 
 def _answer(asked: list | None = None) -> None:
@@ -101,11 +101,11 @@ def test_a_stopped_request_records_the_level_and_the_accounts_that_would_take_it
 def test_the_first_account_the_tier_would_use_is_the_one_offered(env):
     ws, cfg, store = env
     _only_open(ws.config_dir, "second")
-    config = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))
     first = cfg.ai.tiers["routine"].use
     config["tiers"]["routine"]["fallback"] = ["second/default"]
     config["providers"]["second"]["accepted_unchecked"] = True  # an unchecked backup is never offered
-    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     cfg = ws.config(env={})
     _answer()
     request = hand_in(ws, store, note="", pasted=NOTE, now=NOW).request
@@ -153,7 +153,7 @@ def test_the_screen_sees_the_cause_and_one_action_lets_the_account_see_it_and_ru
     assert change["key"] == f"ai.providers.{account}.allowed_data"
     assert change["before"] == ["open"] and change["after"] == ["open", "internal", "restricted"]
     assert body["saved"]["needs_restart"] is False
-    on_disk = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())
+    on_disk = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))
     assert on_disk["providers"][account]["allowed_data"] == ["open", "internal", "restricted"]
     [kept] = [c for c in worker.store.read().list("setting_change") if c.data["key"] == change["key"]]
     assert kept.data["after"] == ["open", "internal", "restricted"]

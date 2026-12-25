@@ -271,7 +271,7 @@ def test_a_copy_that_is_not_the_installed_app_has_no_install_and_the_check_off_r
     answer = client.post("/api/update/0.2.0/install")
     assert answer.status_code == 400 and "isn't the installed app" in answer.json()["detail"]
     assert len(rows(ws)) == 1
-    (ws.config_dir / "updates.yaml").write_text("version: 1\ncheck: false\n")
+    (ws.config_dir / "updates.yaml").write_text("version: 1\ncheck: false\n", encoding="utf-8")
     assert rows(ws) == []
 
 
@@ -330,7 +330,8 @@ def test_a_finished_update_is_one_row_until_it_is_seen_and_the_setting_names_ano
     client = TestClient(create_app(ws, cfg, "t", start_worker=False))
     client.headers["Authorization"] = "Bearer t"
     (ws.private_dir / app_update.RESULT_FILE).write_text(
-        json.dumps({"status": "ok", "version": "0.2.0", "page": f"{HOST}/tag/v0.2.0", "notes": ["Faster start"]})
+        json.dumps({"status": "ok", "version": "0.2.0", "page": f"{HOST}/tag/v0.2.0", "notes": ["Faster start"]}),
+        encoding="utf-8",
     )
     [row] = [x for x in client.get("/api/today/queue").json() if x["kind"] == "updated"]
     assert (row["subject"], row["names"], row["text"]) == ("0.2.0", ["Faster start"], f"{HOST}/tag/v0.2.0")
@@ -355,7 +356,7 @@ def test_the_updates_settings_are_live_so_a_change_asks_for_no_restart_and_the_r
     try:
         shown = lambda: [x for x in queue(ws, store, started_with, NOW) if x.kind == "update"]  # noqa: E731
         assert len(shown()) == 1
-        (ws.config_dir / "updates.yaml").write_text("version: 1\ncheck: false\n")
+        (ws.config_dir / "updates.yaml").write_text("version: 1\ncheck: false\n", encoding="utf-8")
         assert shown() == [], "Today follows the file as it is now, not as the app was started"
     finally:
         store.close()
@@ -447,7 +448,7 @@ def test_the_trusted_keys_are_the_builds_own_and_the_ones_the_settings_add(runni
     from engine.shipped import product, release_keys
 
     assert update_offer.keys_now(ws, cfg) == [*release_keys(product()), PUBLIC]  # the build's own keys first
-    (ws.config_dir / "updates.yaml").write_text('version: 1\ntrusted_keys: ["not a key"]\n')
+    (ws.config_dir / "updates.yaml").write_text('version: 1\ntrusted_keys: ["not a key"]\n', encoding="utf-8")
     from engine.config import ConfigError, load_config
 
     with pytest.raises(ConfigError):
@@ -560,9 +561,11 @@ def test_a_release_signed_by_a_key_the_settings_add_says_so_on_its_row(running, 
 
 def test_settings_from_a_copy_or_a_folder_never_say_where_updates_come_from_and_who_signs_them(tmp_path):
     path = tmp_path / "updates.yaml"
-    path.write_text(f'version: 1\n# mine\ncheck: false\nfeed_address: {ADDRESS}\ntrusted_keys: ["{PUBLIC}"]\n')
+    path.write_text(
+        f'version: 1\n# mine\ncheck: false\nfeed_address: {ADDRESS}\ntrusted_keys: ["{PUBLIC}"]\n', encoding="utf-8"
+    )
     assert update_offer.leave_out_deciding_keys(tmp_path) is True
-    kept = path.read_text()
+    kept = path.read_text(encoding="utf-8")
     assert "feed_address" not in kept and "trusted_keys" not in kept
     assert "# mine" in kept and "check: false" in kept
     assert update_offer.leave_out_deciding_keys(tmp_path) is False

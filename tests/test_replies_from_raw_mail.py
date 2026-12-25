@@ -130,7 +130,9 @@ def test_the_people_on_a_message_are_known_however_their_names_are_written(env, 
         "bo.jones@example.com",
         "cy.day@example.com",
     ]
-    text = (ws.sources_dir / f"{store.read().get('source', source).data['content_hash']}.txt").read_text()
+    text = (ws.sources_dir / f"{store.read().get('source', source).data['content_hash']}.txt").read_text(
+        encoding="utf-8"
+    )
     on_it = audience.people_of(text, People(store, cfg))
     assert {"ann.smith@example.com", "bo.jones@example.com"} <= set(on_it)
 

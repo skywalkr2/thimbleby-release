@@ -19,7 +19,7 @@ def reason_of(tmp_path, *, edits=None, source=None, settings=None) -> str:
     root = make_plugin(tmp_path, edits=edits, source=source)
     if source is None and settings is not None:
         code = root / "__init__.py"
-        code.write_text(settings(code.read_text()))
+        code.write_text(settings(code.read_text(encoding="utf-8")), encoding="utf-8")
     store = Store(tmp_path / "db", cfg=config(tmp_path, ["scratch"]))
     try:
         status = store.plugins.status["scratch"]
@@ -142,7 +142,9 @@ def test_a_settings_file_with_a_value_the_add_on_doesnt_have_is_explained_in_pla
     make_plugin(tmp_path)
     folder = tmp_path / "config" / "plugins"
     folder.mkdir(parents=True)
-    (folder / "scratch.yaml").write_text(yaml.safe_dump({"unknown": True, "ask_on_add": "not a switch"}))
+    (folder / "scratch.yaml").write_text(
+        yaml.safe_dump({"unknown": True, "ask_on_add": "not a switch"}), encoding="utf-8"
+    )
     store = Store(tmp_path / "db", cfg=config(tmp_path, ["scratch"]))
     try:
         reason = store.plugins.status["scratch"].reason
@@ -156,7 +158,7 @@ def test_a_settings_file_with_a_value_the_add_on_doesnt_have_is_explained_in_pla
 
 def test_a_manifest_that_is_not_a_mapping_is_explained_in_plain_words(tmp_path):
     root = make_plugin(tmp_path)
-    (root / "plugin.yaml").write_text("- just\n- a list\n")
+    (root / "plugin.yaml").write_text("- just\n- a list\n", encoding="utf-8")
     store = Store(tmp_path / "db", cfg=config(tmp_path, ["scratch"]))
     try:
         reason = store.plugins.status["scratch"].reason
@@ -172,7 +174,7 @@ def test_a_manifest_that_is_not_a_mapping_is_explained_in_plain_words(tmp_path):
 def raised_messages(path: Path) -> list[tuple[int, str]]:
     """The text of every error raised with a literal message in a file; a placeholder in it becomes a short word."""
     found = []
-    for node in ast.walk(ast.parse(path.read_text())):
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if not (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args):
             continue
         arg = node.exc.args[0]

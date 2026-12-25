@@ -12,7 +12,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-import os
 import shutil
 import sysconfig
 import uuid
@@ -29,8 +28,9 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.tags import Tag, parse_tag, sys_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
 
+from engine.folders import remove as remove_folder
 from engine.legacy_names import DISTRIBUTION, addon_entry_points, distribution_version, installer_marks
-from engine.state_file import write_whole
+from engine.state_file import put_in_place, write_whole
 
 #: Written into an installed pack's metadata folder, so only what this app installed can be removed from here.
 INSTALLER = DISTRIBUTION
@@ -429,7 +429,7 @@ class _Swap:
             self._undo.append(lambda: path.mkdir(parents=True, exist_ok=True))
             return
         kept.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(path, kept)
+        put_in_place(path, kept)
         self._undo.append(lambda: _put_back(kept, path))
 
     def put(self, staged: Path, goal: Path, place: Path) -> None:
@@ -438,7 +438,7 @@ class _Swap:
         goal.parent.mkdir(parents=True, exist_ok=True)
         # Recorded before the move, so a move that fails still takes back the folders made for it.
         self._undo.append(lambda: _unlink_up_to(goal, place))
-        os.replace(staged, goal)
+        put_in_place(staged, goal)
 
     def rewrite(self, path: Path, text: str) -> None:
         """Write a small file whole, keeping its earlier text to restore."""
@@ -471,7 +471,7 @@ class _Swap:
     def finish(self) -> None:
         """The install is in: what was moved aside goes."""
         for folder in self._aside.values():
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_folder(folder, ignore_errors=True)
         self._aside.clear()
         self._undo.clear()
 
@@ -480,7 +480,7 @@ def _put_back(kept: Path, path: Path) -> None:
     if path.is_dir() and not any(path.iterdir()):
         path.rmdir()  # a folder the taken-back install left empty, where the earlier one goes back
     path.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(kept, path)
+    put_in_place(kept, path)
 
 
 def _unlink_up_to(path: Path, place: Path) -> None:
@@ -603,7 +603,7 @@ def _whole(folder: Path, place: Path) -> bool:
 
 def _clear(folders: Sequence[Path]) -> None:
     for folder in folders:
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_folder(folder, ignore_errors=True)
 
 
 def _info_dir(name: str, place: Path) -> Path | None:
@@ -726,7 +726,7 @@ def _copy_files(folder: Path, source: Path, destination: Path) -> None:
     except OSError:
         for path in copied:
             path.unlink(missing_ok=True)
-        shutil.rmtree(destination / folder.name, ignore_errors=True)
+        remove_folder(destination / folder.name, ignore_errors=True)
         raise
 
 
@@ -752,14 +752,14 @@ def _remove_files(folder: Path, place: Path, swap: _Swap | None = None) -> None:
             if swap is not None:
                 swap.move_aside(cache, place)
             else:
-                shutil.rmtree(cache)
+                remove_folder(cache)
         if not any(directory.iterdir()):
             directory.rmdir()
     if folder.exists():
         if swap is not None:
             swap.move_aside(folder, place)
         else:
-            shutil.rmtree(folder)
+            remove_folder(folder)
 
 
 # ---- one file, several add-ons ----------------------------------------------------------------------------------

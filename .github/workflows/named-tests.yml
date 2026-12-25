@@ -1,0 +1,35 @@
+name: named-tests
+
+# Runs only the Python test files named, on one system: the quick way to prove a fix that only that system can show,
+# without a run of the whole suite. By hand only.
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: "The test files, with spaces between them (tests/test_a.py tests/test_b.py)"
+        required: true
+      system:
+        type: choice
+        options: [windows-2022, macos-15, ubuntu-24.04]
+        default: windows-2022
+
+permissions:
+  contents: read
+
+jobs:
+  named:
+    runs-on: ${{ inputs.system }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked --extra desktop
+      - name: The named tests
+        shell: bash
+        env:
+          FILES: ${{ inputs.files }}
+        run: |
+          read -ra files <<< "$FILES"
+          uv run pytest "${files[@]}"

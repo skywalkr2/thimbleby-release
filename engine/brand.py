@@ -14,6 +14,8 @@ import re
 import threading
 from pathlib import Path
 
+from engine.state_file import put_in_place
+
 #: The kinds of picture the screen shows, by the ending a stored file carries.
 LOGO_TYPES = {
     ".png": "image/png",
@@ -75,7 +77,7 @@ def save_logo(config_dir: Path, data: bytes, max_kb: int) -> str:
     if not target.is_file():
         temporary = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.saving")
         temporary.write_bytes(data)
-        temporary.replace(target)
+        put_in_place(temporary, target)
     return name
 
 

@@ -123,15 +123,17 @@ def build(tmp_path, reads):
     ws = init_workspace(tmp_path / "ws", template=None, git=False)
     plugin = ws.root / "plugins" / "p19"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(CODE)
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(_manifest(reads)))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "fixture.py").write_text(CODE, encoding="utf-8")
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(_manifest(reads)), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     shipped = load_config(ws.config_dir, env={}).workspace.plugins.enabled
     settings.setdefault("plugins", {})["enabled"] = [*shipped, "p19"]
     settings.setdefault("user", {})["timezone"] = "UTC"
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     sources = [_source("mail", "Work mail"), _source("cal", "Work calendar", "calendar")]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     clock = Clock()
     return ws, cfg, Store(ws.db_path, cfg=cfg, clock=clock), clock, plugin / "seen.jsonl"
@@ -173,7 +175,7 @@ def two_sources(store):
 
 
 def records(seen, kind):
-    return [r for r in (json.loads(x) for x in seen.read_text().splitlines()) if r["kind"] == kind]
+    return [r for r in (json.loads(x) for x in seen.read_text(encoding="utf-8").splitlines()) if r["kind"] == kind]
 
 
 def look(store):

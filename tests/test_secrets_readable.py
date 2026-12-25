@@ -60,7 +60,7 @@ def test_no_byte_of_the_export_holds_one_and_it_loads_back_as_it_is(used):
         tx.create("fact", {"text": "The lamps come on Friday", "basis": "person"}, told)
     export_data(store, tmp_path / "e1")
     assert _bytes(tmp_path / "e1", CODE, PASSWORD) == []
-    facts = json.loads((tmp_path / "e1" / "fact.json").read_text())
+    facts = json.loads((tmp_path / "e1" / "fact.json").read_text(encoding="utf-8"))
     assert any(f["text"] == f"The studio's alarm code is {MARK}" for f in facts)
     assert any(f["text"].endswith(CODE) for f in (r.data for r in store.read().list("fact"))), "the database keeps it"
 
@@ -82,7 +82,7 @@ def test_a_value_after_a_sharp_s_or_spaced_another_way_is_covered_whole(used):
         tx.create("note", {"text": f"Weiß, heiß, Spaß, Fuß, groß: use {CODE} now, or 90-417 or 90 417"}, _PM)
         tx.create("note", {"text": "**Password:** Grey-Tent-12, pw: Red-Lamp-77"}, _PM)
     export_data(store, tmp_path / "e1")
-    texts = [n["text"] for n in json.loads((tmp_path / "e1" / "note.json").read_text())]
+    texts = [n["text"] for n in json.loads((tmp_path / "e1" / "note.json").read_text(encoding="utf-8"))]
     assert f"Straße, Spaß: use {MARK} now" in texts
     assert f"Weiß, heiß, Spaß, Fuß, groß: use {MARK} now, or {MARK} or {MARK}" in texts
     assert _bytes(tmp_path / "e1", CODE, "90-417", "90 417", "Grey-Tent-12", "Red-Lamp-77") == []
@@ -122,7 +122,7 @@ def test_no_readable_file_of_the_synced_folder_holds_one_and_a_load_keeps_them(e
     apply(env, [edit])
     write(env)
     assert _bytes(folder, CODE, PASSWORD) == []
-    assert MARK in page(folder).read_text()
+    assert MARK in page(folder).read_text(encoding="utf-8")
 
     (tmp_path / "other").mkdir()
     (tmp_path / "other" / "plugins").symlink_to(ws.root / "plugins")
@@ -143,6 +143,8 @@ def test_an_edit_in_the_folder_never_writes_the_marker_over_a_value(env):
     apply(env, [edit])
     write(env)
     assert pick_up(env) == [], "the marker alone is no change"
-    page(folder).write_text(page(folder).read_text().replace("at dawn", "before dawn"))
+    page(folder).write_text(
+        page(folder).read_text(encoding="utf-8").replace("at dawn", "before dawn"), encoding="utf-8"
+    )
     pick_up(env)
     assert body_of(store, section).strip() == text.replace("at dawn", "before dawn")

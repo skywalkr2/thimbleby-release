@@ -173,7 +173,9 @@ def test_a_pair_fails_when_its_extras_outweigh_the_allowance(monkeypatch, tmp_pa
     copy = tmp_path / "ws"
     shutil.copytree(DEMO_B, copy)
     ai = copy / "config" / "ai.yaml"
-    ai.write_text(re.sub(r"extra_allowance: [\d.]+", "extra_allowance: 0", ai.read_text()))
+    ai.write_text(
+        re.sub(r"extra_allowance: [\d.]+", "extra_allowance: 0", ai.read_text(encoding="utf-8")), encoding="utf-8"
+    )
     result = edited(monkeypatch, copy, "acronym", lambda pair: pair["first"].update(expect_proposal=[]))
     assert not result.passed and result.extra_weight == 0.5 and not result.missing and not result.forbidden
 
@@ -232,8 +234,8 @@ def test_a_pending_pair_is_left_out_unless_it_is_named(monkeypatch):
 def test_a_pending_flag_must_say_what_is_missing(tmp_path):
     folder = tmp_path / "pairs"
     folder.mkdir()
-    pair = yaml.safe_load((DEMO_B / "pairs" / "routing.yaml").read_text())
-    (folder / "routing.yaml").write_text(yaml.safe_dump({**pair, "pending": " "}))
+    pair = yaml.safe_load((DEMO_B / "pairs" / "routing.yaml").read_text(encoding="utf-8"))
+    (folder / "routing.yaml").write_text(yaml.safe_dump({**pair, "pending": " "}), encoding="utf-8")
     with pytest.raises(ValueError, match="pending says what is missing"):
         load_pairs(tmp_path)
 
@@ -244,16 +246,16 @@ def test_a_pending_flag_must_say_what_is_missing(tmp_path):
 def test_a_pair_without_a_stand_in_for_each_stage_is_refused_when_loaded(tmp_path):
     folder = tmp_path / "pairs"
     folder.mkdir()
-    pair = yaml.safe_load((DEMO_B / "pairs" / "acronym.yaml").read_text())
+    pair = yaml.safe_load((DEMO_B / "pairs" / "acronym.yaml").read_text(encoding="utf-8"))
     for key, message in (("learn", "learn"), ("later", "ideal.later")):
         broken = json.loads(json.dumps(pair))
         del broken["ideal"][key]
-        (folder / "acronym.yaml").write_text(yaml.safe_dump(broken))
+        (folder / "acronym.yaml").write_text(yaml.safe_dump(broken), encoding="utf-8")
         with pytest.raises(ValueError, match=message):
             load_pairs(tmp_path)
     broken = json.loads(json.dumps(pair))
     broken["later"]["then"] = [{"received": "2026-10-21", "note": "More."}]
-    (folder / "acronym.yaml").write_text(yaml.safe_dump(broken))
+    (folder / "acronym.yaml").write_text(yaml.safe_dump(broken), encoding="utf-8")
     with pytest.raises(ValueError, match="one answer for each of the 2 later inputs"):
         load_pairs(tmp_path)
 
@@ -261,13 +263,13 @@ def test_a_pair_without_a_stand_in_for_each_stage_is_refused_when_loaded(tmp_pat
 def test_a_file_is_named_after_its_id_and_a_correction_is_one_of_the_known_kinds(tmp_path):
     folder = tmp_path / "pairs"
     folder.mkdir()
-    pair = yaml.safe_load((DEMO_B / "pairs" / "acronym.yaml").read_text())
-    (folder / "other-name.yaml").write_text(yaml.safe_dump(pair))
+    pair = yaml.safe_load((DEMO_B / "pairs" / "acronym.yaml").read_text(encoding="utf-8"))
+    (folder / "other-name.yaml").write_text(yaml.safe_dump(pair), encoding="utf-8")
     with pytest.raises(ValueError, match="name the file after the id"):
         load_pairs(tmp_path)
     (folder / "other-name.yaml").unlink()
     pair["first"]["correction"]["kind"] = "edited"
-    (folder / "acronym.yaml").write_text(yaml.safe_dump(pair))
+    (folder / "acronym.yaml").write_text(yaml.safe_dump(pair), encoding="utf-8")
     with pytest.raises(ValueError, match="a correction is one of"):
         load_pairs(tmp_path)
 

@@ -295,7 +295,7 @@ def test_leftovers_that_can_not_all_be_moved_are_put_back(tmp_path, monkeypatch)
     root = tmp_path / "workspace"
     root.mkdir()
     for name in ("a", "b"):
-        (root / name).write_text(name)
+        (root / name).write_text(name, encoding="utf-8")
     real, moved = Path.rename, []
 
     def rename(self, target):
@@ -551,7 +551,7 @@ def checks(monkeypatch):
 
 
 def test_setup_and_the_uninstaller_ask_the_running_app_to_quit_before_they_touch_its_files():
-    setup = (BUILD / "windows.iss").read_text()
+    setup = (BUILD / "windows.iss").read_text(encoding="utf-8")
     assert f"RunningMark = '{launcher.RUNNING_MARK}';" in setup
     asked = setup[setup.index("function AppHasQuit") : setup.index("procedure InitializeWizard")]
     # A copy that doesn't hold the mark is an earlier version, which would open when it is given a word it doesn't know.
@@ -561,11 +561,11 @@ def test_setup_and_the_uninstaller_ask_the_running_app_to_quit_before_they_touch
     assert removing.index("usAppMutexCheck") < removing.index("AppHasQuit") < removing.index("Abort;")
     # With the directive Setup would stop at its first screen while the app is open, before it can ask it to quit.
     assert "\nAppMutex=" not in setup
-    assert '"--quit"' in (BUILD / "launcher.py").read_text()
+    assert '"--quit"' in (BUILD / "launcher.py").read_text(encoding="utf-8")
 
 
 def test_setup_stops_with_a_link_when_the_windows_engine_is_missing():
-    setup = (BUILD / "windows.iss").read_text()
+    setup = (BUILD / "windows.iss").read_text(encoding="utf-8")
     link = product()["windows_engine_page"]
     assert f"WebViewPage = '{link}';" in setup
     needs = next(line for line in setup.splitlines() if line.startswith("english.NeedsWebView="))
@@ -576,7 +576,7 @@ def test_setup_stops_with_a_link_when_the_windows_engine_is_missing():
 
 
 def test_the_build_ships_the_window_icon_it_draws():
-    text = (BUILD / "freeze_common.py").read_text()
+    text = (BUILD / "freeze_common.py").read_text(encoding="utf-8")
     assert 'datas.append((str(icon), "engine/_shipped"))' in text
     assert brandmark.SHIPPED_ICO.parts[-3:] == ("engine", "_shipped", "Thimbleby.ico")
 
@@ -605,7 +605,7 @@ def test_the_release_runs_the_log_out_check_on_windows():
 
     # The workflow the public repository gets instead of this one is held to the same in `tests/private`.
     file = BUILD.parents[2] / ".github/workflows/release.yml"
-    steps = yaml.safe_load(file.read_text())["jobs"]["desktop"]["steps"]
+    steps = yaml.safe_load(file.read_text(encoding="utf-8"))["jobs"]["desktop"]["steps"]
     (step,) = [s for s in steps if "--log-out" in s.get("run", "")]
     assert "runner.os == 'Windows'" in step["if"]
 
@@ -615,11 +615,11 @@ def test_the_install_over_a_running_app_must_leave_nothing_old_and_end_the_app_b
 
     folder, marked = tmp_path / "app", tmp_path / "app" / "_internal" / "old.txt"
     marked.parent.mkdir(parents=True)
-    (folder / "_internal" / "python.dll").write_text("x")
+    (folder / "_internal" / "python.dll").write_text("x", encoding="utf-8")
     check.stale_files(folder, {"_internal/python.dll"}, marked)
     with pytest.raises(SystemExit, match="left files out"):
         check.stale_files(folder, {"_internal/other.dll"}, marked)
-    marked.write_text("stale")
+    marked.write_text("stale", encoding="utf-8")
     with pytest.raises(SystemExit, match="installed before"):
         check.stale_files(folder, set(), marked)
 
@@ -629,7 +629,9 @@ def test_an_app_stopped_under_its_work_by_setup_fails_the_check(checks, tmp_path
     import fresh_install_check as check
 
     monkeypatch.setattr(check, "running_pids", lambda system: [])
-    (tmp_path / "desktop.log").write_text(f"Opened: one\nquitting: the work is asked to stop\nOpened: two\n{log}")
+    (tmp_path / "desktop.log").write_text(
+        f"Opened: one\nquitting: the work is asked to stop\nOpened: two\n{log}", encoding="utf-8"
+    )
     lock = launcher.InstanceLock(tmp_path)
     if passes:
         return check.ended_by_quit("Windows", lock, tmp_path, "the install")

@@ -43,7 +43,10 @@ def _no_near_duplicate_return(ws) -> None:
     """These cases add a to-do whose words match an open one in the fixtures; the near-duplicate return (S-1040) is
     tested in tests/test_replays_intake_1209.py, so here it only warns and each case counts its own runs."""
     checks = ws.root / "config" / "checks.yaml"
-    checks.write_text(checks.read_text().replace("near-duplicate-action: return", "near-duplicate-action: warn"))
+    checks.write_text(
+        checks.read_text(encoding="utf-8").replace("near-duplicate-action: return", "near-duplicate-action: warn"),
+        encoding="utf-8",
+    )
 
 
 @pytest.fixture
@@ -640,7 +643,8 @@ def test_what_a_correction_teaches_applies_on_a_command_line_agent_account(env, 
         "import re, sys\n"
         "prompt = sys.stdin.read()\n"
         "path = re.findall(r'(/\\S+?answer\\.json)', prompt)[-1]\n"
-        f"open(path, 'w').write({json.dumps(answer)!r})\n"
+        f"open(path, 'w').write({json.dumps(answer)!r})\n",
+        encoding="utf-8",
     )
     path = ws.config_dir / "ai.yaml"
     settings = yaml.safe_load(path.read_text(encoding="utf-8"))

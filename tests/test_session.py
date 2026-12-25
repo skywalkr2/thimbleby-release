@@ -115,7 +115,7 @@ def test_a_session_sent_to_another_port_is_refused(app):
 def test_only_a_hash_is_kept_and_a_session_ends(tmp_path):
     sessions = Sessions(tmp_path, 1)
     value = sessions.open(now=1000.0)
-    assert value not in (tmp_path / "sessions.json").read_text()
+    assert value not in (tmp_path / "sessions.json").read_text(encoding="utf-8")
     assert sessions.valid(value, now=1000.0 + 86399)
     assert not sessions.valid(value, now=1000.0 + 86401)
     assert not sessions.valid("made-up", now=1000.0) and not sessions.valid("", now=1000.0)
@@ -127,9 +127,9 @@ def test_only_a_hash_is_kept_and_a_session_ends(tmp_path):
 def test_a_damaged_or_foreign_file_signs_nobody_in_and_never_raises(tmp_path):
     sessions = Sessions(tmp_path, 1)
     for text in ("not json", "[]", '{"x": "soon"}', ""):
-        (tmp_path / "sessions.json").write_text(text)
+        (tmp_path / "sessions.json").write_text(text, encoding="utf-8")
         assert not sessions.valid("anything")
-    assert sessions.open() and len(json.loads((tmp_path / "sessions.json").read_text())) == 1
+    assert sessions.open() and len(json.loads((tmp_path / "sessions.json").read_text(encoding="utf-8"))) == 1
 
 
 def test_the_oldest_session_ends_when_there_are_too_many(tmp_path):

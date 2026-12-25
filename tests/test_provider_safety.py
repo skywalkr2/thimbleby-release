@@ -98,11 +98,13 @@ def test_the_last_smoke_test_is_remembered_until_ai_settings_change(env):
     record(ws, smoke_test(ws.config(env={}), env={}))
     assert not untested_since_change(ws)
     path = ws.config_dir / "ai.yaml"
-    path.write_text(path.read_text() + "\n# a comment changes nothing the test answered\n")
+    path.write_text(
+        path.read_text(encoding="utf-8") + "\n# a comment changes nothing the test answered\n", encoding="utf-8"
+    )
     assert not untested_since_change(ws)
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["providers"]["stub"]["models"]["default"] = "another-model"
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     assert untested_since_change(ws)
 
 
@@ -111,10 +113,12 @@ def test_changed_settings_stop_new_work_until_restart(env):
     cfg = ws.config(env={})
     worker = Worker(ws, store, cfg, Events(), lambda: Router(cfg, store, env={}))
     path = ws.config_dir / "ai.yaml"
-    path.write_text(path.read_text() + "\n# edited while running\n")
+    path.write_text(path.read_text(encoding="utf-8") + "\n# edited while running\n", encoding="utf-8")
     assert worker.restart_needed is None and not worker.needs_restart()  # AI settings are taken in live
     path = ws.config_dir / "storage.yaml"
-    path.write_text(set_key(path.read_text(), ["export", "commit"], False))  # this one waits for a restart
+    path.write_text(
+        set_key(path.read_text(encoding="utf-8"), ["export", "commit"], False), encoding="utf-8"
+    )  # this one waits for a restart
     req = hand_in(ws, store, note="file this", now=NOW).request
     assert worker.run_pending() == 0
     assert worker.restart_needed == RESTART_NEEDED
@@ -131,7 +135,9 @@ def test_a_live_change_saved_while_the_worker_checks_never_asks_for_a_restart(en
 
     def then_another_save() -> bool:
         result = taken_in()
-        path.write_text(path.read_text() + "\n# saved by a screen at the same moment\n")
+        path.write_text(
+            path.read_text(encoding="utf-8") + "\n# saved by a screen at the same moment\n", encoding="utf-8"
+        )
         return result
 
     worker.apply_live = then_another_save
@@ -245,9 +251,9 @@ def test_setup_counts_an_account_in_use_as_set_up_while_its_test_is_stale_and_no
 def _edited(ws, change):
     """The workspace's settings after `change` was made to its ai.yaml (a dict), as loaded again."""
     path = ws.config_dir / "ai.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     change(data)
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return ws.config(env={})
 
 
@@ -343,7 +349,7 @@ def test_the_smoke_test_says_where_a_refused_or_missing_key_was_read_from(env, t
         def run(self, task, model_id):
             raise AiError("auth", "HTTP 401: provider text")
 
-    key_file.write_text("the-secret-value\n")
+    key_file.write_text("the-secret-value\n", encoding="utf-8")
     results = smoke_test(cfg, env={}, adapter_factory=lambda *_: Refusing())
     deep = [r for r in results if r.tier == "deep"][0]
     assert deep.key_source == f"key from the file {key_file}"

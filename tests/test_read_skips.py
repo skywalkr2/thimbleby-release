@@ -135,11 +135,13 @@ def test_an_answer_over_the_limit_for_a_whole_read_reads_nothing_and_says_so_wit
 def older_world(tmp_path, big=("o10",), now=NOW, days=(9, 10, 11, 60)):
     ws, cfg, store = workspace(tmp_path, SKIPPING)
     store.close()
-    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(_manifest()))
+    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(_manifest()), encoding="utf-8")
     first = [mail(f"m{d}", d, now=now) for d in (1, 2, 3)]
     older = [{**mail(f"o{d}", d, now=now), **({"big": True} if f"o{d}" in big else {})} for d in days]
     source = {"id": "m", "connector": "p18/inbox", "label": "Inbox", "settings": {"items": first, "older": older}}
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source], "sorting": "rules"}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": [source], "sorting": "rules"}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     cfg.ai.prices[cfg.ai.tiers["routine"].use] = Price(input_per_million=50.0, output_per_million=50.0)
     cfg.ai.budgets.confirm_above_usd = 0.10
@@ -428,9 +430,10 @@ def test_the_routes_carry_whether_a_count_was_capped(tmp_path, monkeypatch):
     store.close()
     from api.app import create_app
 
-    watching = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    watching = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     (ws.config_dir / "watch.yaml").write_text(
-        yaml.safe_dump({**watching, "look_back_max_items": 5, "full_read_page_items": 5, "full_read_max_items": 5})
+        yaml.safe_dump({**watching, "look_back_max_items": 5, "full_read_page_items": 5, "full_read_max_items": 5}),
+        encoding="utf-8",
     )
 
     app = create_app(ws, cfg, TOKEN, ui_dist=tmp_path / "no-ui", start_worker=False)

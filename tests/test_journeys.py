@@ -138,7 +138,7 @@ def test_j5_a_backup_of_a_working_workspace_restores_to_the_same_screens_and_led
         capsys.readouterr()
         target = tmp_path / "by-command"
         key_file = tmp_path / "the-key"
-        key_file.write_text(key)
+        key_file.write_text(key, encoding="utf-8")
         assert main(["restore", "--backup", str(dated), str(target), "--key", f"file:{key_file}"]) == 0
         said = capsys.readouterr().out
         assert str(target.resolve()) in said and "serve" in said
@@ -252,7 +252,8 @@ def test_j8_an_agent_that_exits_cleanly_with_no_answer_is_retried_then_sent_to_m
         "import re, sys\n"
         "prompt = sys.stdin.read()\n"
         "if sys.argv[1] == 'answers':\n"
-        "    open(re.findall(r'(/\\S+?answer\\.json)', prompt)[-1], 'w').write(" + repr(NOTHING_TO_DO) + ")\n"
+        "    open(re.findall(r'(/\\S+?answer\\.json)', prompt)[-1], 'w').write(" + repr(NOTHING_TO_DO) + ")\n",
+        encoding="utf-8",
     )
 
     def agent(mode: str) -> dict:

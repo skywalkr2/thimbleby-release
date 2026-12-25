@@ -7,7 +7,9 @@ import yaml
 
 from engine.reply_split import split_message
 
-CASES = yaml.safe_load((Path(__file__).parent / "fixtures" / "steward" / "tricky_emails.yaml").read_text())
+CASES = yaml.safe_load(
+    (Path(__file__).parent / "fixtures" / "steward" / "tricky_emails.yaml").read_text(encoding="utf-8")
+)
 
 # Known gaps, each erring toward the safe side or needing judgment the rules can't make:
 # a line that only looks like a quote or a reply marker, and a closing in the middle of the text.

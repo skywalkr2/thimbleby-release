@@ -29,11 +29,11 @@ def backups_to(ws, folder, **more):
     """Name a folder for backups in the workspace's files; `more` sets other backup settings."""
     folder.mkdir(exist_ok=True)
     path = ws.config_dir / "storage.yaml"
-    text = set_key(path.read_text(), ["backups", "targets"], [{"path": str(folder), "label": ""}])
+    text = set_key(path.read_text(encoding="utf-8"), ["backups", "targets"], [{"path": str(folder), "label": ""}])
     # The sandbox workspaces switch backups before changes off (their folder is made up): these tests want it on.
     for key, value in {"before_changes": True, **more}.items():
         text = set_key(text, ["backups", key], value)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     return load_config(ws.config_dir, env={})
 
 

@@ -74,9 +74,9 @@ def started_at(pid: int, proc: Path = PROC, sysctl: SysctlRead = mac_sysctl) -> 
     """When a process started, in seconds since the epoch."""
     stat = proc / str(pid) / "stat"
     if stat.exists():
-        fields = stat.read_text().rsplit(")", 1)[1].split()
+        fields = stat.read_text(encoding="utf-8").rsplit(")", 1)[1].split()
         since_boot = int(fields[19]) / os.sysconf("SC_CLK_TCK")
-        uptime = float((proc / "uptime").read_text().split()[0])
+        uptime = float((proc / "uptime").read_text(encoding="utf-8").split()[0])
         return time.time() - uptime + since_boot
     seconds, micros = struct.unpack_from(_TIMEVAL, sysctl(f"kern.proc.pid.{pid}"))
     return seconds + micros / 1e6
@@ -86,7 +86,7 @@ def resident_mb(pid: int, proc: Path = PROC, resident: Callable[[int], int] = ma
     """A process's resident memory now, in MB."""
     status = proc / str(pid) / "status"
     if status.exists():
-        for line in status.read_text().splitlines():
+        for line in status.read_text(encoding="utf-8").splitlines():
             if line.startswith("VmRSS"):
                 return round(int(line.split()[1]) / 1024, 1)
         return None
@@ -98,7 +98,7 @@ def own_memory_mb(proc: Path = PROC, resident: Callable[[int], int] = mac_reside
     status = proc / "self" / "status"
     if status.exists():
         fields = {}
-        for line in status.read_text().splitlines():
+        for line in status.read_text(encoding="utf-8").splitlines():
             if line.startswith(("VmRSS", "VmHWM")):
                 fields[line.split(":")[0]] = round(int(line.split()[1]) / 1024, 1)
         return fields
@@ -114,7 +114,7 @@ def memory_gb(proc: Path = PROC, sysctl: SysctlRead = mac_sysctl) -> dict[str, f
     meminfo = proc / "meminfo"
     if meminfo.exists():
         mem = {}
-        for line in meminfo.read_text().splitlines()[:2]:
+        for line in meminfo.read_text(encoding="utf-8").splitlines()[:2]:
             key, value = line.split(":")
             mem[key] = round(int(value.split()[0]) / MB, 1)
         return mem
@@ -130,7 +130,12 @@ def cpu_name(proc: Path = PROC, sysctl: SysctlRead = mac_sysctl) -> str:
     cpuinfo = proc / "cpuinfo"
     if cpuinfo.exists():
         return next(
-            (line.split(":")[1].strip() for line in cpuinfo.read_text().splitlines() if "model name" in line), ""
+            (
+                line.split(":")[1].strip()
+                for line in cpuinfo.read_text(encoding="utf-8").splitlines()
+                if "model name" in line
+            ),
+            "",
         )
     try:
         return _text(sysctl("machdep.cpu.brand_string"))

@@ -116,8 +116,8 @@ def test_undo_refuses_a_setting_that_is_not_about_versions(folder):
 def test_a_choice_made_while_the_settings_were_edited_elsewhere_still_saves(folder):
     # the routes read the settings fresh each time, so a hand edit of another key never blocks a choice
     root, ws, cfg, store = start(folder, "Budget plan.md", "Cost sheet v2.md")
-    text = (ws.config_dir / "watch.yaml").read_text()
-    (ws.config_dir / "watch.yaml").write_text(text + "\nhandled_keep_days: 12\n")
+    text = (ws.config_dir / "watch.yaml").read_text(encoding="utf-8")
+    (ws.config_dir / "watch.yaml").write_text(text + "\nhandled_keep_days: 12\n", encoding="utf-8")
     client, api = client_of(ws, load_config(ws.config_dir, env={}))
     saved = saved_of(store, "Budget plan.md").id
     assert client.post(f"{api}/versions/{saved}/same", json={"other": "Cost sheet v2.md"}).status_code == 200

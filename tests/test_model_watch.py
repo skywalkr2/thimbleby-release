@@ -59,7 +59,7 @@ class Lister:
 def start(tmp_path, monkeypatch, follow=True, confirm=None):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["providers"]["acct"] = {
         "adapter": native_move.GENERIC,
         "kind": SERVICE["id"],
@@ -74,7 +74,7 @@ def start(tmp_path, monkeypatch, follow=True, confirm=None):
         raw["models"]["follow_newest"] = follow
     if confirm is not None:
         raw.setdefault("budgets", {})["confirm_above_usd"] = confirm
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     cfg = ws.config(env={})
     store = Store(ws.db_path, cfg=cfg)
     store.close()
@@ -109,7 +109,7 @@ class Watch:
             store.close()
 
     def price(self, cfg, ws, ref, env=None, ai_config=None, quick=False):
-        self.estimated.append((ref, ai_config.read_text() if ai_config else None))
+        self.estimated.append((ref, ai_config.read_text(encoding="utf-8") if ai_config else None))
         return self.estimate
 
     def check(self, ref, cfg, ws, env, most_private=None, ai_config=None):
@@ -117,7 +117,8 @@ class Watch:
         self.tier_at_check = used(ws)["routine"]
         assert (
             ai_config is not None
-            and ref.partition("/")[2] in yaml.safe_load(ai_config.read_text())["providers"]["acct"]["models"]
+            and ref.partition("/")[2]
+            in yaml.safe_load(ai_config.read_text(encoding="utf-8"))["providers"]["acct"]["models"]
         )
         only = list(CASES)
         if not self.passes:
@@ -229,8 +230,8 @@ def test_the_newest_of_several_newer_models_is_the_one_offered(tmp_path, monkeyp
 def test_the_listing_order_alone_never_says_a_model_is_newer(tmp_path, monkeypatch):
     ws, client = start(tmp_path, monkeypatch, follow=False)
     models = {f"{SMALL}-latest": ModelInfo(), f"{SMALL}-current": ModelInfo()}
-    cfg_text = (ws.config_dir / "ai.yaml").read_text().replace(CURRENT, f"{SMALL}-current")
-    (ws.config_dir / "ai.yaml").write_text(cfg_text)
+    cfg_text = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8").replace(CURRENT, f"{SMALL}-current")
+    (ws.config_dir / "ai.yaml").write_text(cfg_text, encoding="utf-8")
     Watch(ws, models).run()
     assert today(client, ws) == []
 
@@ -303,9 +304,9 @@ def test_a_price_not_known_asks_with_the_setting_on(lower):
 def test_a_price_in_the_settings_takes_precedence_over_the_listing_as_the_router_resolves_it(lower):
     ws, client = lower
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["prices"] = {f"acct/{CURRENT}": {"input_per_million": 4.0, "output_per_million": 4.0}}
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     # The listing says the new one is cheaper than the listed price of the current one, but the settings price the
     # current one at four in and four out, which the new one exceeds on output: it costs more.
     Watch(ws, listing({NEWER: DEAR}, extra=[NEWER])).run()
@@ -405,7 +406,7 @@ def _alias(ws, ref):
     import tempfile
 
     path = Path(tempfile.mkdtemp()) / "ai.yaml"
-    path.write_text((ws.config_dir / "ai.yaml").read_text())
+    path.write_text((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"), encoding="utf-8")
     return path
 
 

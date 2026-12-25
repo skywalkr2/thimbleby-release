@@ -452,9 +452,9 @@ def test_each_case_fails_when_the_answer_does_the_obvious_wrong_thing(tmp_path):
         ),
     ):
         path = Path(template) / "evals" / f"{name}.yaml"
-        case = yaml.safe_load(path.read_text())
+        case = yaml.safe_load(path.read_text(encoding="utf-8"))
         case["stub_answer"] = {"summary": "Wrong.", "ops": ops}
-        path.write_text(yaml.safe_dump(case))
+        path.write_text(yaml.safe_dump(case), encoding="utf-8")
     report = evaluate(template, stub=True, env={}, only=["blocker-gone-unhold", "sent-without-recipient"])
     assert [r.passed for r in report.results] == [False, False]
 
@@ -520,13 +520,13 @@ def test_each_new_case_fails_when_the_answer_does_the_obvious_wrong_thing(tmp_pa
     template = tmp_path / "ws"
     shutil.copytree(DEMO_B, template)
     path = Path(template) / "evals" / f"{case}.yaml"
-    spec = yaml.safe_load(path.read_text())
+    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
     quote = spec["stub_answer"]["ops"][0].get("evidence") or {"quote": spec["pasted"].split("\n\n")[2][:30]}
     ops = [
         {**op, "evidence": quote} if op["op"] in ("record.set", "question.add") else op for op in WRONG_ANSWERS[case]
     ]
     spec["stub_answer"] = {"summary": "Wrong.", "ops": ops}
-    path.write_text(yaml.safe_dump(spec))
+    path.write_text(yaml.safe_dump(spec), encoding="utf-8")
     report = evaluate(template, stub=True, env={}, only=[case])
     assert [r.passed for r in report.results] == [False]
 
@@ -548,12 +548,12 @@ def test_a_reply_is_missing_when_the_facts_hold_the_answer_and_never_made_up_whe
     template = tmp_path / "ws"
     shutil.copytree(DEMO_B, template)
     path = Path(template) / "evals" / f"{case}.yaml"
-    spec = yaml.safe_load(path.read_text())
+    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
     (op,) = spec["stub_answer"]["ops"]
     op.update(change)
     if op["reply"] is None:
         del op["reply"]
         op["text"] += " (the proofs ship on the recorded day)"
-    path.write_text(yaml.safe_dump(spec))
+    path.write_text(yaml.safe_dump(spec), encoding="utf-8")
     report = evaluate(template, stub=True, env={}, only=[case])
     assert [r.passed for r in report.results] == [False]

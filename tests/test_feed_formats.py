@@ -16,14 +16,19 @@ from engine.connectors import ConnectorContext, ConnectorError, Poll, checked_po
 from engine.connectors.feed import FeedSettings, parse, read_feed
 from engine.net import WebClient
 
-NETWORK = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text())
+NETWORK = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text(encoding="utf-8"))
 NEWS = NETWORK["news_host"]
 FEED = f"https://{NEWS}/feed.xml"
 
 
 def fixture(name: str) -> bytes:
     """A feed kept with the network fixtures, its host the fixtures' own."""
-    return (Path(__file__).parent / "fixtures" / "network" / name).read_text().replace("@@NEWS@@", NEWS).encode()
+    return (
+        (Path(__file__).parent / "fixtures" / "network" / name)
+        .read_text(encoding="utf-8")
+        .replace("@@NEWS@@", NEWS)
+        .encode()
+    )
 
 
 RSS_1 = fixture("rss1.xml")

@@ -107,8 +107,10 @@ def env(tmp_path):
     plugin = ws.root / "plugins" / "p05"
     (plugin / "prompts").mkdir(parents=True)
     (plugin / "guidance").mkdir()
-    (plugin / "prompts" / "review.md").write_text("You review one chapter for {{assistant_name}}'s writer.")
-    (plugin / "guidance" / "review.md").write_text("Point to the exact passage for every finding.")
+    (plugin / "prompts" / "review.md").write_text(
+        "You review one chapter for {{assistant_name}}'s writer.", encoding="utf-8"
+    )
+    (plugin / "guidance" / "review.md").write_text("Point to the exact passage for every finding.", encoding="utf-8")
     manifest = {
         "name": "p05",
         "version": "0.1.0",
@@ -122,11 +124,11 @@ def env(tmp_path):
             "ai_task_kinds": ["p05/review", "p05/revise"],
         },
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    (plugin / "fixture.py").write_text(FIXTURE)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p05"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p05"), store.plugins.status["p05"].reason
@@ -263,7 +265,7 @@ def test_the_workspace_overrides_a_plugins_prompt(env):
     ws, _, store = env
     record = chapter(env)
     (ws.root / "prompts" / "p05").mkdir(parents=True, exist_ok=True)
-    (ws.root / "prompts" / "p05" / "review.md").write_text("A house prompt for chapter reviews.")
+    (ws.root / "prompts" / "p05" / "review.md").write_text("A house prompt for chapter reviews.", encoding="utf-8")
     asked = answer(finding(record, "Nobody on the pier waved"))
     run(env, start(env, record))
     assert asked[0].instructions == "A house prompt for chapter reviews."
@@ -289,7 +291,7 @@ def test_a_missing_prompt_file_refuses_the_plugin(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "p05"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(FIXTURE)
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
     manifest = {
         "name": "p05",
         "version": "0.1.0",
@@ -303,10 +305,10 @@ def test_a_missing_prompt_file_refuses_the_plugin(tmp_path):
             "ai_task_kinds": ["p05/review"],
         },
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p05"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     store = Store(ws.db_path, cfg=load_config(ws.config_dir, env={}))
     assert "prompts/review.md is missing" in store.plugins.status["p05"].reason
     store.close()

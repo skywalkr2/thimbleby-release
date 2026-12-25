@@ -50,7 +50,7 @@ def opened(tmp_path, folder):
     """The fixture workspace with one capture folder, whose AI work starts without asking."""
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     source = {"id": "drop", "connector": "capture", "label": "Drop box", "settings": {"path": str(folder)}}
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}), encoding="utf-8")
     path = ws.config_dir / "ai.yaml"
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["budgets"] = {"first_go": False, "confirm_unpriced": False}
@@ -300,8 +300,8 @@ def test_fifty_files_dropped_together_make_one_question(opened, folder):
 
 def test_plain_notes_stay_the_persons_own_words_with_no_question(opened, folder):
     ws, cfg, store = opened
-    (folder / "ideas.txt").write_text(f"Written by {STRANGER}. Renew the parking permit.")
-    (folder / "ideas.md").write_text("Renew the library card.")
+    (folder / "ideas.txt").write_text(f"Written by {STRANGER}. Renew the parking permit.", encoding="utf-8")
+    (folder / "ideas.md").write_text("Renew the library card.", encoding="utf-8")
     drop(ws, cfg, store)
     assert {source_of(store, n).data["trust"] for n in ("ideas.txt", "ideas.md")} == {"trusted"}
     assert not questions(store)

@@ -37,10 +37,10 @@ def staging_workspace(tmp_path, code=STAGING):
     ws, cfg, store = workspace(tmp_path, code)
     store.close()
     manifest_path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     manifest["provides"]["ops"].append("p18/mark")
     manifest["provides"]["actions"].append("p18/shout")
-    manifest_path.write_text(yaml.safe_dump(manifest))
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     from engine.storage import Store
 
     store = Store(ws.db_path, cfg=cfg)

@@ -50,7 +50,8 @@ def env(tmp_path):
                     other,
                 ],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     cfg = load_config(ws.config_dir, env={})
     refresh(ws, store, cfg, "s", NOW)
@@ -171,7 +172,7 @@ def test_a_source_no_longer_listed_is_refused(env):
     from engine import not_mine
 
     ws, cfg, store, made = env
-    (ws.config_dir / "watch.yaml").write_text("version: 1\nsources: []\n")
+    (ws.config_dir / "watch.yaml").write_text("version: 1\nsources: []\n", encoding="utf-8")
     with pytest.raises(StoreError, match="watches"):
         not_mine.apply(ws, store, load_config(ws.config_dir, env={}), "action", made["mine"], env={})
     assert status(store, "action", made["mine"]) == "open"

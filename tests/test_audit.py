@@ -36,7 +36,8 @@ def spare_add_on(ws):
                 "entry": "spare:register",
                 "config_schema": "spare:Config",
             }
-        )
+        ),
+        encoding="utf-8",
     )
 
 

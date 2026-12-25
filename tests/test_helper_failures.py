@@ -63,8 +63,10 @@ def pack(tmp_path):
     plugin = ws.root / "plugins" / "p05"
     (plugin / "prompts").mkdir(parents=True)
     (plugin / "guidance").mkdir()
-    (plugin / "prompts" / "review.md").write_text("You review one chapter for {{assistant_name}}'s writer.")
-    (plugin / "guidance" / "review.md").write_text("Point to the exact passage for every finding.")
+    (plugin / "prompts" / "review.md").write_text(
+        "You review one chapter for {{assistant_name}}'s writer.", encoding="utf-8"
+    )
+    (plugin / "guidance" / "review.md").write_text("Point to the exact passage for every finding.", encoding="utf-8")
     manifest = {
         "name": "p05",
         "version": "0.1.0",
@@ -78,11 +80,11 @@ def pack(tmp_path):
             "ai_task_kinds": ["p05/review", "p05/revise"],
         },
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    (plugin / "fixture.py").write_text(FAILING)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (plugin / "fixture.py").write_text(FAILING, encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p05"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p05"), store.plugins.status["p05"].reason

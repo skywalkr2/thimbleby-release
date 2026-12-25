@@ -109,11 +109,11 @@ def env(tmp_path):
             "op_validators": ["p02/decide", "p02/remove"],
         },
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    (plugin / "fixture.py").write_text(FIXTURE)
-    enabled = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
+    enabled = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     enabled.setdefault("plugins", {})["enabled"] = [*enabled["plugins"].get("enabled", []), "p02"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(enabled))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(enabled), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p02"), store.plugins.status.get("p02")
@@ -240,7 +240,8 @@ def test_a_record_type_may_be_restricted_only_if_the_manifest_says_so(env):
     ws, _, store = env
     fixture = ws.root / "plugins" / "p02" / "fixture.py"
     fixture.write_text(
-        FIXTURE.replace("    slug: str\n", '    data_level: ClassVar[str] = "restricted"\n    slug: str\n', 1)
+        FIXTURE.replace("    slug: str\n", '    data_level: ClassVar[str] = "restricted"\n    slug: str\n', 1),
+        encoding="utf-8",
     )
     other = Store(ws.root / "other.db", cfg=load_config(ws.config_dir, env={}))
     assert not other.plugins.active("p02")
@@ -331,11 +332,13 @@ def test_event_filters_are_checked_when_the_plugin_loads(env, subscription, reas
 
     ws, _, _ = env
     path = ws.root / "plugins" / "p02" / "plugin.yaml"
-    manifest = yaml.safe_load(path.read_text())
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     manifest["subscribes"] = [subscription]
-    path.write_text(yaml.safe_dump(manifest))
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     fixture = ws.root / "plugins" / "p02" / "fixture.py"
-    fixture.write_text(FIXTURE.replace('"record.changed", on_change', f'"{subscription["event"]}", on_change'))
+    fixture.write_text(
+        FIXTURE.replace('"record.changed", on_change', f'"{subscription["event"]}", on_change'), encoding="utf-8"
+    )
     other = Store(ws.root / "other.db", cfg=load_config(ws.config_dir, env={}))
     assert not other.plugins.active("p02")
     assert reason in other.plugins.status["p02"].reason

@@ -48,14 +48,14 @@ def copy_with(tmp_path, source, name, **changes):
     """A copy of an add-on folder whose manifest has `changes` (dotted keys, e.g. `requires.reads`)."""
     folder = tmp_path / name
     shutil.copytree(source, folder)
-    manifest = yaml.safe_load((folder / "plugin.yaml").read_text())
+    manifest = yaml.safe_load((folder / "plugin.yaml").read_text(encoding="utf-8"))
     for dotted, value in changes.items():
         *path, last = dotted.split(".")
         node = manifest
         for key in path:
             node = node[key]
         node[last] = value
-    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     return folder
 
 
@@ -297,7 +297,7 @@ def test_a_connector_is_told_the_window_of_its_first_read_and_only_that_read(tmp
         ws.cfg.watch.sources.append(source)
         watch.refresh(ws.ws, ws.store, ws.cfg, "proof-inbox", now=NOW)
         watch.refresh(ws.ws, ws.store, ws.cfg, "proof-inbox", now=NOW + timedelta(hours=1))
-        told = (ws.root / "proof-window.jsonl").read_text().splitlines()
+        told = (ws.root / "proof-window.jsonl").read_text(encoding="utf-8").splitlines()
         assert [json.loads(line) for line in told] == [7, None]
 
 
@@ -358,10 +358,10 @@ def test_turning_an_add_on_off_on_updating_and_removing_it_keep_its_records_by_t
     # removing: the folder and the setting go; the records it wrote stay where they were
     removed = tmp_path / "removed"
     shutil.copytree(saved.path, removed, symlinks=True)
-    (removed / ".plugin-workspace.yaml").write_text(yaml.safe_dump(["proof-proj"]))
-    settings = yaml.safe_load((removed / "config" / "workspace.yaml").read_text())
+    (removed / ".plugin-workspace.yaml").write_text(yaml.safe_dump(["proof-proj"]), encoding="utf-8")
+    settings = yaml.safe_load((removed / "config" / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [n for n in settings["plugins"]["enabled"] if n != "proof-pub"]
-    (removed / "config" / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (removed / "config" / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     with plugin_workspace(root=tmp_path / "d", from_saved=SavedWorkspace(removed), require_started=False) as ws:
         assert ws.status("proof-pub").state == "off"
         assert [c.id for c in ws.store.read().list("proof-pub/chapter")] == [made.id]

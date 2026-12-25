@@ -46,7 +46,7 @@ def test_discovery_of_the_workspace_started_last_reads_a_fake_marker(tmp_path, _
     assert cli.last_workspace() is None
     marker = _isolated_home / ".thimbleby" / "last-workspace"
     marker.parent.mkdir(parents=True)
-    marker.write_text(str(ws.root) + "\n")
+    marker.write_text(str(ws.root) + "\n", encoding="utf-8")
     # A workspace in a temporary folder is never the one `thimbleby` reopens (the product's own rule, which the
     # temporary-folder fixture of the suite switches off for the other tests), so the marker is found through the
     # function that reads it with that notice off.
@@ -60,5 +60,5 @@ def test_the_guard_notices_a_marker_that_was_written(tmp_path):
 
     marker = tmp_path / "last-workspace"
     before = conftest._stamp(marker)
-    marker.write_text("x")
+    marker.write_text("x", encoding="utf-8")
     assert conftest._stamp(marker) != before

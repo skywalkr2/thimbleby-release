@@ -120,7 +120,10 @@ def test_a_file_that_cannot_be_a_logo_is_refused_with_its_reason_and_nothing_is_
 def test_the_most_a_picture_may_hold_is_a_setting(tmp_path):
     with client_for(tmp_path, {}) as client:
         ui = tmp_path / "ws" / "config" / "ui.yaml"
-        ui.write_text(re.sub(r"^brand:.*$", "brand: {logo_max_kb: 16}", ui.read_text(), flags=re.M))
+        ui.write_text(
+            re.sub(r"^brand:.*$", "brand: {logo_max_kb: 16}", ui.read_text(encoding="utf-8"), flags=re.M),
+            encoding="utf-8",
+        )
         assert upload(client, PNG + b"\x00" * (20 * 1024)).status_code == 400
         assert upload(client, PNG).status_code == 200
 

@@ -15,6 +15,7 @@ then sent once more without it, and the answer says which were left out, so the 
 from __future__ import annotations
 
 import socket
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -142,8 +143,17 @@ class Silence:
         stream = self.response.extensions.get("network_stream")
         open_socket = stream.get_extra_info("socket") if stream is not None else None
         if open_socket is not None:
-            with suppress(OSError):  # already closed by the other side
-                socket.socket.shutdown(open_socket, socket.SHUT_RDWR)
+            _end(open_socket)
+
+
+def _end(open_socket: socket.socket) -> None:
+    """End a connection another thread is waiting on, so that its wait ends now. Shutting it down wakes the wait on most
+    systems; on Windows only closing it does. It is taken out of its object first, so nothing closes it twice."""
+    with suppress(OSError):  # already closed by the other side
+        socket.socket.shutdown(open_socket, socket.SHUT_RDWR)
+    if sys.platform == "win32":
+        with suppress(OSError):
+            socket.close(open_socket.detach())
 
 
 def _read_whole(response: httpx.Response, silence: Silence) -> None:

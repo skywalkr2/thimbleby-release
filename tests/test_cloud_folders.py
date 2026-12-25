@@ -47,7 +47,7 @@ def test_the_drives_looked_for_are_a_config_list_with_a_place_for_each_system():
 
 def test_both_fictional_workspaces_carry_demo_values_for_the_list():
     for demo in (DEMO_A, DEMO_B):
-        written = yaml.safe_load((demo / "config" / "storage.yaml").read_text())["backups"]
+        written = yaml.safe_load((demo / "config" / "storage.yaml").read_text(encoding="utf-8"))["backups"]
         assert written["cloud_folders"] and written["cloud_path"], demo.name
         cfg = load_config(demo / "config", env={})
         assert [d.name for d in cfg.storage.backups.cloud_folders] == [d["name"] for d in written["cloud_folders"]]
@@ -75,7 +75,7 @@ def test_nothing_found_when_no_drive_folder_exists(tmp_path):
 
 def test_a_place_that_is_a_file_or_missing_is_skipped(tmp_path):
     drive = next(d for d in BackupSettings().cloud_folders if d.linux)
-    (tmp_path / drive.linux[0].replace("*", "x")).write_text("not a folder")
+    (tmp_path / drive.linux[0].replace("*", "x")).write_text("not a folder", encoding="utf-8")
     assert cloud_folders.found([drive], tmp_path, "linux") == []
 
 

@@ -16,7 +16,7 @@ from tests.test_watch import NOW, make, source_text
 
 
 def touch(path, text, when):
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     stamp = when.timestamp()
     os.utime(path, (stamp, stamp))
 
@@ -46,10 +46,10 @@ def folder_world(tmp_path, count=1, **source):
 
 def reload(ws, store, **changes):
     store.close()
-    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     for key, value in changes.items():
         current["sources"][0][key] = value
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return cfg, Store(ws.db_path, cfg=cfg)
 
@@ -232,7 +232,7 @@ def test_a_few_files_removed_from_a_big_folder_are_still_handed_in(tmp_path):
 def test_files_that_come_back_clear_the_hold_with_no_removal_and_no_change(tmp_path):
     ws, cfg, store, folder = folder_world(tmp_path, 3)
     try:
-        saved = {p.name: p.read_text() for p in folder.iterdir()}
+        saved = {p.name: p.read_text(encoding="utf-8") for p in folder.iterdir()}
         empty(folder)
         watch.refresh(ws, store, cfg, "drive", NOW + timedelta(hours=1))
         for name, text in saved.items():
@@ -248,7 +248,7 @@ def test_files_that_come_back_clear_the_hold_with_no_removal_and_no_change(tmp_p
 def test_some_files_returning_keep_holding_what_is_still_missing_of_that_same_loss(tmp_path):
     ws, cfg, store, folder = folder_world(tmp_path, 10)
     try:
-        saved = {p.name: p.read_text() for p in folder.iterdir()}
+        saved = {p.name: p.read_text(encoding="utf-8") for p in folder.iterdir()}
         empty(folder)
         watch.refresh(ws, store, cfg, "drive", NOW + timedelta(hours=1))
         for name in list(saved)[:8]:
@@ -277,7 +277,7 @@ def test_a_listing_that_was_cut_off_concludes_no_deletion_at_any_size(tmp_path, 
 def test_the_folder_reader_says_a_part_it_could_not_list_made_the_listing_incomplete(tmp_path, monkeypatch):
     from engine.connectors import _list_folder
 
-    (tmp_path / "one.md").write_text("x")
+    (tmp_path / "one.md").write_text("x", encoding="utf-8")
     names, whole = _list_folder(tmp_path, True)
     assert whole and [p.name for p in names] == ["one.md"]
 

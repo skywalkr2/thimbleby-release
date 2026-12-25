@@ -11,8 +11,8 @@ from tests.test_today_panels_jobs import FIXTURE, MANIFEST
 def pack(tmp_path):
     folder = tmp_path / "p18"
     folder.mkdir()
-    (folder / "fixture.py").write_text(FIXTURE)
-    (folder / "plugin.yaml").write_text(yaml.safe_dump(MANIFEST))
+    (folder / "fixture.py").write_text(FIXTURE, encoding="utf-8")
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(MANIFEST), encoding="utf-8")
     entry = {
         "id": "p18",
         "name": "Goals",
@@ -27,7 +27,7 @@ def pack(tmp_path):
 
 def test_a_pack_that_matches_its_entry_passes(tmp_path, capsys):
     folder, entry = pack(tmp_path)
-    (tmp_path / "pack.yaml").write_text(yaml.safe_dump(entry))
+    (tmp_path / "pack.yaml").write_text(yaml.safe_dump(entry), encoding="utf-8")
     assert main(["pack", "check", str(folder), "--entry", str(tmp_path / "pack.yaml")]) == 0
     out = capsys.readouterr().out
     assert "it loads and registers in a throwaway workspace" in out and "All checks pass." in out
@@ -37,7 +37,7 @@ def test_an_entry_that_promises_less_than_the_pack_asks_fails(tmp_path, capsys):
     folder, entry = pack(tmp_path)
     entry["provides"]["jobs"] = []  # hides its scheduled work
     entry["version"] = "9.9.9"
-    (tmp_path / "pack.yaml").write_text(yaml.safe_dump(entry))
+    (tmp_path / "pack.yaml").write_text(yaml.safe_dump(entry), encoding="utf-8")
     assert main(["pack", "check", str(folder), "--entry", str(tmp_path / "pack.yaml")]) == 1
     out = capsys.readouterr().out
     assert "its provides differs from plugin.yaml in: jobs" in out and "its version is '9.9.9'" in out
@@ -46,7 +46,7 @@ def test_an_entry_that_promises_less_than_the_pack_asks_fails(tmp_path, capsys):
 def test_a_pack_that_doesnt_load_fails(tmp_path, capsys):
     folder, _ = pack(tmp_path)
     (folder / "fixture.py").write_text(
-        FIXTURE.replace("def register(registrar):", "def register(registrar):\n    raise")
+        FIXTURE.replace("def register(registrar):", "def register(registrar):\n    raise"), encoding="utf-8"
     )
     assert main(["pack", "check", str(folder)]) == 1
     assert "it doesn't load in a throwaway workspace" in capsys.readouterr().out
@@ -58,14 +58,15 @@ def shared(tmp_path, monkeypatch, installed):
 
     src = tmp_path / "src"
     (src / "p19common").mkdir(parents=True)
-    (src / "p19common" / "__init__.py").write_text("LABEL = 'shared'\n")
+    (src / "p19common" / "__init__.py").write_text("LABEL = 'shared'\n", encoding="utf-8")
     package = src / "p19pkg"
     package.mkdir()
     (package / "__init__.py").write_text(
         "from engine.plugin_api import Settings\n"
         "from p19common import LABEL\n"
         "class Config(Settings):\n    pass\n"
-        "def register(registrar):\n    assert LABEL\n"
+        "def register(registrar):\n    assert LABEL\n",
+        encoding="utf-8",
     )
     manifest = {
         "name": "p19",
@@ -75,7 +76,7 @@ def shared(tmp_path, monkeypatch, installed):
         "entry": "p19pkg:register",
         "config_schema": "p19pkg:Config",
     }
-    (package / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (package / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     entries = {"version": 1, "packs": []}
     for pack_id in ("other", "p19"):
         entries["packs"].append(
@@ -89,7 +90,7 @@ def shared(tmp_path, monkeypatch, installed):
                 "requires": {},
             }
         )
-    (tmp_path / "pack.yaml").write_text(yaml.safe_dump(entries))
+    (tmp_path / "pack.yaml").write_text(yaml.safe_dump(entries), encoding="utf-8")
     if installed:
         monkeypatch.syspath_prepend(str(src))
         site = tmp_path / "site-packages"

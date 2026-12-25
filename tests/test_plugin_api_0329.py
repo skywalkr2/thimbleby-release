@@ -14,10 +14,10 @@ from tests.test_today_panels_jobs import FIXTURE, MANIFEST, goals, workspace
 
 def with_manifest(ws, **provides):
     path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(path.read_text())
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     for key, value in provides.items():
         manifest["provides"][key] = value
-    path.write_text(yaml.safe_dump(manifest))
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
 
 
 def reopen(ws, cfg):
@@ -80,9 +80,9 @@ def test_a_lint_switched_off_is_not_called_and_a_project_can_switch_one_off(tmp_
     try:
         apply_as_person(store, cfg, [{"op": "project.add", "name": "Quiet work"}], "A project")
         project = [p for p in store.read().list("project") if p.data["name"] == "Quiet work"][0]
-        checks = yaml.safe_load((ws.config_dir / "checks.yaml").read_text())
+        checks = yaml.safe_load((ws.config_dir / "checks.yaml").read_text(encoding="utf-8"))
         checks["projects"] = {project.id: {"p18/shouty": "off"}}
-        (ws.config_dir / "checks.yaml").write_text(yaml.safe_dump(checks))
+        (ws.config_dir / "checks.yaml").write_text(yaml.safe_dump(checks), encoding="utf-8")
         store.close()
         cfg, store = reopen(ws, cfg)
         seen = [m for n, m in sys.modules.items() if n.endswith(".fixture") and hasattr(m, "SEEN")][-1].SEEN
@@ -228,11 +228,13 @@ def test_a_plugins_help_is_material_for_asks(tmp_path):
     ws, cfg, store = workspace(tmp_path)
     store.close()
     folder = ws.root / "plugins" / "p18"
-    (folder / "help.md").write_text("# Goals help\n\n## Closing goals\n\nA closed goal stays in the list as done.\n")
+    (folder / "help.md").write_text(
+        "# Goals help\n\n## Closing goals\n\nA closed goal stays in the list as done.\n", encoding="utf-8"
+    )
     path = folder / "plugin.yaml"
-    manifest = yaml.safe_load(path.read_text())
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     manifest["provides"]["help"] = ["help.md"]
-    path.write_text(yaml.safe_dump(manifest))
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     cfg, store = reopen(ws, cfg)
     try:
         from engine.help import chosen_sections, guide_sections
@@ -256,7 +258,7 @@ def test_a_note_never_feeds_records_more_sensitive_than_it_is(tmp_path):
     manifest = {**MANIFEST, "requires": {"data_levels": ["open", "internal", "restricted"]}}
     ws, cfg, store = workspace(tmp_path, secret)
     store.close()
-    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     cfg, store = reopen(ws, cfg)
     try:
         notes = store.plugins.task_kind("notes").ops
@@ -288,11 +290,11 @@ def test_an_agent_can_run_with_a_fresh_home_and_only_its_sign_in(tmp_path, monke
 
     home = tmp_path / "home"
     (home / ".agent").mkdir(parents=True)
-    (home / ".agent" / "sign-in").write_text("token")
-    (home / "notes-from-last-run").write_text("memory")
+    (home / ".agent" / "sign-in").write_text("token", encoding="utf-8")
+    (home / "notes-from-last-run").write_text("memory", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
     script = tmp_path / "agent.py"
-    script.write_text(AGENT)
+    script.write_text(AGENT, encoding="utf-8")
 
     def account(mode):
         agent = AgentSettings(command=[sys.executable, str(script), mode], home="fresh", home_files=[".agent"])

@@ -89,10 +89,11 @@ def test_the_self_check_reads_refusals_from_the_source(tmp_path):
         "    def refuse(i, name, message): ...\n"
         "    refuse(0, 'alpha', 'x')\n"
         "    problems = [Problem('beta', 'refuse', 0, 'x'), Problem('gamma', 'hold', 0, 'x')]\n"
-        "    problems += [Problem(name, 'refuse', 0, '')]\n"
+        "    problems += [Problem(name, 'refuse', 0, '')]\n",
+        encoding="utf-8",
     )
 
-    assert set(refusing_checks(source.read_text())) == {"alpha", "beta"}
+    assert set(refusing_checks(source.read_text(encoding="utf-8"))) == {"alpha", "beta"}
     names = {finding.message.split()[2] for finding in check_invariant_lines({}, applier=source)}
     assert names == {"alpha", "beta"}
 

@@ -155,7 +155,7 @@ def test_the_shipped_list_knows_file_types_everyday_abbreviations_and_region_cod
 def watch_workspace(tmp_path, items):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     source = {"id": "s", "connector": "fake", "label": "Board", "first_run": "all", "settings": {"items": items}}
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -168,7 +168,7 @@ def read_in(tmp_path, items):
         stored, shown, words, lines = [], [], [], []
         for request_id in refresh(ws, store, cfg, "s", NOW).new:
             record = store.read().get("source", store.read().get("request", request_id).data["source"])
-            stored.append((ws.sources_dir / f"{record.data['content_hash']}.txt").read_text())
+            stored.append((ws.sources_dir / f"{record.data['content_hash']}.txt").read_text(encoding="utf-8"))
             packet = build(ws, store, cfg, request_id, NOW.date())
             for word, line in new_terms.unknown_words(store, cfg, f"{packet.raw_input}\n{packet.note}"):
                 words.append(word)
@@ -234,7 +234,7 @@ def test_a_pasted_page_of_markup_is_kept_as_text(tmp_path):
     try:
         handed = hand_in(ws, store, pasted=MARKUP.format("Words &amp; more"), now=NOW)
         source = store.read().get("source", handed.source)
-        assert (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text() == "Words & more"
+        assert (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8") == "Words & more"
     finally:
         store.close()
 
@@ -252,7 +252,11 @@ def test_text_saved_before_markup_was_converted_is_not_handed_in_again_as_a_chan
         again = refresh(ws, store, cfg, "s", NOW + timedelta(hours=1))
         assert again.new == [] and again.changed == []
         snapshot = store.read().list("snapshot")[0]
-        assert (ws.sources_dir / f"{snapshot.data['content_hash']}.txt").read_text().endswith("Your claim was received")
+        assert (
+            (ws.sources_dir / f"{snapshot.data['content_hash']}.txt")
+            .read_text(encoding="utf-8")
+            .endswith("Your claim was received")
+        )
         quiet = refresh(ws, store, cfg, "s", NOW + timedelta(hours=2))
         assert quiet.new == [] and quiet.changed == []
     finally:

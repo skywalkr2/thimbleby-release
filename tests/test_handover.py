@@ -11,10 +11,10 @@ from tests.conftest import DEMO_B, lock_with_a_key
 
 
 def set_folder(ws, folder):
-    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text()) or {}
+    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text(encoding="utf-8")) or {}
     storage["sync"] = {"folder": str(folder), "lease_stale_after_minutes": 10}
     lock_with_a_key(ws, storage)
-    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
+    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage), encoding="utf-8")
     return load_config(ws.config_dir, env={})
 
 
@@ -112,14 +112,16 @@ def test_a_synced_folder_never_says_where_this_computers_updates_come_from(two, 
     open_workspace(a, cfg_a)
     change(a, cfg_a, "Harbor Survey")
     (a.config_dir / "updates.yaml").unlink(missing_ok=True)
-    (a.config_dir / name).write_text("version: 1\nfeed_address: 'https:" + "//elsewhere.example.com/list'\n")
+    (a.config_dir / name).write_text(
+        "version: 1\nfeed_address: 'https:" + "//elsewhere.example.com/list'\n", encoding="utf-8"
+    )
     write(a, cfg_a)
     release(a, cfg_a)
     assert list(folder.rglob(name))  # it is in the folder
     mine = "version: 1\ncheck: false\n"
-    (b.config_dir / "updates.yaml").write_text(mine)
+    (b.config_dir / "updates.yaml").write_text(mine, encoding="utf-8")
     assert open_workspace(b, cfg_b).action == "loaded"
-    assert (b.config_dir / "updates.yaml").read_text() == mine
+    assert (b.config_dir / "updates.yaml").read_text(encoding="utf-8") == mine
     assert [p.name for p in b.config_dir.iterdir() if p.name.casefold() == "updates.yaml"] == ["updates.yaml"]
 
 
@@ -180,9 +182,9 @@ def test_conflict_copies_are_shown_and_never_loaded(two):
     open_workspace(a, cfg_a)
     write(a, cfg_a)
     release(a, cfg_a)
-    (folder / ".cockpit" / "export" / "ledger (1).jsonl").write_text("{}\n")
-    (folder / "Harbor Survey" / "project-LAPTOP.yaml").write_text("name: other\n")
-    (folder / "Harbor Survey" / "my own notes.md").write_text("mine\n")
+    (folder / ".cockpit" / "export" / "ledger (1).jsonl").write_text("{}\n", encoding="utf-8")
+    (folder / "Harbor Survey" / "project-LAPTOP.yaml").write_text("name: other\n", encoding="utf-8")
+    (folder / "Harbor Survey" / "my own notes.md").write_text("mine\n", encoding="utf-8")
     found = conflict_copies(folder)
     assert ".cockpit/export/ledger (1).jsonl" in found and "Harbor Survey/project-LAPTOP.yaml" in found
     assert "Harbor Survey/my own notes.md" not in found

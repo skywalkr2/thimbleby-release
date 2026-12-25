@@ -42,7 +42,7 @@ class Mac:
         self.app, self.new = self.root / "Thimbleby.app", self.root / ".Thimbleby.app.new"
         for bundle, marker in ((self.app, "old"), (self.new, "new")):
             (bundle / "Contents" / "MacOS").mkdir(parents=True)
-            (bundle / "marker").write_text(marker)
+            (bundle / "marker").write_text(marker, encoding="utf-8")
             (bundle / "Contents" / "current").symlink_to("MacOS")
         self.old = self.root / ".Thimbleby.app.old"
         self.result, self.log, self.calls = tmp_path / "result.json", tmp_path / "hand-over.log", tmp_path / "calls"
@@ -50,7 +50,7 @@ class Mac:
         self.tools = tmp_path / "tools"
         self.tools.mkdir()
         for name, text in (("ps", PS), ("mv", MV)):
-            (self.tools / name).write_text(text)
+            (self.tools / name).write_text(text, encoding="utf-8")
             (self.tools / name).chmod(0o755)
         self.mv_fails = 0
 
@@ -65,7 +65,8 @@ class Mac:
         start = program if runs else ":"
         path.write_text(
             f'#!/bin/sh\necho "$(cat "{self.app}/marker")" >> "{self.calls}"\n'
-            f'if [ "$(cat "{self.app}/marker")" = new ]; then\n{reply}\n{start}\nfi\n'
+            f'if [ "$(cat "{self.app}/marker")" = new ]; then\n{reply}\n{start}\nfi\n',
+            encoding="utf-8",
         )
         return path
 
@@ -76,7 +77,7 @@ class Mac:
             pid = done.pid
         # What the app checked when it staged the new version: the script holds the new app to it.
         sums, files, links = app_update.tree_facts(self.new)
-        self.sums.write_text(sums)
+        self.sums.write_text(sums, encoding="utf-8")
         return Hand(
             pid=pid,
             app=str(self.app),
@@ -96,7 +97,7 @@ class Mac:
 
     def run(self, hand: Hand) -> int:
         script = self.root / "hand-over.sh"
-        script.write_text(mac_script(hand))
+        script.write_text(mac_script(hand), encoding="utf-8")
         env = {
             **os.environ,
             "PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}",
@@ -106,10 +107,10 @@ class Mac:
         return subprocess.run(["/bin/sh", str(script)], check=False, timeout=120, env=env).returncode
 
     def result_json(self):
-        return json.loads(self.result.read_text()) if self.result.exists() else None
+        return json.loads(self.result.read_text(encoding="utf-8")) if self.result.exists() else None
 
     def opened(self):
-        return self.calls.read_text().split() if self.calls.exists() else []
+        return self.calls.read_text(encoding="utf-8").split() if self.calls.exists() else []
 
 
 @pytest.fixture
@@ -123,7 +124,7 @@ def failed(reason: str, restore: bool) -> dict:
 
 def test_a_new_version_that_answers_replaces_the_old_one_and_the_old_one_is_removed(mac):
     assert mac.run(mac.hand(answers=True)) == 0
-    assert (mac.app / "marker").read_text() == "new"
+    assert (mac.app / "marker").read_text(encoding="utf-8") == "new"
     assert not mac.old.exists() and not mac.new.exists()
     assert mac.opened() == ["new"]
     # What the new version wrote; the script adds nothing.
@@ -132,7 +133,7 @@ def test_a_new_version_that_answers_replaces_the_old_one_and_the_old_one_is_remo
 
 def test_a_new_version_that_does_not_answer_is_replaced_by_the_old_one_and_the_work_is_to_be_put_back(mac):
     assert mac.run(mac.hand(answers=False)) == 1
-    assert (mac.app / "marker").read_text() == "old"
+    assert (mac.app / "marker").read_text(encoding="utf-8") == "old"
     assert not mac.old.exists() and not Path(f"{mac.app}.failed").exists()
     assert mac.result_json() == failed("no_answer", True)
     assert mac.opened() == ["new", "old"]  # the old version is opened again to show the failed-update screen
@@ -145,7 +146,9 @@ def test_an_app_that_does_not_close_in_time_leaves_everything_as_it_was(mac):
     finally:
         running.kill()
         running.wait()
-    assert (mac.app / "marker").read_text() == "old" and (mac.new / "marker").read_text() == "new"
+    assert (mac.app / "marker").read_text(encoding="utf-8") == "old" and (mac.new / "marker").read_text(
+        encoding="utf-8"
+    ) == "new"
     assert mac.result_json() == failed("close", False)
     assert mac.opened() == []  # the old app is still the one running
 
@@ -153,14 +156,16 @@ def test_an_app_that_does_not_close_in_time_leaves_everything_as_it_was(mac):
 def test_an_installed_app_that_cannot_be_moved_aside_is_opened_again_untouched(mac):
     mac.mv_fails = 1  # the first move, of the installed app, is refused
     assert mac.run(mac.hand()) == 1
-    assert (mac.app / "marker").read_text() == "old" and (mac.new / "marker").read_text() == "new"
+    assert (mac.app / "marker").read_text(encoding="utf-8") == "old" and (mac.new / "marker").read_text(
+        encoding="utf-8"
+    ) == "new"
     assert mac.result_json() == failed("install", False)
 
 
 def test_a_new_app_that_cannot_be_put_in_place_brings_the_old_one_back(mac):
     mac.mv_fails = 2  # the second move, of the new app into place, is refused
     assert mac.run(mac.hand()) == 1
-    assert (mac.app / "marker").read_text() == "old" and not mac.old.exists()
+    assert (mac.app / "marker").read_text(encoding="utf-8") == "old" and not mac.old.exists()
     assert mac.result_json() == failed("install", False)
     assert mac.opened() == ["old"]
 
@@ -169,11 +174,11 @@ def test_a_new_app_that_cannot_be_put_in_place_brings_the_old_one_back(mac):
 
 
 def swap_a_file(mac):
-    (mac.new / "marker").write_text("someone else's program")
+    (mac.new / "marker").write_text("someone else's program", encoding="utf-8")
 
 
 def add_a_file(mac):
-    (mac.new / "Contents" / "MacOS" / "extra").write_text("not in the disk image")
+    (mac.new / "Contents" / "MacOS" / "extra").write_text("not in the disk image", encoding="utf-8")
 
 
 def turn_a_link(mac):
@@ -198,10 +203,10 @@ def test_a_new_app_changed_after_it_was_checked_is_never_put_in_place_and_nothin
     hand = mac.hand()
     change(mac)
     assert mac.run(hand) == 1
-    assert (mac.app / "marker").read_text() == "old" and not mac.old.exists()
+    assert (mac.app / "marker").read_text(encoding="utf-8") == "old" and not mac.old.exists()
     assert mac.result_json() == failed("mismatch", False)  # the work was never touched, so nothing is put back
     assert mac.opened() == ["old"]  # only the installed version was ever opened
-    assert "not the one that was checked" in mac.log.read_text()
+    assert "not the one that was checked" in mac.log.read_text(encoding="utf-8")
 
 
 def test_the_script_is_never_written_without_what_it_checks_the_new_app_against(mac):
@@ -215,7 +220,7 @@ def test_the_script_is_never_written_without_what_it_checks_the_new_app_against(
 
 
 def test_a_result_left_by_an_earlier_try_never_passes_for_this_ones(mac):
-    mac.result.write_text('{"status":"ok"}')  # the new version never wrote this time
+    mac.result.write_text('{"status":"ok"}', encoding="utf-8")  # the new version never wrote this time
     assert mac.run(mac.hand(answers=False)) == 1
     assert mac.result_json()["status"] == "failed"
 
@@ -224,18 +229,18 @@ def test_an_answer_without_this_attempts_id_is_no_answer(mac):
     """An `ok` that another attempt, or another version, wrote while this script waits never ends the update as done."""
     hand = mac.hand(answers=True, answer_wait=2)
     opener = mac.root / "open.sh"
-    opener.write_text(opener.read_text().replace(ATTEMPT, "0000another"))
+    opener.write_text(opener.read_text(encoding="utf-8").replace(ATTEMPT, "0000another"), encoding="utf-8")
     assert mac.run(hand) == 1
-    assert (mac.app / "marker").read_text() == "old"
+    assert (mac.app / "marker").read_text(encoding="utf-8") == "old"
     assert mac.result_json() == failed("no_answer", True)
 
 
 def test_a_version_that_is_not_the_one_expected_is_put_back_at_once_with_its_own_reason(mac):
     assert mac.run(mac.hand(answers="wrong", answer_wait=60)) == 1  # at once: nowhere near the minute's wait
-    assert (mac.app / "marker").read_text() == "old" and not mac.old.exists()
+    assert (mac.app / "marker").read_text(encoding="utf-8") == "old" and not mac.old.exists()
     assert mac.result_json() == failed("wrong_version", True)
     assert mac.opened() == ["new", "old"]
-    assert "not the one expected" in mac.log.read_text()
+    assert "not the one expected" in mac.log.read_text(encoding="utf-8")
 
 
 # ---- the new version is stopped by its own path, read as text (H5-28, H4) --------------------------------------------
@@ -243,7 +248,7 @@ def test_a_version_that_is_not_the_one_expected_is_put_back_at_once_with_its_own
 
 def running(pid: int) -> bool:
     try:
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
     except OSError:
         return False
     return state != "Z"
@@ -262,21 +267,21 @@ def test_a_new_version_in_a_folder_with_brackets_is_stopped_before_the_old_one_i
     bystander = subprocess.Popen([str(other.app / "Contents" / "MacOS" / "Thimbleby"), "300"])
     try:
         assert mac.run(mac.hand(answers=False, runs=True)) == 1
-        started = int((mac.root / "pid").read_text())
+        started = int((mac.root / "pid").read_text(encoding="utf-8"))
         assert not running(started)  # the new version was stopped
         assert bystander.poll() is None  # and nothing else was
     finally:
         bystander.kill()
         bystander.wait()
-    assert (mac.app / "marker").read_text() == "old" and not mac.old.exists()
+    assert (mac.app / "marker").read_text(encoding="utf-8") == "old" and not mac.old.exists()
     assert mac.result_json() == failed("no_answer", True)
-    log = mac.log.read_text()
+    log = mac.log.read_text(encoding="utf-8")
     assert "still running" not in log and "pgrep" not in mac_script(mac.hand())
 
 
 def test_the_script_names_what_it_did_in_its_log(mac):
     mac.run(mac.hand(answers=False))
-    log = mac.log.read_text()
+    log = mac.log.read_text(encoding="utf-8")
     assert "waiting for the app to close" in log and "did not answer" in log and "putting the old one back" in log
 
 

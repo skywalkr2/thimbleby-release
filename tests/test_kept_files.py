@@ -174,7 +174,10 @@ def test_the_mark_is_the_systems_own_on_windows_and_on_the_mac(tmp_path):
     path.write_bytes(PNG)
     assert kept_files.mark_from_internet(path, "win32") is True
     # Elsewhere the stream's name is an ordinary file's, which is what this test can read.
-    assert (tmp_path / "report.pdf:Zone.Identifier").read_text().splitlines() == ["[ZoneTransfer]", "ZoneId=3"]
+    assert (tmp_path / "report.pdf:Zone.Identifier").read_text(encoding="utf-8").splitlines() == [
+        "[ZoneTransfer]",
+        "ZoneId=3",
+    ]
     ran = []
 
     def run(command, **_):

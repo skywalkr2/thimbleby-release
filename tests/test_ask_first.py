@@ -962,7 +962,9 @@ def test_a_workspace_that_still_holds_the_days_limit_and_its_file_opens_and_asks
     held.setdefault("attention", {})["new_questions_per_day"] = 3
     path.write_text(yaml.safe_dump(held), encoding="utf-8")
     ws.private_dir.mkdir(parents=True, exist_ok=True)
-    (ws.private_dir / "questions-shown.json").write_text('{"shown":{"0":["2026-12-22",true]},"all":""}')
+    (ws.private_dir / "questions-shown.json").write_text(
+        '{"shown":{"0":["2026-12-22",true]},"all":""}', encoding="utf-8"
+    )
     cfg = ws.config(env={})
     assert "steward.attention.new_questions_per_day" in cfg.retired
     assert not hasattr(cfg.steward.attention, "new_questions_per_day")

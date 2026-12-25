@@ -113,7 +113,8 @@ def test_the_reason_reaches_today_while_a_folder_for_backups_is_healthy(locked, 
     folder.mkdir()
     path = locked.config_dir / "storage.yaml"
     path.write_text(
-        set_key(path.read_text(encoding="utf-8"), ["backups", "targets"], [{"path": str(folder), "label": ""}])
+        set_key(path.read_text(encoding="utf-8"), ["backups", "targets"], [{"path": str(folder), "label": ""}]),
+        encoding="utf-8",
     )
     cfg = locked.config(env={})
     made = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
@@ -134,7 +135,8 @@ def test_a_good_copy_in_the_folder_after_the_settings_read_again_clears_the_reas
     folder.mkdir()
     path = locked.config_dir / "storage.yaml"
     path.write_text(
-        set_key(path.read_text(encoding="utf-8"), ["backups", "targets"], [{"path": str(folder), "label": ""}])
+        set_key(path.read_text(encoding="utf-8"), ["backups", "targets"], [{"path": str(folder), "label": ""}]),
+        encoding="utf-8",
     )
     good = (locked.config_dir / "ai.yaml").read_text(encoding="utf-8")
     break_an_unrelated_file(locked)
@@ -165,7 +167,8 @@ def test_with_two_places_a_newer_good_copy_at_either_clears_the_reason_and_the_o
             path.read_text(encoding="utf-8"),
             ["backups", "targets"],
             [{"path": str(one), "label": "One"}, {"path": str(two), "label": "Two"}],
-        )
+        ),
+        encoding="utf-8",
     )
     cfg = locked.config(env={})
     backup.run_backup(locked, cfg, datetime(2026, 12, 10, 9, 0, tzinfo=UTC))

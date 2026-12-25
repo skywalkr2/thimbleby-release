@@ -232,7 +232,7 @@ def test_an_error_in_the_worker_is_kept_without_a_traceback_and_the_file_keeps_o
     assert client.post("/api/handin", json={"note": "hello", "pasted": ""}).status_code == 200
     monkeypatch.setattr("engine.worker.process", broken)
     worker.run_pending()
-    kept = (ws.private_dir / problems.FILE).read_text().splitlines()
+    kept = (ws.private_dir / problems.FILE).read_text(encoding="utf-8").splitlines()
     assert len(kept) == 1
     row = json.loads(kept[0])
     assert row["type"] == "ValueError" and row["where"] == "processing a request"
@@ -242,7 +242,7 @@ def test_an_error_in_the_worker_is_kept_without_a_traceback_and_the_file_keeps_o
     tiny = ws.config(env={}, flags={"ui.feedback_problem_max": 1})
     for n in range(8):
         problems.note(ws, store, tiny, f"place {n}", RuntimeError(f"error {n}"), now=NOW + timedelta(minutes=n))
-    lines = [json.loads(x) for x in (ws.private_dir / problems.FILE).read_text().splitlines()]
+    lines = [json.loads(x) for x in (ws.private_dir / problems.FILE).read_text(encoding="utf-8").splitlines()]
     assert [x["where"] for x in lines] == [f"place {n}" for n in range(3, 8)]  # five times the most
 
 

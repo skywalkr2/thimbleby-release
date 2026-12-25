@@ -138,7 +138,7 @@ def test_a_mailbox_added_with_a_service_gets_its_server_filled_in_and_its_passwo
     assert source.settings.get("port", 993) == service.imap_port
     assert source.settings["sent_folder"] == service.sent_folder
     kept = ws.private_dir / "keys" / secret_name("source", source.id, "password")
-    assert kept.read_text().strip() == TYPED
+    assert kept.read_text(encoding="utf-8").strip() == TYPED
     assert source.settings["password"] == f"file:{kept.resolve()}"
     assert everywhere_but_the_keys(ws, TYPED) == []
     assert TYPED not in c.get(f"{api}/settings").text

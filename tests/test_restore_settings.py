@@ -32,11 +32,11 @@ def copied(tmp_path, *, locked=False, **files):
     offsite = tmp_path / "offsite"
     offsite.mkdir()
     (ws.root / "texts").mkdir(exist_ok=True)
-    (ws.root / "texts" / "note.md").write_text("kept text\n")
+    (ws.root / "texts" / "note.md").write_text("kept text\n", encoding="utf-8")
     flags: dict = {"storage.backups.targets": [{"path": str(offsite), "label": "test"}]}
     if locked:
         key = tmp_path / "backup.key"
-        key.write_text(SECRET + "\n")
+        key.write_text(SECRET + "\n", encoding="utf-8")
         flags["storage.backups.encrypt"] = f"file:{key}"
     cfg = ws.config(env={}, flags=flags)
     for name, body in files.items():
@@ -52,7 +52,7 @@ def test_a_copy_with_a_setting_this_version_does_not_know_is_restored_whole_with
     ws, _cfg, copy = copied(tmp_path, locked=locked, ui=body)
     done = restore_backup(copy, tmp_path / "back", SECRET if locked else None)
     assert counts(done.workspace.db_path) == counts(ws.db_path)
-    assert (done.workspace.root / "texts" / "note.md").read_text() == "kept text\n"
+    assert (done.workspace.root / "texts" / "note.md").read_text(encoding="utf-8") == "kept text\n"
     assert done.note == (
         "The settings in ui.yaml can't be used (surprise), so they are at their defaults and the file is kept as "
         "ui.yaml.set-aside."
@@ -106,7 +106,7 @@ def test_a_backup_whose_settings_cannot_be_used_is_kept_and_today_says_so_until_
     [(state, why)] = line()
     assert state == "settings" and why == "ui.yaml (surprise)"
     assert backup.state(ws, cfg, NOW).problem == "settings"
-    (ws.config_dir / "ui.yaml").write_text("version: 1\n")
+    (ws.config_dir / "ui.yaml").write_text("version: 1\n", encoding="utf-8")
     run_everywhere(ws, cfg, NOW + timedelta(minutes=5))
     assert line() == []
 
@@ -117,7 +117,9 @@ def test_an_encrypted_copys_files_can_be_opened_without_making_a_workspace_of_th
     into = tmp_path / "opened"
     assert main(["restore", "--backup", str(copy), str(into), "--key", "env:BACKUP_KEY", "--files-only"]) == 0
     assert "Opened" in capsys.readouterr().out
-    assert (into / "texts" / "note.md").read_text() == "kept text\n" and (into / "thimbleby.db").is_file()
+    assert (into / "texts" / "note.md").read_text(encoding="utf-8") == "kept text\n" and (
+        into / "thimbleby.db"
+    ).is_file()
     before = sorted(p.name for p in into.iterdir())
     with pytest.raises(RestoreError, match="isn't empty"):
         open_files(copy, into, SECRET)

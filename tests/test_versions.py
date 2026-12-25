@@ -182,7 +182,7 @@ def folder(tmp_path):
 def save(root, name, text, age=0):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     stamp = 1_900_000_000 + age
     os.utime(path, (stamp, stamp))
 
@@ -234,7 +234,7 @@ def test_owner_sequence_closes_older_copies_and_names_what_the_current_one_repla
 
 def _text(ws, source):
     return (
-        (ws.root / "sources" / source["content_hash"]).read_text()
+        (ws.root / "sources" / source["content_hash"]).read_text(encoding="utf-8")
         if False
         else __import__("engine.watch", fromlist=["x"])._read_text(ws, source["content_hash"])
     )

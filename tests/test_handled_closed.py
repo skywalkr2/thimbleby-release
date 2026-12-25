@@ -111,8 +111,8 @@ def test_the_api_lists_nothing_older_than_the_keep_days_and_says_how_long_mail_i
 def test_the_keep_days_setting_refuses_zero(tmp_path):
     ws, cfg, store = make(tmp_path, [promo("sale-a", SHOP_LIST, 1)])
     store.close()
-    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({**current, "handled_keep_days": 0}))
+    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({**current, "handled_keep_days": 0}), encoding="utf-8")
     with pytest.raises(Exception, match="handled_keep_days"):
         load_config(ws.config_dir, env={})
 
@@ -153,9 +153,9 @@ def test_a_change_a_rule_closed_is_a_row_with_its_rule_its_reason_and_its_kind_o
 def test_a_close_says_what_kind_of_item_its_source_reads_and_the_list_narrows_by_it(tmp_path, connector, item):
     ws, cfg, store, request = closed_by_a_rule(tmp_path)
     store.close()
-    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     current["sources"] = [{**current["sources"][0], "connector": connector, "settings": {}}]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
     client, api = client_for(ws, load_config(ws.config_dir, env={}))
     assert [r["item"] for r in closed_rows(closed_view(client, api))] == [item]
     assert [r["item"] for r in closed_rows(closed_view(client, api, item=item))] == [item]
@@ -255,9 +255,9 @@ def test_the_set_aside_tab_lists_both_a_set_aside_mail_and_a_file_a_rule_closed_
         sorting="rules",  # the built-in rules set the sale mail aside only when the person chose no assistant sorting
     )
     store.close()
-    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     current["sources"] = [{**current["sources"][0], "connector": "folder", "settings": {}}]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
     client, api = client_for(ws, load_config(ws.config_dir, env={}))
     body = closed_view(client, api)
     rows = [i for g in body["groups"] for i in g["items"]]

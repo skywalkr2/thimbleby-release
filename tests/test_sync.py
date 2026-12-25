@@ -73,7 +73,7 @@ def workspace(tmp_path, name="ws", folder=None, fixture=FIXTURE):
     ws = init_workspace(tmp_path / name, template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "p14"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(fixture)
+    (plugin / "fixture.py").write_text(fixture, encoding="utf-8")
     manifest = {
         "name": "p14",
         "version": "0.1.0",
@@ -83,15 +83,15 @@ def workspace(tmp_path, name="ws", folder=None, fixture=FIXTURE):
         "config_schema": "fixture:Config",
         "provides": {"record_types": ["p14/section", "p14/rules"], "ops": ["p14/add-section", "p14/rename-section"]},
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p14"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     if folder is not None:
-        storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text())
+        storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text(encoding="utf-8"))
         storage["sync"] = {"folder": str(folder)}
         lock_with_a_key(ws, storage)
-        (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
+        (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -169,20 +169,20 @@ def test_the_folder_reads_one_folder_per_project_nested(env):
     result = write(env)
     book_dir = folder / "Lake Ferries" / "One More- Aboard-"
     assert (folder / "Lake Ferries" / "project.yaml").is_file() and (book_dir / "project.yaml").is_file()
-    page = (book_dir / "plan" / "sections" / "03-the-crossing.md").read_text()
+    page = (book_dir / "plan" / "sections" / "03-the-crossing.md").read_text(encoding="utf-8")
     front, _, body = page.partition("---\n\n")
     assert front.startswith("---\n") and f"id: {section.id}" in front and "slug: the-crossing" in front
     assert "body:" not in front and body == TEXT
     history = book_dir / "plan" / "sections" / ".versions" / "03-the-crossing"
-    assert (history / "v1.md").read_text() == TEXT
-    listed = yaml.safe_load((history / "versions.yaml").read_text())
+    assert (history / "v1.md").read_text(encoding="utf-8") == TEXT
+    listed = yaml.safe_load((history / "versions.yaml").read_text(encoding="utf-8"))
     assert listed[0]["number"] == 1 and listed[0]["status"] == "accepted" and listed[0]["words"]["person"] > 0
-    assert yaml.safe_load((book_dir / "plan" / "rules.yaml").read_text())["rules"] == ["Past tense."]
+    assert yaml.safe_load((book_dir / "plan" / "rules.yaml").read_text(encoding="utf-8"))["rules"] == ["Past tense."]
     person = store.read().list("person")[0]
     assert (folder / "_workspace" / "people" / f"{person.data['full_name']}.yaml").is_file()
     assert (folder / ".cockpit" / "export" / "ledger.jsonl").is_file()
     assert (folder / ".cockpit" / "config" / "workspace.yaml").is_file()
-    manifest = json.loads((folder / ".cockpit" / "manifest.json").read_text())
+    manifest = json.loads((folder / ".cockpit" / "manifest.json").read_text(encoding="utf-8"))
     assert set(result.written) <= set(manifest) and not result.changed_outside
     assert not list(folder.rglob("*.thimbleby-tmp"))
 
@@ -210,11 +210,11 @@ def test_a_file_changed_outside_is_never_overwritten(env):
     _, book, section = series_and_book(env)
     write(env)
     page = folder / "Lake Ferries" / "One More- Aboard-" / "plan" / "sections" / "03-the-crossing.md"
-    page.write_text(page.read_text() + "\nAdded in another editor.\n")
+    page.write_text(page.read_text(encoding="utf-8") + "\nAdded in another editor.\n", encoding="utf-8")
     ref = {"kind": section.kind, "id": section.id}
     apply(env, [{"op": "text.edit", "record": ref, "field": "body", "text": "Rewritten here.\n"}])
     result = write(env)
-    assert "Added in another editor." in page.read_text()
+    assert "Added in another editor." in page.read_text(encoding="utf-8")
     assert any(r.endswith("03-the-crossing.md") for r in result.changed_outside)
     assert any(r.endswith("v2.md") for r in result.written)
 
@@ -232,15 +232,15 @@ def test_an_edit_between_the_check_and_the_write_is_kept(env, monkeypatch):
     page = _section_page(folder)
     ref = {"kind": section.kind, "id": section.id}
     apply(env, [{"op": "text.edit", "record": ref, "field": "body", "text": "Rewritten here.\n"}])
-    original = page.read_text()
+    original = page.read_text(encoding="utf-8")
 
     def edit_now(path):
         if path == page:
-            page.write_text(original + "\nAdded while the pass ran.\n")
+            page.write_text(original + "\nAdded while the pass ran.\n", encoding="utf-8")
 
     monkeypatch.setattr(sync, "_before_replace", edit_now)
     result = write(env)
-    assert "Added while the pass ran." in page.read_text()
+    assert "Added while the pass ran." in page.read_text(encoding="utf-8")
     assert any(r.endswith("03-the-crossing.md") for r in result.changed_outside)
     assert not any(r.endswith("03-the-crossing.md") for r in result.written)
     assert not list(page.parent.glob("*.thimbleby-tmp"))

@@ -387,14 +387,14 @@ def test_this_weeks_draft_leaves_last_weeks_final_minutes_open_and_their_edits_r
     assert [len(first.new), len(draft.new), len(edited.changed)] == [3, 1, 1]
     assert closed(store, [*first.new, *draft.new, *edited.changed]) == [None] * 5
     told = store.read().get("source", store.read().get("request", draft.new[0]).data["source"])
-    assert "replaces" not in (ws.sources_dir / f"{told.data['content_hash']}.txt").read_text()
+    assert "replaces" not in (ws.sources_dir / f"{told.data['content_hash']}.txt").read_text(encoding="utf-8")
     assert version_questions(store) == []
 
 
 def words_of(ws, store, request_id: str) -> str:
     """What the assistant is given for a request."""
     source = store.read().get("source", store.read().get("request", request_id).data["source"])
-    return (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text()
+    return (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8")
 
 
 DRAFT_12, DRAFT_19 = (f"Minutes/Minutes 2026-01-{day} DRAFT.md" for day in (12, 19))
@@ -430,7 +430,12 @@ def test_two_weeks_of_draft_minutes_and_a_final_one_are_each_read_and_so_is_a_li
 def test_a_draft_that_is_deleted_is_not_said_to_be_an_older_version_of_another_dates_file(office):
     root, ws, store = office
     config = ws.config_dir / "watch.yaml"
-    config.write_text(config.read_text().replace("first_run: baseline", "first_run: baseline\n  report_removed: true"))
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            "first_run: baseline", "first_run: baseline\n  report_removed: true"
+        ),
+        encoding="utf-8",
+    )
     others = [f"Other {n}.md" for n in range(4)]
     for age, key in enumerate((*others, DRAFT_12, FINAL_26), start=2):
         put(root, key, key.encode(), age)

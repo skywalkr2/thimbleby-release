@@ -19,7 +19,7 @@ V2 = [{"key": "a", "title": "Plan", "text": "Version two\nLunch at one."}]
 
 def read_as(ws, store, items, made, at):
     store.close()
-    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     current["sources"] = [
         {
             "id": "s",
@@ -29,7 +29,7 @@ def read_as(ws, store, items, made, at):
             "settings": {"items": items, "generated_at": made.isoformat()},
         }
     ]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     return store, refresh(ws, store, cfg, "s", at), cfg
@@ -59,11 +59,11 @@ def _reader(ws, store):
 
     def read(items, at):
         holder["store"].close()
-        current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+        current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
         current["sources"] = [
             {"id": "s", "connector": "fake", "label": "Board", "first_run": "all", "settings": {"items": items}}
         ]
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
         fresh = load_config(ws.config_dir, env={})
         holder["store"] = Store(ws.db_path, cfg=fresh)
         return refresh(ws, holder["store"], fresh, "s", at)

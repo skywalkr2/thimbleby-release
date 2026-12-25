@@ -170,13 +170,13 @@ def test_the_rule_reads_every_threshold_from_the_settings(env):
 def test_the_old_nudge_setting_is_read_as_the_question_wait(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ui.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["followups"].pop("question_after_days")
     data["today"]["nudge_after_days"] = 9
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     assert load_config(ws.config_dir, env={}).ui.followups.question_after_days == 9
     data["followups"]["question_after_days"] = 2  # the new name wins when both are set
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     assert load_config(ws.config_dir, env={}).ui.followups.question_after_days == 2
 
 

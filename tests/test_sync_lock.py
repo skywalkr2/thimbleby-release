@@ -84,8 +84,10 @@ def test_a_folder_locked_with_another_key_is_refused_and_nothing_is_written(env,
     wrong = ws.config_dir / "storage.yaml"
     import yaml
 
-    storage = yaml.safe_load(wrong.read_text())
-    wrong.write_text(yaml.safe_dump(lock_with_a_key(ws, storage, key="another made-up key", name="other-key")))
+    storage = yaml.safe_load(wrong.read_text(encoding="utf-8"))
+    wrong.write_text(
+        yaml.safe_dump(lock_with_a_key(ws, storage, key="another made-up key", name="other-key")), encoding="utf-8"
+    )
     other = load_config(ws.config_dir, env={})
     assert "another backup key" in folder_problem(ws, other)
     with pytest.raises(ValueError, match="another backup key"):
@@ -104,9 +106,9 @@ def test_no_key_is_refused_with_a_plain_reason_and_nothing_is_written(tmp_path):
     try:
         import yaml
 
-        storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text())
+        storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text(encoding="utf-8"))
         storage["backups"].pop("encrypt")
-        (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
+        (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage), encoding="utf-8")
         bare = load_config(ws.config_dir, env={})
         assert "backup key" in folder_problem(ws, bare)
         with pytest.raises(ValueError, match="backup key"):
@@ -144,7 +146,7 @@ def test_an_old_plain_folder_is_converted_on_the_first_write_with_a_key(env, mon
     assert all(
         NOTE.encode() not in p.read_bytes() for rel, p in every_file(folder).items() if rel.startswith(".cockpit/")
     )
-    manifest = json.loads((folder / ".cockpit" / "manifest.json").read_text())
+    manifest = json.loads((folder / ".cockpit" / "manifest.json").read_text(encoding="utf-8"))
     export = ".cockpit/export/project.json"
     assert manifest[export] == hashlib.sha256((folder / export).read_bytes()).hexdigest()
 
@@ -173,9 +175,9 @@ def test_a_file_that_does_not_open_stops_the_take_over_with_nothing_loaded(two):
     # A different sealed file put in its place, with the manifest made to match, as a damaged copy would be.
     swap = folder / ".cockpit" / "export" / "project.json"
     swap.write_bytes((folder / ".cockpit" / "export" / "ledger.jsonl").read_bytes())
-    manifest = json.loads((folder / ".cockpit" / "manifest.json").read_text())
+    manifest = json.loads((folder / ".cockpit" / "manifest.json").read_text(encoding="utf-8"))
     manifest[".cockpit/export/project.json"] = hashlib.sha256(swap.read_bytes()).hexdigest()
-    (folder / ".cockpit" / "manifest.json").write_text(json.dumps(manifest))
+    (folder / ".cockpit" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     before = b.db_path.read_bytes() if b.db_path.exists() else None
     with pytest.raises(Refused, match="nothing was loaded|Nothing was loaded"):
         open_workspace(b, cfg_b)
@@ -207,7 +209,7 @@ def test_restoring_refuses_names_that_are_not_what_the_app_keeps_before_writing(
     root = tmp_path / "ws"
     root.mkdir()
     made = tmp_path / "made.txt"
-    made.write_text("text")
+    made.write_text("text", encoding="utf-8")
     digest = hashlib.sha256(made.read_bytes()).hexdigest()
     for sources in ({"../escape.txt": made}, {"/tmp/escape.txt": made}, {"notes.txt": made}, {f"{digest}.md": made}):
         with pytest.raises(ValueError, match="source text"):
@@ -216,7 +218,7 @@ def test_restoring_refuses_names_that_are_not_what_the_app_keeps_before_writing(
         restore_bytes(root, {"../escape": made}, {})
     assert list(root.iterdir()) == [] and not (tmp_path / "escape.txt").exists()
     restore_bytes(root, {digest: made}, {f"{digest}.txt": made})
-    assert (root / "sources" / f"{digest}.txt").read_text() == "text"
+    assert (root / "sources" / f"{digest}.txt").read_text(encoding="utf-8") == "text"
 
 
 @pytest.mark.parametrize(
@@ -242,9 +244,9 @@ def test_a_manifest_naming_a_place_outside_is_refused_before_anything_is_written
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_bytes(b"planted")
     manifest_path = folder / ".cockpit" / "manifest.json"
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest[rel] = hashlib.sha256(b"planted").hexdigest()
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     before = sorted(p.relative_to(b.root).as_posix() for p in b.root.rglob("*"))
     with pytest.raises(Refused, match="Nothing was loaded"):
         load_from_folder(b, cfg_b)
@@ -332,7 +334,9 @@ def test_a_to_do_and_a_fact_quoting_a_mail_leave_no_mail_sentence_in_any_readabl
         store.close()
 
 
-def test_an_edit_in_another_program_changes_only_what_was_edited_and_never_the_locked_words(two):  # noqa: F811
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_an_edit_in_another_program_changes_only_what_was_edited_and_never_the_locked_words(two, ending):  # noqa: F811
+    """Whichever way that program ends its lines."""
     from engine import outside
     from engine.handover import open_workspace
     from engine.storage import Store
@@ -342,9 +346,8 @@ def test_an_edit_in_another_program_changes_only_what_was_edited_and_never_the_l
     open_workspace(a, cfg_a)
     write_computer(a, cfg_a)
     [(rel, path)] = [(rel, p) for rel, p in readable(folder).items() if rel.endswith(f"actions/{action}.md")]
-    path.write_text(
-        path.read_text(encoding="utf-8").replace("Send the signed contract", "Send the countersigned contract")
-    )
+    edited = path.read_text(encoding="utf-8").replace("Send the signed contract", "Send the countersigned contract")
+    path.write_bytes(edited.replace("\n", ending).encode("utf-8"))
     store = Store(a.db_path, cfg=cfg_a)
     try:
         assert outside.pick_up(store, a, cfg_a) == [rel]
@@ -367,7 +370,7 @@ def test_an_edit_to_a_field_holding_locked_words_is_refused_in_plain_words(two):
     open_workspace(a, cfg_a)
     write_computer(a, cfg_a)
     [(rel, path)] = [(rel, p) for rel, p in readable(folder).items() if rel.endswith(f"actions/{action}.md")]
-    path.write_text(path.read_text(encoding="utf-8").replace("Asked again", "Asked a third time"))
+    path.write_text(path.read_text(encoding="utf-8").replace("Asked again", "Asked a third time"), encoding="utf-8")
     store = Store(a.db_path, cfg=cfg_a)
     try:
         outside.pick_up(store, a, cfg_a)

@@ -140,7 +140,7 @@ def test_the_date_phrases_and_mappings_are_replaced_by_the_value_set_and_read_as
 
 def test_a_setting_in_the_files_replaces_the_list_and_a_key_left_out_or_null_uses_the_shipped_one(tmp_path):
     (tmp_path / "language.yaml").write_text(
-        "self_words: [ego]\nreported_speech:\n  verbs: [quipped]\nowed_words: null\n"
+        "self_words: [ego]\nreported_speech:\n  verbs: [quipped]\nowed_words: null\n", encoding="utf-8"
     )
     cfg = load_config(tmp_path, env={})
     assert language_words(cfg.language, "self_words") == ["ego"]

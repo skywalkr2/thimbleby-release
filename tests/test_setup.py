@@ -128,7 +128,7 @@ def test_a_synced_folder_that_cannot_be_used_is_refused_when_it_is_chosen_and_on
     with pytest.raises(settings.SettingsError, match="backup key"):  # the folder is locked with it (S-1420)
         choose(str(here), settings.fingerprint(ws.config_dir))
     key = tmp_path / "made-up-backup-key"
-    key.write_text("made-up backup key for tests only")
+    key.write_text("made-up backup key for tests only", encoding="utf-8")
     settings.save(
         ws,
         cfg,
@@ -202,13 +202,13 @@ def test_a_bad_value_or_a_locked_key_writes_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("COCKPIT__UI__DENSITY", "compact")
     ws, cfg, store = make(tmp_path, env={"COCKPIT__UI__DENSITY": "compact"})
     c, api = client(ws, cfg, store)
-    before = (ws.config_dir / "storage.yaml").read_text()
+    before = (ws.config_dir / "storage.yaml").read_text(encoding="utf-8")
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
     bad = c.post(f"{api}/settings", json={"changes": {"storage.backups.keep": 0}, "fingerprint": fingerprint})
     # One setting in the save: the reason alone, said beside the field that was typed in (its screen names it).
     assert bad.status_code == 400 and bad.json()["detail"] == "Use a number that is 1 or more."
     assert bad.headers["X-Cockpit-Field"] == "storage.backups.keep"
-    assert (ws.config_dir / "storage.yaml").read_text() == before
+    assert (ws.config_dir / "storage.yaml").read_text(encoding="utf-8") == before
     locked = c.post(f"{api}/settings", json={"changes": {"ui.density": "comfortable"}, "fingerprint": fingerprint})
     assert locked.status_code == 400 and "set by an environment variable" in locked.json()["detail"]
     server = c.post(f"{api}/settings", json={"changes": {"server.port": 9000}, "fingerprint": fingerprint})
@@ -221,7 +221,7 @@ def test_a_key_goes_back_to_its_default(tmp_path):
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
     done = c.post(f"{api}/settings", json={"reset": ["storage.backups.keep"], "fingerprint": fingerprint}).json()
     assert done["changes"][0]["is_default"]
-    data = yaml.safe_load((ws.config_dir / "storage.yaml").read_text())
+    data = yaml.safe_load((ws.config_dir / "storage.yaml").read_text(encoding="utf-8"))
     assert "keep" not in data["backups"]
 
 
@@ -281,19 +281,19 @@ def test_an_ai_account_keeps_a_pasted_key_on_this_computer(tmp_path):
     }
     done = c.post(f"{api}/ai/accounts", json=account)
     assert done.status_code == 200, done.text
-    ai = (ws.config_dir / "ai.yaml").read_text()
+    ai = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
     assert "not-a-real-key" not in ai
     loaded = load_config(ws.config_dir, env={})
     provider = loaded.ai.providers["my-account"]
     assert provider.auth.startswith("file:") and loaded.ai.tiers["routine"].use == "my-account/small"
     key_file = ws.private_dir / "keys" / "my-account"
-    assert key_file.read_text().strip() == "not-a-real-key"
+    assert key_file.read_text(encoding="utf-8").strip() == "not-a-real-key"
     assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
     twice = c.post(f"{api}/ai/accounts", json={**account, "fingerprint": fingerprint, "key": "another-key"})
     assert twice.status_code == 409
     # The refused second add left the kept key as it was and nothing else behind.
-    assert key_file.read_text().strip() == "not-a-real-key"
+    assert key_file.read_text(encoding="utf-8").strip() == "not-a-real-key"
     assert sorted(p.name for p in key_file.parent.iterdir()) == ["my-account"]
     # Undo posts the values from before: the account goes and the tier gets its old account back.
     undo = {"changes": {}, "reset": [], "fingerprint": fingerprint}
@@ -321,11 +321,11 @@ def test_a_template_already_set_up_counts_as_done(tmp_path):
     from engine import setup, templates
 
     kit = ws.config_dir / "plugins" / "kit.yaml"
-    have = {t["id"] for t in yaml.safe_load(kit.read_text())["types"]}
+    have = {t["id"] for t in yaml.safe_load(kit.read_text(encoding="utf-8"))["types"]}
     expected = {
         t["id"]
         for t in templates.shipped()
-        if {k["id"] for k in yaml.safe_load(t["path"].read_text())["plugins"]["kit"]["types"]} <= have
+        if {k["id"] for k in yaml.safe_load(t["path"].read_text(encoding="utf-8"))["plugins"]["kit"]["types"]} <= have
     }
     assert expected, "the demo workspace sets up a shipped template's item types"
     step = {s.id: s for s in setup.steps(ws, cfg, store)}["template"]
@@ -340,9 +340,9 @@ def test_a_template_not_yet_set_up_is_not_done(tmp_path):
     from engine import setup
 
     kit = ws.config_dir / "plugins" / "kit.yaml"
-    settings = yaml.safe_load(kit.read_text())
+    settings = yaml.safe_load(kit.read_text(encoding="utf-8"))
     settings["types"] = []
-    kit.write_text(yaml.safe_dump(settings))
+    kit.write_text(yaml.safe_dump(settings), encoding="utf-8")
     try:
         assert not {s.id: s for s in setup.steps(ws, cfg, store)}["template"].done
     finally:
@@ -361,9 +361,9 @@ def test_a_plugin_adds_a_setup_step(tmp_path):
     ws, cfg, store = plugin_workspace(tmp_path, code)
     store.close()
     path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(path.read_text())
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     manifest["provides"]["setup_steps"] = ["p18/first-goal"]
-    path.write_text(yaml.safe_dump(manifest))
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     from engine import setup
     from engine.applier import apply_as_person
     from engine.storage import Store
@@ -387,8 +387,10 @@ def test_the_app_restarts_only_when_the_person_asks(tmp_path):
     worker = Worker(ws, store, cfg, Events(), on_restart=lambda: asked.append(True))
     try:
         assert not worker.restart_due() and not worker.needs_restart()
-        text = (ws.config_dir / "storage.yaml").read_text()
-        (ws.config_dir / "storage.yaml").write_text(set_key(text, ["export", "commit"], not cfg.storage.export.commit))
+        text = (ws.config_dir / "storage.yaml").read_text(encoding="utf-8")
+        (ws.config_dir / "storage.yaml").write_text(
+            set_key(text, ["export", "commit"], not cfg.storage.export.commit), encoding="utf-8"
+        )
         assert worker.needs_restart() and not worker.restart_due() and asked == []  # shown, never on its own
         assert worker.restart_for == ["storage.export.commit"]  # and says what waits for it
         worker.request_restart()
@@ -407,10 +409,10 @@ def test_settings_read_while_they_do_not_load_ask_for_no_restart(tmp_path):
     worker = Worker(ws, store, cfg, Events(), on_restart=lambda: None)
     try:
         path = ws.config_dir / "workspace.yaml"
-        good = path.read_text()
-        path.write_text("name: [this does not load\n")
+        good = path.read_text(encoding="utf-8")
+        path.write_text("name: [this does not load\n", encoding="utf-8")
         assert worker.needs_restart() is False and worker.restart_needed is None
-        path.write_text(set_key(good, ["name"], "Changed"))
+        path.write_text(set_key(good, ["name"], "Changed"), encoding="utf-8")
         assert worker.needs_restart() is False and cfg.workspace.name == "Changed"
     finally:
         store.close()
@@ -422,17 +424,19 @@ def test_live_settings_are_taken_in_at_once_and_a_mixed_change_waits(tmp_path):
     ws, cfg, store = make(tmp_path)
     worker = Worker(ws, store, cfg, Events(), on_restart=lambda: None)
     try:
-        text = (ws.config_dir / "workspace.yaml").read_text()
-        (ws.config_dir / "workspace.yaml").write_text(set_key(text, ["name"], "Changed"))
+        text = (ws.config_dir / "workspace.yaml").read_text(encoding="utf-8")
+        (ws.config_dir / "workspace.yaml").write_text(set_key(text, ["name"], "Changed"), encoding="utf-8")
         assert worker.needs_restart() is False and cfg.workspace.name == "Changed"  # in use already
-        ai = (ws.config_dir / "ai.yaml").read_text()
-        (ws.config_dir / "ai.yaml").write_text(set_key(ai, ["budgets", "per_run_usd"], 0.5))
+        ai = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
+        (ws.config_dir / "ai.yaml").write_text(set_key(ai, ["budgets", "per_run_usd"], 0.5), encoding="utf-8")
         assert worker.needs_restart() is False and cfg.ai.budgets.per_run_usd == 0.5
-        text = (ws.config_dir / "workspace.yaml").read_text()
-        storage = (ws.config_dir / "storage.yaml").read_text()
+        text = (ws.config_dir / "workspace.yaml").read_text(encoding="utf-8")
+        storage = (ws.config_dir / "storage.yaml").read_text(encoding="utf-8")
         commit = cfg.storage.export.commit
-        (ws.config_dir / "workspace.yaml").write_text(set_key(text, ["name"], "Again"))
-        (ws.config_dir / "storage.yaml").write_text(set_key(storage, ["export", "commit"], not commit))
+        (ws.config_dir / "workspace.yaml").write_text(set_key(text, ["name"], "Again"), encoding="utf-8")
+        (ws.config_dir / "storage.yaml").write_text(
+            set_key(storage, ["export", "commit"], not commit), encoding="utf-8"
+        )
         # A live key never waits behind another: the name is in use at once, and the key that needs a restart keeps
         # its value and still asks for the restart.
         assert worker.needs_restart() is True
@@ -449,8 +453,8 @@ def test_a_setting_given_on_the_command_line_does_not_make_a_live_change_wait_fo
     cfg = ws.config(env={}, flags={"server.port": 8123})
     worker = Worker(ws, store, cfg, Events(), on_restart=lambda: None)
     try:
-        ai = (ws.config_dir / "ai.yaml").read_text()
-        (ws.config_dir / "ai.yaml").write_text(set_key(ai, ["budgets", "per_run_usd"], 0.5))
+        ai = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
+        (ws.config_dir / "ai.yaml").write_text(set_key(ai, ["budgets", "per_run_usd"], 0.5), encoding="utf-8")
         assert worker.needs_restart() is False and worker.restart_for == []
         assert cfg.ai.budgets.per_run_usd == 0.5  # taken in, as without the option
         assert cfg.server.port == 8123  # and the option still in force
@@ -466,9 +470,9 @@ def test_a_backup_folder_is_taken_in_without_a_restart(tmp_path):
     try:
         folder = tmp_path / "drive"
         folder.mkdir()
-        storage = (ws.config_dir / "storage.yaml").read_text()
+        storage = (ws.config_dir / "storage.yaml").read_text(encoding="utf-8")
         targets = [{"path": str(folder)}]
-        (ws.config_dir / "storage.yaml").write_text(set_key(storage, ["backups", "targets"], targets))
+        (ws.config_dir / "storage.yaml").write_text(set_key(storage, ["backups", "targets"], targets), encoding="utf-8")
         assert worker.needs_restart() is False
         assert [t.path for t in cfg.storage.backups.targets] == [str(folder)]
     finally:
@@ -497,7 +501,9 @@ def test_restart_is_asked_for_and_refused_when_the_app_cant_start_itself(tmp_pat
 @pytest.mark.parametrize("mode", ["hosted"])
 def test_a_hosted_app_never_takes_a_pasted_key_or_lists_folders(tmp_path, mode):
     ws, cfg, store = make(tmp_path)
-    app_host = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text())["app_host"]
+    app_host = yaml.safe_load(
+        (Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text(encoding="utf-8")
+    )["app_host"]
     update = {"mode": mode, "public_url": "https" + f"://{app_host}"}  # the address a hosted app answers to
     cfg = cfg.__class__(files={**cfg.files, "server": cfg.server.model_copy(update=update)}, sources={})
     c, api = client(ws, cfg, store)
@@ -670,7 +676,7 @@ def test_an_agent_that_lists_no_models_offers_the_catalogs_and_says_they_are_exa
     c, api = client(ws, cfg, store)
     kind = next(e for e in known_endpoints() if e["adapter"] == "cli-agent" and e["model_examples"])
     path = ws.config_dir / "ai.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data.setdefault("providers", {})["agent"] = {
         "adapter": "cli-agent",
         "kind": kind["id"],
@@ -678,7 +684,7 @@ def test_an_agent_that_lists_no_models_offers_the_catalogs_and_says_they_are_exa
         "models": {"everyday": "an-agent-model"},
         "agent": {"command": [kind["program"], "-p"]},
     }
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     listed = c.post(f"{api}/ai/models", json={"endpoint": "", "account": "agent"})
     assert listed.status_code == 200, listed.text
     body = listed.json()
@@ -748,7 +754,7 @@ def test_an_add_ons_settings_are_a_form_group_saved_to_its_own_file(tmp_path):
     assert label["type"] == "text" and label["editable"] and label["source"] == "file"
     assert "plugins/example.version" not in mine
     path = ws.config_dir / "plugins" / "example.yaml"
-    comments = [line for line in path.read_text().splitlines() if line.startswith("#")]
+    comments = [line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("#")]
     done = c.post(
         f"{api}/settings",
         json={"changes": {"plugins/example.draft_label": "Noted"}, "fingerprint": view["fingerprint"]},
@@ -756,8 +762,8 @@ def test_an_add_ons_settings_are_a_form_group_saved_to_its_own_file(tmp_path):
     assert done.status_code == 200, done.text
     change = done.json()["changes"][0]
     assert change["key"] == "plugins/example.draft_label" and change["after"] == "Noted" and change["before"]
-    assert yaml.safe_load(path.read_text())["draft_label"] == "Noted"
-    assert all(line in path.read_text() for line in comments)  # the file's comments stay
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["draft_label"] == "Noted"
+    assert all(line in path.read_text(encoding="utf-8") for line in comments)  # the file's comments stay
     fingerprint = done.json()["fingerprint"]
     wrong = c.post(
         f"{api}/settings", json={"changes": {"plugins/example.ask_on_add": "maybe"}, "fingerprint": fingerprint}
@@ -805,8 +811,8 @@ def test_an_account_is_listed_changed_and_removed_with_undo(tmp_path):
     )
     assert changed.status_code == 200, changed.text
     # The new key is kept under a name of its own, so Undo's earlier reference still finds the first key.
-    assert (ws.private_dir / "keys" / "mine-2").read_text().strip() == "second-key"
-    assert (ws.private_dir / "keys" / "mine").read_text().strip() == "first-key"
+    assert (ws.private_dir / "keys" / "mine-2").read_text(encoding="utf-8").strip() == "second-key"
+    assert (ws.private_dir / "keys" / "mine").read_text(encoding="utf-8").strip() == "first-key"
     assert load_config(ws.config_dir, env={}).ai.providers["mine"].models == {"everyday": "b-model"}
     removed = c.post(f"{api}/ai/accounts/mine/remove", json={"fingerprint": changed.json()["fingerprint"]})
     assert removed.status_code == 200, removed.text
@@ -1177,7 +1183,8 @@ def test_the_add_ons_step_is_never_done_for_add_ons_nobody_decided_about(tmp_pat
                     "entry": "spare:register",
                     "config_schema": "spare:Config",
                 }
-            )
+            ),
+            encoding="utf-8",
         )
         assert setup.addons_off(ws, cfg) == ["spare"]
         step = {s.id: s for s in setup.steps(ws, cfg, store)}["addons"]
@@ -1200,7 +1207,8 @@ def test_an_installed_add_on_is_turned_on_and_off_with_undo(tmp_path):
                 "entry": "spare:register",
                 "config_schema": "spare:Config",
             }
-        )
+        ),
+        encoding="utf-8",
     )
     c, api = client(ws, cfg, store)
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
@@ -1231,7 +1239,8 @@ def test_turning_an_add_on_on_swaps_the_app_in_place_and_other_restart_settings_
                 "entry": "spare:register",
                 "config_schema": "spare:Config",
             }
-        )
+        ),
+        encoding="utf-8",
     )
     store.close()
     asked = []
@@ -1274,11 +1283,12 @@ def test_the_turn_off_that_starts_a_removal_asks_for_no_swap_of_its_own(tmp_path
                 "entry": "spare:register",
                 "config_schema": "spare:Config",
             }
-        )
+        ),
+        encoding="utf-8",
     )
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings.setdefault("plugins", {})["enabled"] = [*settings.get("plugins", {}).get("enabled", []), "spare"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     store.close()
     cfg = load_config(ws.config_dir, env={})
     able = TestClient(create_app(ws, cfg, "t", start_worker=False, on_restart=lambda: None))
@@ -1409,7 +1419,8 @@ def test_an_add_on_turned_on_shows_as_on_and_one_left_off_stops_the_step_asking(
                 "entry": "spare:register",
                 "config_schema": "spare:Config",
             }
-        )
+        ),
+        encoding="utf-8",
     )
     c, api = client(ws, cfg, store)
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]

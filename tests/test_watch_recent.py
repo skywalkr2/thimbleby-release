@@ -43,7 +43,7 @@ def workspace(tmp_path, first_run):
     store.close()
     folder = ws.root / "plugins" / "p21"
     folder.mkdir(parents=True)
-    (folder / "fixture.py").write_text(PLUGIN)
+    (folder / "fixture.py").write_text(PLUGIN, encoding="utf-8")
     manifest = {
         "name": "p21",
         "version": "0.1.0",
@@ -53,10 +53,10 @@ def workspace(tmp_path, first_run):
         "config_schema": "fixture:Config",
         "provides": {"connectors": ["p21/box"]},
     }
-    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p21"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p21"), store.plugins.status["p21"].reason
@@ -139,7 +139,7 @@ def folder_with_files(tmp_path, now):
     folder = tmp_path / "shared"
     folder.mkdir()
     for name, hours in (("fresh.md", 2), ("stale.md", 120)):
-        (folder / name).write_text(f"Text of {name}.")
+        (folder / name).write_text(f"Text of {name}.", encoding="utf-8")
         stamp = (now - timedelta(hours=hours)).timestamp()
         os.utime(folder / name, (stamp, stamp))
     sources = [{"id": "box", "connector": "folder", "first_run": "baseline", "settings": {"path": str(folder)}}]

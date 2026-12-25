@@ -179,7 +179,7 @@ def test_specs_preserve_resources_and_disable_console(monkeypatch, tmp_path, fil
 
 
 def test_the_freeze_looks_for_the_thimbleby_command_and_collects_what_is_loaded_by_name():
-    text = (BUILD / "freeze_common.py").read_text()
+    text = (BUILD / "freeze_common.py").read_text(encoding="utf-8")
     assert 'name="thimbleby"' in text and 'name="cockpit"' not in text
     # truststore: AI calls trust the computer's own certificates through it, by modules chosen per system at import.
     for package in ("api", "plugins.kit", "uvicorn", "pystray", "webview", "truststore"):
@@ -193,13 +193,13 @@ def test_the_freeze_looks_for_the_thimbleby_command_and_collects_what_is_loaded_
 
 def test_the_build_files_carry_the_new_names_only():
     for path in [*BUILD.glob("*.spec"), BUILD / "windows.iss"]:
-        assert "cockpit" not in path.read_text().lower(), path.name
+        assert "cockpit" not in path.read_text(encoding="utf-8").lower(), path.name
     assert not list(BUILD.glob("cockpit_*"))
-    assert "AppId={{8B79A062-067C-46D5-94D7-A27CBAA00C33}" in (BUILD / "windows.iss").read_text()
+    assert "AppId={{8B79A062-067C-46D5-94D7-A27CBAA00C33}" in (BUILD / "windows.iss").read_text(encoding="utf-8")
 
 
 def workflow():
-    return yaml.safe_load((REPO / ".github" / "workflows" / "release.yml").read_text())
+    return yaml.safe_load((REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
 
 
 def test_the_releases_checks_run_on_the_python_the_installers_embed():
@@ -228,7 +228,7 @@ def test_one_release_workflow_builds_the_package_and_the_three_installers_from_a
     # The targets live in one file, and the package job hands the chosen ones on. The Mac installer is for an Apple chip
     # only: no Intel Mac is built (S-1875).
     assert flow["jobs"]["desktop"]["strategy"]["matrix"] == "${{ fromJSON(needs.package.outputs.targets) }}"
-    matrix = json.loads((BUILD / "targets.json").read_text())["include"]
+    matrix = json.loads((BUILD / "targets.json").read_text(encoding="utf-8"))["include"]
     assert {(item["target"], item["runner"], item["python_arch"], item.get("tag_only", False)) for item in matrix} == {
         ("macos-arm64", "macos-15", "arm64", False),
         ("windows-x64", "windows-2022", "x64", False),
@@ -271,7 +271,7 @@ def test_the_release_signs_its_list_of_files_and_a_tag_with_no_key_fails_while_a
     assert "::notice::" in missing and "not signed" in missing and "exit 0" in missing  # a run by hand says so
     assert '--public "$PUBLIC"' in signing  # the key must be the pair of the one the app carries
     # The key is never printed, passed as an argument or written to a file by the workflow.
-    text = (REPO / ".github" / "workflows" / "release.yml").read_text()
+    text = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert text.count("secrets.RELEASE_SIGNING_KEY") == 2 and 'echo "$RELEASE_SIGNING_KEY"' not in text
     attach = next(step for step in flow["jobs"]["attach"]["steps"] if "gh release upload" in step.get("run", ""))
     assert "test -s manifest/RELEASE-MANIFEST.json.sig" in attach["run"]
@@ -294,7 +294,7 @@ def test_a_tag_stops_when_the_catalog_key_is_missing_or_is_not_a_key(tmp_path):
     """S-1486: the job runs the check on the facts it will ship, after the repository's variables filled them in."""
     import base64
 
-    facts = (REPO / "catalog" / "product.yaml").read_text()
+    facts = (REPO / "catalog" / "product.yaml").read_text(encoding="utf-8")
     script = tmp_path / "deploy" / "desktop" / "build_support" / "release_tools.py"
     shutil.copytree(BUILD, script.parent, ignore=shutil.ignore_patterns("locks", "__pycache__"))
     (tmp_path / "engine").symlink_to(REPO / "engine")
@@ -302,7 +302,7 @@ def test_a_tag_stops_when_the_catalog_key_is_missing_or_is_not_a_key(tmp_path):
 
     def check(key: str, tagged: str):
         filled = re.sub(r"(?m)^pack_catalog_key:.*", f'pack_catalog_key: "{key}"', facts)
-        (tmp_path / "catalog" / "product.yaml").write_text(filled)
+        (tmp_path / "catalog" / "product.yaml").write_text(filled, encoding="utf-8")
         return subprocess.run(
             [sys.executable, str(script), "catalog-key"],
             env={**os.environ, "TAGGED": tagged},
@@ -323,7 +323,7 @@ def test_a_tag_stops_when_the_catalog_key_is_missing_or_is_not_a_key(tmp_path):
 
 
 def test_a_release_stops_on_ai_prices_nobody_looked_at_for_a_month_and_says_which_page_to_read():
-    prices = (REPO / "catalog" / "ai-prices.yaml").read_text()
+    prices = (REPO / "catalog" / "ai-prices.yaml").read_text(encoding="utf-8")
     service, listed = next(iter(yaml.safe_load(prices)["services"].items()))
     checked = date.fromisoformat(str(listed["checked"]))
     release_tools.check_prices(prices, checked + timedelta(days=30))
@@ -348,12 +348,12 @@ def test_the_pinned_python_is_one_the_runners_can_install_and_the_locks_were_mad
     version = workflow()["env"]["PYTHON_VERSION"]
     assert re.fullmatch(r"3\.\d+\.\d+", version)
     for lock in (BUILD / "locks").glob("*.txt"):
-        assert f"--python-version {'.'.join(version.split('.')[:2])} " in lock.read_text(), lock.name
+        assert f"--python-version {'.'.join(version.split('.')[:2])} " in lock.read_text(encoding="utf-8"), lock.name
 
 
 @pytest.mark.parametrize("target", ["macos-arm64", "windows-x64", "linux-x64"])
 def test_each_lock_is_complete_and_hashed(target):
-    text = (BUILD / "locks" / f"{target}.txt").read_text()
+    text = (BUILD / "locks" / f"{target}.txt").read_text(encoding="utf-8")
     blocks = re.split(r"\n(?=[A-Za-z0-9][\w.-]*==)", text)
     pinned = [b for b in blocks if re.match(r"[A-Za-z0-9][\w.-]*==", b)]
     assert pinned
@@ -384,7 +384,7 @@ def _name(raw: str) -> str:
 def _pins(lock: Path) -> dict[str, str]:
     return {
         _name(found.group(1)): found.group(2)
-        for found in re.finditer(r"^([A-Za-z0-9][\w.-]*)==([^\s;\\]+)", lock.read_text(), re.MULTILINE)
+        for found in re.finditer(r"^([A-Za-z0-9][\w.-]*)==([^\s;\\]+)", lock.read_text(encoding="utf-8"), re.MULTILINE)
     }
 
 
@@ -396,7 +396,7 @@ def test_each_installer_ships_the_versions_the_tests_ran_on(lock):
 
     tested = {
         _name(package["name"]): package["version"]
-        for package in tomllib.loads((REPO / "uv.lock").read_text())["package"]
+        for package in tomllib.loads((REPO / "uv.lock").read_text(encoding="utf-8"))["package"]
         if "version" in package
     }
     shipped = _pins(lock)
@@ -418,12 +418,12 @@ def test_a_build_by_hand_takes_its_version_from_the_package_and_a_tag_from_the_t
     own = importlib.metadata.version("thimbleby")
     monkeypatch.delenv("RELEASE_TAG", raising=False)
     release_tools.main()
-    assert env_file.read_text().startswith(f"APP_VERSION={own}\n")
-    assert env_file.read_text().endswith(publisher)
-    env_file.write_text("")
+    assert env_file.read_text(encoding="utf-8").startswith(f"APP_VERSION={own}\n")
+    assert env_file.read_text(encoding="utf-8").endswith(publisher)
+    env_file.write_text("", encoding="utf-8")
     monkeypatch.setenv("RELEASE_TAG", "v1.2.3rc1")
     release_tools.main()
-    assert env_file.read_text() == "APP_VERSION=1.2.3rc1\nWINDOWS_VERSION=1.2.3\n" + publisher
+    assert env_file.read_text(encoding="utf-8") == "APP_VERSION=1.2.3rc1\nWINDOWS_VERSION=1.2.3\n" + publisher
     assert [(path.name, name) for path, name in stamped] == [("build.yaml", maker["maker"])] * 2
 
 
@@ -473,17 +473,17 @@ def test_a_tag_with_no_section_fails_the_notes_step_before_the_release_is_made(m
     # The current version's own section: refused while it is still headed (unreleased), its notes once it is dated.
     own = importlib.metadata.version("thimbleby")
     monkeypatch.setenv("RELEASE_TAG", f"v{own}")
-    if f"## {own} (unreleased)" in (REPO / "CHANGELOG.md").read_text():
+    if f"## {own} (unreleased)" in (REPO / "CHANGELOG.md").read_text(encoding="utf-8"):
         with pytest.raises(SystemExit, match="unreleased"):
             release_tools.main()
         assert not out.exists()
     else:
         release_tools.main()
-        assert out.read_text().strip()
+        assert out.read_text(encoding="utf-8").strip()
 
 
 def test_installer_per_user_and_installs_the_whole_folder():
-    text = (BUILD / "windows.iss").read_text()
+    text = (BUILD / "windows.iss").read_text(encoding="utf-8")
     assert "PrivilegesRequired=lowest" in text
     assert "DefaultDirName={localappdata}\\Programs\\Thimbleby" in text
     assert "PrivilegesRequiredOverridesAllowed" not in text
@@ -492,7 +492,7 @@ def test_installer_per_user_and_installs_the_whole_folder():
 
 
 def test_compiler_download_has_an_exact_version_and_hash():
-    tool = json.loads((BUILD / "tool_downloads.yaml").read_text())["inno_setup"]
+    tool = json.loads((BUILD / "tool_downloads.yaml").read_text(encoding="utf-8"))["inno_setup"]
     assert tool["version"] == "6.4.3"
     assert tool["url"].endswith("/innosetup-6.4.3.exe")
     assert re.fullmatch(r"[a-f0-9]{64}", tool["sha256"])
@@ -503,10 +503,10 @@ def test_each_runner_opens_the_frozen_app_in_its_desktop_session_and_keeps_the_p
     person does, and the Mac run is under Apple's main-thread checker set to stop on any report."""
     # The release repository's copy has the same jobs (tests/private/test_export.py), so this file is enough.
     for path in (REPO / ".github" / "workflows" / "release.yml",):
-        steps = yaml.safe_load(path.read_text())["jobs"]["desktop"]["steps"]
+        steps = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["desktop"]["steps"]
         assert any("session_check.py" in step.get("run", "") for step in steps), path
         assert any("window-pictures" in str(step.get("with", {}).get("name", "")) for step in steps), path
-    script = (BUILD / "session_check.py").read_text()
+    script = (BUILD / "session_check.py").read_text(encoding="utf-8")
     assert "MTC_CRASH_ON_REPORT" in script and "libMainThreadChecker.dylib" in script and "Start-Process" in script
     assert '"open"' in script and "screencapture" in script and "System.Drawing" in script
 
@@ -521,12 +521,14 @@ def test_the_app_and_its_installer_carry_the_mark_as_their_icon(tmp_path):
     assert Image.open(ico).info["sizes"] >= {(16, 16), (32, 32), (256, 256)}
     icns = brandmark.write_icns(tmp_path / "x.icns")
     assert icns.read_bytes()[:4] == b"icns"
-    assert 'brandmark.write_icns(icons / "Thimbleby.icns")' in (BUILD / "freeze_common.py").read_text()
-    assert 'brandmark.write_ico(icons / "Thimbleby.ico")' in (BUILD / "freeze_common.py").read_text()
-    assert "SetupIconFile={#IconFile}" in (BUILD / "windows.iss").read_text()
+    assert 'brandmark.write_icns(icons / "Thimbleby.icns")' in (BUILD / "freeze_common.py").read_text(encoding="utf-8")
+    assert 'brandmark.write_ico(icons / "Thimbleby.ico")' in (BUILD / "freeze_common.py").read_text(encoding="utf-8")
+    assert "SetupIconFile={#IconFile}" in (BUILD / "windows.iss").read_text(encoding="utf-8")
     # The release repository's copy has the same jobs (tests/private/test_export.py), so this file is enough.
     for path in (REPO / ".github" / "workflows" / "release.yml",):
-        assert "/DIconFile=" in path.read_text() and "Thimbleby.ico" in path.read_text(), path
+        assert "/DIconFile=" in path.read_text(encoding="utf-8") and "Thimbleby.ico" in path.read_text(
+            encoding="utf-8"
+        ), path
 
 
 def test_the_session_check_fails_on_a_page_that_has_not_drawn():
@@ -587,7 +589,7 @@ def test_the_disk_image_names_its_volume_window_and_two_lines():
     assert left_y == right_y and left_x < 310 < right_x
     assert not chosen.get("show_toolbar") and not chosen.get("show_sidebar")
     # The layout comes from the library, with no Finder scripting, and the build and its pictures are the steps' own.
-    script = (BUILD / "release_tools.py").read_text()
+    script = (BUILD / "release_tools.py").read_text(encoding="utf-8")
     assert "dmgbuild.build_dmg" in script and "osascript" not in script and "hdiutil" not in script
 
 
@@ -605,7 +607,7 @@ def test_a_mounted_images_folder_is_read_from_the_systems_answer():
 
 
 def test_the_setup_has_three_pages_in_the_targets_words_and_no_licence_folder_or_ready_page():
-    text = (BUILD / "windows.iss").read_text()
+    text = (BUILD / "windows.iss").read_text(encoding="utf-8")
     # Only the pages that say something: no licence, folder, Start-menu group or ready page.
     for line in ("DisableDirPage=yes", "DisableProgramGroupPage=yes", "DisableReadyPage=yes", "WizardStyle=modern"):
         assert line in text
@@ -658,7 +660,7 @@ def test_the_setup_has_three_pages_in_the_targets_words_and_no_licence_folder_or
 def test_the_setups_sign_in_choice_writes_what_the_apps_own_switch_writes():
     from engine import login_item
 
-    text = (BUILD / "windows.iss").read_text()
+    text = (BUILD / "windows.iss").read_text(encoding="utf-8")
     entry = next(line for line in text.splitlines() if line.startswith("Root: HKCU") and "signin" in line)
     assert f'Subkey: "{login_item.WINDOWS_KEY}"' in entry and f'ValueName: "{login_item.WINDOWS_VALUE}"' in entry
     # The value is the program and the flag, each in quotes, as the app writes it.
@@ -672,14 +674,14 @@ def test_each_runner_takes_a_picture_of_the_disk_image_and_of_every_setup_page()
     by_name = {step.get("name"): step for step in flow}
     mac = by_name["Mount the disk image and take a picture of its window"]
     assert "dmg_picture.py" in mac["run"] and mac["if"] == "runner.os == 'macOS'"
-    assert (BUILD / "dmg_picture.py").read_text().count("dmg-window.png") == 1
+    assert (BUILD / "dmg_picture.py").read_text(encoding="utf-8").count("dmg-window.png") == 1
     drawn = by_name["Draw the setup's side and header pictures"]["run"]
     assert "release_tools.py wizard-art" in drawn
     compile_step = by_name["Compile the per-user installer"]["run"]
     assert "/DImageDir=" in compile_step and "/DSizeMB=" in compile_step
     pictures = next(step for name, step in by_name.items() if name.startswith("Run the setup"))
     assert "setup_pictures.ps1" in pictures["run"]
-    script = (BUILD / "setup_pictures.ps1").read_text()
+    script = (BUILD / "setup_pictures.ps1").read_text(encoding="utf-8")
     for page in (
         "setup-1-welcome",
         "setup-2-choices",
@@ -707,15 +709,17 @@ def test_each_runner_tests_a_fresh_install_from_first_start_to_uninstall_after_t
     assert check > names.index("Upload the installer and checksums")
     assert any("playwright install" in step.get("run", "") for step in steps[:check])
     assert steps[check + 1]["if"] == "always()" and "fresh-install" in steps[check + 1]["with"]["name"]
-    script = (BUILD / "fresh_install_check.py").read_text()
+    script = (BUILD / "fresh_install_check.py").read_text(encoding="utf-8")
     for visit in ('"first start"', '"start again"', '"after the update"'):
         assert visit in script
     # The uninstall removes the app and never the work; both systems do it.
     assert "unins000.exe" in script and "Removing the app removed the person's work" in script
     assert "hdiutil" in script and "/VERYSILENT" in script
-    spec = (REPO / "web" / "e2e-install" / "fresh-install.spec.ts").read_text()
+    spec = (REPO / "web" / "e2e-install" / "fresh-install.spec.ts").read_text(encoding="utf-8")
     assert "Getting started" in spec and "FRESH_INSTALL_VISIT" in spec
-    assert "testMatch: /fresh-install\\.spec\\.ts/" in (REPO / "web" / "playwright.install.config.ts").read_text()
+    assert "testMatch: /fresh-install\\.spec\\.ts/" in (REPO / "web" / "playwright.install.config.ts").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_the_fresh_install_check_keeps_the_apps_log_and_the_slow_or_failed_requests_beside_its_pictures(tmp_path):
@@ -732,9 +736,9 @@ def test_the_fresh_install_check_keeps_the_apps_log_and_the_slow_or_failed_reque
     # A folder that is not there, or cannot be copied, never raises over the visit's own failure.
     fresh_install_check.keep_log(tmp_path / "missing", tmp_path / "nowhere")
     assert not (tmp_path / "nowhere").exists()
-    script = (BUILD / "fresh_install_check.py").read_text()
+    script = (BUILD / "fresh_install_check.py").read_text(encoding="utf-8")
     assert "finally:" in script.split("def visit(")[1].split("def keep_log(")[0]
-    spec = (REPO / "web" / "e2e-install" / "fresh-install.spec.ts").read_text()
+    spec = (REPO / "web" / "e2e-install" / "fresh-install.spec.ts").read_text(encoding="utf-8")
     assert "slow-or-failed-requests.txt" in spec and "test.afterEach" in spec
     assert "responseEnd > 2000" in spec and "status() >= 400" in spec
 
@@ -743,7 +747,7 @@ def test_the_fresh_install_walk_presses_a_button_only_when_it_is_enabled_and_che
     """S-0542 and S-0551: the walk presses a step's button once it is enabled and still on the step it was found on
     (a press on a disabled button landed a step late and waited on a button that had gone), and the check proves the
     Add-ons screen opens, on both systems (the app bundles no add-on, S-0535)."""
-    spec = (REPO / "web" / "e2e-install" / "fresh-install.spec.ts").read_text()
+    spec = (REPO / "web" / "e2e-install" / "fresh-install.spec.ts").read_text(encoding="utf-8")
     assert "toBeEnabled" in spec
     assert "#settings/addons" in spec and '"Add-ons"' in spec and "parcels" not in spec
 
@@ -805,7 +809,7 @@ def test_each_runner_updates_the_installed_app_to_the_built_installer_through_a_
     update = next(i for i, step in enumerate(steps) if "update_check.py" in step.get("run", ""))
     assert update > fresh and steps[update + 1]["if"] == "always()" and "update" in steps[update + 1]["with"]["name"]
     assert "Update the installed app" in names[update]
-    script = (BUILD / "update_check.py").read_text()
+    script = (BUILD / "update_check.py").read_text(encoding="utf-8")
     assert "THIMBLEBY__UPDATES__FEED_ADDRESS" in script and "/api/update/" in script and "/install" in script
     for proof in (
         "Today did not say the app was updated",
@@ -868,13 +872,13 @@ def test_the_update_check_makes_the_installed_copy_an_older_version_so_the_new_o
     other = tmp_path / "Thimbleby" / "_internal" / "other-1.0.dist-info" / "METADATA"
     for path, name, version in ((facts, "thimbleby", "0.3.0"), (other, "other", "1.0")):
         path.parent.mkdir(parents=True)
-        path.write_text(f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\nSummary: x\n")
+        path.write_text(f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\nSummary: x\n", encoding="utf-8")
     assert update_check.make_older(tmp_path / "Thimbleby") == "0.3.0"
-    assert f"Version: {update_check.EARLIER_VERSION}\nSummary: x\n" in facts.read_text()
-    assert "Version: 1.0\n" in other.read_text()
+    assert f"Version: {update_check.EARLIER_VERSION}\nSummary: x\n" in facts.read_text(encoding="utf-8")
+    assert "Version: 1.0\n" in other.read_text(encoding="utf-8")
     with pytest.raises(SystemExit):
         update_check.make_older(tmp_path / "empty")
-    script = (BUILD / "update_check.py").read_text()
+    script = (BUILD / "update_check.py").read_text(encoding="utf-8")
     # The update the check makes succeed names the built version; only the one made to fail names another.
     assert "serve_feed(Path(installer), system, feed_port, FEED_VERSION if rollback else built)" in script
     assert "THIMBLEBY__UPDATES__TRUSTED_KEYS" in script
@@ -886,7 +890,9 @@ def test_the_linux_proofs_stand_in_window_carries_the_script_folder_the_freeze_r
     stand_in = REPO / "deploy" / "desktop" / "proof" / "stub" / "webview"
     assert (stand_in / "__init__.py").is_file()
     assert any(p.is_file() for p in (stand_in / "js").rglob("*"))
-    assert "window library's script files" in (REPO / "deploy/desktop/build_support/freeze_common.py").read_text()
+    assert "window library's script files" in (REPO / "deploy/desktop/build_support/freeze_common.py").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_the_update_check_waits_for_the_hand_over_to_remove_the_old_copy_and_still_fails_when_it_stays(tmp_path):
@@ -900,7 +906,7 @@ def test_the_update_check_waits_for_the_hand_over_to_remove_the_old_copy_and_sti
     (place / "Thimbleby.new").mkdir()
     assert {p.name for p in update_check.working_copies(place)} == {"Thimbleby.old", "Thimbleby.new"}
     assert update_check.REMOVE_SECONDS > 60
-    source = (BUILD / "update_check.py").read_text()
+    source = (BUILD / "update_check.py").read_text(encoding="utf-8")
     wait = source.index("for _ in range(REMOVE_SECONDS):")
     assert wait < source.index('raise SystemExit(f"The update left its working copies behind: {left}")')
 
@@ -913,7 +919,7 @@ def test_a_run_by_hand_builds_the_one_it_names_and_a_tag_builds_every_target_and
     target."""
     import choose_targets
 
-    wanted = json.loads((BUILD / "targets.json").read_text())["include"]
+    wanted = json.loads((BUILD / "targets.json").read_text(encoding="utf-8"))["include"]
     names = lambda chosen: [t["target"] for t in chosen]  # noqa: E731
     assert names(choose_targets.choose(wanted, True, "all")) == [t["target"] for t in wanted]
     assert names(choose_targets.choose(wanted, True, "windows-x64")) == [t["target"] for t in wanted]
@@ -1122,6 +1128,8 @@ def test_the_copy_run_seeds_a_message_to_copy_and_judges_the_clipboard_against_i
     assert session_check.copy_verdict(message, message.replace("\n", "\r\n") + "\n") is None
     assert "nothing" in session_check.copy_verdict(message, session_check.CLIPBOARD_BEFORE)
     assert "other words" in session_check.copy_verdict(message, "Hi")
+    # a press that finds nothing says what was on the screen
+    assert "on the screen" in session_check.press_script("Copy message")
     script = session_check.press_script('Say "hi" \\ now', starts=True)
     assert 'starts with "Say \\"hi\\" \\\\ now"' in script and 'perform action "AXPress"' in script
     steps = workflow()["jobs"]["desktop"]["steps"]
@@ -1191,14 +1199,16 @@ def test_a_release_goes_ahead_with_the_installers_that_passed_and_names_the_miss
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     release_tools._passed_step(installers, passed, json.dumps(expected))
     assert [p.name for p in installers.iterdir()] == ["Thimbleby-0.2.0-macos-arm64-unsigned"]
-    assert (tmp_path / "missing.txt").read_text() == "windows-x64\n"
+    assert (tmp_path / "missing.txt").read_text(encoding="utf-8") == "windows-x64\n"
     assert "::warning::Missing, because their build didn't pass: windows-x64." in capsys.readouterr().out
     (passed / "macos-arm64").unlink()
     with pytest.raises(SystemExit):
         release_tools._passed_step(installers, passed, json.dumps(expected))
 
 
-@pytest.mark.parametrize("target", [t["target"] for t in json.loads((BUILD / "targets.json").read_text())["include"]])
+@pytest.mark.parametrize(
+    "target", [t["target"] for t in json.loads((BUILD / "targets.json").read_text(encoding="utf-8"))["include"]]
+)
 def test_every_pin_a_shipped_installer_installs_has_a_wheel_for_it(target):
     """S-1875: every library a release's installer installs from its hashed lock comes as a wheel built for that
     system, so no runner compiles one with tools nobody pinned (cryptography with no Intel Mac wheel would have

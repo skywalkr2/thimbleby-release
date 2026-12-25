@@ -544,7 +544,7 @@ def a_plugin_folder(tmp_path):
 
     path = tmp_path / "sidepack"
     path.mkdir()
-    (path / "fixture.py").write_text(PACK)
+    (path / "fixture.py").write_text(PACK, encoding="utf-8")
     manifest = {
         "name": "sidepack",
         "version": "0.1.0",
@@ -553,7 +553,7 @@ def a_plugin_folder(tmp_path):
         "entry": "fixture:register",
         "config_schema": "fixture:Config",
     }
-    (path / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (path / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     return path
 
 

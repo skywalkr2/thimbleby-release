@@ -61,14 +61,17 @@ class Calendars:
             source = {"id": name, "connector": "calendar", "label": name.title(), "settings": {"file": str(file)}}
             sources.append(source)
             self.write(name)
-        (self.ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+        (self.ws.config_dir / "watch.yaml").write_text(
+            yaml.safe_dump({"version": 1, "sources": sources}), encoding="utf-8"
+        )
         self.cfg = self.ws.config(env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "UTC"})
         self.now = START
         self.store = Store(self.ws.db_path, cfg=self.cfg, clock=lambda: self.now.isoformat())
 
     def write(self, name, *events) -> None:
         self.files[name].write_text(
-            "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Fictional//Calendar//EN\n" + "".join(events) + "END:VCALENDAR\n"
+            "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Fictional//Calendar//EN\n" + "".join(events) + "END:VCALENDAR\n",
+            encoding="utf-8",
         )
 
     def read(self, now, *names) -> None:

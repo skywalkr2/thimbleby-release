@@ -88,7 +88,7 @@ def test_the_today_route_carries_the_line_and_allow_gives_the_yes_with_undo(api)
     allowed = changes["ai.providers.standin.allowed_data"]
     assert allowed["before"] == ["open"] and allowed["after"] == ["open", "internal", "restricted"]
     assert changes["ai.providers.standin.work_data"]["after"] in ("", None)
-    on_disk = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())["providers"]["standin"]
+    on_disk = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))["providers"]["standin"]
     assert on_disk["allowed_data"] == ["open", "internal", "restricted"] and not on_disk.get("work_data")
     assert [x for x in client.get("/api/today/queue").json() if x["kind"] == "work_access"] == []
 
@@ -110,7 +110,7 @@ def test_allow_keeps_a_higher_level_the_account_already_had(api):
     fingerprint = client.get("/api/settings").json()["fingerprint"]
     done = client.post("/api/ai/accounts/wide/allow-work", json={"fingerprint": fingerprint})
     assert done.status_code == 200, done.text
-    on_disk = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())["providers"]["wide"]
+    on_disk = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))["providers"]["wide"]
     assert on_disk["allowed_data"] == ["open", "internal", "restricted"]
 
 
@@ -169,7 +169,7 @@ def test_the_guide_records_not_now_with_the_account_and_allow_does_not(tmp_path)
             "fingerprint": fingerprint,
         }
         assert client.post("/api/ai/accounts", json=body).status_code == 200
-        kept = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())["providers"]["mine"]
+        kept = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))["providers"]["mine"]
         assert kept["work_data"] == "not_now" and kept["allowed_data"] == ["open"]
         shown = [x for x in client.get("/api/today/queue").json() if x["kind"] == "work_access"]
         assert [x["account"] for x in shown] == ["mine"]

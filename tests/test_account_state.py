@@ -76,7 +76,7 @@ def test_what_it_was_checked_for_follows_the_check_kept_for_its_exact_settings(e
         }
     }
     (ws.private_dir).mkdir(parents=True, exist_ok=True)
-    (ws.private_dir / "ai-checked.json").write_text(json.dumps(kept))
+    (ws.private_dir / "ai-checked.json").write_text(json.dumps(kept), encoding="utf-8")
     state = account_states(ws, store, cfg, NOW)["main"]
     assert state.checked_for == list(cfg.ai.tiers) and state.check_failed_for == []
     assert state.checked_at == NOW

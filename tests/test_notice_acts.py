@@ -321,7 +321,7 @@ def test_a_yes_goes_stale_when_the_address_leaves_the_record_the_account_stops_a
     notices.env.cfg.watch.acting.append(ACCOUNT)
     (notices.env.ws.root / "templates").mkdir(exist_ok=True)
     (notices.env.ws.root / "templates" / "notice.yaml").write_text(
-        notice_template.SHIPPED.read_text(encoding="utf-8").replace("Open {app}", "Please open {app}")
+        notice_template.SHIPPED.read_text(encoding="utf-8").replace("Open {app}", "Please open {app}"), encoding="utf-8"
     )
     assert stale() == ["template"]
 
@@ -413,7 +413,7 @@ def test_a_notice_the_standing_yes_does_not_cover_is_not_drafted_and_the_yes_sta
     # the template's words changed after the yes: the yes is stale, so no notice is drafted at all
     (notices.env.ws.root / "templates").mkdir(exist_ok=True)
     (notices.env.ws.root / "templates" / "notice.yaml").write_text(
-        notice_template.SHIPPED.read_text(encoding="utf-8").replace("Open {app}", "Please open {app}")
+        notice_template.SHIPPED.read_text(encoding="utf-8").replace("Open {app}", "Please open {app}"), encoding="utf-8"
     )
     assert notices.pass_.sweep() is False and notices.acts() == []
     assert standing_yes.active(notices.env.store.read(), "notice").id == yes

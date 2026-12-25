@@ -16,7 +16,7 @@ from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
 
 TOKEN = "guard-test-token"
-HOSTS = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text())
+HOSTS = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text(encoding="utf-8"))
 FOREIGN = HOSTS["evil_host"]
 SCHEME = "http" + "://"
 SECURE = "https" + "://"

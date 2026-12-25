@@ -36,7 +36,7 @@ def tree(tmp_path: Path, files: dict[str, str]) -> Path:
 
 
 def a_vendor() -> str:
-    return yaml.safe_load((REPO / ADAPTERS / "known_vendors.yaml").read_text())["vendors"][0]
+    return yaml.safe_load((REPO / ADAPTERS / "known_vendors.yaml").read_text(encoding="utf-8"))["vendors"][0]
 
 
 def test_the_repository_passes(capsys):
@@ -54,7 +54,7 @@ def test_specificity_hides_private_values(tmp_path):
     private = tmp_path / "private"
     (private / "config").mkdir(parents=True)
     secret = "Zebulon" + "Quartermaine"
-    (private / "config" / "workspace.yaml").write_text(f"name: {secret}\n")
+    (private / "config" / "workspace.yaml").write_text(f"name: {secret}\n", encoding="utf-8")
     root = tree(tmp_path, {"api/y.py": f"# talks to {secret}\n"})
     found = scan_specificity([], private, root=root)
     assert len(found) == 1 and secret not in str(found[0])

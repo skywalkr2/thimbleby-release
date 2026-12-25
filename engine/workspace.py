@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from engine.config import FILES, Config, load_config, render_default_file
+from engine.folders import remove as remove_folder
 from engine.legacy_names import (
     DB_NAME,
     ENV_WORKSPACE,
@@ -141,13 +142,13 @@ def init_workspace(
             if child == private and child.is_dir():
                 for inner in [p for p in child.iterdir() if p.name not in HELD_FILES]:
                     if inner.is_dir() and not inner.is_symlink():
-                        shutil.rmtree(inner, ignore_errors=True)
+                        remove_folder(inner, ignore_errors=True)
                     else:
                         inner.unlink(missing_ok=True)
                 with contextlib.suppress(OSError):
                     child.rmdir()
             elif child.is_dir() and not child.is_symlink():
-                shutil.rmtree(child, ignore_errors=True)
+                remove_folder(child, ignore_errors=True)
             else:
                 child.unlink(missing_ok=True)
         if made:
@@ -177,7 +178,7 @@ def _make(
     if template is not None and history and (template / HISTORY).is_dir():
         # The template's own history (a full export made by the app, and the texts of the inputs in it) is what made-up
         # data opens on, in place of the starting records alone.
-        shutil.rmtree(root / "data", ignore_errors=True)
+        remove_folder(root / "data", ignore_errors=True)
         for folder in ("data", "sources"):
             if (template / HISTORY / folder).is_dir():
                 shutil.copytree(template / HISTORY / folder, root / folder)
@@ -197,7 +198,7 @@ def _make(
         except (OSError, subprocess.SubprocessError):
             # A git that can't run (a system stub that offers to install developer tools, say) means no history.
             log.warning("history is off for %s: git couldn't make a repository there", root)
-            shutil.rmtree(root / ".git", ignore_errors=True)
+            remove_folder(root / ".git", ignore_errors=True)
 
     store = Store(ws.db_path)
     try:

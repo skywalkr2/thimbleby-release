@@ -20,10 +20,10 @@ def _failing_git(folder) -> None:
     """A `git` on PATH that fails as a system stub does when no developer tools are installed."""
     folder.mkdir()
     if sys.platform == "win32":
-        (folder / "git.bat").write_text("@exit /b 1\n")
+        (folder / "git.bat").write_text("@exit /b 1\n", encoding="utf-8")
     else:
         script = folder / "git"
-        script.write_text("#!/bin/sh\necho 'no developer tools' >&2\nexit 1\n")
+        script.write_text("#!/bin/sh\necho 'no developer tools' >&2\nexit 1\n", encoding="utf-8")
         script.chmod(0o755)
 
 
@@ -58,12 +58,12 @@ def test_a_first_run_that_fails_part_way_leaves_nothing_a_retry_would_mistake_fo
 def test_the_apps_own_commit_ignores_the_computers_signing_and_hooks(tmp_path):
     root = tmp_path / "ws"
     (root / "config").mkdir(parents=True)
-    (root / "config" / "a.yaml").write_text("a: 1\n")
+    (root / "config" / "a.yaml").write_text("a: 1\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     subprocess.run(["git", "-C", str(root), "config", "commit.gpgsign", "true"], check=True)
     subprocess.run(["git", "-C", str(root), "config", "gpg.program", str(tmp_path / "no-such-signer")], check=True)
     hooks = root / ".git" / "hooks"
     hooks.mkdir(exist_ok=True)
-    (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+    (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     (hooks / "pre-commit").chmod(0o755)
     assert commit_export(root, "Create workspace") is True

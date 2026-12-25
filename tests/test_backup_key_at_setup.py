@@ -43,7 +43,7 @@ def test_choosing_a_cloud_drive_with_no_key_makes_and_shows_the_key_and_writes_n
     after = load_config(ws.config_dir, env={}).storage.backups
     # The folder and the key are saved together; the key is on this computer and never in the settings or later answers.
     assert after.targets and after.encrypt
-    assert (ws.private_dir / "keys" / "backup-key").read_text().strip() == made
+    assert (ws.private_dir / "keys" / "backup-key").read_text(encoding="utf-8").strip() == made
     assert made not in c.get(f"{api}/settings").text and made not in c.get(f"{api}/backup-key").text
     # Nothing is written to the drive until the person has the key.
     folder = Path(after.targets[0].path)

@@ -326,7 +326,10 @@ def test_choices_an_earlier_version_wrote_as_paths_are_turned_into_hashes_once(f
     import json
 
     for name, value in old.items():
-        path.write_text(set_key(path.read_text(encoding="utf-8"), ["versions", name], json.loads(json.dumps(value))))
+        path.write_text(
+            set_key(path.read_text(encoding="utf-8"), ["versions", name], json.loads(json.dumps(value))),
+            encoding="utf-8",
+        )
     versions = current(ws).watch.versions
     assert versions.same_document[0].files == ["Budget plan.md", "Cost sheet v2.md"]
     changes = version_choices.migrate_to_hashes(ws, versions_cfg := current(ws), store)

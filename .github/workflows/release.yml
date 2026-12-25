@@ -416,7 +416,7 @@ jobs:
           python deploy/desktop/build_support/session_check.py --log-out "$APP" "$RUNNER_TEMP/failure-path-pictures/log-out"
 
       - name: Press Copy message in the Mac window and compare the clipboard
-        # S-1423: Follow-ups, the person's line and Copy message are pressed through the system's accessibility, and the
+        # S-1423: Follow-ups and Copy message are pressed through the system's accessibility, and the
         # clipboard, read with pbpaste, must hold the message shown.
         if: ${{ !cancelled() && steps.kept.outcome == 'success' && runner.os == 'macOS' }}
         run: python deploy/desktop/build_support/session_check.py --copy "$PWD/dist/Thimbleby.app" "$RUNNER_TEMP/failure-path-pictures/copy"

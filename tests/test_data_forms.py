@@ -50,14 +50,14 @@ def env(tmp_path):
     store.close()
     plugin = ws.root / "plugins" / "p18"
     (plugin / "data" / "templates").mkdir(parents=True)
-    (plugin / "data" / "templates" / "classic.yaml").write_text(yaml.safe_dump({"title": "Classic"}))
+    (plugin / "data" / "templates" / "classic.yaml").write_text(yaml.safe_dump({"title": "Classic"}), encoding="utf-8")
     manifest = dict(MANIFEST)
     manifest["provides"] = {
         **MANIFEST["provides"],
         "data_forms": ["p18/templates", "p18/items", "p18/stages"],
         "data": "data",
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     from tests.test_plugin_api_0329 import reopen
 
     cfg, store = reopen(ws, cfg)
@@ -100,12 +100,15 @@ def test_a_shipped_file_is_listed_and_shown_as_a_form(env):
 def test_saving_writes_the_workspaces_copy_never_the_shipped_one_and_undoes(env):
     ws, c, api = env
     shipped = ws.root / "plugins" / "p18" / "data" / "templates" / "classic.yaml"
-    before = shipped.read_text()
+    before = shipped.read_text(encoding="utf-8")
     body = {"file": "classic.yaml", "layer": "workspace", "changes": {"margins.inner": 1.0}}
     saved = c.post(f"{api}/data-forms/p18/templates/file", json=body)
     assert saved.status_code == 200, saved.text and saved.json()["before"] is None
     copy = ws.root / "plugin-data" / "p18" / "templates" / "classic.yaml"
-    assert yaml.safe_load(copy.read_text())["margins"]["inner"] == 1.0 and shipped.read_text() == before
+    assert (
+        yaml.safe_load(copy.read_text(encoding="utf-8"))["margins"]["inner"] == 1.0
+        and shipped.read_text(encoding="utf-8") == before
+    )
     listed = c.get(f"{api}/data-forms/p18/templates/files").json()[0]
     assert listed["layers"] == ["shipped", "workspace"] and listed["layer"] == "workspace"
     bad = c.post(f"{api}/data-forms/p18/templates/file", json={**body, "changes": {"margins.inner": "wide"}})
@@ -174,11 +177,17 @@ def test_a_data_forms_schema_is_checked_at_registration():
 def test_a_save_writes_only_what_the_file_had_and_what_was_set(env):
     ws, c, api = env
     shipped = ws.root / "plugins" / "p18" / "data" / "templates"
-    (shipped / "large.yaml").write_text(yaml.safe_dump({"title": "Large print", "extends": "classic"}))
+    (shipped / "large.yaml").write_text(
+        yaml.safe_dump({"title": "Large print", "extends": "classic"}), encoding="utf-8"
+    )
     body = {"file": "large.yaml", "layer": "workspace", "changes": {"trim": "6x9"}}
     assert c.post(f"{api}/data-forms/p18/templates/file", json=body).status_code == 200
     copy = ws.root / "plugin-data" / "p18" / "templates" / "large.yaml"
-    assert yaml.safe_load(copy.read_text()) == {"title": "Large print", "extends": "classic", "trim": "6x9"}
+    assert yaml.safe_load(copy.read_text(encoding="utf-8")) == {
+        "title": "Large print",
+        "extends": "classic",
+        "trim": "6x9",
+    }
 
 
 def test_a_new_file_can_start_from_another_of_its_kind(env):
@@ -186,7 +195,7 @@ def test_a_new_file_can_start_from_another_of_its_kind(env):
     body = {"file": "pocket.yaml", "layer": "workspace", "changes": {"title": "Pocket"}, "start_from": "classic.yaml"}
     assert c.post(f"{api}/data-forms/p18/templates/file", json=body).status_code == 200
     copy = ws.root / "plugin-data" / "p18" / "templates" / "pocket.yaml"
-    assert yaml.safe_load(copy.read_text()) == {"title": "Pocket"}
+    assert yaml.safe_load(copy.read_text(encoding="utf-8")) == {"title": "Pocket"}
     missing = {**body, "file": "other.yaml", "start_from": "absent.yaml"}
     assert c.post(f"{api}/data-forms/p18/templates/file", json=missing).status_code == 409
 
@@ -195,10 +204,10 @@ def test_a_pattern_reaches_one_level_of_folders_and_problems_show_on_the_list(en
     ws, c, api = env
     items = ws.root / "plugin-data" / "p18" / "items"
     (items / "lamp").mkdir(parents=True)
-    (items / "lamp" / "item.yaml").write_text(yaml.safe_dump({"name": "Lamp"}))
-    (items / "lamp" / "notes.yaml").write_text("not: listed\n")
+    (items / "lamp" / "item.yaml").write_text(yaml.safe_dump({"name": "Lamp"}), encoding="utf-8")
+    (items / "lamp" / "notes.yaml").write_text("not: listed\n", encoding="utf-8")
     (items / "chair").mkdir()
-    (items / "chair" / "item.yaml").write_text(yaml.safe_dump({"low": 3}))
+    (items / "chair" / "item.yaml").write_text(yaml.safe_dump({"low": 3}), encoding="utf-8")
     listed = {f["file"]: f for f in c.get(f"{api}/data-forms/p18/items/files").json()}
     assert sorted(listed) == ["chair/item.yaml", "lamp/item.yaml"]
     assert listed["lamp/item.yaml"]["problem"] is None

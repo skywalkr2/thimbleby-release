@@ -26,9 +26,9 @@ def env(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "p10"
     (plugin / "_data" / "templates").mkdir(parents=True)
-    (plugin / "_data" / "templates" / "classic.yaml").write_text("name: shipped classic\n")
-    (plugin / "_data" / "templates" / "modern.yaml").write_text("name: shipped modern\n")
-    (plugin / "fixture.py").write_text(FIXTURE)
+    (plugin / "_data" / "templates" / "classic.yaml").write_text("name: shipped classic\n", encoding="utf-8")
+    (plugin / "_data" / "templates" / "modern.yaml").write_text("name: shipped modern\n", encoding="utf-8")
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
     manifest = {
         "name": "p10",
         "version": "0.1.0",
@@ -38,18 +38,18 @@ def env(tmp_path):
         "config_schema": "fixture:Config",
         "provides": {"data": "_data"},
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     mine = ws.root / "plugin-data" / "p10" / "templates"
     mine.mkdir(parents=True)
-    (mine / "modern.yaml").write_text("name: my modern\n")
-    (mine / "mine.yaml").write_text("name: only mine\n")
+    (mine / "modern.yaml").write_text("name: my modern\n", encoding="utf-8")
+    (mine / "mine.yaml").write_text("name: only mine\n", encoding="utf-8")
     project = fixture_records(DEMO_B, "project")[0]["id"]
     per_project = ws.root / "plugin-data" / "p10" / "projects" / project / "templates"
     per_project.mkdir(parents=True)
-    (per_project / "classic.yaml").write_text("name: this book's classic\n")
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (per_project / "classic.yaml").write_text("name: this book's classic\n", encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p10"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     store = Store(ws.db_path, cfg=load_config(ws.config_dir, env={}))
     assert store.plugins.active("p10"), store.plugins.status["p10"].reason
     yield store, project
@@ -101,7 +101,7 @@ def test_a_missing_data_folder_refuses_the_plugin(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "p10"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(FIXTURE)
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
     manifest = {
         "name": "p10",
         "version": "0.1.0",
@@ -111,10 +111,10 @@ def test_a_missing_data_folder_refuses_the_plugin(tmp_path):
         "config_schema": "fixture:Config",
         "provides": {"data": "nowhere"},
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p10"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     store = Store(ws.db_path, cfg=load_config(ws.config_dir, env={}))
     assert "data folder" in store.plugins.status["p10"].reason
     store.close()

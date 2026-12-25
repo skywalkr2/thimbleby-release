@@ -121,7 +121,10 @@ def test_a_copy_reached_through_two_places_is_listed_once(tmp_path):
     path = ws.config_dir / "storage.yaml"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     targets = [{"path": str(inner), "label": "one"}, {"path": str(inner / "."), "label": "two"}]
-    path.write_text(set_key(text, ["backups", "targets"], targets) if text else f"backups:\n  targets: {targets}\n")
+    path.write_text(
+        set_key(text, ["backups", "targets"], targets) if text else f"backups:\n  targets: {targets}\n",
+        encoding="utf-8",
+    )
     cfg = load_config(ws.config_dir, env={})
     run_backup(ws, cfg)
     found = overview(ws, cfg)

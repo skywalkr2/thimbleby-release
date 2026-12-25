@@ -41,7 +41,7 @@ def workspace(tmp_path, severity="return", fixture=FIXTURE, checks=None):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "p07"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(fixture.replace("SEVERITY", repr(severity)))
+    (plugin / "fixture.py").write_text(fixture.replace("SEVERITY", repr(severity)), encoding="utf-8")
     manifest = {
         "name": "p07",
         "version": "0.1.0",
@@ -51,14 +51,14 @@ def workspace(tmp_path, severity="return", fixture=FIXTURE, checks=None):
         "config_schema": "fixture:Config",
         "provides": {"lints": ["p07/no-very"]},
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p07"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     if checks:
-        current = yaml.safe_load((ws.config_dir / "checks.yaml").read_text())
+        current = yaml.safe_load((ws.config_dir / "checks.yaml").read_text(encoding="utf-8"))
         current["lints"].update(checks)
-        (ws.config_dir / "checks.yaml").write_text(yaml.safe_dump(current))
+        (ws.config_dir / "checks.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 

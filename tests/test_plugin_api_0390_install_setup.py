@@ -233,9 +233,9 @@ def run_of(store, task):
 
 def map_tier(ws, tier, use):
     path = ws.config_dir / "ai.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["tiers"][tier] = {"use": use}
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
 
 
 def test_an_unmapped_tier_runs_on_its_fallback_and_a_mapped_one_on_its_own_account(tmp_path):
@@ -243,7 +243,7 @@ def test_an_unmapped_tier_runs_on_its_fallback_and_a_mapped_one_on_its_own_accou
 
     folder = tmp_path / "pack"
     folder.mkdir()
-    (folder / "fixture.py").write_text(PACK)
+    (folder / "fixture.py").write_text(PACK, encoding="utf-8")
     manifest = {
         **__import__("tests.test_today_panels_jobs", fromlist=["MANIFEST"]).MANIFEST,
         "provides": {
@@ -251,7 +251,7 @@ def test_an_unmapped_tier_runs_on_its_fallback_and_a_mapped_one_on_its_own_accou
             **PROVIDES,
         },
     }
-    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     answer = {"summary": "Read it.", "ops": [{"op": "note", "text": "Done reading."}]}
     with plugin_workspace(folder, root=tmp_path / "ws") as ws:
         assert ws.ask("p18/read", answer=answer).state in ("review", "done")
@@ -378,9 +378,9 @@ def kit_folder(tmp_path):
 
     folder = tmp_path / "kit"
     folder.mkdir()
-    (folder / "fixture.py").write_text(KIT)
+    (folder / "fixture.py").write_text(KIT, encoding="utf-8")
     (folder / "plugin.yaml").write_text(
-        yaml.safe_dump({**MANIFEST, "provides": {**MANIFEST["provides"], **KIT_PROVIDES}})
+        yaml.safe_dump({**MANIFEST, "provides": {**MANIFEST["provides"], **KIT_PROVIDES}}), encoding="utf-8"
     )
     return folder
 
@@ -428,7 +428,7 @@ def test_a_stage_status_says_its_labels_and_leaves_one_out_only_where_there_is_n
 
     folder = tmp_path / "staged"
     folder.mkdir()
-    (folder / "fixture.py").write_text(CODE)
+    (folder / "fixture.py").write_text(CODE, encoding="utf-8")
     (folder / "plugin.yaml").write_text(
         yaml.safe_dump(
             {
@@ -440,7 +440,8 @@ def test_a_stage_status_says_its_labels_and_leaves_one_out_only_where_there_is_n
                 },
                 "subscribes": ["record.changed"],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     with plugin_workspace(folder, root=tmp_path / "ws") as ws:
         ws.apply([{"op": "p18/add-goal", "title": "Map"}])
@@ -472,7 +473,7 @@ def test_a_request_waiting_for_the_go_is_needs_you_with_approval_required(tmp_pa
 def test_the_guide_says_what_the_answers_promised_it_would(tmp_path):
     from pathlib import Path
 
-    guide = (Path(__file__).parents[1] / "docs" / "plugin-guide.md").read_text()
+    guide = (Path(__file__).parents[1] / "docs" / "plugin-guide.md").read_text(encoding="utf-8")
     assert "can't be a model validator" in guide  # 186
     assert "needs_you` with approval `required`" in guide  # 206
     assert "a label is None only when there is no such stage" in guide  # 172

@@ -166,7 +166,7 @@ def _propose(store: Any, ws: Any, cfg: Any, rel: str, entry: Entry, path: Path) 
     if record is None:
         raise ValueError(f"the {entry.kind} this file holds is gone")
     model = store.plugins.records[entry.kind]
-    text = path.read_bytes().decode("utf-8")
+    text = path.read_bytes().decode("utf-8").replace("\r\n", "\n")  # some editors end every line their own way
     ops: list[dict[str, Any]] = []
     if entry.part in ("record", "fields"):
         front, body = split_front_matter(text) if entry.part == "record" else (read_yaml(text) or {}, None)

@@ -29,7 +29,6 @@ the brief makes must be one the case names. Ids and names come from the workspac
 
 from __future__ import annotations
 
-import shutil
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -37,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from engine import brief
+from engine.folders import remove as remove_folder
 from engine.records import REGISTRY
 from engine.storage import Store, StoreError, WriteContext
 from engine.today import zone
@@ -303,7 +303,7 @@ def run(template: Path, case: dict[str, Any], work: Path | None = None) -> Outco
         raise ValueError(f"case {case['id']}: it can't be made: {err}") from None
     finally:
         if work is None:
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_folder(folder, ignore_errors=True)
     return Outcome(case["id"], score(made, case), made)
 
 

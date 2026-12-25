@@ -41,7 +41,7 @@ def test_a_colored_plan_limit_pauses_the_account_until_its_reset():
 
 def test_a_plan_limit_the_program_prints_as_its_answer_with_exit_code_0_is_the_limit(tmp_path):
     script = tmp_path / "agent.py"
-    script.write_text('print("\\x1b[31mUsage limit reached\\x1b[0m. Try again later.")\n')
+    script.write_text('print("\\x1b[31mUsage limit reached\\x1b[0m. Try again later.")\n', encoding="utf-8")
     import sys
 
     s = ProviderSettings(
@@ -60,7 +60,7 @@ def test_an_answer_that_merely_mentions_a_limit_is_still_an_answer(tmp_path):
 
     script = tmp_path / "agent.py"
     long = "The vendor's usage limit reached last week, so the plan was changed. " + "More detail. " * 80
-    script.write_text(f"print({long!r})\n")
+    script.write_text(f"print({long!r})\n", encoding="utf-8")
     s = ProviderSettings(
         adapter=CliAgentAdapter.name,
         models={"default": "m"},

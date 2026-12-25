@@ -103,8 +103,10 @@ def make_env(tmp_path, *, record_learning="own", kind_learning="own"):
     plugin = ws.root / "plugins" / "p52"
     (plugin / "prompts").mkdir(parents=True)
     (plugin / "guidance").mkdir()
-    (plugin / "prompts" / "review.md").write_text("You review one chapter for {{assistant_name}}'s writer.")
-    (plugin / "guidance" / "review.md").write_text("Point to the exact passage for every finding.")
+    (plugin / "prompts" / "review.md").write_text(
+        "You review one chapter for {{assistant_name}}'s writer.", encoding="utf-8"
+    )
+    (plugin / "guidance" / "review.md").write_text("Point to the exact passage for every finding.", encoding="utf-8")
     manifest = {
         "name": "p52",
         "version": "0.1.0",
@@ -118,12 +120,12 @@ def make_env(tmp_path, *, record_learning="own", kind_learning="own"):
             "ai_task_kinds": KINDS,
         },
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     code = FIXTURE.replace("RECORD_LEARNING", record_learning).replace("KIND_LEARNING", kind_learning)
-    (plugin / "fixture.py").write_text(code)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "fixture.py").write_text(code, encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p52"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 

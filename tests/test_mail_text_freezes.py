@@ -32,7 +32,9 @@ NOW = datetime(2030, 3, 4, 9, 0, tzinfo=UTC)
 FAST = 1.5
 #: The same for all the applier's checks of one action together.
 EVERY_CHECK = 5.0
-NEWS = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text())["news_host"]
+NEWS = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text(encoding="utf-8"))[
+    "news_host"
+]
 MAIL_HOST = "example.com"
 PEOPLE = fixture_records(DEMO_B, "person")
 ME = next(p for p in PEOPLE if p["id"] == "PER-1")
@@ -114,7 +116,9 @@ def _mail(key: str, text: str) -> dict:
 def mailbox(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     entry = {"id": "m", "connector": "fake", "label": "Inbox", "first_run": "all", "settings": {"items": []}}
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [entry], "sorting": "rules"}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": [entry], "sorting": "rules"}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     yield ws, cfg, store

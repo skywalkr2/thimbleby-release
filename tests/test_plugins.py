@@ -35,12 +35,12 @@ def make_plugin(tmp_path, *, name="scratch", edits=None, source=None):
     root = tmp_path / "plugins" / name
     root.mkdir(parents=True)
     (root / "evals").mkdir()
-    raw = yaml.safe_load((BUNDLED / "example/plugin.yaml").read_text().replace("example", name))
+    raw = yaml.safe_load((BUNDLED / "example/plugin.yaml").read_text(encoding="utf-8").replace("example", name))
     if edits:
         edits(raw)
-    (root / "plugin.yaml").write_text(yaml.safe_dump(raw))
-    code = (BUNDLED / "example/__init__.py").read_text().replace("example", name)
-    (root / "__init__.py").write_text(source if source is not None else code)
+    (root / "plugin.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
+    code = (BUNDLED / "example/__init__.py").read_text(encoding="utf-8").replace("example", name)
+    (root / "__init__.py").write_text(source if source is not None else code, encoding="utf-8")
     return root
 
 
@@ -129,9 +129,9 @@ def test_dependency_versions_and_cycles(tmp_path):
     assert store.plugins.active("second")
     store.close()
     path = tmp_path / "plugins/second/plugin.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["depends_on"] = [{"name": "first", "version": ">=0"}]
-    path.write_text(yaml.safe_dump(raw))
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     store = Store(tmp_path / "db", cfg=config(tmp_path, ["first", "second"]))
     assert all(s.state == "disabled" for s in store.plugins.status.values())
     store.close()
@@ -159,12 +159,12 @@ def test_bad_config_and_load_crash_do_not_stop_core(tmp_path):
     root = make_plugin(tmp_path)
     config_dir = tmp_path / "config/plugins"
     config_dir.mkdir(parents=True)
-    (config_dir / "scratch.yaml").write_text("unknown: true")
+    (config_dir / "scratch.yaml").write_text("unknown: true", encoding="utf-8")
     store = Store(tmp_path / "db", cfg=config(tmp_path, ["scratch"]))
     assert "isn't a setting it has" in store.plugins.status["scratch"].reason
     store.close()
     (config_dir / "scratch.yaml").unlink()
-    (root / "__init__.py").write_text("raise RuntimeError('broken load')")
+    (root / "__init__.py").write_text("raise RuntimeError('broken load')", encoding="utf-8")
     store = Store(tmp_path / "db", cfg=config(tmp_path, ["scratch"]))
     assert "broken load" in store.plugins.status["scratch"].reason
     with store.transaction() as tx:
@@ -175,7 +175,7 @@ def test_bad_config_and_load_crash_do_not_stop_core(tmp_path):
 def test_runtime_namespace_violation_refused(tmp_path):
     root = make_plugin(tmp_path)
     p = root / "__init__.py"
-    p.write_text(p.read_text().replace('"scratch/reminder"', '"other/reminder"'))
+    p.write_text(p.read_text(encoding="utf-8").replace('"scratch/reminder"', '"other/reminder"'), encoding="utf-8")
     store = Store(tmp_path / "db", cfg=config(tmp_path, ["scratch"]))
     assert "namespaced" in store.plugins.status["scratch"].reason
     assert "other/reminder" not in store.plugins.records
@@ -342,13 +342,13 @@ def test_core_pipeline_runs_with_and_without_plugins(tmp_path, demo, enabled):
     shutil.copytree(demo, template)
     if not enabled:
         p = template / "config/workspace.yaml"
-        raw = yaml.safe_load(p.read_text())
+        raw = yaml.safe_load(p.read_text(encoding="utf-8"))
         raw["plugins"]["enabled"] = []
-        p.write_text(yaml.safe_dump(raw))
+        p.write_text(yaml.safe_dump(raw), encoding="utf-8")
         p = template / "config/stages.yaml"
-        stages = yaml.safe_load(p.read_text())
+        stages = yaml.safe_load(p.read_text(encoding="utf-8"))
         stages["types"] = {kind: value for kind, value in stages["types"].items() if "/" not in kind}
-        p.write_text(yaml.safe_dump(stages))
+        p.write_text(yaml.safe_dump(stages), encoding="utf-8")
         for directory in (template / "data").iterdir():
             if directory.is_dir():
                 shutil.rmtree(directory)

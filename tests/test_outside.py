@@ -89,7 +89,7 @@ def env(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "p15"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(FIXTURE)
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
     manifest = {
         "name": "p15",
         "version": "0.1.0",
@@ -104,14 +104,14 @@ def env(tmp_path):
             "working_copies": ["p15/lines"],
         },
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p15"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
-    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text())
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text(encoding="utf-8"))
     storage["sync"] = {"folder": str(folder)}
     lock_with_a_key(ws, storage)
-    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
+    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p15"), store.plugins.status["p15"].reason
@@ -182,14 +182,14 @@ def test_long_text_edited_outside_is_the_new_text_at_once_and_undo_puts_the_old_
     _, cfg, store, folder = env
     _, section = book(env)
     write(env)
-    edited = page(folder).read_text().replace("at dawn", "before dawn")
-    page(folder).write_text(edited)
+    edited = page(folder).read_text(encoding="utf-8").replace("at dawn", "before dawn")
+    page(folder).write_text(edited, encoding="utf-8")
     assert pick_up(env) == ["Lake Ferries/plan/sections/03-the-crossing.md"]
     assert not [v for v in store.read().list("text_version") if v.data["status"] == "pending"]
     assert "before dawn" in body_of(store, section)
     assert pick_up(env) == []  # handled once
     write(env)
-    assert "before dawn" in page(folder).read_text()
+    assert "before dawn" in page(folder).read_text(encoding="utf-8")
     assert pending(cfg) == {}
     undo(store, folder_change(store).id)
     assert "before dawn" not in body_of(store, section)
@@ -201,7 +201,9 @@ def test_text_that_moved_on_since_it_was_written_to_the_folder_waits_to_be_compa
     _, _, store, folder = env
     _, section = book(env)
     write(env)
-    page(folder).write_text(page(folder).read_text().replace("at dawn", "before dawn"))
+    page(folder).write_text(
+        page(folder).read_text(encoding="utf-8").replace("at dawn", "before dawn"), encoding="utf-8"
+    )
     propose = {
         "op": "text.propose",
         "record": {"kind": section.kind, "id": section.id},
@@ -218,7 +220,7 @@ def test_text_that_moved_on_since_it_was_written_to_the_folder_waits_to_be_compa
     assert "before dawn" in read_text(store, version.data["sha256"])
     assert "midnight" in body_of(store, section)
     write(env)
-    assert "before dawn" in page(folder).read_text()  # still the person's file while the proposal waits
+    assert "before dawn" in page(folder).read_text(encoding="utf-8")  # still the person's file while the proposal waits
 
 
 def test_fields_the_person_edited_outside_apply_at_once_with_undo(env):
@@ -227,7 +229,7 @@ def test_fields_the_person_edited_outside_apply_at_once_with_undo(env):
     _, _, store, folder = env
     _, section = book(env)
     write(env)
-    page(folder).write_text(page(folder).read_text().replace("order: 3", "order: 4"))
+    page(folder).write_text(page(folder).read_text(encoding="utf-8").replace("order: 3", "order: 4"), encoding="utf-8")
     pick_up(env)
     change = folder_change(store)
     assert [o["status"] for o in change.data["ops"]] == ["applied"]
@@ -244,11 +246,11 @@ def test_a_file_the_cockpit_cant_read_is_reported_and_kept(env):
     _, cfg, store, folder = env
     book(env)
     write(env)
-    page(folder).write_text(page(folder).read_text().replace("id: SCT-", "id: XYZ-"))
+    page(folder).write_text(page(folder).read_text(encoding="utf-8").replace("id: SCT-", "id: XYZ-"), encoding="utf-8")
     pick_up(env)
     assert "id at the top was changed" in pending(cfg)["Lake Ferries/plan/sections/03-the-crossing.md"]["problem"]
     write(env)
-    assert "XYZ-" in page(folder).read_text()
+    assert "XYZ-" in page(folder).read_text(encoding="utf-8")
 
 
 def test_a_collection_is_one_sorted_file_and_edits_come_back_per_entry(env):
@@ -258,12 +260,12 @@ def test_a_collection_is_one_sorted_file_and_edits_come_back_per_entry(env):
     book(env)
     write(env)
     rules_file = folder / "Lake Ferries" / "plan" / "rules.yaml"
-    rules = yaml.safe_load(rules_file.read_text())
+    rules = yaml.safe_load(rules_file.read_text(encoding="utf-8"))
     assert [r["text"] for r in rules] == ["No dream openings.", "Past tense.", "Close third person."]
     rules[0]["text"] = "No dreams at all."
     removed = rules.pop(1)
     rules.append({"text": "Brand new rule."})
-    rules_file.write_text(yaml.safe_dump(rules))
+    rules_file.write_text(yaml.safe_dump(rules), encoding="utf-8")
     pick_up(env)
     ops = {o["op"]["op"]: o for o in folder_change(store).data["ops"]}
     assert ops["record.edit"]["status"] == "applied" and ops["record.edit"]["op"]["fields"] == {
@@ -278,7 +280,7 @@ def test_a_list_that_comes_back_with_every_entry_gone_is_asked_about(env):
     book(env)
     write(env)
     kinds = len(store.read().list("p15/rule"))
-    (folder / "Lake Ferries" / "plan" / "rules.yaml").write_text("[]\n")
+    (folder / "Lake Ferries" / "plan" / "rules.yaml").write_text("[]\n", encoding="utf-8")
     pick_up(env)
     assert {o["status"] for o in folder_change(store).data["ops"]} == {"held"}
     assert len(store.read().list("p15/rule")) == kinds
@@ -296,11 +298,13 @@ def test_generated_files_are_written_and_rebuilt_when_edited(env):
     book(env)
     write(env)
     view = folder / "Lake Ferries" / "views" / "overview.md"
-    assert view.read_text() == "# Sections\n- the-crossing\n"
-    view.write_text("changed by hand\n")
+    assert view.read_text(encoding="utf-8") == "# Sections\n- the-crossing\n"
+    view.write_text("changed by hand\n", encoding="utf-8")
     apply(env, [{"op": "project.add", "name": "Another"}])
     result = write(env)
-    assert "Lake Ferries/views/overview.md" in result.rebuilt and view.read_text().startswith("# Sections")
+    assert "Lake Ferries/views/overview.md" in result.rebuilt and view.read_text(encoding="utf-8").startswith(
+        "# Sections"
+    )
     assert not (folder / "Another" / "views").exists()  # no sections there, so nothing to generate
 
 
@@ -349,8 +353,8 @@ def test_a_working_copy_in_the_folder_is_taken_back_when_it_changes(env):
     write(env)
     handed = store.read().get("file", copy.data["file"]).data["name"]
     path = folder / "Lake Ferries" / "working" / handed
-    assert path.read_text().startswith("¶ The ferry left at dawn.")
-    path.write_text(path.read_text().replace("at dawn", "at noon"))
+    assert path.read_text(encoding="utf-8").startswith("¶ The ferry left at dawn.")
+    path.write_text(path.read_text(encoding="utf-8").replace("at dawn", "at noon"), encoding="utf-8")
     pick_up(env)
     back = store.read().get("working_copy", copy.id)
     assert back.data["status"] == "returned"
@@ -358,14 +362,14 @@ def test_a_working_copy_in_the_folder_is_taken_back_when_it_changes(env):
     assert "at noon" in read_text(store, proposal.data["sha256"]) and proposal.data["status"] != "pending"
     assert "at noon" in body_of(store, section)
     write(env)
-    assert "at noon" in path.read_text()  # the person's working file is never overwritten
+    assert "at noon" in path.read_text(encoding="utf-8")  # the person's working file is never overwritten
 
 
 def test_the_worker_picks_up_an_edit_and_writes(env):
     _, _, store, folder = env
     _, section = book(env)
     sync(env)
-    page(folder).write_text(page(folder).read_text().replace("at dawn", "at dusk"))
+    page(folder).write_text(page(folder).read_text(encoding="utf-8").replace("at dawn", "at dusk"), encoding="utf-8")
     sync(env)
     assert "at dusk" in body_of(store, section)
 
@@ -404,7 +408,7 @@ def test_the_cockpits_own_bookkeeping_is_never_a_conflict_copy(env):
     _, _, store, folder = env
     book(env)
     write(env)
-    page(folder).write_text(page(folder).read_text().replace("at dawn", "at dusk"))
+    page(folder).write_text(page(folder).read_text(encoding="utf-8").replace("at dawn", "at dusk"), encoding="utf-8")
     pick_up(env)
     assert (folder / ".cockpit" / "outside.json").is_file() and conflict_copies(folder) == []
 
@@ -446,9 +450,9 @@ def _plant(folder, rel, entry=None, digest="0" * 64):
         if value is None:
             continue
         path = folder / ".cockpit" / name
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         data[rel] = value
-        path.write_text(json.dumps(data))
+        path.write_text(json.dumps(data), encoding="utf-8")
 
 
 def test_a_folder_index_naming_a_file_outside_it_is_never_read_or_copied_back(env, tmp_path):
@@ -460,8 +464,8 @@ def test_a_folder_index_naming_a_file_outside_it_is_never_read_or_copied_back(en
     book(env)
     write(env)
     secret = tmp_path / "secret.txt"
-    secret.write_text("made-up key kept outside the folder 7Q2M")
-    index = json.loads((folder / ".cockpit" / "index.json").read_text())
+    secret.write_text("made-up key kept outside the folder 7Q2M", encoding="utf-8")
+    index = json.loads((folder / ".cockpit" / "index.json").read_text(encoding="utf-8"))
     entry = next(e for rel, e in index.items() if rel.endswith("03-the-crossing.md"))
     for rel in ("../secret.txt", str(secret), ".cockpit/index.json"):
         _plant(folder, rel, entry)
@@ -484,7 +488,7 @@ def test_a_folder_manifest_naming_a_file_outside_it_never_gets_that_file_deleted
     write(env)
     victims = [tmp_path / "tax-return.txt", tmp_path / "ws" / "config" / "rules-copy.yaml"]
     for victim in victims:
-        victim.write_text("the person's own file")
+        victim.write_text("the person's own file", encoding="utf-8")
     digest = hashlib.sha256(b"the person's own file").hexdigest()
     names = ["../tax-return.txt", str(victims[1])]
     for rel in names:

@@ -35,7 +35,7 @@ CODE = (
 def plugin(tmp_path):
     folder = tmp_path / "p18"
     folder.mkdir()
-    (folder / "fixture.py").write_text(CODE)
+    (folder / "fixture.py").write_text(CODE, encoding="utf-8")
     manifest = dict(MANIFEST)
     manifest["provides"] = {
         **MANIFEST["provides"],
@@ -43,7 +43,7 @@ def plugin(tmp_path):
         "stages": ["p18/goal"],
     }
     manifest["subscribes"] = ["record.changed"]
-    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     return folder
 
 
@@ -120,7 +120,7 @@ def test_a_renamed_setting_reads_under_its_old_name_and_is_saved_under_the_new(p
             reset=[],
             read_fingerprint=fingerprint(ws.ws.config_dir),
         )
-        written = yaml.safe_load((ws.ws.config_dir / "plugins" / "p18.yaml").read_text())
+        written = yaml.safe_load((ws.ws.config_dir / "plugins" / "p18.yaml").read_text(encoding="utf-8"))
         assert written.get("limit") == 7 and "max_items" not in written
 
 

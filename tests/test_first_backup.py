@@ -70,7 +70,10 @@ def test_the_first_backup_records_a_failure_when_the_folder_is_gone(tmp_path):
     worker = Worker(ws, store, cfg, Events())
     # Settings that name a folder which then goes away, as a drive that was disconnected does.
     path = ws.config_dir / "storage.yaml"
-    path.write_text(set_key(path.read_text(), ["backups", "targets"], [{"path": str(folder), "label": ""}]))
+    path.write_text(
+        set_key(path.read_text(encoding="utf-8"), ["backups", "targets"], [{"path": str(folder), "label": ""}]),
+        encoding="utf-8",
+    )
     folder.rmdir()
     thread = worker.first_backup_soon()
     assert thread is not None
@@ -109,7 +112,7 @@ def test_a_pasted_key_is_never_in_a_backup(tmp_path):
     assert holders == []
     assert not any(part in (".thimbleby", ".cockpit") for p in copies[0].rglob("*") for part in p.parts)
     # The key is where the screen says it is: on this computer, in the workspace's private folder.
-    assert (ws.private_dir / "keys" / "my-account").read_text().strip() == key
+    assert (ws.private_dir / "keys" / "my-account").read_text(encoding="utf-8").strip() == key
 
 
 def test_the_scheduled_backup_and_the_first_one_make_one_copy_between_them(tmp_path):
@@ -122,7 +125,10 @@ def test_the_scheduled_backup_and_the_first_one_make_one_copy_between_them(tmp_p
     folder.mkdir()
     worker = Worker(ws, store, cfg, Events())
     path = ws.config_dir / "storage.yaml"
-    path.write_text(set_key(path.read_text(), ["backups", "targets"], [{"path": str(folder), "label": ""}]))
+    path.write_text(
+        set_key(path.read_text(encoding="utf-8"), ["backups", "targets"], [{"path": str(folder), "label": ""}]),
+        encoding="utf-8",
+    )
     worker.cfg = load_config(ws.config_dir, env={})
     # The scheduled pass found a backup due, then the first backup (the folder just chosen) ran before it got the lock.
     assert worker.first_backup_soon().join(timeout=15) is None

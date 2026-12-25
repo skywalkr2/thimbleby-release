@@ -41,7 +41,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("NATIVE_KEY", KEY)
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     models = {"default": "model-a", "harder": "model-b"}
     raw["providers"].update(
         {
@@ -57,7 +57,7 @@ def env(tmp_path, monkeypatch):
     )
     raw["tiers"]["routine"] = {"use": "old/default", "fallback": [], "escalate_to": "deep", "effort": "low"}
     raw["tiers"]["deep"] = {"use": "old/harder", "effort": "high"}
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     cfg = ws.config(env={})
     store = Store(ws.db_path, cfg=cfg)
     store.close()
@@ -167,9 +167,9 @@ def test_the_move_keeps_what_the_person_set_and_changes_only_the_connection(env)
 
 def test_move_runs_the_check_on_the_new_connection_first_and_only_a_passed_check_writes_it(env, monkeypatch):
     ws, client = env
-    calls = Calls(snapshot=lambda: (ws.config_dir / "ai.yaml").read_text())
+    calls = Calls(snapshot=lambda: (ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))
     monkeypatch.setattr(native_move, "make_adapter", calls)
-    before = (ws.config_dir / "ai.yaml").read_text()
+    before = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
     done = client.post(f"{base(client, ws)}/ai/accounts/old/move", json={"fingerprint": fingerprint(client, ws)})
     assert done.status_code == 200, done.text
     assert done.json()["moved"] is True and done.json()["saved"]["changes"]
@@ -187,12 +187,12 @@ def test_move_runs_the_check_on_the_new_connection_first_and_only_a_passed_check
 def test_a_failed_check_writes_nothing_and_says_why(env, monkeypatch):
     ws, client = env
     monkeypatch.setattr(native_move, "make_adapter", Calls(AiError("auth", "key refused")))
-    before = (ws.config_dir / "ai.yaml").read_text()
+    before = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
     done = client.post(f"{base(client, ws)}/ai/accounts/old/move", json={"fingerprint": fingerprint(client, ws)})
     assert done.status_code == 200, done.text
     body = done.json()
     assert body["moved"] is False and body["saved"] is None and body["detail"]
-    assert (ws.config_dir / "ai.yaml").read_text() == before
+    assert (ws.config_dir / "ai.yaml").read_text(encoding="utf-8") == before
     assert provider(ws, "old").adapter == GENERIC
     assert [x.account for x in lines(ws)] == ["old"], "the line stays, since nothing moved"
 
@@ -226,9 +226,9 @@ def test_undo_puts_the_account_back_as_it_was(env, monkeypatch):
 
 def test_not_now_is_remembered_for_that_account_and_the_line_never_comes_back_unasked(env):
     ws, client = env
-    raw = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())
+    raw = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))
     raw["providers"]["second"] = {**raw["providers"]["old"]}
-    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     assert [x.account for x in lines(ws)] == ["old", "second"]
     done = client.post(f"{base(client, ws)}/ai/accounts/old/move/not-now")
     assert done.status_code == 200, done.text

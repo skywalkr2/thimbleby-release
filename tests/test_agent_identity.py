@@ -63,9 +63,9 @@ else:
 def agent(tmp_path):
     """The fake program and the file whose text is the account it says it runs as."""
     script = tmp_path / "fake_agent.py"
-    script.write_text(FAKE_AGENT)
+    script.write_text(FAKE_AGENT, encoding="utf-8")
     who = tmp_path / "who.txt"
-    who.write_text(FIRST)
+    who.write_text(FIRST, encoding="utf-8")
     return str(script), who
 
 
@@ -169,7 +169,7 @@ def env(tmp_path, agent):
     script, who = agent
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["providers"][ACCOUNT] = {
         "adapter": CliAgentAdapter.name,
         "flat_rate": True,
@@ -185,7 +185,7 @@ def env(tmp_path, agent):
     }
     raw["tiers"]["routine"]["use"] = f"{ACCOUNT}/default"
     raw["tiers"]["deep"]["use"] = f"{ACCOUNT}/default"
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     cfg = ws.config(env={})
     store = Store(ws.db_path, cfg=cfg)
     store.close()
@@ -275,7 +275,7 @@ def test_the_same_identity_on_a_later_check_makes_no_line(env):
 def test_a_different_identity_on_a_later_check_makes_a_today_line_and_holds_work_above_open(env):
     ws, cfg, who, client = env
     check(ws, cfg)
-    who.write_text(SECOND)
+    who.write_text(SECOND, encoding="utf-8")
     check(ws, cfg)
     [line] = identity_lines(ws, cfg)
     assert (line.account, line.text, line.subject, line.state) == (ACCOUNT, SECOND, FIRST, "changed")
@@ -291,7 +291,7 @@ def test_a_different_identity_on_a_later_check_makes_a_today_line_and_holds_work
 def test_a_run_that_finds_a_different_identity_makes_the_line_and_waits(env):
     ws, cfg, who, _client = env
     check(ws, cfg)
-    who.write_text(SECOND)  # no check in between: the run itself looks
+    who.write_text(SECOND, encoding="utf-8")  # no check in between: the run itself looks
     with pytest.raises(IdentityHeld):
         call_at(ws, cfg, "internal")
     assert [x.text for x in identity_lines(ws, cfg)] == [SECOND]
@@ -301,7 +301,7 @@ def test_a_run_looks_again_only_after_the_configured_time(env):
     ws, cfg, who, _client = env
     check(ws, cfg)
     cfg.ai.providers[ACCOUNT].agent.identity_recheck_seconds = 3600
-    who.write_text(SECOND)
+    who.write_text(SECOND, encoding="utf-8")
     result, _choice, _run = call_at(ws, cfg, "internal")
     assert result.text, "a sign-in read a moment ago isn't read again for every run"
     assert identity_lines(ws, cfg) == []
@@ -310,7 +310,7 @@ def test_a_run_looks_again_only_after_the_configured_time(env):
 def test_a_request_that_needs_a_level_waits_with_why_and_goes_after_keep(env):
     ws, cfg, who, client = env
     check(ws, cfg)
-    who.write_text(SECOND)
+    who.write_text(SECOND, encoding="utf-8")
     check(ws, cfg)
     store = Store(ws.db_path, cfg=cfg)
     try:
@@ -349,10 +349,10 @@ def test_keep_with_nothing_to_keep_is_refused(env):
 def test_going_back_to_the_recorded_identity_clears_the_line_and_frees_the_work(env):
     ws, cfg, who, _client = env
     check(ws, cfg)
-    who.write_text(SECOND)
+    who.write_text(SECOND, encoding="utf-8")
     check(ws, cfg)
     assert identity_lines(ws, cfg)
-    who.write_text(FIRST)  # the person signed in again as the first account
+    who.write_text(FIRST, encoding="utf-8")  # the person signed in again as the first account
     check(ws, cfg)
     assert identity_lines(ws, cfg) == []
     assert call_at(ws, cfg, "internal")[0].text
@@ -423,7 +423,7 @@ def test_a_request_on_work_marked_restricted_waits_for_a_personal_identity_and_h
 def test_the_state_lives_in_the_private_folder_and_nothing_in_it_is_a_setting(env):
     ws, cfg, _who, _client = env
     check(ws, cfg)
-    kept = json.loads((ws.private_dir / identity.STATE_FILE).read_text())
+    kept = json.loads((ws.private_dir / identity.STATE_FILE).read_text(encoding="utf-8"))
     assert kept[ACCOUNT]["recorded"]["account"] == FIRST
 
 

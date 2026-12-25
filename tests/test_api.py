@@ -72,8 +72,10 @@ def test_the_ui_gets_a_base_for_the_configured_path_and_a_strict_policy(tmp_path
 
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
-    (dist / "index.html").write_text("<!doctype html><html><head><title>x</title></head><body></body></html>")
-    (dist / "assets" / "app.js").write_text("console.log(1)")
+    (dist / "index.html").write_text(
+        "<!doctype html><html><head><title>x</title></head><body></body></html>", encoding="utf-8"
+    )
+    (dist / "assets" / "app.js").write_text("console.log(1)", encoding="utf-8")
     ws = init_workspace(tmp_path / "ws", template=demo, git=False)
     for base in ("/", "/tools/cockpit"):
         cfg = load_config(ws.config_dir, env={}, flags={"server.base_path": base})

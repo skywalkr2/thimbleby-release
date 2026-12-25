@@ -90,7 +90,7 @@ def test_a_copy_that_cannot_be_opened_is_not_kept_and_the_place_says_why(env, mo
 def test_an_encrypted_copy_is_opened_with_its_key_before_it_counts(env, monkeypatch, tmp_path):
     ws, cfg, store, local, remote = env
     key = tmp_path / "key"
-    key.write_text("a long enough passphrase for the test")
+    key.write_text("a long enough passphrase for the test", encoding="utf-8")
     cfg = ws.config(
         env={},
         flags={

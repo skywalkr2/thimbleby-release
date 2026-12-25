@@ -97,7 +97,7 @@ def env(tmp_path):
     store.close()
     manifest = dict(MANIFEST)
     manifest["provides"] = {**MANIFEST["provides"], "panels": ["p18/goals", "p18/start", "p18/broken"]}
-    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     from tests.test_plugin_api_0329 import reopen
 
     cfg, store = reopen(ws, cfg)

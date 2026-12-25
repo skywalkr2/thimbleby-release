@@ -7,7 +7,7 @@ from engine.config.yaml_edit import set_key
 
 
 def config(tmp_path, stages):
-    (tmp_path / "stages.yaml").write_text(yaml.safe_dump(stages))
+    (tmp_path / "stages.yaml").write_text(yaml.safe_dump(stages), encoding="utf-8")
     return load_config(tmp_path, env={})
 
 
@@ -64,9 +64,11 @@ def stage_workspace(tmp_path):
                     "stages": ["stage-test/item"],
                 },
             }
-        )
+        ),
+        encoding="utf-8",
     )
-    (plugin / "fixture.py").write_text("""
+    (plugin / "fixture.py").write_text(
+        """
 from typing import ClassVar
 from engine.plugin_api import Record, Settings, StageCheckResult
 class Config(Settings):
@@ -84,10 +86,12 @@ def register(registrar):
         {"id": "draft", "label": "Draft"},
         {"id": "ready", "label": "Ready", "entry": ["stage-test/ready"]},
     ])
-""")
+""",
+        encoding="utf-8",
+    )
     config_dir = root / "config"
     config_dir.mkdir()
-    (config_dir / "workspace.yaml").write_text("plugins:\n  enabled: [stage-test]\n")
+    (config_dir / "workspace.yaml").write_text("plugins:\n  enabled: [stage-test]\n", encoding="utf-8")
     cfg = load_config(config_dir, env={})
     store = Store(root / "thimbleby.db", cfg=cfg)
     with store.transaction() as tx:
@@ -149,7 +153,7 @@ def test_workspace_replaces_or_removes_plugin_stages(stage_workspace):
     store, cfg, record = stage_workspace
     config_dir = store.path.parent / "config"
     for override in ([{"id": "ready", "label": "Renamed"}], []):
-        (config_dir / "stages.yaml").write_text(yaml.safe_dump({record.kind: override}))
+        (config_dir / "stages.yaml").write_text(yaml.safe_dump({record.kind: override}), encoding="utf-8")
         loaded = load_config(config_dir, env={})
         other = Store(store.path.parent / "other.db", cfg=loaded)
         actual = other.plugins.stages.types[record.kind].stages
@@ -318,8 +322,10 @@ def test_person_override_and_restart_stop_rule_moves(stage_workspace):
     assert store.read().get(record.kind, record.id).data["stage"] is None
     settings.moves = "rule"
     storage = store.path.parent / "config" / "storage.yaml"
-    text = storage.read_text() if storage.exists() else "version: 1\n"
-    storage.write_text(set_key(text, ["export", "commit"], False))  # a change that waits for a restart
+    text = storage.read_text(encoding="utf-8") if storage.exists() else "version: 1\n"
+    storage.write_text(
+        set_key(text, ["export", "commit"], False), encoding="utf-8"
+    )  # a change that waits for a restart
     worker.run_pending()
     assert worker.restart_needed
     assert store.read().get(record.kind, record.id).data["stage"] is None
@@ -567,10 +573,13 @@ def test_stage_task_packet_carries_record_context(stage_workspace):
 def test_rule_yaml_date_and_binding_validate_at_load(stage_workspace):
     store, cfg, record = stage_workspace
     path = store.path.parent / "config" / "rules.yaml"
-    path.write_text("rules:\n  - id: R-1\n    text: Be ready\n    added: 2026-10-01\n    check: stage-test/ready\n")
+    path.write_text(
+        "rules:\n  - id: R-1\n    text: Be ready\n    added: 2026-10-01\n    check: stage-test/ready\n",
+        encoding="utf-8",
+    )
     cfg = load_config(path.parent, env={})
     assert cfg.rules.rules[0].added.isoformat() == "2026-10-01"
-    path.write_text("rules:\n  - id: R-1\n    check: missing\n")
+    path.write_text("rules:\n  - id: R-1\n    check: missing\n", encoding="utf-8")
     with pytest.raises(ConfigError, match="unknown code check missing"):
         load_config(path.parent, env={})
 
@@ -594,15 +603,18 @@ def test_disabled_or_failing_plugin_never_stops_the_workspace(stage_workspace):
 
     store, cfg, record = stage_workspace
     root = store.path.parent
-    (root / "config" / "stages.yaml").write_text(yaml.safe_dump({record.kind: {"moves": "person"}}))
+    (root / "config" / "stages.yaml").write_text(yaml.safe_dump({record.kind: {"moves": "person"}}), encoding="utf-8")
     # Turned off: its stages stay in config and the workspace still opens.
-    (root / "config" / "workspace.yaml").write_text("plugins:\n  enabled: []\n")
+    (root / "config" / "workspace.yaml").write_text("plugins:\n  enabled: []\n", encoding="utf-8")
     off = Store(root / "off.db", cfg=load_config(root / "config", env={}))
     off.close()
     # Enabled but failing to load: disabled for the run, workspace still opens.
-    (root / "config" / "workspace.yaml").write_text("plugins:\n  enabled: [stage-test]\n")
+    (root / "config" / "workspace.yaml").write_text("plugins:\n  enabled: [stage-test]\n", encoding="utf-8")
     fixture = root / "plugins" / "stage-test" / "fixture.py"
-    fixture.write_text(fixture.read_text() + "\ndef register(registrar):\n    raise RuntimeError('broken')\n")
+    fixture.write_text(
+        fixture.read_text(encoding="utf-8") + "\ndef register(registrar):\n    raise RuntimeError('broken')\n",
+        encoding="utf-8",
+    )
     failing = Store(root / "failing.db", cfg=load_config(root / "config", env={}))
     assert not failing.plugins.active("stage-test")
     failing.close()
@@ -613,7 +625,7 @@ def test_override_without_stages_keeps_the_pack_stages(stage_workspace):
 
     store, cfg, record = stage_workspace
     config_dir = store.path.parent / "config"
-    (config_dir / "stages.yaml").write_text(yaml.safe_dump({record.kind: {"moves": "rule"}}))
+    (config_dir / "stages.yaml").write_text(yaml.safe_dump({record.kind: {"moves": "rule"}}), encoding="utf-8")
     other = Store(store.path.parent / "other.db", cfg=load_config(config_dir, env={}))
     settings = other.plugins.stages.types[record.kind]
     assert settings.moves == "rule" and [s.id for s in settings.stages] == ["draft", "ready"]
@@ -691,7 +703,10 @@ def test_record_types_may_not_redefine_the_stage_field(stage_workspace):
     store, cfg, record = stage_workspace
     fixture = store.path.parent / "plugins" / "stage-test" / "fixture.py"
     fixture.write_text(
-        fixture.read_text().replace("    ready: bool = False", "    ready: bool = False\n    stage: int = 0")
+        fixture.read_text(encoding="utf-8").replace(
+            "    ready: bool = False", "    ready: bool = False\n    stage: int = 0"
+        ),
+        encoding="utf-8",
     )
     other = Store(store.path.parent / "other.db", cfg=cfg)
     assert not other.plugins.active("stage-test")

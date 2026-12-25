@@ -452,7 +452,7 @@ def test_the_settings_have_descriptions_defaults_and_demo_values_in_both_workspa
         assert shipped(key) and getattr(LanguageFile(), key) is None
     assert LanguageFile.model_fields["messages"].annotation.model_fields["called_off_notice"].description
     for template in (DEMO_A, DEMO_B):
-        language = yaml.safe_load((template / "config" / "language.yaml").read_text())
+        language = yaml.safe_load((template / "config" / "language.yaml").read_text(encoding="utf-8"))
         for key, default in (
             ("delivery_words", shipped("delivery_words")),
             ("called_off_words", shipped("called_off_words")),

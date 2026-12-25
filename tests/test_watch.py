@@ -19,7 +19,9 @@ def make(tmp_path, sources, **watch):
     from engine.workspace import init_workspace
 
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources, **watch}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": sources, **watch}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -28,7 +30,7 @@ def make(tmp_path, sources, **watch):
 def folder_source(tmp_path):
     folder = tmp_path / "shared"
     folder.mkdir()
-    (folder / "plan.md").write_text("Line one\nLine two\n")
+    (folder / "plan.md").write_text("Line one\nLine two\n", encoding="utf-8")
     ws, cfg, store = make(
         tmp_path,
         [
@@ -48,7 +50,7 @@ def folder_source(tmp_path):
 def source_text(ws, store, request_id):
     request = store.read().get("request", request_id)
     source = store.read().get("source", request.data["source"])
-    return source, (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text()
+    return source, (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8")
 
 
 def test_the_first_read_only_notes_what_is_there(folder_source):
@@ -66,8 +68,8 @@ def test_new_changed_and_gone_items_are_handed_in_as_outside_content(folder_sour
 
     ws, cfg, store, folder = folder_source
     refresh(ws, store, cfg, "shared", NOW)
-    (folder / "plan.md").write_text("Line one\nLine two, revised\n")
-    (folder / "extra.txt").write_text("A new note")
+    (folder / "plan.md").write_text("Line one\nLine two, revised\n", encoding="utf-8")
+    (folder / "extra.txt").write_text("A new note", encoding="utf-8")
     result = refresh(ws, store, cfg, "shared", NOW + timedelta(hours=1))
     assert len(result.new) == 1 and len(result.changed) == 1
     source, text = source_text(ws, store, result.changed[0])
@@ -149,7 +151,8 @@ def test_failures_ask_once_and_a_good_read_ends_the_question(tmp_path):
         assert len(asked) == 1 and asked[0].data["title"] == "Board can't be read"
         store.close()
         (ws.config_dir / "watch.yaml").write_text(
-            yaml.safe_dump({"version": 1, "sources": [{"id": "s", "connector": "fake", "label": "Board"}]})
+            yaml.safe_dump({"version": 1, "sources": [{"id": "s", "connector": "fake", "label": "Board"}]}),
+            encoding="utf-8",
         )
         from engine.storage import Store
 
@@ -245,7 +248,7 @@ def plugin_workspace(tmp_path, crash=False):
     store.close()
     folder = ws.root / "plugins" / "p19"
     folder.mkdir(parents=True)
-    (folder / "fixture.py").write_text(PLUGIN)
+    (folder / "fixture.py").write_text(PLUGIN, encoding="utf-8")
     manifest = {
         "name": "p19",
         "version": "0.1.0",
@@ -255,10 +258,10 @@ def plugin_workspace(tmp_path, crash=False):
         "config_schema": "fixture:Config",
         "provides": {"connectors": ["p19/board"]},
     }
-    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p19"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p19"), store.plugins.status["p19"].reason
@@ -321,10 +324,10 @@ def reread(tmp_path, ws, store, items, **watch):
     from engine.watch import refresh
 
     store.close()
-    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     current["sources"] = [fake(items)]
     current.update(watch)
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     return cfg, store, refresh(ws, store, cfg, "s", NOW + timedelta(hours=len(store.read().list("watch_run"))))
@@ -367,9 +370,9 @@ def test_changes_by_our_own_accounts_and_scratch_files_are_closed(tmp_path):
     ]
     ws, cfg, store = make(tmp_path, [fake(items)], triage=RULES)
     store.close()
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["our_accounts"] = ["Cockpit Assistant"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:
@@ -398,10 +401,10 @@ def watched_of(tmp_path, items, *, source=None, accounts=None, ours=None):
 
     ws, cfg, store = make(tmp_path, [{**fake(items), **(source or {})}])
     store.close()
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["our_accounts"] = ours or []
     settings["user"]["accounts"] = accounts or []
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:
@@ -550,17 +553,17 @@ def test_a_plugin_adds_a_triage_matcher_and_a_crash_counts_as_no_match(tmp_path,
 
     ws, cfg, store = plugin_workspace(tmp_path)
     store.close()
-    (ws.root / "plugins" / "p19" / "fixture.py").write_text(MATCHER_PLUGIN)
+    (ws.root / "plugins" / "p19" / "fixture.py").write_text(MATCHER_PLUGIN, encoding="utf-8")
     manifest_path = ws.root / "plugins" / "p19" / "plugin.yaml"
-    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     manifest["provides"]["triage_matchers"] = ["p19/cards"]
-    manifest_path.write_text(yaml.safe_dump(manifest))
-    watch = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    watch = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     watch["triage"] = [
         {"name": "Crashing", "kind": "p19/cards", "params": {"crash": True}},
         {"name": "Cards", "kind": "p19/cards"},
     ]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(watch))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(watch), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:
@@ -719,7 +722,8 @@ def test_the_gap_factor_is_a_setting_and_a_good_read_ends_the_line(tmp_path):
         assert len(unread_lines(ws, store, cfg, NOW + timedelta(minutes=31))) == 1
         store.close()
         (ws.config_dir / "watch.yaml").write_text(
-            yaml.safe_dump({"version": 1, "sources": [{"id": "s", "connector": "fake", "label": "Board"}]})
+            yaml.safe_dump({"version": 1, "sources": [{"id": "s", "connector": "fake", "label": "Board"}]}),
+            encoding="utf-8",
         )
         from engine.storage import Store
 

@@ -24,7 +24,7 @@ from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
 
 NOW = datetime(2030, 3, 4, 9, 0, tzinfo=UTC)
-NETWORK = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text())
+NETWORK = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text(encoding="utf-8"))
 HOST = NETWORK["calendar_host"]
 LINK = f"https://{HOST}/private/work.ics"
 
@@ -183,7 +183,7 @@ def test_an_unchanged_calendar_is_read_again_on_a_new_day_so_its_window_moves(tm
 
 def test_an_unchanged_file_is_not_parsed_again(tmp_path, parses):
     path = tmp_path / "work.ics"
-    path.write_text(BODY)
+    path.write_text(BODY, encoding="utf-8")
     settings = CalendarSettings(file=str(path))
     first = read_calendar(settings, {}, context(tmp_path))
     second = read_calendar(settings, first.state, context(tmp_path, now=NOW + timedelta(minutes=10)))
@@ -200,7 +200,7 @@ def test_a_link_over_the_size_rule_is_refused_with_the_same_message_as_a_file(tm
     with pytest.raises(ConnectorError) as by_link:
         read_calendar(CalendarSettings(address="env:CAL_LINK", max_kb=2), {}, context(tmp_path))
     path = tmp_path / "big.ics"
-    path.write_text(big)
+    path.write_text(big, encoding="utf-8")
     with pytest.raises(ConnectorError) as by_file:
         read_calendar(CalendarSettings(file=str(path), max_kb=2), {}, context(tmp_path))
     assert by_link.value.kind == by_file.value.kind == "no_access"
@@ -292,7 +292,7 @@ def test_two_changed_dates_of_a_series_the_file_doesnt_hold_give_two_keys(tmp_pa
 
     # The same date of the series, changed twice (a service that keeps the earlier change beside the later one).
     path = tmp_path / "shared.ics"
-    path.write_text(calendar_of(change("20300305T150000Z"), change("20300305T160000Z")))
+    path.write_text(calendar_of(change("20300305T150000Z"), change("20300305T160000Z")), encoding="utf-8")
     poll = checked_poll(read_calendar(CalendarSettings(file=str(path)), {}, context(tmp_path)))
     keys = [i.key for i in poll.items]
     assert len(keys) == 2 and len(set(keys)) == 2
@@ -302,14 +302,14 @@ def test_two_changed_dates_of_a_series_the_file_doesnt_hold_give_two_keys(tmp_pa
 def test_a_meeting_on_two_calendars_is_one_line_on_today(tmp_path):
     meeting = single("review-7@example.com", "20300304T150000Z", "20300304T160000Z", "Quarterly review")
     own = single("own-1@example.com", "20300304T170000Z", "20300304T180000Z", "Dentist")
-    (tmp_path / "mine.ics").write_text(calendar_of(meeting, own))
-    (tmp_path / "team.ics").write_text(calendar_of(meeting))
+    (tmp_path / "mine.ics").write_text(calendar_of(meeting, own), encoding="utf-8")
+    (tmp_path / "team.ics").write_text(calendar_of(meeting), encoding="utf-8")
     sources = [
         {"id": name, "connector": "calendar", "label": name, "first_run": "baseline", "settings": {"file": str(path)}}
         for name, path in (("mine", tmp_path / "mine.ics"), ("team", tmp_path / "team.ics"))
     ]
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:
@@ -336,7 +336,7 @@ AROUND_IT = calendar_of(
 
 def test_one_event_with_a_broken_end_is_skipped_and_named_and_the_rest_is_read(tmp_path):
     path = tmp_path / "shared.ics"
-    path.write_text(AROUND_IT)
+    path.write_text(AROUND_IT, encoding="utf-8")
     settings = CalendarSettings(file=str(path))
     for now in (NOW, NOW + timedelta(minutes=10)):  # the second read comes from the parse kept from the first
         poll = read_calendar(settings, {}, context(tmp_path, now=now))
@@ -348,7 +348,7 @@ def test_one_event_with_a_broken_end_is_skipped_and_named_and_the_rest_is_read(t
 
 
 def test_a_calendar_with_one_broken_event_is_read_and_the_person_is_told_which(tmp_path):
-    (tmp_path / "shared.ics").write_text(AROUND_IT)
+    (tmp_path / "shared.ics").write_text(AROUND_IT, encoding="utf-8")
     source = {
         "id": "shared",
         "connector": "calendar",
@@ -356,7 +356,7 @@ def test_a_calendar_with_one_broken_event_is_read_and_the_person_is_told_which(t
         "settings": {"file": str(tmp_path / "shared.ics")},
     }
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:

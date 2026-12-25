@@ -158,7 +158,7 @@ def browser_test(config: str, port: int, token: str, pictures: Path, more: dict[
 def _walk(system: str, workspace: Path, logs: Path, env: dict[str, str], port: int, which: str, pictures: Path) -> None:
     """The visit itself: wait for the app, find its sign-in link, run the browser test, quit by the menu path."""
     if not wait_ready(f"http://127.0.0.1:{port}/api/health", timeout=120, interval=0.5, request_timeout=2):
-        problem = (logs / "desktop.log").read_text() if (logs / "desktop.log").exists() else "no log"
+        problem = (logs / "desktop.log").read_text(encoding="utf-8") if (logs / "desktop.log").exists() else "no log"
         raise SystemExit(f"The app did not answer on the {which} visit.\n{problem}")
     token_file = private_dir(workspace) / "token"
     lock = InstanceLock(private_dir(workspace))
@@ -249,7 +249,7 @@ def main(installer: str, pictures_folder: str, port: int = 8793) -> None:
         else:
             folder = place / "Thimbleby"
             before = {p.relative_to(folder).as_posix() for p in (folder / "_internal").rglob("*") if p.is_file()}
-            (marked := folder / "_internal" / "from-the-version-before.txt").write_text("stale")
+            (marked := folder / "_internal" / "from-the-version-before.txt").write_text("stale", encoding="utf-8")
             lock, logs = leave_in_tray(system, app, env, port)
             app = install_windows(Path(installer), folder)
             ended_by_quit(system, lock, logs, "the install over the running app")

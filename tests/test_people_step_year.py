@@ -42,7 +42,7 @@ def year(tmp_path, monkeypatch):
     monkeypatch.setattr("engine.ai.smoke.ai_state", lambda ws, cfg, store: ("ok", None))
     ws, cfg, store = workspace(tmp_path, YEAR)
     store.close()
-    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(_manifest()))
+    (ws.root / "plugins" / "p18" / "plugin.yaml").write_text(yaml.safe_dump(_manifest()), encoding="utf-8")
     inbox = {
         "id": "m",
         "connector": "p18/inbox",
@@ -57,7 +57,7 @@ def year(tmp_path, monkeypatch):
         "settings": {"items": [], "headers": people_year.sent_headers(NOW, "Me <me@example.com>")},
     }
     (ws.config_dir / "watch.yaml").write_text(
-        yaml.safe_dump({"version": 1, "sources": [inbox, sent], "sorting": "rules"})
+        yaml.safe_dump({"version": 1, "sources": [inbox, sent], "sorting": "rules"}), encoding="utf-8"
     )
     cfg = load_config(ws.config_dir, env={})
     cfg.ai.budgets.first_go = False
@@ -225,7 +225,7 @@ REAL = [(1, SAMPLE), (2, FIRST_PAGE), (3, WHOLE_YEAR), (4, SAMPLE), (5, FIRST_PA
 
 
 def answer(n: int) -> str:
-    return (ANSWERS / f"answer-{n}.json").read_text()
+    return (ANSWERS / f"answer-{n}.json").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("n", [n for n, _ in REAL])

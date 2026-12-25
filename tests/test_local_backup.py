@@ -30,7 +30,7 @@ def copies(ws) -> list[Path]:
 
 def blocked_folder(tmp_path: Path, ws) -> None:
     """Make the local folder impossible to create: a file sits where its parent folder should be."""
-    (tmp_path / "file").write_text("x")
+    (tmp_path / "file").write_text("x", encoding="utf-8")
     from engine.config.yaml_edit import set_key
 
     path = ws.config_dir / "storage.yaml"

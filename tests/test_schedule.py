@@ -161,9 +161,9 @@ def _serving(ws, side):
     from engine.config import load_config
 
     path = ws.config_dir / "watch.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["sources"][0]["sides"] = [side]
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     return load_config(ws.config_dir, env={})
 
 
@@ -285,9 +285,9 @@ def test_an_event_of_a_calendar_serving_two_sides_is_on_both_and_on_no_other(tmp
         cfg = load_config(ws.config_dir, env={})
         third = sides.set_business(ws, store, cfg, "Third venture").project
         path = ws.config_dir / "watch.yaml"
-        data = yaml.safe_load(path.read_text())
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
         data["sources"][0]["sides"] = [first, second]
-        path.write_text(yaml.safe_dump(data))
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
         cfg = load_config(ws.config_dir, env={})
         refresh(ws, store, cfg, "s", NOW)
         [day] = schedule(store, cfg, NOW, days=1)

@@ -167,7 +167,9 @@ def test_the_stamp_follows_the_settings_files(env):
     before = settings_stamp(ws.root)
     assert settings_stamp(ws.root) == before
     steward = ws.config_dir / "steward.yaml"
-    steward.write_text(steward.read_text().replace("packet_helpers: 1", "packet_helpers: 2"))
+    steward.write_text(
+        steward.read_text(encoding="utf-8").replace("packet_helpers: 1", "packet_helpers: 2"), encoding="utf-8"
+    )
     assert settings_stamp(ws.root) != before
 
 
@@ -206,7 +208,7 @@ PARENT = textwrap.dedent(
 @pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="waits on a process handle, which this platform lacks")
 def test_a_helper_ends_when_the_process_that_started_it_ends(tmp_path):
     script = tmp_path / "parent.py"
-    script.write_text(PARENT)
+    script.write_text(PARENT, encoding="utf-8")
     root = Path(__file__).resolve().parent.parent
     out = subprocess.run(
         [sys.executable, str(script), str(tmp_path)],

@@ -65,7 +65,7 @@ def test_with_no_copy_nothing_is_put_back_and_a_copy_that_cannot_be_made_stops_t
     marker(ws, "now")
     assert updating.restore(ws) is False and marker(ws) == "now"
     ws.private_dir.mkdir(parents=True, exist_ok=True)
-    (ws.private_dir / updating.FOLDER).write_text("a file where the folder should be")
+    (ws.private_dir / updating.FOLDER).write_text("a file where the folder should be", encoding="utf-8")
     with pytest.raises(updating.UpdateError, match="nothing was changed"):
         updating.backup(ws, "abc1234")
 

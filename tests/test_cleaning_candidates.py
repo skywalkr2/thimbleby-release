@@ -75,7 +75,9 @@ def test_a_reply_in_a_thread_is_cleaned_as_if_every_saved_input_had_been_read(tm
         built = packet.build(ws, store, cfg, handed.request, TODAY)
         source = store.read().get("request", handed.request).data["source"]
         reference = clean(
-            (ws.sources_dir / f"{store.read().get('source', source).data['content_hash']}.txt").read_text(),
+            (ws.sources_dir / f"{store.read().get('source', source).data['content_hash']}.txt").read_text(
+                encoding="utf-8"
+            ),
             cfg.dispatch.cleaning,
             known_normalized=_all_saved(ws, store, source),
         )

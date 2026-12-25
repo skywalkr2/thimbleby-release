@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from engine.legacy_names import DB_NAME, OLD_DB_NAME, backup_database
-from engine.state_file import write_whole
+from engine.state_file import put_in_place, write_whole
 from engine.workspace import Workspace
 
 NOTE = "update-note.json"
@@ -90,7 +90,7 @@ def copy_database(ws: Workspace, version: str, now: datetime | None = None) -> P
         finally:
             source.close()
             copy.close()
-        os.replace(temporary, target)
+        put_in_place(temporary, target)
         (folder / OLD_DB_NAME).unlink(missing_ok=True)
         stamp = (now or datetime.now(UTC)).isoformat()
         write_whole(folder / NOTE, json.dumps({"version": version, "at": stamp}), mode=0o600)
@@ -132,7 +132,7 @@ def restore(ws: Workspace) -> bool:
         # The journal files belong to the database being replaced: read with the copy, they would damage it.
         for extra in ("-wal", "-shm"):
             Path(f"{live}{extra}").unlink(missing_ok=True)
-        os.replace(incoming, live)
+        put_in_place(incoming, live)
     except (OSError, sqlite3.Error) as err:
         incoming.unlink(missing_ok=True)
         raise UpdateError(f"The copy made before updating couldn't be put back ({err.__class__.__name__}).") from None
@@ -175,4 +175,4 @@ def _keep(live: Path, kept: Path) -> None:
                 Path(f"{kept}{extra}").unlink(missing_ok=True)
     else:
         _copy_whole(journal, Path(f"{kept}-wal"))
-    os.replace(saving, kept)
+    put_in_place(saving, kept)

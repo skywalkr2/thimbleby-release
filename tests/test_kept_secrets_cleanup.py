@@ -126,7 +126,7 @@ def test_undo_restoring_an_old_secret_finds_it_while_it_still_points_there(tmp_p
     back = c.post(f"{api}/settings", json={"changes": undo, "reset": [], "fingerprint": done["fingerprint"]})
     assert back.status_code == 200
     assert next(s for s in sources(ws) if s.id == "work-mail").settings["password"].endswith(first)
-    assert (ws.private_dir / "keys" / first).read_text().strip() == TYPED
+    assert (ws.private_dir / "keys" / first).read_text(encoding="utf-8").strip() == TYPED
 
 
 def test_a_file_the_app_did_not_keep_for_a_setting_is_never_swept(tmp_path):
@@ -135,7 +135,7 @@ def test_a_file_the_app_did_not_keep_for_a_setting_is_never_swept(tmp_path):
     folder = ws.private_dir / "keys"
     folder.mkdir(parents=True)
     token = folder / "sign-in-mail--ada-example-com.json"
-    token.write_text("{}")
+    token.write_text("{}", encoding="utf-8")
     keep_secret(ws, "unrelated-secret", TYPED)
     assert sweep(ws, cfg, NOW) == []
     removed = sweep(ws, cfg, NOW + timedelta(days=60))

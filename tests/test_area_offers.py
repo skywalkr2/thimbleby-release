@@ -309,7 +309,9 @@ def test_the_evaluation_cases_offer_the_subject_never_a_shop_and_none_for_unrela
     copy = tmp_path / "template"
     shutil.copytree(DEMO_A, copy)
     path = copy / "evals" / f"{only[0]}.yaml"
-    path.write_text(path.read_text().replace("name: Book collecting", "name: Pageturn orders"))
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("name: Book collecting", "name: Pageturn orders"), encoding="utf-8"
+    )
     assert not evaluate(copy, stub=True, runs=1, env={}, only=only[:1]).results[0].passed
 
 

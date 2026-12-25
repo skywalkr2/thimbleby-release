@@ -292,9 +292,13 @@ def _seed(ws, cfg, store):
     cases = ws.root / "evals"
     cases.mkdir(exist_ok=True)
     (cases / "private-tide-chart.yaml").write_text(
-        f"id: private-tide-chart\nreceived: '2026-10-09'\ninput: |\n  From: {NAME} <{EMAIL}>\n  It is on shelf three.\n"
+        f"id: private-tide-chart\nreceived: '2026-10-09'\n"
+        f"input: |\n  From: {NAME} <{EMAIL}>\n  It is on shelf three.\n",
+        encoding="utf-8",
     )
-    (cases / "starting-records.yaml").write_text(f"- kind: person\n  id: PER-9\n  fields:\n    full_name: {NAME}\n")
+    (cases / "starting-records.yaml").write_text(
+        f"- kind: person\n  id: PER-9\n  fields:\n    full_name: {NAME}\n", encoding="utf-8"
+    )
     return ids
 
 
@@ -537,11 +541,11 @@ def test_r4_private_evaluation_cases_are_removed_and_shared_starting_files_are_c
     ws, cfg, store = env
     ids = _seed(ws, cfg, store)
     other_case = ws.root / "evals" / "unrelated.yaml"
-    other_case.write_text("id: unrelated\nreceived: '2026-10-09'\ninput: Nothing about anyone\n")
+    other_case.write_text("id: unrelated\nreceived: '2026-10-09'\ninput: Nothing about anyone\n", encoding="utf-8")
     _forget(ws, cfg, store, ids)
     assert not (ws.root / "evals" / "private-tide-chart.yaml").exists()
     assert other_case.exists()
-    assert (ws.root / "evals" / "starting-records.yaml").read_text() == (
+    assert (ws.root / "evals" / "starting-records.yaml").read_text(encoding="utf-8") == (
         f"- kind: person\n  id: PER-9\n  fields:\n    full_name: {FORGOTTEN_NAME}\n"
     )
 
@@ -710,9 +714,11 @@ def test_a_forget_on_one_computer_reaches_r1_r2_and_r3_records_on_the_other_with
     release(b, cfg_b)
     (b.root / "evals").mkdir(exist_ok=True)
     (b.root / "evals" / "private-here.yaml").write_text(
-        f"id: private-here\nreceived: '2026-10-09'\ninput: Note from {NAME}\n"
+        f"id: private-here\nreceived: '2026-10-09'\ninput: Note from {NAME}\n", encoding="utf-8"
     )
-    (b.root / "evals" / "unrelated.yaml").write_text("id: unrelated\nreceived: '2026-10-09'\ninput: Nothing\n")
+    (b.root / "evals" / "unrelated.yaml").write_text(
+        "id: unrelated\nreceived: '2026-10-09'\ninput: Nothing\n", encoding="utf-8"
+    )
 
     assert open_workspace(a, cfg_a).action in ("same", "newer_here")
     store = Store(a.db_path, cfg=cfg_a)

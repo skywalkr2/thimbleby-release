@@ -74,6 +74,9 @@ ANSWERS = ("accepted", "tentative", "declined")
 NO_PROPOSE = "a mailbox can only accept, decline or say maybe to an invitation, not propose a new time"
 #: The port that is a secure connection from the start; any other is made secure after connecting.
 IMPLICIT_TLS_PORT = 465
+#: What this computer calls itself to the outgoing server. Left out, its full name is looked up, which can take longer
+#: than the server waits, and goes into the message's headers for the reader to see.
+THIS_COMPUTER = "[127.0.0.1]"
 #: How a person's answer to an invitation reads in the iTIP reply.
 _STATUS = {"accepted": "ACCEPTED", "tentative": "TENTATIVE", "declined": "DECLINED"}
 _FLAG_SEEN = "\\Seen"
@@ -362,9 +365,9 @@ class MailboxChannel:
         try:
             try:
                 if port == IMPLICIT_TLS_PORT:
-                    server = smtplib.SMTP_SSL(host, port, timeout=wait, context=context)
+                    server = smtplib.SMTP_SSL(host, port, THIS_COMPUTER, timeout=wait, context=context)
                 else:
-                    server = smtplib.SMTP(host, port, timeout=wait)
+                    server = smtplib.SMTP(host, port, THIS_COMPUTER, timeout=wait)
                     server.ehlo()
                     server.starttls(context=context)
                     server.ehlo()

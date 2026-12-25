@@ -20,9 +20,9 @@ More runs, each on a home of its own:
   --stop-and-reopen (Windows): once the window has drawn, a marker row goes in the workspace's database, the app's
     process is stopped by its id with no warning, as a crash or a power cut ends it; the workspace's lock must be free,
     and the app started again must answer, draw itself, and still have the marker; then it is quit by the menu's path.
-  --copy (the Mac): the workspace holds one person with a to-do to tell them about; the check presses Follow-ups, the
-    person's line and Copy message in the real window, through the system's accessibility, and the clipboard, read
-    with `pbpaste`, must hold the message the app shows (S-1423).
+  --copy (the Mac): the workspace holds one person with a to-do to tell them about; the check presses Follow-ups
+    and Copy message in the real window, through the system's accessibility, and the clipboard, read with `pbpaste`,
+    must hold the message the app shows (S-1423).
 
 Usage: python session_check.py [--stop-and-reopen | --log-out | --copy] <the app: Thimbleby.app or Thimbleby.exe>
 <folder for the pictures> [port]"""
@@ -330,7 +330,9 @@ def answering(workspace: Path, logs: Path, port: int, after: str = "") -> tuple[
     """Wait for the app to answer and publish its control address with a token other than `after`; the token and the
     control port, or the check fails saying which was missing."""
     if not wait_ready(f"{APP_ADDRESS}{port}/api/health", timeout=120, interval=0.5, request_timeout=2):
-        problem = (logs / "desktop.log").read_text()[-6000:] if (logs / "desktop.log").exists() else "no log"
+        problem = (
+            (logs / "desktop.log").read_text(encoding="utf-8")[-6000:] if (logs / "desktop.log").exists() else "no log"
+        )
         raise SystemExit(f"The app did not answer.\n{problem}")
     token_file = private_dir(workspace) / "token"
     lock = InstanceLock(private_dir(workspace))
@@ -432,6 +434,7 @@ def press_script(label: str, starts: bool = False) -> str:
     wanted = _applescript_text(label)
     return f"""tell application "System Events" to tell process "{PROCESS_NAME}"
   set frontmost to true
+  set seen to ""
   repeat with found in (entire contents of window 1)
     try
       if role of found is in {{"AXButton", "AXLink"}} then
@@ -447,11 +450,12 @@ def press_script(label: str, starts: bool = False) -> str:
           perform action "AXPress" of found
           return "pressed"
         end if
+        set seen to seen & said & told & " | "
       end if
     end try
   end repeat
+  return "not found; on the screen: " & seen
 end tell
-return "not found"
 """
 
 
@@ -465,7 +469,9 @@ def press(label: str, starts: bool = False) -> None:
     )
     if done.stdout.strip() != "pressed":
         said = (done.stdout + done.stderr).strip()
-        raise SystemExit(f"The check could not press {label!r} in the window ({said or done.returncode}).")
+        raise SystemExit(
+            f"The check could not press {label!r} in the window ({(said or str(done.returncode))[:1500]})."
+        )
     pause(2)
 
 
@@ -507,10 +513,11 @@ def copy_in_window(app: str, pictures: Path, port: int = 8800) -> None:
         found = [s for s in sections or [] if not s.get("is_pm") and s.get("to_send") and s.get("message")]
         if not found:
             raise SystemExit(f"Follow-ups had no message to copy: {sections}")
-        expected, name = found[0]["message"], found[0]["name"]
+        expected = found[0]["message"]
         subprocess.run(["pbcopy"], input=CLIPBOARD_BEFORE.encode("utf-8"), check=True)
-        press("Follow-ups")
-        press(name, starts=True)
+        # The link's name goes on with what it counts ("Follow-ups, 1 follow-up to send"). The one person's message is
+        # open when the screen is.
+        press("Follow-ups", starts=True)
         capture(system, pictures / "copy-message-open.png")
         press("Copy message")
         pasted = _clipboard()
@@ -567,7 +574,9 @@ def main(app: str, pictures_folder: str, port: int = 8792) -> None:
         subprocess.run(["powershell", "-NoProfile", "-Command", f"Start-Process -FilePath '{quoted}'"], check=True)
     try:
         if not wait_ready(f"http://127.0.0.1:{port}/api/health", timeout=120, interval=0.5, request_timeout=2):
-            problem = (logs / "desktop.log").read_text() if (logs / "desktop.log").exists() else "no log"
+            problem = (
+                (logs / "desktop.log").read_text(encoding="utf-8") if (logs / "desktop.log").exists() else "no log"
+            )
             raise SystemExit(f"The app did not answer in its desktop session.\n{problem}")
         print("answering")
         token_file = private_dir(workspace) / "token"
@@ -610,7 +619,11 @@ def main(app: str, pictures_folder: str, port: int = 8792) -> None:
             print("closing the window left the app running")
             problem = system_quit_ends_app(osa, lambda: running_pids(system), lock.acquire, pause)
             if problem:
-                log = (logs / "desktop.log").read_text()[-6000:] if (logs / "desktop.log").exists() else "no log"
+                log = (
+                    (logs / "desktop.log").read_text(encoding="utf-8")[-6000:]
+                    if (logs / "desktop.log").exists()
+                    else "no log"
+                )
                 raise SystemExit(f"{problem}\nThe app's log, last lines:\n{log}")
             print("the system's Quit ended the app and the workspace was unlocked")
             return

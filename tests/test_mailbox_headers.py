@@ -136,7 +136,8 @@ def test_the_first_read_is_followed_by_the_year_of_headers_kept_as_headers_and_n
                     }
                 ],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)

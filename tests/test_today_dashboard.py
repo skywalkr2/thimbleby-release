@@ -21,10 +21,12 @@ def make(tmp_path, items, **watch):
 
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     source = {"id": "s", "connector": "fake", "label": "Board", "first_run": "all", "settings": {"items": items}}
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source], **watch}))
-    workspace = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": [source], **watch}), encoding="utf-8"
+    )
+    workspace = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     workspace.setdefault("user", {})["timezone"] = ZONE
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(workspace))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(workspace), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -192,7 +194,7 @@ def test_check_now_reads_every_source_and_one_that_fails_never_stops_the_rest(tm
         {"id": "b", "connector": "fake", "label": "Second", "first_run": "all", "settings": {"items": second}},
         {"id": "off", "connector": "fake", "enabled": False, "first_run": "all", "settings": {"items": first}},
     ]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store.close()
     c = TestClient(create_app(ws, cfg, "t", start_worker=False))

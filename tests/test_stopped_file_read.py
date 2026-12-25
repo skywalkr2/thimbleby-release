@@ -92,11 +92,11 @@ def workspace(tmp_path, **files):
         "first_run": "all",
         "settings": {"host": BOX, "user": ME, "password": "env:MAIL_PASSWORD", "folder": "INBOX"},
     }
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [mailbox]}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [mailbox]}), encoding="utf-8")
     if files:
-        storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text())
+        storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text(encoding="utf-8"))
         storage.setdefault("files", {}).update(files)
-        (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
+        (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "UTC"})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -108,7 +108,7 @@ def position(store) -> int:
 def handed_in_words(ws, store, result) -> list[str]:
     view = store.read()
     sources = [view.get("source", view.get("request", r).data["source"]) for r in result.new]
-    return [(ws.sources_dir / f"{s.data['content_hash']}.txt").read_text() for s in sources]
+    return [(ws.sources_dir / f"{s.data['content_hash']}.txt").read_text(encoding="utf-8") for s in sources]
 
 
 class AppStopped(BaseException):

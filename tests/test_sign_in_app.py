@@ -16,7 +16,7 @@ from tests.test_plugin_api_0329 import reopen
 from tests.test_sign_in import landing
 from tests.test_today_panels_jobs import FIXTURE, workspace
 
-N = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text())
+N = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text(encoding="utf-8"))
 AUTH = f"https://{N['auth_host']}"
 CONSOLE = f"https://{N['other_host']}/console"
 
@@ -37,14 +37,14 @@ def _workspace(tmp_path, monkeypatch, refs=None):
     ws, cfg, store = workspace(tmp_path, SIGNING)
     store.close()
     path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(path.read_text())
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     manifest["provides"]["sign_ins"] = ["p18/service"]
     manifest["requires"] = {"network": [N["auth_host"]], "secrets": ["client-id", "client-secret"]}
-    path.write_text(yaml.safe_dump(manifest))
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     if refs:
-        settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+        settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
         settings["plugins"]["secrets"] = {"p18": refs}
-        (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+        (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     asked = []
 
     def service(request):
@@ -91,7 +91,10 @@ def test_a_pasted_registration_replaces_the_add_ons_and_can_be_set_aside(tmp_pat
     assert c.post(f"{api}/sign-ins/p18/service/app", json={"client_id": "mine"}).status_code == 400  # secret too
     row = c.post(f"{api}/sign-ins/p18/service/app", json={"client_id": " mine ", "client_secret": "shh"}).json()
     assert row["app"] == "pasted" and row["status"] == "signed_out" and row["app_note"] is None
-    assert oct((keys / "client-id").stat().st_mode)[-3:] == "600" and (keys / "client-secret").read_text() == "shh\n"
+    assert (
+        oct((keys / "client-id").stat().st_mode)[-3:] == "600"
+        and (keys / "client-secret").read_text(encoding="utf-8") == "shh\n"
+    )
     query = _sign_in(c, api)
     assert query["client_id"] == ["mine"] and asked[-1]["client_secret"] == ["shh"]
 

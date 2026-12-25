@@ -42,7 +42,9 @@ def two_sources(tmp_path, deleted_items, inbox_items):
             "settings": {"items": deleted_items},
         },
     ]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -179,7 +181,7 @@ def test_a_run_on_mail_that_is_not_deleted_is_shown_no_related_mail(tmp_path):
 
 
 def test_the_prompt_tells_the_run_a_booking_a_later_mail_cancels_is_not_recorded():
-    text = (DEMO_A.parents[2] / "engine" / "prompts" / "notes-deleted.md").read_text()
+    text = (DEMO_A.parents[2] / "engine" / "prompts" / "notes-deleted.md").read_text(encoding="utf-8")
     assert "cancels the booking" in text and "no calendar entry" in text
 
 

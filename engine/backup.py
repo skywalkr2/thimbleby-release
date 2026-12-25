@@ -39,10 +39,11 @@ from typing import Any
 from engine import backup_crypto, update_offer
 from engine.config import Config, ConfigError, load_config
 from engine.config.schema import FILES, BackupSettings
+from engine.folders import remove as remove_folder
 from engine.legacy_names import DB_NAME, backup_database
 from engine.route_words import said
 from engine.secrets import SecretError, resolve_secret
-from engine.state_file import changing, write_whole
+from engine.state_file import changing, put_in_place, write_whole
 from engine.storage import StoreError
 from engine.workspace import WORKSPACE_GITIGNORE, Workspace
 
@@ -842,7 +843,7 @@ def _make_room(base: Path, ws: Workspace, needed: int | None) -> None:
         return
     mine, _ = owned_copies(base, ws)
     while len(mine) > 1 and (free := _free_bytes(base)) is not None and free < needed:
-        shutil.rmtree(mine.pop(0), ignore_errors=True)
+        remove_folder(mine.pop(0), ignore_errors=True)
 
 
 def _write_copy(
@@ -884,10 +885,10 @@ def _write_copy(
             (building / ORIGIN).unlink()  # a locked copy says it in its manifest; every other file stays sealed
         unusable = _verify(ws, building, secret, counted)
         size = _size(building)
-        building.rename(dest)
+        put_in_place(building, dest)
         (ws.private_dir / PLACE_ANSWER_FILE).unlink(missing_ok=True)  # a copy now stands on the answer: it is final
     except BaseException:
-        shutil.rmtree(building, ignore_errors=True)
+        remove_folder(building, ignore_errors=True)
         raise
     _prune(base, ws, keep, before_keep)
     return size, unusable
@@ -1391,7 +1392,7 @@ def _prune(base: Path, ws: Workspace, keep: int, before_keep: int = 3) -> None:
     before = [c for c in mine if made_before_a_change(c)]
     daily = [c for c in mine if c not in before]
     for old in [*daily[:-keep], *before[:-before_keep]]:
-        shutil.rmtree(old, ignore_errors=True)
+        remove_folder(old, ignore_errors=True)
 
 
 #: The folders a copy in the making keeps in the workspace's private folder, in the clear: the database being sealed and
@@ -1415,7 +1416,7 @@ def sweep_temporary(ws: Workspace, *, once: bool = True) -> int:
         except OSError:
             return 0
         for folder in found:
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_folder(folder, ignore_errors=True)
             removed += 0 if folder.exists() else 1
     return removed
 
@@ -1424,7 +1425,7 @@ def _remove_unfinished(base: Path, ws: Workspace) -> None:
     """Remove the copies that an earlier run left unfinished and that say this workspace made them; one that names no
     owner is left in place."""
     for folder in unfinished_copies(base, ws, owned_only=True):
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_folder(folder, ignore_errors=True)
 
 
 def _load(ws: Workspace) -> dict[str, Any]:
@@ -1661,10 +1662,10 @@ def being_restored(root: Path) -> bool:
 def _undo(target: Path, existed: bool) -> None:
     """Take away what a failed restore wrote: the folder if it was made here, else what was put in the empty folder."""
     if not existed:
-        shutil.rmtree(target, ignore_errors=True)
+        remove_folder(target, ignore_errors=True)
         return
     for child in target.iterdir():
         if child.is_dir():
-            shutil.rmtree(child, ignore_errors=True)
+            remove_folder(child, ignore_errors=True)
         else:
             child.unlink(missing_ok=True)

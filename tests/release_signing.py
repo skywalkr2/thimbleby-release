@@ -46,6 +46,8 @@ def signed_found(found: dict, *, size: int = 0, key: Ed25519PrivateKey = KEY) ->
 def trust(ws, *keys: str) -> None:
     """Add the keys to the workspace's own settings (`updates.trusted_keys`)."""
     path = ws.config_dir / "updates.yaml"
-    text = path.read_text() if path.exists() else "version: 1\n"
+    text = path.read_text(encoding="utf-8") if path.exists() else "version: 1\n"
     lines = [line for line in text.splitlines() if not line.startswith("trusted_keys:")]
-    path.write_text("\n".join([*lines, f"trusted_keys: {json.dumps(list(keys or (PUBLIC,)))}"]) + "\n")
+    path.write_text(
+        "\n".join([*lines, f"trusted_keys: {json.dumps(list(keys or (PUBLIC,)))}"]) + "\n", encoding="utf-8"
+    )

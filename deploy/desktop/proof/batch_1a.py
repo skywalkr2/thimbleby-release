@@ -41,7 +41,7 @@ def main(executable: str, port: int, out: Path) -> dict:
         report["first_quit"] = app.quit()
 
         settings = app.settings("ai")
-        data = yaml.safe_load(settings.read_text()) or {}
+        data = yaml.safe_load(settings.read_text(encoding="utf-8")) or {}
         providers = data.setdefault("providers", {})
         providers["fakeagent"] = {
             "adapter": "cli-agent",
@@ -58,7 +58,7 @@ def main(executable: str, port: int, out: Path) -> dict:
         providers["standin"] = {"adapter": "stub", "models": {"everyday": "x"}, "allowed_data": ["open", "internal"]}
         providers["nothingallowed"] = {"adapter": "stub", "models": {"everyday": "x"}, "allowed_data": []}
         data.setdefault("tiers", {}).setdefault("routine", {})["use"] = "fakeagent/default"
-        settings.write_text(yaml.safe_dump(data, sort_keys=False))
+        settings.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
         load_config(app.workspace / "config")  # the settings are valid before the app reads them
 
         app.start()
@@ -120,7 +120,7 @@ def main(executable: str, port: int, out: Path) -> dict:
         finally:
             aside.rename(corpus)
     finally:
-        (out / "report.json").write_text(json.dumps(report, indent=2, default=str))
+        (out / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
         app.close()
     return report
 

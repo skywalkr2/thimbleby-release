@@ -108,7 +108,8 @@ def _as_source(ws, store, settings, every=30):
                     {"id": "s", "connector": "fake", "label": "Board", "every_minutes": every, "settings": settings}
                 ],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     cfg = load_config(ws.config_dir, env={})
     return cfg, Store(ws.db_path, cfg=cfg)
@@ -153,7 +154,7 @@ def test_after_a_day_of_missed_slots_each_due_source_is_read_once(env):  # noqa:
         {"id": name, "connector": "fake", "label": name, "every_minutes": 30, "settings": {"items": items}}
         for name in ("one", "two")
     ]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:
@@ -200,7 +201,7 @@ def test_changing_a_sources_interval_from_30_to_60_minutes_skips_no_read_and_dou
     store.close()
     items = [{"key": "a", "title": "Plan", "text": "Lunch at noon."}]
     source = {"id": "s", "connector": "fake", "label": "Board", "every_minutes": 30, "settings": {"items": items}}
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source]}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     app = create_app(ws, cfg, "t", start_worker=False)
     worker = app.state.worker

@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from engine.state_file import put_in_place
+
 AUTHORS = ("person", "assistant", "assistant_edit")
 
 
@@ -194,7 +196,7 @@ def store_text(store: Any, text: str) -> str:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.part")  # one name per writer
         tmp.write_bytes(data)
-        tmp.replace(path)
+        put_in_place(tmp, path)
     return digest
 
 

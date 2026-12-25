@@ -10,7 +10,7 @@ import yaml
 from engine.connectors import ConnectorError, Poll, SourceItem
 from engine.plugin_api.testing import Reply, connector_context, read
 
-N = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text())
+N = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text(encoding="utf-8"))
 API = f"https://{N['api_host']}"
 
 
@@ -87,7 +87,7 @@ def test_the_watcher_waits_when_asked_and_reports_removals_from_change_lists(tmp
     CORE["changes-fake"] = Connector("changes-fake", "Changes", FakeSettings, poll)
     try:
         ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-        data = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+        data = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
         data["sources"] = [
             {
                 "id": "changes",
@@ -98,7 +98,7 @@ def test_the_watcher_waits_when_asked_and_reports_removals_from_change_lists(tmp
                 "report_removed": True,
             }
         ]
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(data))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
         cfg = ws.config()
         store = Store(ws.db_path, cfg=cfg)
         now = datetime(2030, 3, 4, 9, 0, tzinfo=UTC)

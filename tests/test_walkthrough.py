@@ -213,7 +213,7 @@ def test_mail_counts_as_set_up_when_a_mail_or_calendar_source_is_read(tmp_path):
     ws, c = _fresh(tmp_path)
     assert not _steps(c)["mail"]["done"]
     path = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(path.read_text()) or {}
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     config["sources"] = [
         {
             "id": "mine",
@@ -222,7 +222,7 @@ def test_mail_counts_as_set_up_when_a_mail_or_calendar_source_is_read(tmp_path):
             "settings": {"host": "mail.example.com", "user": "me@example.com", "password": "env:MAIL_PASSWORD"},
         }
     ]
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
     assert _steps(_open(ws))["mail"]["done"]
 
 
@@ -667,7 +667,7 @@ def test_the_add_ons_step_is_dropped_once_mail_is_connected_and_offered_only_whi
     monkeypatch.setattr(setup, "addons_off", lambda ws_, cfg: ["some-addon"])
     assert _steps(c)["addons"]["applies"] is True
     path = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(path.read_text()) or {}
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     config["sources"] = [
         {
             "id": "mine",
@@ -676,7 +676,7 @@ def test_the_add_ons_step_is_dropped_once_mail_is_connected_and_offered_only_whi
             "settings": {"host": "mail.example.com", "user": "me@example.com", "password": "env:MAIL_PASSWORD"},
         }
     ]
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
     assert _steps(_open(ws))["mail"]["done"]
     assert _steps(_open(ws))["addons"]["applies"] is False
 
@@ -761,7 +761,7 @@ def test_setup_finishes_and_today_opens_while_one_read_waits_for_the_go_and_anot
         {"id": s, "label": label, "connector": "mailbox", "settings": mailbox}
         for s, label in (("work", "Work inbox"), ("home", "Home inbox"))
     ]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}), encoding="utf-8")
     now = datetime.now(UTC)
     until = (now + timedelta(hours=2)).isoformat()
     cfg = ws.config(env={})

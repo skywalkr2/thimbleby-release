@@ -34,7 +34,7 @@ def test_a_sign_in_lasts_the_configured_days(built):
     c, prefix = built(**{"server.cookie_max_age_days": 3})
     opened = c.post(f"{prefix}/api/session", headers={"Authorization": f"Bearer {TOKEN}"})
     assert opened.status_code == 200 and "set-cookie" not in opened.headers
-    kept = json.loads(c.app.state.sessions.path.read_text())
+    kept = json.loads(c.app.state.sessions.path.read_text(encoding="utf-8"))
     (ends,) = kept.values()  # the test's own pinned value is not kept on disk, so this is the one just opened
     assert abs(ends - (time.time() + 3 * 86400)) < 60
 

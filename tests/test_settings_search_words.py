@@ -39,12 +39,12 @@ def test_the_settings_screen_is_given_the_list_and_a_workspaces_own_list_replace
     ws, client = client_for(tmp_path)
     with client:
         assert client.get("/api/settings").json()["search_words"] == shipped("settings_search_words")
-        (ws.config_dir / "language.yaml").write_text("settings_search_words: {fiscal: [spend]}\n")
+        (ws.config_dir / "language.yaml").write_text("settings_search_words: {fiscal: [spend]}\n", encoding="utf-8")
         assert client.get("/api/settings").json()["search_words"] == {"fiscal": ["spend"]}
         # An empty list turns the words off, and a key left out or null brings the shipped list back.
-        (ws.config_dir / "language.yaml").write_text("settings_search_words: {}\n")
+        (ws.config_dir / "language.yaml").write_text("settings_search_words: {}\n", encoding="utf-8")
         assert client.get("/api/settings").json()["search_words"] == {}
-        (ws.config_dir / "language.yaml").write_text("settings_search_words: null\n")
+        (ws.config_dir / "language.yaml").write_text("settings_search_words: null\n", encoding="utf-8")
         assert client.get("/api/settings").json()["search_words"] == shipped("settings_search_words")
 
 

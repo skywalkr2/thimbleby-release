@@ -38,7 +38,7 @@ if args and args[0] == "build":
 @pytest.fixture
 def program(tmp_path):
     script = tmp_path / "fakeprog.py"
-    script.write_text(PROGRAM)
+    script.write_text(PROGRAM, encoding="utf-8")
     return {"fakeprog": {"command": [sys.executable, str(script)]}}
 
 
@@ -117,13 +117,15 @@ def test_the_environment_is_minimal(program, monkeypatch):
 
 def test_locations_are_read_per_computer(tmp_path):
     path = tmp_path / "tools.yaml"
-    path.write_text(yaml.safe_dump({"one": "/opt/one", "two": {"command": ["java", "-jar", "two.jar"]}}))
+    path.write_text(
+        yaml.safe_dump({"one": "/opt/one", "two": {"command": ["java", "-jar", "two.jar"]}}), encoding="utf-8"
+    )
     assert read_locations(path) == {
         "one": {"command": ["/opt/one"], "env": {}},
         "two": {"command": ["java", "-jar", "two.jar"], "env": {}},
     }
     assert read_locations(tmp_path / "missing.yaml") == {}
-    path.write_text(yaml.safe_dump({"bad": {"env": {}}}))
+    path.write_text(yaml.safe_dump({"bad": {"env": {}}}), encoding="utf-8")
     with pytest.raises(ToolError, match="needs a path or a command"):
         read_locations(path)
 
@@ -154,13 +156,13 @@ def workspace_with(tmp_path, program, tools_declared):
         "config_schema": "fixture:Config",
         "requires": {"tools": tools_declared},
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    (plugin / "fixture.py").write_text(FIXTURE)
-    enabled = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
+    enabled = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     enabled["plugins"]["enabled"] = [*enabled["plugins"]["enabled"], "p03"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(enabled))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(enabled), encoding="utf-8")
     (ws.root / ".thimbleby").mkdir(exist_ok=True)
-    (ws.root / ".thimbleby" / "tools.yaml").write_text(yaml.safe_dump(program))
+    (ws.root / ".thimbleby" / "tools.yaml").write_text(yaml.safe_dump(program), encoding="utf-8")
     return ws
 
 

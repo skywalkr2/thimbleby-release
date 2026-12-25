@@ -187,7 +187,7 @@ def test_a_restored_backup_has_the_same_records_and_ledger_and_opens_as_a_worksp
     assert counts(target / "thimbleby.db") == counts(ws.db_path)
     assert counts(target / "thimbleby.db")[1] > 0
     assert restored.ledger == counts(ws.db_path)[1] and restored.records == sum(counts(ws.db_path)[0].values())
-    assert (target / "config").is_dir() and (target / "texts" / "note.md").read_text() == "kept text\n"
+    assert (target / "config").is_dir() and (target / "texts" / "note.md").read_text(encoding="utf-8") == "kept text\n"
     opened = resolve(target)
     store = Store(opened.db_path, cfg=opened.config())
     try:
@@ -224,7 +224,7 @@ def test_a_folder_that_has_files_is_never_written_into(backup, tmp_path, capsys)
     _, folder = backup
     target = tmp_path / "busy"
     target.mkdir()
-    (target / "mine.txt").write_text("keep me")
+    (target / "mine.txt").write_text("keep me", encoding="utf-8")
     assert main(["restore", "--backup", str(folder), str(target)]) == 1
     assert "isn't empty" in capsys.readouterr().err
     assert [p.name for p in target.iterdir()] == ["mine.txt"]
@@ -241,7 +241,7 @@ def test_an_empty_existing_folder_is_fine(backup, tmp_path):
 def test_a_folder_without_a_database_is_refused(tmp_path, capsys):
     source = tmp_path / "not-a-backup"
     source.mkdir()
-    (source / "readme.txt").write_text("hello")
+    (source / "readme.txt").write_text("hello", encoding="utf-8")
     target = tmp_path / "restored"
     assert main(["restore", "--backup", str(source), str(target)]) == 1
     assert "no database" in capsys.readouterr().err

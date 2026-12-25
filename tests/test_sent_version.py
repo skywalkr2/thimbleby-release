@@ -72,7 +72,8 @@ def _build(tmp_path, with_sent_folder: bool):
                         }
                     ],
                 }
-            )
+            ),
+            encoding="utf-8",
         )
     cfg = ws.config(
         env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "UTC"},
@@ -364,7 +365,7 @@ def test_reading_the_sent_folder_matches_in_the_same_pass_that_ends_a_reply_owed
         watch.refresh(ws, store, cfg, SENT_FOLDER, NOW - timedelta(hours=4))  # the first read
         from pathlib import Path
 
-        (Path(folder) / "one.txt").write_text(mail(EDITOR, message + "\n\nOne more thing."))
+        (Path(folder) / "one.txt").write_text(mail(EDITOR, message + "\n\nOne more thing."), encoding="utf-8")
         watch.refresh(ws, store, cfg, SENT_FOLDER, NOW)
         (found,) = copies(store)
         assert found.data["sent_source"] is not None

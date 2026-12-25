@@ -204,17 +204,17 @@ def env(tmp_path):
             ],
         },
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    (plugin / "fixture.py").write_text(FIXTURE)
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
     script = tmp_path / "fakeprog.py"
-    script.write_text(PROGRAM)
+    script.write_text(PROGRAM, encoding="utf-8")
     (ws.root / ".thimbleby").mkdir(exist_ok=True)
     (ws.root / ".thimbleby" / "tools.yaml").write_text(
-        yaml.safe_dump({"fakeprog": {"command": [sys.executable, str(script)]}})
+        yaml.safe_dump({"fakeprog": {"command": [sys.executable, str(script)]}}), encoding="utf-8"
     )
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p04"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p04"), store.plugins.status["p04"].reason

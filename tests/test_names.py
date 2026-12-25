@@ -204,7 +204,7 @@ def workspace(tmp_path, sources=None):
 
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     if sources is not None:
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -371,7 +371,7 @@ def test_a_case_without_a_received_date_is_refused(monkeypatch, tmp_path):
     template = tmp_path / "template"
     shutil.copytree(DEMO_B, template)
     path = template / "evals" / "no-owner.yaml"
-    path.write_text(path.read_text().replace("received: '2026-10-09'\n", ""))
+    path.write_text(path.read_text(encoding="utf-8").replace("received: '2026-10-09'\n", ""), encoding="utf-8")
     with pytest.raises(ValueError, match="no-owner.*received"):
         ev.load_cases(template)
 

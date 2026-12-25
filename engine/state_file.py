@@ -15,26 +15,26 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-#: How many times, and how long apart, a replace the system refuses for a moment is tried again (a file another
-#: thread or a scanner has open cannot be replaced on some systems); about a second and a half in all.
-REPLACE_TRIES = 15
-REPLACE_WAIT = 0.1
+#: How long apart a replace the system refuses for a moment is tried again (a file another thread or a scanner has open
+#: cannot be replaced on some systems): often at first, since a reader is done in a moment, about a second and a half
+#: in all.
+REPLACE_WAITS = (*([0.01] * 20), *([0.1] * 13))
 
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 
 
-def _replace(temporary: Path, path: Path) -> None:
-    """Put the finished file in place. A refusal for permission, which some systems give while the old file is open
-    elsewhere, is tried again a few times; one that stays is raised."""
-    for attempt in range(REPLACE_TRIES):
+def put_in_place(finished: Path, path: Path) -> None:
+    """Put a finished file, or folder, in its place. A refusal for permission, which some systems give while the old
+    file is open elsewhere or a scanner reads the new one, is tried again a few times; one that stays is raised."""
+    for wait in (*REPLACE_WAITS, None):
         try:
-            temporary.replace(path)
+            os.replace(finished, path)
             return
         except PermissionError:
-            if attempt == REPLACE_TRIES - 1:
+            if wait is None:
                 raise
-            time.sleep(REPLACE_WAIT)
+            time.sleep(wait)
 
 
 def write_whole(path: Path, text: str | Iterable[str], *, mode: int | None = None) -> None:
@@ -51,7 +51,7 @@ def write_whole(path: Path, text: str | Iterable[str], *, mode: int | None = Non
                 handle.write(piece)
         if mode is not None:
             os.chmod(temporary, mode)
-        _replace(temporary, path)
+        put_in_place(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

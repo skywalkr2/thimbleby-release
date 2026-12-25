@@ -26,7 +26,7 @@ FIGURES: dict[str, tuple[str, ...]] = {
 
 
 def read_lines(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(x) for x in path.read_text().splitlines() if x.strip()] if path.exists() else []
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()] if path.exists() else []
 
 
 def windows_of(arrivals: list[dict[str, Any]]) -> list[tuple[float, float]]:
@@ -39,7 +39,11 @@ def table(rows: list[dict[str, Any]], names: tuple[str, ...]) -> dict[str, Any]:
 
 def summarise(folder: Path) -> dict[str, Any]:
     samples = read_lines(folder / "samples.jsonl")
-    arrivals = json.loads((folder / "arrivals.json").read_text()) if (folder / "arrivals.json").exists() else []
+    arrivals = (
+        json.loads((folder / "arrivals.json").read_text(encoding="utf-8"))
+        if (folder / "arrivals.json").exists()
+        else []
+    )
     windows = windows_of(arrivals)
     out: dict[str, Any] = {"arrivals": len(arrivals), "windows": len(windows)}
     for s in samples:
@@ -65,7 +69,7 @@ def summarise(folder: Path) -> dict[str, Any]:
     dump = folder / "pages-dump.json"
     if dump.exists():
         # The page kept open reads too when something changes; an opening that overlapped such a read is set apart.
-        reads = [(r["start"] / 1000, r["end"] / 1000) for r in json.loads(dump.read_text())["today"]]
+        reads = [(r["start"] / 1000, r["end"] / 1000) for r in json.loads(dump.read_text(encoding="utf-8"))["today"]]
         launches = [s for s in samples if s["kind"] == "launch" and s is not (batch[0] if batch else None)]
         busy = [s for s in launches if any(a <= s["end"] and b >= s["start"] for a, b in reads)]
         alone = [s for s in launches if s not in busy]
@@ -91,7 +95,7 @@ def summarise(folder: Path) -> dict[str, Any]:
                 [(a["page_settled"] - a["request_done"]) * 1000 for a in arrivals if a.get("page_settled")]
             ),
         }
-    (folder / "summary.json").write_text(json.dumps(out, indent=1))
+    (folder / "summary.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
     return out
 
 

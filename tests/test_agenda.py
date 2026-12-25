@@ -238,7 +238,7 @@ def test_the_meeting_words_have_a_description_a_default_and_demo_values_in_both_
 
     assert LanguageFile.model_fields["meeting_words"].description and shipped("meeting_words")
     for template in (DEMO_A, DEMO_B):
-        language = yaml.safe_load((template / "config" / "language.yaml").read_text())
+        language = yaml.safe_load((template / "config" / "language.yaml").read_text(encoding="utf-8"))
         assert language["meeting_words"] == shipped("meeting_words")
 
 

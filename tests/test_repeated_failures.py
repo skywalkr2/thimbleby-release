@@ -43,7 +43,7 @@ def test_a_step_that_fails_on_every_pass_is_logged_sparingly_grouped_and_a_today
     assert text.count("Unexpected error in a forced step again: OSError at ") == passes - 1 - passes // every
     assert "The background work failed in" not in text
 
-    lines = [json.loads(x) for x in (ws.private_dir / problems.FILE).read_text().splitlines()]
+    lines = [json.loads(x) for x in (ws.private_dir / problems.FILE).read_text(encoding="utf-8").splitlines()]
     forced = [x for x in lines if x["where"] == "a forced step"]
     assert len(forced) == 1 and forced[0]["count"] == passes and forced[0]["first"] <= forced[0]["at"]
 

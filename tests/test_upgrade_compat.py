@@ -28,10 +28,10 @@ def previous_installer_workspace(tmp_path: Path) -> Path:
     added to the dispatch file included."""
     ws = init_workspace(tmp_path / "old", template=DEMO_A, git=False)
     path = ws.root / "config" / "dispatch.yaml"
-    data = yaml.safe_load(path.read_text()) if path.exists() else {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
     data = data or {}
     data.setdefault("knowledge", {})["apply_guesses"] = False
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     return ws.root
 
 
@@ -136,14 +136,14 @@ def test_a_workspace_whose_indexes_are_right_is_opened_without_the_write_lock(tm
 def test_a_stored_mail_reach_past_fourteen_days_is_kept_and_the_file_is_not_rewritten(tmp_path):
     root = previous_installer_workspace(tmp_path)
     path = root / "config" / "watch.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["look_back_choices"] = [30, 90, 365]
     data["full_read_choices"] = [14, 30, 90]
     data["first_headers_days"] = 365
     data["full_read_max_items"] = 5000
     source = data["sources"][0]
     source["first_run_days"] = 30
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     kept = path.read_bytes()
     cfg = resolve(root).config()
     assert cfg.watch.look_back_choices == [30, 90, 365]
@@ -158,11 +158,11 @@ def test_a_stored_mail_reach_past_fourteen_days_is_kept_and_the_file_is_not_rewr
 def test_a_renamed_setting_is_read_under_its_new_name_and_reported(tmp_path):
     root = previous_installer_workspace(tmp_path)
     path = root / "config" / "ui.yaml"
-    data = yaml.safe_load(path.read_text()) if path.exists() else {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
     data = data or {}
     data.get("followups", {}).pop("question_after_days", None)
     data.setdefault("today", {})["nudge_after_days"] = 9
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     cfg = resolve(root).config()
     assert cfg.ui.followups.question_after_days == 9
     assert cfg.deprecated == {"ui.today.nudge_after_days": "ui.followups.question_after_days"}
@@ -171,16 +171,16 @@ def test_a_renamed_setting_is_read_under_its_new_name_and_reported(tmp_path):
 def test_a_retired_setting_is_set_aside_and_listed_never_silently_dropped(tmp_path, monkeypatch):
     root = previous_installer_workspace(tmp_path)
     path = root / "config" / "dispatch.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["knowledge"]["gone_setting"] = True
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     with pytest.raises(ConfigError) as err:
         resolve(root).config()
     assert err.value.unknown == ["dispatch.knowledge.gone_setting"]
     monkeypatch.setattr(loader, "RETIRED_KEYS", ("dispatch.knowledge.gone_setting",))
     cfg = resolve(root).config()
     assert cfg.retired == ["dispatch.knowledge.gone_setting"]
-    assert "gone_setting" in path.read_text()
+    assert "gone_setting" in path.read_text(encoding="utf-8")
 
 
 def test_no_setting_in_use_has_a_name_an_earlier_version_gave_up():
@@ -199,9 +199,9 @@ def test_no_setting_in_use_has_a_name_an_earlier_version_gave_up():
 def test_a_setting_no_version_knows_stops_the_start_with_a_screen_that_names_it_and_changes_nothing(tmp_path):
     root = previous_installer_workspace(tmp_path)
     path = root / "config" / "dispatch.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["knowledge"]["from_a_newer_version"] = 1
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     before_files = {p: p.read_bytes() for p in (root / "config").rglob("*.yaml")}
     before_db = tables(resolve(root).db_path)
     shell = Shell()

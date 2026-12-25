@@ -17,11 +17,11 @@ NAME = "example/note-from-file"
 def env(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     # Enabled here, so the test holds in the core-only run too, where the copied fixtures enable no plugins.
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     enabled = settings.setdefault("plugins", {}).setdefault("enabled", [])
     if "example" not in enabled:
         enabled.append("example")
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     yield cfg, store

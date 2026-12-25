@@ -177,9 +177,9 @@ def test_the_search_narrows_results_by_their_words_and_the_side_choice_narrows_t
         assert ids_of(view) == [] and view["counts"]["work"] == 0
         assert client.get(f"{base}/handled/counts", params={"side": chosen}).json()["work"] == 0
     path = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(path.read_text())
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
     config["sources"][0]["sides"] = [side]
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
     mine = work(client, base, side=side)
     assert len(ids_of(mine)) == 2 and mine["counts"]["work"] == 2
     assert client.get(f"{base}/handled/counts", params={"side": side}).json()["work"] == 2

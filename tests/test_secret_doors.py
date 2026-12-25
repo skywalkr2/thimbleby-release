@@ -77,7 +77,9 @@ def test_a_question_the_person_wrote_themselves_goes_as_they_wrote_it(api):
     assert CODE in section["message"] and not section.get("secret_left_out")
 
 
+@pytest.mark.usefixtures("in_november")
 def test_a_nudge_leaves_it_out_of_a_to_do_and_a_question(api):
+    """On a working day: nobody is nudged on a day off."""
     client, store, cfg = api
     _typed_fact(store, cfg)
     ago = datetime.now(UTC) - timedelta(days=30)
@@ -334,7 +336,7 @@ def _composers() -> set[tuple[str, str]]:
     root, found = Path(ops.__file__).parent.parent, set()
     for path in [*(root / "engine").rglob("*.py"), *(root / "api").rglob("*.py")]:
         where = path.relative_to(root).as_posix()
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         if "opening(" not in text and "called_off_line(" not in text and "act.draft" not in text:
             continue
         for fn in ast.walk(ast.parse(text)):
@@ -362,7 +364,7 @@ def test_every_place_that_writes_to_someone_is_listed_with_why_it_is_safe():
     root = Path(ops.__file__).parent.parent
     for (where, fn), why in COMPOSERS.items():
         if why == "through the door":
-            tree = ast.parse((root / where).read_text())
+            tree = ast.parse((root / where).read_text(encoding="utf-8"))
             body = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == fn)
             calls = {ast.unparse(n.func) for n in ast.walk(body) if isinstance(n, ast.Call)}
             assert calls & {"outward", "secrets_kept.without"}, f"{where} {fn}"

@@ -42,10 +42,10 @@ def queueing_workspace(tmp_path):
     ws, cfg, store = workspace(tmp_path, QUEUEING)
     store.close()
     manifest_path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     manifest["provides"]["actions"].append("p18/plan-all")
     manifest["provides"]["op_validators"] = ["p18/add-goal"]
-    manifest_path.write_text(yaml.safe_dump(manifest))
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p18"), store.plugins.status["p18"].reason
     return ws, cfg, store
@@ -100,9 +100,9 @@ def test_unpriced_work_can_wait_for_the_go(tmp_path):
 
     ws, cfg, store = workspace(tmp_path)
     store.close()
-    ai = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())
+    ai = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))
     ai["budgets"]["confirm_unpriced"] = True
-    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(ai))
+    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(ai), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     try:

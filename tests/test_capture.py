@@ -48,7 +48,7 @@ def workspace(tmp_path, *, speech=True, price=None, ai=None, watch=None, budgets
         data["providers"]["stub"][key] = value
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     if watch is not None:
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": watch}))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": watch}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "UTC"})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -87,7 +87,9 @@ def test_a_voice_note_is_kept_and_turned_into_the_persons_own_note(tmp_path):
         source = store.read().get("source", notes.data["source"])
         assert source.data["trust"] == "trusted" and source.data["kind"] == "capture:voice"
         assert source.data["author"] == cfg.workspace.user.person
-        assert (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text() == "Ring the dentist on Friday."
+        assert (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(
+            encoding="utf-8"
+        ) == "Ring the dentist on Friday."
         (counted,) = store.read().list("run")  # it is AI work like any other: a run is recorded for it
         assert counted.data["task"] == "transcribe" and counted.data["outcome"] == "ok"
     finally:
@@ -362,7 +364,7 @@ def test_the_hand_in_image_route_uses_the_stand_in_and_hands_its_reading_in_as_o
         notes = [item for item in app.state.store.read().list("request") if item.data.get("task") == "notes"]
         assert len(notes) == 1 and notes[0].data["note"] == "Please file the words"
         source = app.state.store.read().get("source", notes[0].data["source"])
-        text = (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text()
+        text = (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8")
         assert source.data["trust"] == "untrusted" and source.data["kind"] == "pasted"
         assert "Stand-in reading" in text
         assert app.state.store.read().get("request", request.id).data["range_usd"] is not None
@@ -397,7 +399,7 @@ def test_handin_file_reads_documents_as_untrusted_content(tmp_path, name, media_
         assert handed["status"] == "read" and handed["name"] == name
         request = app.state.store.read().get("request", handed["request"])
         source = app.state.store.read().get("source", handed["source"])
-        text = (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text()
+        text = (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8")
         assert request.data["note"] == "Please file this"
         assert source.data["trust"] == "untrusted" and source.data["kind"] == "pasted"
         assert f"Attached file: {name}" in text and phrase in text
@@ -427,7 +429,7 @@ def test_handin_file_reads_a_saved_mail_and_its_attachment(tmp_path):
         assert result.status_code == 200, result.text
         handed = result.json()
         source = app.state.store.read().get("source", handed["source"])
-        text = (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text()
+        text = (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8")
         assert handed["status"] == "read"
         assert "The message body is outside content." in text
         assert "The attached document is outside content." in text
@@ -486,7 +488,7 @@ def capture(tmp_path, folder, **more):
 def test_what_lands_in_a_capture_folder_is_handed_in_as_the_persons_own_words_on_the_first_read(tmp_path):
     folder = tmp_path / "drop"
     folder.mkdir()
-    (folder / "ideas.txt").write_text("Remember to renew the parking permit.")
+    (folder / "ideas.txt").write_text("Remember to renew the parking permit.", encoding="utf-8")
     ws, cfg, store = capture(tmp_path, folder)
     try:
         result = refresh(ws, store, cfg, "inbox", NOW)
@@ -496,7 +498,7 @@ def test_what_lands_in_a_capture_folder_is_handed_in_as_the_persons_own_words_on
         source = store.read().get("source", request.data["source"])
         assert source.data["trust"] == "trusted" and source.data["author"] == cfg.workspace.user.person
         assert source.data["kind"] == "capture:folder" and source.data["title"] == "ideas.txt"
-        assert (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text() == (
+        assert (ws.sources_dir / f"{source.data['content_hash']}.txt").read_text(encoding="utf-8") == (
             "Remember to renew the parking permit."
         )
         # Nothing new, nothing handed in; a change to the file hands in what changed, as an update of the note.
@@ -504,11 +506,13 @@ def test_what_lands_in_a_capture_folder_is_handed_in_as_the_persons_own_words_on
         set_responder(lambda task: '{"summary": "Nothing to do.", "ops": []}')
         run(ws, cfg, store, request.id)
         assert store.read().get("request", request.id).data["state"] in ("done", "review")
-        (folder / "ideas.txt").write_text("Remember to renew the parking permit and the library card.")
+        (folder / "ideas.txt").write_text(
+            "Remember to renew the parking permit and the library card.", encoding="utf-8"
+        )
         again = refresh(ws, store, cfg, "inbox", NOW)
         assert again.new == [] and len(again.changed) == 1
         changed = store.read().get("source", store.read().get("request", again.changed[0]).data["source"])
-        text = (ws.sources_dir / f"{changed.data['content_hash']}.txt").read_text()
+        text = (ws.sources_dir / f"{changed.data['content_hash']}.txt").read_text(encoding="utf-8")
         assert "updates an earlier version of the same note" in text
         _, _, added = text.partition("\nAdded or changed [")
         assert added.splitlines()[1] == "Remember to renew the parking permit and the library card."
@@ -536,7 +540,7 @@ def test_a_sound_file_dropped_in_a_capture_folder_becomes_a_voice_note_to_transc
 def test_a_capture_folder_is_not_the_outside_world_and_an_ordinary_folder_still_is(tmp_path):
     folder = tmp_path / "shared"
     folder.mkdir()
-    (folder / "plan.md").write_text("Line one\n")
+    (folder / "plan.md").write_text("Line one\n", encoding="utf-8")
     ws, cfg, store = workspace(
         tmp_path,
         watch=[

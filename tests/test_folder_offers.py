@@ -41,14 +41,14 @@ def build(tmp_path, *, root: Path | None = None, sources=(), storage=None):
     ws = init_workspace(root or tmp_path / "ws", template=DEMO_B, git=False)
     if sources:
         path = ws.config_dir / "watch.yaml"
-        raw = yaml.safe_load(path.read_text())
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         raw["sources"] = [*raw.get("sources", []), *sources]
-        path.write_text(yaml.safe_dump(raw, sort_keys=False))
+        path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     if storage:
         path = ws.config_dir / "storage.yaml"
-        raw = yaml.safe_load(path.read_text())
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         raw["backups"].update(storage)
-        path.write_text(yaml.safe_dump(raw, sort_keys=False))
+        path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     cfg = ws.config(env={})
     Store(ws.db_path, cfg=cfg).close()
     client = TestClient(create_app(ws, cfg, "t", start_worker=False))

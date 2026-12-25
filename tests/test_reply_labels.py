@@ -9,7 +9,9 @@ import yaml
 
 from engine.replies_owed import Address, Message, reply_owed
 
-ITEMS = yaml.safe_load((Path(__file__).parent / "fixtures" / "steward" / "reply_labels.yaml").read_text())
+ITEMS = yaml.safe_load(
+    (Path(__file__).parent / "fixtures" / "steward" / "reply_labels.yaml").read_text(encoding="utf-8")
+)
 NOW = datetime(2027, 1, 6, 12, tzinfo=UTC)
 SENT = NOW - timedelta(hours=48)
 

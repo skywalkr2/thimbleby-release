@@ -207,10 +207,10 @@ def test_a_connection_the_server_dropped_or_limits_is_an_outage_never_a_refused_
 def test_the_inbox_and_the_sent_folder_of_one_account_never_have_two_connections_open(monkeypatch, tmp_path):
     serve(monkeypatch, {**BEFORE, **MANY})
     ws, cfg, store = workspace(tmp_path, first_headers_days=0)
-    listed = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    listed = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     box = listed["sources"][0]
     listed["sources"].append({**box, "id": "sent", "settings": {**box["settings"], "folder": "Sent"}})
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(listed))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(listed), encoding="utf-8")
     from engine.config import load_config
     from engine.worker import Events, Worker
 
@@ -316,10 +316,10 @@ def test_one_message_in_two_mailboxes_is_handed_in_once(monkeypatch, tmp_path, s
     box = dict(BEFORE)
     serve(monkeypatch, box)
     ws, _, store = workspace(tmp_path, first_headers_days=0)
-    listed = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    listed = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     first = listed["sources"][0]
     listed["sources"].append({**first, "id": "other", "settings": {**first["settings"], "user": "team@example.com"}})
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(listed))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(listed), encoding="utf-8")
     from engine.config import load_config
 
     cfg = load_config(ws.config_dir, env={})

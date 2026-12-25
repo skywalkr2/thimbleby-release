@@ -184,7 +184,7 @@ def test_adding_to_an_actions_notes_hands_in_only_what_was_added(api):
     text = (
         client.app.state.worker.ws.sources_dir
         / f"{store.read().get('source', request.data['source']).data['content_hash']}.txt"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     assert text == LONG and store.read().get("source", request.data["source"]).data["kind"] == "note:notes_edited"
     stale = client.post(
         f"{base}/records/edit",
@@ -500,7 +500,7 @@ def test_the_reported_speech_words_have_defaults_and_demo_values_in_both_workspa
     )
     assert language_words(default, "lead_words") == ["per", "according to"]
     for template in (DEMO_A, DEMO_B):
-        shown = yaml.safe_load((template / "config" / "language.yaml").read_text())["reported_speech"]
+        shown = yaml.safe_load((template / "config" / "language.yaml").read_text(encoding="utf-8"))["reported_speech"]
         demo = ReportedSpeech(**shown)
         for name in ("verbs", "lead_words", "own_speakers", "request_words", "chat_line_patterns"):
             assert language_words(demo, name) == language_words(default, name), (template.name, name)
@@ -533,5 +533,7 @@ def test_a_workspace_that_still_sets_the_old_short_note_setting_starts_as_before
 
     ws = init_workspace(tmp_path / "ws", git=False, you="Sam Example")
     path = ws.config_dir / "language.yaml"
-    path.write_text((path.read_text() if path.exists() else "") + "\nbare_confirmation_words: 4\n")
+    path.write_text(
+        (path.read_text(encoding="utf-8") if path.exists() else "") + "\nbare_confirmation_words: 4\n", encoding="utf-8"
+    )
     assert load_config(ws.config_dir, env={}) is not None

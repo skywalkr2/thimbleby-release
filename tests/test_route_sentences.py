@@ -46,7 +46,7 @@ def sentences_in(fn: ast.FunctionDef) -> list[str]:
 
 
 def test_the_read_all_route_writes_no_sentence_for_the_screen():
-    tree = ast.parse((ROOT / "api" / "routes.py").read_text())
+    tree = ast.parse((ROOT / "api" / "routes.py").read_text(encoding="utf-8"))
     assert sentences_in(_function(tree, ROUTE)) == []
 
 
@@ -62,7 +62,7 @@ def test_the_guard_finds_a_sentence_written_in_a_route():
 
 
 def test_the_words_about_an_unread_source_are_in_the_wording_sheet():
-    words = json.loads((ROOT / "web" / "src" / "wording" / "en.json").read_text())
+    words = json.loads((ROOT / "web" / "src" / "wording" / "en.json").read_text(encoding="utf-8"))
     for key in ("failed", "failed_plain", "offline", "throttled"):
         assert words[f"today.arrived.problem.{key}"].strip()
 
@@ -90,7 +90,7 @@ WATCHER_SENTENCES = (
 
 
 def test_the_watcher_writes_no_sentence_for_the_screen():
-    tree = ast.parse((ROOT / "engine" / "watch.py").read_text())
+    tree = ast.parse((ROOT / "engine" / "watch.py").read_text(encoding="utf-8"))
     written = {name: sentences_in(_function(tree, name)) for name in WATCHER_SENTENCES}
     assert {name: found for name, found in written.items() if found} == {}
     constants = {t.id for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
@@ -107,7 +107,7 @@ def test_the_guard_finds_a_literal_busy_note_in_the_refresh_path():
     found = sentences_in(_function(ast.parse(code), "refresh"))
     assert "Already reading this source right now" in found
     assert any("There is no source called" in f for f in found)
-    real = _function(ast.parse((ROOT / "engine" / "watch.py").read_text()), "refresh")
+    real = _function(ast.parse((ROOT / "engine" / "watch.py").read_text(encoding="utf-8")), "refresh")
     assert "sources.busy" in ast.unparse(real)
 
 
@@ -180,7 +180,7 @@ def _route_files() -> list[Path]:
 def test_the_routes_write_no_sentence_in_a_refusal():
     """S-1097 and S-1098: every detail any route file refuses with comes from the server's wording by key (`said`),
     never written in the route; a name, such as the reason an engine function returned, is fine."""
-    written = {path.name: _details_written_in(path.read_text()) for path in _route_files()}
+    written = {path.name: _details_written_in(path.read_text(encoding="utf-8")) for path in _route_files()}
     assert {name: found for name, found in written.items() if found} == {}
     assert len(_route_files()) > 30
 
@@ -204,7 +204,7 @@ def test_every_key_a_route_says_is_in_the_sheet_and_fills_its_places():
     import yaml
 
     sheet = yaml.safe_load((ROOT / "engine" / "defaults" / "route_words.yaml").read_text("utf-8"))
-    source = "\n".join(path.read_text() for path in _route_files())
+    source = "\n".join(path.read_text(encoding="utf-8") for path in _route_files())
     used = set(re.findall(r'said\(\s*"((?:routes|secrets)\.[a-z0-9_]+)"', source))
     assert used and used <= set(sheet), used - set(sheet)
     # The engine says some of them for a route: a failure code's sentence (`route_words.REFUSAL_KEYS`), or one more than
@@ -230,7 +230,7 @@ def test_every_said_call_fills_exactly_the_places_of_its_sentence():
     sheet = yaml.safe_load((ROOT / "engine" / "defaults" / "route_words.yaml").read_text("utf-8"))
     wrong = []
     for path in _route_files():
-        for node in ast.walk(ast.parse(path.read_text())):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "said":
                 key = node.args[0].value  # type: ignore[attr-defined]
                 places = set(re.findall(r"\{(\w+)", re.sub(r"\{\{|\}\}", "", sheet[key])))

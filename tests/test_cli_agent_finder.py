@@ -58,14 +58,14 @@ def installed(tmp_path, monkeypatch):
     package = home / ".fake-agent" / "lib"
     package.mkdir(parents=True)
     script = package / "cli.js"
-    script.write_text(AGENT)
+    script.write_text(AGENT, encoding="utf-8")
     script.chmod(0o755)
     bin_folder = home / ".local" / "bin"
     bin_folder.mkdir(parents=True)
     link = bin_folder / PROGRAM
     link.symlink_to(Path("..") / ".." / ".fake-agent" / "lib" / "cli.js")
     interpreter = bin_folder / "fakenode"
-    interpreter.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    interpreter.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
     interpreter.chmod(0o755)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", RESTRICTED)
@@ -142,7 +142,7 @@ def test_a_native_agent_and_one_naming_its_interpreter_by_path_start_as_they_are
     folder = home / ".local" / "bin"
     folder.mkdir(parents=True)
     program = folder / "native-agent"
-    program.write_text("#!/bin/sh\necho ok\n")
+    program.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
     program.chmod(0o755)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", RESTRICTED)
@@ -161,14 +161,14 @@ def _npm_install(folder: Path, interpreter_beside: bool = True) -> tuple[Path, P
     package = folder.parent / "lib" / "node_modules" / "fake-agent"
     package.mkdir(parents=True)
     script = package / "cli.js"
-    script.write_text(AGENT)
+    script.write_text(AGENT, encoding="utf-8")
     script.chmod(0o755)
     folder.mkdir(parents=True, exist_ok=True)
     link = folder / PROGRAM
     link.symlink_to(script)
     interpreter = folder / "fakenode"
     if interpreter_beside:
-        interpreter.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        interpreter.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
         interpreter.chmod(0o755)
     return link, interpreter
 

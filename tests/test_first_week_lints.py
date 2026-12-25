@@ -414,9 +414,9 @@ def test_the_change_view_gives_what_the_change_made(tmp_path):
 @pytest.mark.parametrize("workspace", [DEMO_A, DEMO_B], ids=lambda p: p.name)
 def test_every_new_setting_has_a_demo_value_in_both_workspaces(workspace):
     cfg = load_config(workspace / "config", env={})
-    checks = yaml.safe_load((workspace / "config" / "checks.yaml").read_text())
-    language = yaml.safe_load((workspace / "config" / "language.yaml").read_text())
-    settings = yaml.safe_load((workspace / "config" / "workspace.yaml").read_text())
+    checks = yaml.safe_load((workspace / "config" / "checks.yaml").read_text(encoding="utf-8"))
+    language = yaml.safe_load((workspace / "config" / "language.yaml").read_text(encoding="utf-8"))
+    settings = yaml.safe_load((workspace / "config" / "workspace.yaml").read_text(encoding="utf-8"))
     assert set(checks["lints"]) >= NEW_NAMES and set(cfg.checks.lints) >= NEW_NAMES
     assert checks["tuning"]["unverified_quote"]["min_words"] == cfg.checks.tuning.unverified_quote.min_words
     assert {"version_patterns", "findings_words", "made_phrases", "name_skip_words"} <= set(language)

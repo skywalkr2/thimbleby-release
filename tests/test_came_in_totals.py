@@ -31,7 +31,7 @@ def mailboxes(env):
     source = {"connector": "fake", "settings": {"items": []}}
     served = {"shop": [BUSINESS_ID], "home": [PERSONAL_ID], "list": []}
     sources = [{**source, "id": key, "label": key.title(), "sides": sides} for key, sides in served.items()]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}), encoding="utf-8")
     cfg.files["watch"] = load_config(ws.config_dir, env={}).files["watch"]
     return ws, cfg, store
 

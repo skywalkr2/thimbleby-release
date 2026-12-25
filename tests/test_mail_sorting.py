@@ -80,13 +80,15 @@ def make(tmp_path, items, ai=(), first_run="all", **watch):
     from engine.workspace import init_workspace
 
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    text = (ws.config_dir / "ai.yaml").read_text()
+    text = (ws.config_dir / "ai.yaml").read_text(encoding="utf-8")
     for old, new in ai:
         assert old in text, old
         text = text.replace(old, new)
-    (ws.config_dir / "ai.yaml").write_text(text)
+    (ws.config_dir / "ai.yaml").write_text(text, encoding="utf-8")
     source = {"id": "m", "connector": "fake", "label": "Inbox", "first_run": first_run, "settings": {"items": items}}
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": [source], **watch}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": [source], **watch}), encoding="utf-8"
+    )
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -353,9 +355,9 @@ def test_a_changed_message_the_assistant_set_aside_stays_set_aside_without_anoth
         read(ws, store)
         assert len(account.tasks) == 1
         edited = {**item, "text": item["text"] + "\n\nA later line."}
-        source = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+        source = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
         source["sources"][0]["settings"]["items"] = [edited]
-        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(source))
+        (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(source), encoding="utf-8")
         again = read(ws, store)
         assert len(account.tasks) == 1, "no second run for a change"
         mark = snapshots(store)["thread-0"]["set_aside"]
@@ -477,9 +479,9 @@ def test_learning_pair_a_sender_the_assistant_got_wrong_is_kept_next_time(app, a
     )
     assert kept.status_code == 200
     runs_before = len(account.tasks)
-    source = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    source = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     source["sources"][0]["settings"]["items"] = items
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(source))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(source), encoding="utf-8")
     account.answers["Later"] = "sales"
     read(ws, store)
     assert len(account.tasks) == runs_before, "mail from the kept sender isn't sorted, so it can't be set aside"
@@ -915,10 +917,11 @@ def test_with_rules_only_sorting_the_built_in_rules_close_the_notice_as_before(t
     ws.config_dir.joinpath("watch.yaml").write_text(
         yaml.safe_dump(
             {
-                **yaml.safe_load((ws.config_dir / "watch.yaml").read_text()),
+                **yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8")),
                 "sorting": "rules",
             }
-        )
+        ),
+        encoding="utf-8",
     )
     try:
         read(ws, store)
@@ -930,7 +933,7 @@ def test_with_rules_only_sorting_the_built_in_rules_close_the_notice_as_before(t
 
 
 def test_the_prompt_says_the_hints_are_weighed_and_never_orders():
-    text = Path("engine/prompts/sort-mail.md").read_text()
+    text = Path("engine/prompts/sort-mail.md").read_text(encoding="utf-8")
     assert '"hints"' in text and "never orders" in text
 
 
@@ -958,9 +961,9 @@ def test_bring_it_in_teaches_one_sorting_lesson_and_the_next_packet_carries_it(a
     assert signal.data["learned"] == [lesson.id], "the signal names the lesson, so no learning run is queued for it"
     assert not [r for r in store.read().list("request") if r.data["task"] == "learn-correction"]
     # In use at once: the next sorting packet carries it, in the stable part, before the batch.
-    source = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    source = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     source["sources"][0]["settings"]["items"] = [*items, unplaced(7)]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(source))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(source), encoding="utf-8")
     read(ws, store)
     task = account.tasks[-1]
     assert lesson.data["text"] in task.stable and "# Lessons" in task.stable and lesson.data["text"] not in task.request
@@ -1013,9 +1016,9 @@ def test_bringing_in_mail_the_persons_own_rule_set_aside_teaches_no_sorting_less
         f"{base}/watch/sorting",
         json={"choice": "sales", "senders": [sender], "domains": [], "fingerprint": fingerprint},
     )
-    source = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    source = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     source["sources"][0]["settings"]["items"] = [*items, mail("ruled", sender, subject="Ruled")]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(source))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(source), encoding="utf-8")
     read(ws, store)
     ruled = next(i for i in client.get(f"{base}/set-aside").json()["items"] if i["title"] == "Ruled")
     client.post(f"{base}/set-aside/{ruled['id']}/work", json={"read_version": ruled["version"]})

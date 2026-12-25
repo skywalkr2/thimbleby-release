@@ -32,10 +32,10 @@ def make(tmp_path, body, ops=()):
         "config_schema": "fixture:Config",
         "provides": {"record_types": ["safety/item"], "ops": list(ops)},
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    (plugin / "fixture.py").write_text(HEADER + body)
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (plugin / "fixture.py").write_text(HEADER + body, encoding="utf-8")
     (root / "config").mkdir()
-    (root / "config" / "workspace.yaml").write_text("plugins:\n  enabled: [safety]\n")
+    (root / "config" / "workspace.yaml").write_text("plugins:\n  enabled: [safety]\n", encoding="utf-8")
     cfg = load_config(root / "config", env={})
     return Store(root / "thimbleby.db", cfg=cfg)
 

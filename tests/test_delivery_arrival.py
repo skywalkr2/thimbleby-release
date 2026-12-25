@@ -428,7 +428,7 @@ def scratch(tmp_path, carriers_text: str, *, network: list[str] | None = None, j
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     root = ws.root / "plugins" / "scratch"
     root.mkdir(parents=True)
-    (root / "carriers.yaml").write_text(carriers_text)
+    (root / "carriers.yaml").write_text(carriers_text, encoding="utf-8")
     manifest = {
         "name": "scratch",
         "version": "0.1.0",
@@ -439,7 +439,7 @@ def scratch(tmp_path, carriers_text: str, *, network: list[str] | None = None, j
         "provides": {"delivery_carriers": ["carriers.yaml"], **({"jobs": ["scratch/look"]} if job else {})},
         "requires": {"network": network or []},
     }
-    (root / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (root / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     (root / "scratch.py").write_text(
         "from engine.plugin_api import Settings\n"
         "SEEN = []\n"
@@ -449,12 +449,13 @@ def scratch(tmp_path, carriers_text: str, *, network: list[str] | None = None, j
         "    if context.web is not None:\n"
         f"        SEEN.append(context.web.get('{WEB}pages.example.com/x').status)\n"
         "def register(registrar):\n"
-        + ("    registrar.job('scratch/look', every_minutes=60, run=look)\n" if job else "    pass\n")
+        + ("    registrar.job('scratch/look', every_minutes=60, run=look)\n" if job else "    pass\n"),
+        encoding="utf-8",
     )
     path = ws.config_dir / "workspace.yaml"
-    settings = yaml.safe_load(path.read_text())
+    settings = yaml.safe_load(path.read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "scratch"]
-    path.write_text(yaml.safe_dump(settings))
+    path.write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 

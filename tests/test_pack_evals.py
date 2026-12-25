@@ -48,9 +48,9 @@ def make_pack(workspace, scorer_source, cases, *, listed=("probe/judge",)):
     for name, case in cases.items():
         (root / "evals" / f"{name}.yaml").write_text(yaml.safe_dump(case), encoding="utf-8")
     settings = workspace / "config" / "workspace.yaml"
-    raw = yaml.safe_load(settings.read_text())
+    raw = yaml.safe_load(settings.read_text(encoding="utf-8"))
     raw["plugins"]["enabled"] = [*raw["plugins"]["enabled"], "probe"]
-    settings.write_text(yaml.safe_dump(raw))
+    settings.write_text(yaml.safe_dump(raw), encoding="utf-8")
 
 
 def a_case(**more):
@@ -137,7 +137,7 @@ def test_a_core_case_cannot_name_a_plugins_scorer(tmp_path):
     target = tmp_path / "ws"
     shutil.copytree(DEMO_B, target)
     first = sorted((target / "evals").glob("*.yaml"))[0]
-    case = yaml.safe_load(first.read_text())
+    case = yaml.safe_load(first.read_text(encoding="utf-8"))
     if isinstance(case, list):
         pytest.skip("the first file is a shared starting state")
     first.write_text(yaml.safe_dump({**case, "score": "probe/judge"}), encoding="utf-8")
@@ -148,9 +148,9 @@ def test_a_core_case_cannot_name_a_plugins_scorer(tmp_path):
 def test_a_plugin_that_is_not_enabled_brings_no_cases(workspace):
     make_pack(workspace, SCORER_OK, {"nothing": a_case()})
     settings = workspace / "config" / "workspace.yaml"
-    raw = yaml.safe_load(settings.read_text())
+    raw = yaml.safe_load(settings.read_text(encoding="utf-8"))
     raw["plugins"]["enabled"].remove("probe")
-    settings.write_text(yaml.safe_dump(raw))
+    settings.write_text(yaml.safe_dump(raw), encoding="utf-8")
     assert not [c for c in load_pack_cases(workspace) if c["id"].startswith("probe/")]
 
 

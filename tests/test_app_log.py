@@ -114,7 +114,7 @@ def test_the_file_rotates_at_its_size_and_keeps_only_the_files_asked_for(api):  
 def test_a_folder_that_cant_be_written_never_stops_the_app(api, tmp_path):  # noqa: F811
     client, store, worker, ws, cfg, name = api
     blocker = tmp_path / "file"
-    blocker.write_text("x")
+    blocker.write_text("x", encoding="utf-8")
 
     class Gone:
         private_dir = blocker  # a file where the folder should be

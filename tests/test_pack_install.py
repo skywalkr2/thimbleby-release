@@ -4,6 +4,7 @@ was installed from here."""
 
 import hashlib
 import io
+import os
 import zipfile
 from pathlib import Path
 
@@ -45,7 +46,7 @@ def test_a_pure_python_pack_installs_and_removes(tmp_path):
     done = pack_install.install(wheel(), tmp_path)
     assert (done.name, done.version) == ("pack-demo", "0.1.0")
     assert (tmp_path / "pack_demo" / "__init__.py").is_file()
-    assert (tmp_path / "pack_demo-0.1.0.dist-info" / "INSTALLER").read_text().strip() == "thimbleby"
+    assert (tmp_path / "pack_demo-0.1.0.dist-info" / "INSTALLER").read_text(encoding="utf-8").strip() == "thimbleby"
     again = pack_install.install(wheel(), tmp_path)  # an update replaces the earlier install
     assert again.files == done.files
     pack_install.remove("pack-demo", tmp_path)
@@ -116,14 +117,14 @@ def test_a_pack_that_needs_a_newer_app_than_the_installed_one_is_refused_under_t
 
 def test_a_pack_installed_before_the_rename_is_still_ours_to_remove(tmp_path):
     pack_install.install(wheel(), tmp_path)
-    (tmp_path / "pack_demo-0.1.0.dist-info" / "INSTALLER").write_text("pm-cockpit\n")
+    (tmp_path / "pack_demo-0.1.0.dist-info" / "INSTALLER").write_text("pm-cockpit\n", encoding="utf-8")
     pack_install.remove("pack-demo", tmp_path)
     assert not (tmp_path / "pack_demo").exists() and not list(tmp_path.glob("*.dist-info"))
 
 
 def test_a_pack_installed_another_way_is_left_alone(tmp_path):
     pack_install.install(wheel(), tmp_path)
-    (tmp_path / "pack_demo-0.1.0.dist-info" / "INSTALLER").write_text("pip\n")
+    (tmp_path / "pack_demo-0.1.0.dist-info" / "INSTALLER").write_text("pip\n", encoding="utf-8")
     with pytest.raises(InstallError, match="another way"):
         pack_install.remove("pack-demo", tmp_path)
     with pytest.raises(InstallError, match="another way"):
@@ -278,7 +279,7 @@ def test_removing_an_add_on_takes_a_backup_first_and_changes_nothing_when_it_can
 def test_an_add_on_the_app_didnt_install_is_not_removed_from_the_screen(screen):
     c, api, worker, place = screen
     c.post(f"{api}/packs/packdemo/install")
-    (place / "pack_demo-0.1.0.dist-info" / "INSTALLER").write_text("pip\n")
+    (place / "pack_demo-0.1.0.dist-info" / "INSTALLER").write_text("pip\n", encoding="utf-8")
     worker.restart_needed, worker.restart_for = None, []
     assert c.get(f"{api}/packs").json()["available"][0]["removable"] is False
     refused = c.post(f"{api}/packs/packdemo/uninstall")
@@ -316,9 +317,9 @@ def test_an_add_on_still_on_in_the_saved_settings_is_not_removed(screen):
     c, api, worker, place = screen
     c.post(f"{api}/packs/packdemo/install")
     path = worker.ws.config_dir / "workspace.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data.setdefault("plugins", {})["enabled"] = [*data.get("plugins", {}).get("enabled", []), "packdemo"]
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     refused = c.post(f"{api}/packs/packdemo/uninstall")
     assert refused.status_code == 409 and "Turn it off first" in refused.json()["detail"]
     assert (place / "pack_demo" / "__init__.py").is_file()
@@ -444,9 +445,9 @@ def test_an_entry_that_is_on_is_not_removed_and_the_file_stays_for_it(duo):
     c, api, worker, place, _ = duo
     c.post(f"{api}/packs/alpha/install")
     path = worker.ws.config_dir / "workspace.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data.setdefault("plugins", {})["enabled"] = [*data.get("plugins", {}).get("enabled", []), "beta"]
-    path.write_text(yaml.safe_dump(data))
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     refused = c.post(f"{api}/packs/beta/uninstall")
     assert refused.status_code == 409 and "Turn it off first" in refused.json()["detail"]
     kept = c.post(f"{api}/packs/alpha/uninstall").json()  # beta is on and uses the file
@@ -561,7 +562,7 @@ def versioned(version, text=None):
 
 def still_one_point_oh(place):
     assert pack_install.installed_here("pack-demo", place)
-    assert (place / "pack_demo" / "__init__.py").read_text() == "VERSION = '1.0'\n"
+    assert (place / "pack_demo" / "__init__.py").read_text(encoding="utf-8") == "VERSION = '1.0'\n"
     assert [p.name for p in place.glob("*.dist-info")] == ["pack_demo-1.0.dist-info"]
     assert not [p for p in place.parent.iterdir() if ".staging-" in p.name or ".aside-" in p.name]
 
@@ -591,20 +592,22 @@ def test_a_failure_while_the_new_files_are_moved_in_puts_the_earlier_version_bac
     place = tmp_path / "site"
     place.mkdir()
     pack_install.install(versioned("1.0"), place)
-    real, calls = pack_install.os.replace, []
+    real, calls, stuck = os.replace, [], []
 
     def held(source, goal):
         if ".staging-" in str(goal) or (".staging-" not in str(source) and ".aside-" not in str(goal)):
             return real(source, goal)  # a small file written whole, in the staging folder or not part of the swap
         calls.append(goal)
         if len(calls) == fails_at:
+            stuck.append(source)
+        if source in stuck:  # held for as long as the install tries
             raise PermissionError("the file is held by another program")
         return real(source, goal)
 
-    monkeypatch.setattr(pack_install.os, "replace", held)
+    monkeypatch.setattr(os, "replace", held)
     with pytest.raises(InstallError, match="nothing was changed"):
         pack_install.install(versioned("1.1"), place)
-    monkeypatch.setattr(pack_install.os, "replace", real)
+    monkeypatch.setattr(os, "replace", real)
     still_one_point_oh(place)
     assert pack_install.install(versioned("1.1"), place).version == "1.1"  # and the update works once it can
 
@@ -618,7 +621,7 @@ def test_a_failed_move_into_the_new_metadata_folder_leaves_no_folder_and_the_add
     place.mkdir()
     pack_install.install(versioned("1.0"), place)
     before = sorted(p.name for p in place.iterdir())
-    real = pack_install.os.replace
+    real = os.replace
 
     def held(source, goal):
         moved_in = ".staging-" in str(source) and ".staging-" not in str(goal)
@@ -626,10 +629,10 @@ def test_a_failed_move_into_the_new_metadata_folder_leaves_no_folder_and_the_add
             raise OSError(5, "Input/output error")
         return real(source, goal)
 
-    monkeypatch.setattr(pack_install.os, "replace", held)
+    monkeypatch.setattr(os, "replace", held)
     with pytest.raises(InstallError, match="nothing was changed"):
         pack_install.install(versioned("1.1"), place)
-    monkeypatch.setattr(pack_install.os, "replace", real)
+    monkeypatch.setattr(os, "replace", real)
     assert sorted(p.name for p in place.iterdir()) == before
     assert pack_install.installed_here("pack-demo", place)
     assert pack_install.install(versioned("1.1"), place).version == "1.1"
@@ -660,8 +663,8 @@ def test_a_retry_rewrites_a_library_whose_recorded_files_are_missing(tmp_path):
     pack_install.install(built("pack-other", "1.0"), place, [built("alpha-lib")], fits=HERE)
     (place / "alpha_lib" / "__init__.py").unlink()
     pack_install.install(versioned("1.1"), place, [built("alpha-lib")], fits=HERE)
-    assert (place / "alpha_lib" / "__init__.py").read_text() == "VALUE = 1\n"
-    required = (place / "alpha_lib-1.0.0.dist-info" / pack_install.REQUIRED_BY).read_text().split()
+    assert (place / "alpha_lib" / "__init__.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+    required = (place / "alpha_lib-1.0.0.dist-info" / pack_install.REQUIRED_BY).read_text(encoding="utf-8").split()
     assert required == ["pack-demo", "pack-other"]
 
 
@@ -685,19 +688,21 @@ def test_a_remove_that_fails_part_way_puts_back_what_it_took(tmp_path, monkeypat
     place = tmp_path / "site"
     place.mkdir()
     pack_install.install(versioned("1.0"), place)
-    real, calls = pack_install.os.replace, []
+    real, calls, stuck = os.replace, [], []
 
     def held(source, goal):
         if ".aside-" in str(goal):
             calls.append(goal)
             if len(calls) == 2:
+                stuck.append(source)
+            if source in stuck:  # held for as long as the remove tries
                 raise PermissionError("the file is held by another program")
         return real(source, goal)
 
-    monkeypatch.setattr(pack_install.os, "replace", held)
+    monkeypatch.setattr(os, "replace", held)
     with pytest.raises(InstallError, match="nothing was changed"):
         pack_install.remove("pack-demo", place)
-    monkeypatch.setattr(pack_install.os, "replace", real)
+    monkeypatch.setattr(os, "replace", real)
     still_one_point_oh(place)
 
 

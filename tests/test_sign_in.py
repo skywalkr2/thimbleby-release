@@ -18,7 +18,7 @@ from engine.connectors import ConnectorError
 from tests.test_plugin_api_0329 import reopen
 from tests.test_today_panels_jobs import FIXTURE, workspace
 
-N = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text())
+N = yaml.safe_load((Path(__file__).parent / "fixtures" / "network" / "network.yaml").read_text(encoding="utf-8"))
 AUTH = f"https://{N['auth_host']}"
 
 SIGNING = FIXTURE.replace(
@@ -46,13 +46,13 @@ def signing(tmp_path, monkeypatch):
     ws, cfg, store = workspace(tmp_path, SIGNING)
     store.close()
     path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(path.read_text())
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     manifest["provides"]["sign_ins"] = ["p18/service"]
     manifest["requires"] = {"network": [N["auth_host"]], "secrets": ["client-id"]}
-    path.write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["secrets"] = {"p18": {"client-id": "env:P18_CLIENT_ID"}}
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     monkeypatch.setenv("P18_CLIENT_ID", "app-123")
     asked = []
 
@@ -90,17 +90,23 @@ def test_the_person_signs_in_and_the_connector_gets_a_token(signing):
     assert "sign_in=done" in landing(back)
     assert asked[-1]["code_verifier"] and asked[-1]["redirect_uri"] == query["redirect_uri"]
     kept = ws.root / ".thimbleby" / "keys" / "p18" / "sign-in-service.json"
-    assert json.loads(kept.read_text())["refresh_token"] == "r1" and oct(kept.stat().st_mode)[-3:] == "600"
+    assert (
+        json.loads(kept.read_text(encoding="utf-8"))["refresh_token"] == "r1" and oct(kept.stat().st_mode)[-3:] == "600"
+    )
     assert c.get(f"{api}/sign-ins").json()[0]["status"] == "signed_in"
     again = c.get(f"{api}/sign-ins/callback", params={"state": query["state"][0], "code": "good"})
     assert "sign_in=expired" in landing(again)  # a state is used once
 
     context = store.plugins.connector_context("p18", ws.root)
     assert context.access_token("p18/service") == "first"
-    tokens = json.loads(kept.read_text())
-    kept.write_text(json.dumps({**tokens, "expires_at": time.time() + 30}))  # about to run out: renewed first
+    tokens = json.loads(kept.read_text(encoding="utf-8"))
+    kept.write_text(
+        json.dumps({**tokens, "expires_at": time.time() + 30}), encoding="utf-8"
+    )  # about to run out: renewed first
     assert context.access_token("p18/service") == "second"
-    assert json.loads(kept.read_text())["refresh_token"] == "r1"  # kept when the service doesn't send a new one
+    assert (
+        json.loads(kept.read_text(encoding="utf-8"))["refresh_token"] == "r1"
+    )  # kept when the service doesn't send a new one
 
     assert c.delete(f"{api}/sign-ins/p18/service").status_code == 200
     with pytest.raises(ConnectorError) as signed_out:

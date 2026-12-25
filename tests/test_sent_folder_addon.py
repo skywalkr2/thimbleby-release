@@ -76,13 +76,13 @@ def test_an_add_on_mails_sent_folder_is_added_as_a_source_of_its_own_credited_to
 
 def test_a_kind_of_source_with_no_folder_setting_has_nothing_to_choose(signing):  # noqa: F811
     ws, c, api = _signed_in(signing)
-    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     assert config["sources"], "the sign-in started its inbox"
     # A source of a kind that names no folder (the plain feed) is not offered folders.
     config["sources"].append(
         {"id": "a-feed", "connector": "feed", "label": "A feed", "settings": {"url": WEB + "example.com/f.xml"}}
     )
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     c2, api2 = _app(ws, load_config(ws.config_dir, env={}))
     got = c2.get(f"{api2}/watch/a-feed/folders")
     assert got.status_code == 409

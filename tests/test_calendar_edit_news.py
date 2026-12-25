@@ -68,7 +68,7 @@ def test_a_calendar_file_edited_now_files_the_meeting_of_last_week_and_not_the_u
     try:
 
         def put(text, at):
-            path.write_text(text)
+            path.write_text(text, encoding="utf-8")
             os.utime(path, (at.timestamp(), at.timestamp()))
             return refresh(ws, store, cfg, "s", at)
 
@@ -129,7 +129,7 @@ def test_an_add_ons_calendar_items_are_judged_by_changed_at_not_by_the_meeting_d
         def read(items, at):
             nonlocal store
             store.close()
-            current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+            current = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
             current["sources"] = [
                 {
                     "id": "s",
@@ -139,7 +139,7 @@ def test_an_add_ons_calendar_items_are_judged_by_changed_at_not_by_the_meeting_d
                     "settings": {"items": items},
                 }
             ]
-            (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current))
+            (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(current), encoding="utf-8")
             fresh = load_config(ws.config_dir, env={})
             store = Store(ws.db_path, cfg=fresh)
             return refresh(ws, store, fresh, "s", at)

@@ -149,7 +149,7 @@ elif mode == "refresh":
 @pytest.fixture
 def agent_script(tmp_path):
     path = tmp_path / "fake_agent.py"
-    path.write_text(FAKE_AGENT)
+    path.write_text(FAKE_AGENT, encoding="utf-8")
     return str(path)
 
 
@@ -244,7 +244,7 @@ def test_a_program_outside_the_restricted_path_is_run_from_its_install_folder(tm
     home = tmp_path / "home"
     program = home / ".local" / "bin" / "agent-program"
     program.parent.mkdir(parents=True)
-    program.write_text("#!/bin/sh\n")
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
     restricted = "/usr/bin:/bin:/usr/sbin:/sbin"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", restricted)
@@ -279,7 +279,7 @@ def test_a_missing_program_and_a_slow_one_are_classified(agent_script):
 def _running(pid: int) -> bool:
     """Whether a process is still running (a finished one not yet collected does not count)."""
     try:
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
     except (OSError, IndexError):
         return False
     return state != "Z"
@@ -302,7 +302,7 @@ def test_a_run_that_times_out_ends_every_process_the_program_started(agent_scrip
     with pytest.raises(AiError) as late:
         CliAgentAdapter(slow).run(task(), "m")
     assert late.value.kind == "timeout"
-    child = int(pidfile.read_text())
+    child = int(pidfile.read_text(encoding="utf-8"))
     assert _ends(child), "the program's own child was left running after the timeout"
 
 
@@ -849,7 +849,7 @@ STREAM_FIELDS = {
 
 def streaming(tmp_path, mode, **extra):
     script = tmp_path / "stream_agent.py"
-    script.write_text(STREAM_AGENT)
+    script.write_text(STREAM_AGENT, encoding="utf-8")
     agent = {
         "output_json": True,
         "output_stream": True,
@@ -873,7 +873,7 @@ def _preset_with_limit_words():
 def _as_preset(tmp_path, mode):
     preset = _preset_with_limit_words()
     script = tmp_path / "stream_agent.py"
-    script.write_text(STREAM_AGENT)
+    script.write_text(STREAM_AGENT, encoding="utf-8")
     agent = {**preset["settings"]["agent"], "command": [sys.executable, str(script), mode]}
     agent.pop("system_option", None)
     agent.pop("max_output_env", None)
@@ -1068,7 +1068,7 @@ def test_at_start_scratch_folders_older_than_the_longest_run_are_removed_and_new
     old_temp, other = temp / f"{cli_agent.TEMP_PREFIX}old", temp / "someone-elses"
     for folder in (old_here, new_here, old_temp, other):
         folder.mkdir()
-        (folder / "packet.md").write_text("mail text")
+        (folder / "packet.md").write_text("mail text", encoding="utf-8")
     for folder in (old_here, old_temp, other):
         os.utime(folder, (1_000_000, 1_000_000))
     assert cli_agent.sweep_scratch(600, now=1_000_000 + 601) == 2
@@ -1107,7 +1107,7 @@ def test_a_stop_ends_a_running_agent_with_what_it_started_and_removes_its_folder
 
     thread = threading.Thread(target=run)
     thread.start()
-    child = int(pipe.read_text())  # waits until the agent has started its child
+    child = int(pipe.read_text(encoding="utf-8"))  # waits until the agent has started its child
     assert len(list(root.iterdir())) == 1
     cli_agent.end_agent_runs()
     thread.join(10)

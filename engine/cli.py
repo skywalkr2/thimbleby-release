@@ -22,6 +22,7 @@ from engine.config import ConfigError
 from engine.config import current as config_current
 from engine.folder_names import DEFAULT_FOLDER, FORMER_FOLDER
 from engine.folder_rename import apply_agreed
+from engine.folders import remove as remove_folder
 from engine.legacy_names import PERSON_DIR, person_file, workspace_from_env
 from engine.local_guards import local_address_problem, local_origin
 from engine.made_up import made_up_hidden
@@ -330,7 +331,7 @@ def add_plugin(ws: Workspace, plugin: str) -> str:
             raise WorkspaceError(f"This workspace already has another plugin named {name}.")
         if not target.is_symlink():
             if target.exists():
-                shutil.rmtree(target)  # an earlier copy: take the plugin as it is now
+                remove_folder(target)  # an earlier copy: take the plugin as it is now
             try:
                 target.symlink_to(source.resolve(), target_is_directory=True)
             except OSError:

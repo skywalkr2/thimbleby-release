@@ -102,7 +102,7 @@ def test_starting_the_app_seeds_the_rules_before_anything_reads_them(tmp_path):
     from api.app import create_app
 
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    (ws.config_dir / "rules.yaml").write_text("rules:\n  - id: R-1\n    text: Be ready\n")
+    (ws.config_dir / "rules.yaml").write_text("rules:\n  - id: R-1\n    text: Be ready\n", encoding="utf-8")
     cfg = ws.config(env={})
     app = create_app(ws, cfg, "t", start_worker=False)
     store = app.state.worker.store

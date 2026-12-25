@@ -238,7 +238,7 @@ def test_the_file_the_app_keeps_open_is_not_said_to_have_stayed_and_goes_once_th
 
     # What a last answer wrote back goes too, once the app has stopped.
     (ws.root / "config").mkdir()
-    (ws.root / "config" / "ui.yaml").write_text("version: 1\n")
+    (ws.root / "config" / "ui.yaml").write_text("version: 1\n", encoding="utf-8")
     assert erase.sweep(ws.root, gone, lock.path) == []
     assert not (ws.root / "config").exists() and lock.path.exists()
     lock.release()

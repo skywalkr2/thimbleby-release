@@ -149,10 +149,10 @@ def test_a_calendar_file_and_a_folder_that_arent_there_are_refused_with_their_pl
 def test_a_file_that_is_no_calendar_is_refused_and_a_real_one_is_added(app, tmp_path):
     ws, c, api, before = app
     notes = tmp_path / "notes.ics"
-    notes.write_text("just words")
+    notes.write_text("just words", encoding="utf-8")
     refused(add(c, api, "calendar", {"file": str(notes)}), "sources.refuse.file_unusable")
     good = tmp_path / "good.ics"
-    good.write_text("BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR\n")
+    good.write_text("BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR\n", encoding="utf-8")
     assert add(c, api, "calendar", {"file": str(good)}).status_code == 200
     folder = tmp_path / "docs"
     folder.mkdir()

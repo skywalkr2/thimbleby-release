@@ -38,10 +38,10 @@ READING_SENT = READING.replace(
 
 def _with_sources(ws, text=READING):
     plugin = ws.root / "plugins" / "p18"
-    (plugin / "fixture.py").write_text(text)
-    manifest = yaml.safe_load((plugin / "plugin.yaml").read_text())
+    (plugin / "fixture.py").write_text(text, encoding="utf-8")
+    manifest = yaml.safe_load((plugin / "plugin.yaml").read_text(encoding="utf-8"))
     manifest["provides"]["connectors"] = ["p18/inbox"]
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
 
 
 def _reopen(ws, cfg):
@@ -84,9 +84,9 @@ def test_signing_in_starts_the_declared_sources_once(signing):  # noqa: F811
     assert added[0]["settings"] == {"folders": ["INBOX"]} and added[0]["enabled"] is not False
     # The person removes it; signing in again doesn't bring it back.
     kept = [s for s in sources(ws) if s["connector"] != "p18/inbox"]
-    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     config["sources"] = kept
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     sign_in(c, api)
     assert not [s for s in sources(ws) if s["connector"] == "p18/inbox"]
     # The row says what isn't read, and one click starts it again.
@@ -179,9 +179,9 @@ def test_a_sent_mail_source_the_person_removed_comes_back_only_when_they_ask(sig
     _with_sources(ws, READING_SENT)
     c, api = _app(ws, cfg)
     sign_in(c, api)
-    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text())
+    config = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
     config["sources"] = [s for s in config["sources"] if s["label"] != "Your sent mail"]
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     sign_in(c, api)
     assert not _sent(ws)
     assert c.get(f"{api}/sign-ins").json()[0]["not_reading"] == ["Your sent mail"]
@@ -200,15 +200,15 @@ def test_the_sent_mail_waits_until_the_person_is_known_and_starts_when_they_are_
     )
     store.close()
     person = _person(ws)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["user"]["person"] = None
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     _with_sources(ws, READING_SENT)
     c, api = _app(ws, cfg)
     assert [s["label"] for s in sources(ws) if s["connector"] == "p18/inbox"] == ["Your inbox"]
     assert c.get(f"{api}/sign-ins").json()[0]["not_reading"] == []
     settings["user"]["person"] = person
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg2, store2 = _reopen(ws, cfg)
     try:
         assert start_signed_in(ws, cfg2, store2) == ["Your sent mail"]

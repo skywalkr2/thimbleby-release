@@ -36,7 +36,7 @@ def env(tmp_path, monkeypatch):
     client on its app, and the price of one model's check set to a number."""
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["providers"]["stub"]["flat_rate"] = False  # these tests spend money: a flat plan's cost never counts
     raw["providers"][OTHER] = {
         "adapter": "stub",
@@ -44,7 +44,7 @@ def env(tmp_path, monkeypatch):
         "models": {"default": "other-a", "harder": "other-b"},
         "allowed_data": ["open", "internal"],
     }
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     cfg = ws.config(env={})
     Store(ws.db_path, cfg=cfg).close()
     app = create_app(ws, cfg, "t", start_worker=False)
@@ -133,8 +133,10 @@ def test_the_level_is_the_most_private_one_the_account_is_allowed_and_a_case_abo
     shutil.copytree(DEMO_B, template)
     first, second = sorted((template / "evals").glob("*.yaml"))[:2]
     for path, level in ((first, "restricted"), (second, "open")):
-        path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), "data_level": level}))
-    held, open_case = (yaml.safe_load(p.read_text())["id"] for p in (first, second))
+        path.write_text(
+            yaml.safe_dump({**yaml.safe_load(path.read_text(encoding="utf-8")), "data_level": level}), encoding="utf-8"
+        )
+    held, open_case = (yaml.safe_load(p.read_text(encoding="utf-8"))["id"] for p in (first, second))
     for most_private, expected in (("restricted", {held, open_case}), ("internal", {open_case}), ("open", {open_case})):
         report = evaluate(template, stub=True, runs=1, env={}, only=[held, open_case], most_private=most_private)
         assert {r.case for r in report.results} == expected, most_private
@@ -145,11 +147,16 @@ def test_an_unknown_data_level_on_a_case_or_pair_is_refused_when_it_loads(tmp_pa
     template = tmp_path / "template"
     shutil.copytree(DEMO_B, template)
     path = sorted((template / "evals").glob("*.yaml"))[0]
-    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), "data_level": "secret"}))
+    path.write_text(
+        yaml.safe_dump({**yaml.safe_load(path.read_text(encoding="utf-8")), "data_level": "secret"}), encoding="utf-8"
+    )
     with pytest.raises(ValueError, match="data_level is one of open, internal, restricted"):
         load_cases(template)
     pair_path = sorted((template / "pairs").glob("*.yaml"))[0]
-    pair_path.write_text(yaml.safe_dump({**yaml.safe_load(pair_path.read_text()), "data_level": "secret"}))
+    pair_path.write_text(
+        yaml.safe_dump({**yaml.safe_load(pair_path.read_text(encoding="utf-8")), "data_level": "secret"}),
+        encoding="utf-8",
+    )
     with pytest.raises(ValueError, match="data_level is one of"):
         pairs.load_pairs(template)
 
@@ -157,13 +164,13 @@ def test_an_unknown_data_level_on_a_case_or_pair_is_refused_when_it_loads(tmp_pa
 def test_the_estimate_counts_only_what_the_account_may_see_and_nothing_to_run_costs_nothing(env, monkeypatch):
     ws, _app, _client, _priced = env
     monkeypatch.undo()  # the real estimate, with every shipped case at the level a handed-in note has
-    raw = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())
+    raw = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))
     raw["providers"][OTHER]["allowed_data"] = ["open"]
-    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     plan = measure.estimate(load_config(ws.config_dir, env={}), ws, OTHER)
     assert (plan.level, plan.cases, plan.usd) == ("open", 0, 0.0) and plan.skipped > 0
     raw["providers"][OTHER]["allowed_data"] = []
-    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     none = measure.estimate(load_config(ws.config_dir, env={}), ws, OTHER)
     assert (none.level, none.cases, none.skipped) == (None, 0, plan.skipped)
 
@@ -206,9 +213,9 @@ def test_a_cost_within_the_amount_asked_about_needs_no_go(env, monkeypatch):
 def test_an_account_that_may_see_none_of_the_cases_has_nothing_to_measure(env, monkeypatch):
     ws, app, client, _priced = env
     monkeypatch.undo()
-    raw = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())
+    raw = yaml.safe_load((ws.config_dir / "ai.yaml").read_text(encoding="utf-8"))
     raw["providers"][OTHER]["allowed_data"] = ["open"]
-    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     nothing = client.post(f"{api(ws)}/ai/skills/{OTHER}/measure", json={"confirmed": True})
     detail = nothing.json()["detail"]
     assert nothing.status_code == 409 and detail.startswith("Nothing to measure")
@@ -362,9 +369,9 @@ def measuring_few(count):
 
 def set_budgets(ws, **budgets):
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["budgets"] = {**raw.get("budgets", {}), **budgets}
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
 
 
 def spent_today(ws) -> float:

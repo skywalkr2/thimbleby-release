@@ -557,7 +557,8 @@ def test_a_command_line_agent_account_takes_the_learning_round_trip_too(env, tmp
         "import re, sys\n"
         "prompt = sys.stdin.read()\n"
         "path = re.findall(r'(/\\S+?answer\\.json)', prompt)[-1]\n"
-        f"open(path, 'w').write({json.dumps(json.dumps(answer))})\n"
+        f"open(path, 'w').write({json.dumps(json.dumps(answer))})\n",
+        encoding="utf-8",
     )
     path = ws.config_dir / "ai.yaml"
     data = yaml.safe_load(path.read_text(encoding="utf-8"))

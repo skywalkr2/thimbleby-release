@@ -93,9 +93,9 @@ def test_a_price_written_for_another_model_counts_nowhere(account):
     ws, _c, _api = account
     path = ws.config_dir / "ai.yaml"
     for model, known in (("model-a", True), ("model-z", False), (None, True)):
-        raw = yaml.safe_load(path.read_text())
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         raw["prices"][REF] = {**GIVEN, **({"model": model} if model else {})}
-        path.write_text(yaml.safe_dump(raw, sort_keys=False))
+        path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
         cfg = load_config(ws.config_dir, env={})
         assert (pricing.own_price(cfg, "priced", "everyday") is not None) is known
         assert (model_watch.quote_of(cfg, "priced", "model-a", {}) is not None) is known

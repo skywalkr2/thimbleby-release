@@ -62,7 +62,9 @@ def _build(tmp_path, sources=None, template=None):
         if sources is not None
         else [_source("mail", "Work mail"), _source("cal", "Work calendar", connector="calendar")]
     )
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}))
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump({"version": 1, "sources": sources, "sorting": "rules"}), encoding="utf-8"
+    )
     return ws, ws.config(env=ZONE_UTC)
 
 

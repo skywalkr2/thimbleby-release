@@ -66,9 +66,9 @@ def _read_sent(signing, days_back: int):  # noqa: F811
     store.close()
     _with_sources(ws, _reading(days_back))
     manifest_path = ws.root / "plugins" / "p18" / "plugin.yaml"
-    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     manifest["provides"]["connector_reads"] = {"p18/inbox": "mail"}
-    manifest_path.write_text(yaml.safe_dump(manifest))
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     c, api = _app(ws, cfg)
     sign_in(c, api)
     cfg2, store2 = _reopen(ws, cfg)

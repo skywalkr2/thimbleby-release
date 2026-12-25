@@ -295,7 +295,9 @@ def test_a_file_that_lost_its_comments_is_cleaned_and_one_written_by_hand_is_not
 
 def test_a_check_changed_before_is_the_only_one_the_cleaned_list_names(older):
     path = older.config_dir / "checks.yaml"
-    path.write_text(set_key(path.read_text(encoding="utf-8"), ["lints", "summary-first-person"], "off"))
+    path.write_text(
+        set_key(path.read_text(encoding="utf-8"), ["lints", "summary-first-person"], "off"), encoding="utf-8"
+    )
     start(older)
     assert values_in(older, "checks") == {"version": 1, "lints": {"summary-first-person": "off"}}
 

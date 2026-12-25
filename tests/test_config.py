@@ -86,12 +86,14 @@ def test_the_pms_name_moves_from_the_settings_to_their_person_record(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "workspace.yaml"
     pid = load_config(ws.config_dir, env={}).workspace.user.person
-    text = path.read_text().replace("  person: ", "  full_name: Renamed Person\n  aliases: [Ren, me]\n  person: ", 1)
-    path.write_text(text)
+    text = path.read_text(encoding="utf-8").replace(
+        "  person: ", "  full_name: Renamed Person\n  aliases: [Ren, me]\n  person: ", 1
+    )
+    path.write_text(text, encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     assert cfg.moved == {"workspace.user.full_name": "Renamed Person", "workspace.user.aliases": ["Ren", "me"]}
     TestClient(create_app(ws, cfg, "t", start_worker=False))
-    after = path.read_text()
+    after = path.read_text(encoding="utf-8")
     assert "  full_name:" not in after and "  aliases:" not in after and f"person: {pid}" in after
     store = Store(ws.db_path)
     try:

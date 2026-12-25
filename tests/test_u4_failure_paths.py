@@ -511,10 +511,10 @@ def test_p135_three_items_with_no_access_plus_one_timeout_raise_no_outage_line(t
 
     ws, cfg, store = make(tmp_path, [])
     path = ws.config_dir / "watch.yaml"
-    config = yaml.safe_load(path.read_text())
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
     base = config["sources"][0]
     config["sources"] = [{**base, "id": name, "label": f"Source {name}"} for name in ("a", "b", "c", "d")]
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
     store.close()
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)

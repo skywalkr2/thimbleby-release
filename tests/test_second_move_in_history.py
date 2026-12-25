@@ -135,7 +135,7 @@ def test_the_window_is_a_setting_with_a_description_and_demo_values(tmp_path):
 
     assert StewardFile.model_fields["second_move_days"].description
     for template in (DEMO_B,):
-        assert "second_move_days" in yaml.safe_load((template / "config" / "steward.yaml").read_text())
+        assert "second_move_days" in yaml.safe_load((template / "config" / "steward.yaml").read_text(encoding="utf-8"))
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     assert ws.config(env={"COCKPIT__STEWARD__SECOND_MOVE_DAYS": "3"}).steward.second_move_days == 3
 
@@ -144,7 +144,9 @@ def test_no_wording_calls_a_move_slipping():
     import json
     from pathlib import Path
 
-    words = json.loads((Path(__file__).parent.parent / "web" / "src" / "wording" / "en.json").read_text())
+    words = json.loads(
+        (Path(__file__).parent.parent / "web" / "src" / "wording" / "en.json").read_text(encoding="utf-8")
+    )
     assert "slip" not in " ".join(words.values()).lower()
     assert words["record.activity.moved_again"].startswith("moved again")
     assert words["record.activity.time.second"] == "second time"

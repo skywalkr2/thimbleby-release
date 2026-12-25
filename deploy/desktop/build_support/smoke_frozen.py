@@ -253,8 +253,9 @@ def main(executable: str, port: int = 8791) -> None:
         if not wait_ready(
             base + "/api/health", timeout=90, interval=0.5, request_timeout=2, alive=lambda: app.poll() is None
         ):
-            problem = (logs / "desktop.log").read_text() if (logs / "desktop.log").exists() else ""
-            raise SystemExit(f"The app did not become ready (exit {app.poll()}).\n{problem}\n{log.read_text()[-2000:]}")
+            problem = (logs / "desktop.log").read_text(encoding="utf-8") if (logs / "desktop.log").exists() else ""
+            said = log.read_text(encoding="utf-8")[-2000:]
+            raise SystemExit(f"The app did not become ready (exit {app.poll()}).\n{problem}\n{said}")
         if not (workspace / "config").is_dir():
             raise SystemExit(f"The app did not make its workspace at {workspace}")
         if (status := fetch(base + "/")[0]) != 401:
@@ -271,15 +272,19 @@ def main(executable: str, port: int = 8791) -> None:
                 f"{'running' if app.poll() is None else f'ended with {app.poll()}'}).\n{said}"
             )
         print(f"ok: workspace {workspace}, served on {base}")
-        notes = [line for line in log.read_text(errors="replace").splitlines() if line.startswith("launcher[")]
+        notes = [
+            line
+            for line in log.read_text(errors="replace", encoding="utf-8").splitlines()
+            if line.startswith("launcher[")
+        ]
         print("\n".join(notes) or "(the app wrote no launcher notes)")
     except BaseException:
         # Whatever failed, show what the app itself said, so a red run names its cause.
         print(f"--- the app's output ({log}) ---")
-        print(log.read_text(errors="replace")[-4000:] if log.exists() else "(none)")
+        print(log.read_text(errors="replace", encoding="utf-8")[-4000:] if log.exists() else "(none)")
         problem = logs / "desktop.log"
         print(f"--- {problem} ---")
-        print(problem.read_text(errors="replace")[-4000:] if problem.exists() else "(none)")
+        print(problem.read_text(errors="replace", encoding="utf-8")[-4000:] if problem.exists() else "(none)")
         raise
     finally:
         if app.poll() is None:
@@ -409,9 +414,13 @@ def git_fails(executable: str, port: int = 8796) -> None:
             answered = start_once(executable, env, port, log)
             problem = git_fails_problem(workspace, answered)
             if problem:
-                print(log.read_text(errors="replace")[-4000:] if log.exists() else "(no output)")
+                print(log.read_text(errors="replace", encoding="utf-8")[-4000:] if log.exists() else "(no output)")
                 desktop = logs / "desktop.log"
-                print(desktop.read_text(errors="replace")[-4000:] if desktop.exists() else "(no desktop log)")
+                print(
+                    desktop.read_text(errors="replace", encoding="utf-8")[-4000:]
+                    if desktop.exists()
+                    else "(no desktop log)"
+                )
                 raise SystemExit(f"{which}, with {how}: {problem}")
             print(f"{which}: a whole workspace")
     finally:

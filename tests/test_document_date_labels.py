@@ -9,7 +9,9 @@ import yaml
 
 from engine.document_dates import find_dates
 
-ITEMS = yaml.safe_load((Path(__file__).parent / "fixtures" / "steward" / "document_dates.yaml").read_text())
+ITEMS = yaml.safe_load(
+    (Path(__file__).parent / "fixtures" / "steward" / "document_dates.yaml").read_text(encoding="utf-8")
+)
 
 
 @pytest.mark.parametrize("item", ITEMS, ids=lambda item: str(item["id"]))

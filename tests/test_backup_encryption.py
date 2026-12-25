@@ -76,7 +76,7 @@ def test_restoring_with_the_key_gives_the_same_workspace(encrypted, tmp_path):
     target = tmp_path / "restored"
     restored = restore_backup(folder, target, SECRET)
     assert counts(target / "thimbleby.db") == counts(ws.db_path)
-    assert restored.ledger > 0 and (target / "texts" / "note.md").read_text() == "kept text\n"
+    assert restored.ledger > 0 and (target / "texts" / "note.md").read_text(encoding="utf-8") == "kept text\n"
     assert not (target / backup_crypto.MANIFEST).exists()
     opened = resolve(target)
     store = Store(opened.db_path, cfg=opened.config())
@@ -135,7 +135,7 @@ def test_a_backup_made_without_a_key_is_unchanged(tmp_path):
     ws, cfg, folder = make_backup(tmp_path)
     assert not backup_crypto.encrypted(folder)
     assert (folder / "thimbleby.db").read_bytes().startswith(SQLITE_HEADER)
-    assert (folder / "texts" / "note.md").read_text() == "kept text\n"
+    assert (folder / "texts" / "note.md").read_text(encoding="utf-8") == "kept text\n"
     restored = restore_backup(folder, tmp_path / "restored")
     assert counts(restored.workspace.db_path) == counts(ws.db_path)
     assert state(ws, cfg, NOW).encrypted is False and "Encrypted" not in state(ws, cfg, NOW).message
@@ -168,7 +168,7 @@ def test_the_command_restores_with_a_key_reference_and_refuses_without_or_with_a
     assert main(["restore", "--backup", str(folder), str(tmp_path / "none")]) == 1
     assert "needs the key it was made with" in capsys.readouterr().err
     wrong = tmp_path / "wrong.key"
-    wrong.write_text("not the key")
+    wrong.write_text("not the key", encoding="utf-8")
     assert main(["restore", "--backup", str(folder), str(tmp_path / "bad"), "--key", f"file:{wrong}"]) == 1
     assert "doesn't open this backup" in capsys.readouterr().err
     assert main(["restore", "--backup", str(folder), str(tmp_path / "gone"), "--key", "file:/no/such/key"]) == 1

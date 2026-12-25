@@ -29,6 +29,7 @@ from pathlib import Path
 from engine import kept_copies
 from engine.backup import LOCAL_KEY, leaves_copies_made_elsewhere, made_elsewhere, unfinished_copies, used_earlier
 from engine.config import Config
+from engine.folders import remove as remove_folder
 from engine.startup_recovery import left_beside
 from engine.storage import StoreError
 from engine.workspace import Workspace
@@ -185,7 +186,7 @@ def _remove(path: Path, held: Path | None = None) -> str | None:
                 if held is None or not held.exists() or not held.is_relative_to(failed):
                     errors.append(f"{failed}: {exc}")
 
-            shutil.rmtree(path, onexc=note)
+            remove_folder(path, onexc=note)
             if errors:
                 return errors[0]
         return None

@@ -108,10 +108,10 @@ def test_a_missing_whole_folder_refuses_the_restore(tmp_path):
 def test_the_list_cannot_be_stripped_to_make_a_cut_copy_pass(tmp_path):
     """Taking the list out and calling the copy the older kind is refused, not restored as one that can't be checked."""
     _, copy = make(tmp_path, locked=True)
-    manifest = json.loads((copy / backup_crypto.MANIFEST).read_text())
+    manifest = json.loads((copy / backup_crypto.MANIFEST).read_text(encoding="utf-8"))
     manifest.pop("inventory")
     manifest["format"] = 1
-    (copy / backup_crypto.MANIFEST).write_text(json.dumps(manifest))
+    (copy / backup_crypto.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
     (copy / "files" / "normal.txt").unlink()
     with pytest.raises(RestoreError):
         restore_backup(copy, tmp_path / "restored", SECRET)

@@ -83,17 +83,17 @@ def workspace(tmp_path, fixture=FIXTURE, jobs=None):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "p18"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(fixture)
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(MANIFEST))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "fixture.py").write_text(fixture, encoding="utf-8")
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(MANIFEST), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     # The jobs under test are the fixture's own: a bundled add-on's job would be counted with them.
     settings["plugins"]["enabled"] = [*(n for n in settings["plugins"]["enabled"] if n != "parcels"), "p18"]
     if jobs is not None:
         settings["plugins"]["jobs"] = jobs
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
-    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text())
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    storage = yaml.safe_load((ws.config_dir / "storage.yaml").read_text(encoding="utf-8"))
     storage["backups"]["automatic"] = False
-    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage))
+    (ws.config_dir / "storage.yaml").write_text(yaml.safe_dump(storage), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 

@@ -78,7 +78,7 @@ def _build(tmp_path):
         }
     ]
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     return ws, cfg, path
 
@@ -97,7 +97,7 @@ def cal(tmp_path):
     _identify(store)
 
     def put(text, at=NOW):
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         os.utime(path, (at.timestamp(), at.timestamp()))  # the file was changed at the test's own time, so it is fresh
         return refresh(ws, store, cfg, "calendar", at)
 
@@ -206,7 +206,8 @@ def test_the_first_hand_in_of_what_a_source_holds_leaves_plain_entries_out(tmp_p
             calendar(
                 vevent("a", "Planning reminder", day="20300304"),
                 vevent("b", "Budget review", day="20300304", description="Numbers for the printer"),
-            )
+            ),
+            encoding="utf-8",
         )
         refresh(ws, store, cfg, "calendar", NOW)  # the first read only notes what is there
         assert requests(store) == []
@@ -249,7 +250,7 @@ def test_the_task_verbs_are_a_language_setting_with_a_description_and_demo_value
         LanguageFile(), "task_verbs"
     )
     for name in ("made-up-a", "made-up-b"):
-        language = yaml.safe_load((DEMO_B.parent / name / "config" / "language.yaml").read_text())
+        language = yaml.safe_load((DEMO_B.parent / name / "config" / "language.yaml").read_text(encoding="utf-8"))
         assert language["task_verbs"] == language_words(LanguageFile(), "task_verbs")
 
 
@@ -263,7 +264,7 @@ def test_changing_the_verbs_changes_what_is_offered(cal):
 REAL = datetime.now(UTC)
 # Tomorrow where the workspace is, as the agenda counts days: in UTC it is already the next day for a few hours each
 # evening there.
-_HERE = ZoneInfo(yaml.safe_load((DEMO_B / "config" / "workspace.yaml").read_text())["user"]["timezone"])
+_HERE = ZoneInfo(yaml.safe_load((DEMO_B / "config" / "workspace.yaml").read_text(encoding="utf-8"))["user"]["timezone"])
 TOMORROW = (REAL.astimezone(_HERE) + timedelta(days=1)).date()
 THEN = TOMORROW.strftime("%Y%m%d")
 
@@ -276,9 +277,12 @@ def api(tmp_path):
     with TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}) as client:
         store = app.state.store
         _identify(store)
-        path.write_text(EMPTY)
+        path.write_text(EMPTY, encoding="utf-8")
         refresh(ws, store, cfg, "calendar", REAL - timedelta(hours=2))
-        path.write_text(calendar(vevent("a", "Pay the deposit", day=THEN), vevent("b", "Planning reminder", day=THEN)))
+        path.write_text(
+            calendar(vevent("a", "Pay the deposit", day=THEN), vevent("b", "Planning reminder", day=THEN)),
+            encoding="utf-8",
+        )
         refresh(ws, store, cfg, "calendar", REAL)
         yield client, store, cfg
 

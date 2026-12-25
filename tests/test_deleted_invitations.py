@@ -53,7 +53,7 @@ def _sources(tmp_path):
         for sid, path in files.items()
     ]
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}), encoding="utf-8")
     return ws, load_config(ws.config_dir, env={}), files
 
 
@@ -64,7 +64,7 @@ def env(tmp_path):
     _identify(store)
 
     def put(source, text, at=NOW):
-        files[source].write_text(text)
+        files[source].write_text(text, encoding="utf-8")
         os.utime(files[source], (at.timestamp(), at.timestamp()))
         return refresh(ws, store, cfg, source, at)
 
@@ -231,7 +231,7 @@ def test_every_op_that_touches_the_schedule_is_refused_from_a_deleted_invitation
 
 
 def test_the_deleted_mail_prompt_says_an_invitation_is_learning_only():
-    text = (DEMO_A.parents[2] / "engine" / "prompts" / "notes-deleted.md").read_text()
+    text = (DEMO_A.parents[2] / "engine" / "prompts" / "notes-deleted.md").read_text(encoding="utf-8")
     assert "invitation" in text and "learning only" in text
 
 

@@ -125,11 +125,11 @@ def test_a_read_token_typed_on_the_screen_is_kept_privately_and_the_install_then
     assert kept.status_code == 200, kept.text
     assert TOKEN not in kept.text and kept.json()["needs_restart"] is False
     file = ws.private_dir / "keys" / "release-token-releases-example-com"
-    assert file.read_text().strip() == TOKEN
+    assert file.read_text(encoding="utf-8").strip() == TOKEN
     assert stat.S_IMODE(file.stat().st_mode) == 0o600 and stat.S_IMODE(file.parent.stat().st_mode) == 0o700
     held = load_config(ws.config_dir, env={}).workspace.plugins.catalog.release_tokens
     assert held == {"releases.example.com": f"file:{file.resolve()}"}
-    assert TOKEN not in (ws.config_dir / "workspace.yaml").read_text()
+    assert TOKEN not in (ws.config_dir / "workspace.yaml").read_text(encoding="utf-8")
     done = c.post(f"{api}/packs/packdemo/install")
     assert done.status_code == 200, done.text
     assert tokens[-1] == TOKEN

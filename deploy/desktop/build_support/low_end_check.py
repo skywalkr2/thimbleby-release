@@ -159,7 +159,9 @@ def main(app: str, pictures_folder: str, port: int = 8794) -> None:
         start_app(system, Path(app), env)
         limits.take(running_pids(system))
         if not wait_ready(f"http://127.0.0.1:{port}/api/health", timeout=180, interval=0.5, request_timeout=2):
-            problem = (logs / "desktop.log").read_text() if (logs / "desktop.log").exists() else "no log"
+            problem = (
+                (logs / "desktop.log").read_text(encoding="utf-8") if (logs / "desktop.log").exists() else "no log"
+            )
             raise SystemExit(f"The limited app did not answer.\n{problem}")
         token_file = private_dir(workspace) / "token"
         lock = InstanceLock(private_dir(workspace))

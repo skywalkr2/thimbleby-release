@@ -41,7 +41,7 @@ def named_places(monkeypatch):
 def text_of(name: str) -> str:
     return (
         (ICS / name)
-        .read_text()
+        .read_text(encoding="utf-8")
         .replace("@@ME_NAME@@", ME["full_name"])
         .replace("@@ME_ADDRESS@@", ME_ADDRESS)
         .replace("@@ORGANIZER_NAME@@", ORGANIZER["full_name"])
@@ -56,7 +56,7 @@ def context(tmp_path, **more):
 def read(tmp_path, name_or_text, **settings):
     """A file's items through the connector, as it reads a file on this computer."""
     path = tmp_path / "calendar.ics"
-    path.write_text(text_of(name_or_text) if name_or_text.endswith(".ics") else name_or_text)
+    path.write_text(text_of(name_or_text) if name_or_text.endswith(".ics") else name_or_text, encoding="utf-8")
     poll = read_calendar(CalendarSettings(file=str(path), **settings), {}, context(tmp_path))
     checked_poll(poll)
     return {i.key: i for i in poll.items}
@@ -71,14 +71,17 @@ def starts(item):
 
 def test_a_file_on_this_computer_is_read_and_read_again_when_it_changes(tmp_path):
     path = tmp_path / "work.ics"
-    path.write_text(text_of("invitation.ics"))
+    path.write_text(text_of("invitation.ics"), encoding="utf-8")
     settings = CalendarSettings(file=str(path))
     first = read_calendar(settings, {}, context(tmp_path))
     (item,) = first.items
     assert item.title == "Floor plan walkthrough" and item.event.where == "Main hall"
     # No file time is kept: a file's time never makes a read old (S-0774); the file is read whole each time.
     assert first.complete is False and "modified" not in first.state
-    path.write_text(path.read_text().replace("Floor plan walkthrough", "Floor plan walkthrough, second round"))
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("Floor plan walkthrough", "Floor plan walkthrough, second round"),
+        encoding="utf-8",
+    )
     again = read_calendar(settings, first.state, context(tmp_path))
     assert again.items[0].title.endswith("second round") and again.items[0].key == item.key
     assert again.items[0].text != item.text
@@ -97,18 +100,20 @@ def test_a_file_that_is_missing_or_not_a_calendar_says_so(tmp_path):
     with pytest.raises(ConnectorError) as missing:
         read_calendar(CalendarSettings(file=str(tmp_path / "gone.ics")), {}, context(tmp_path))
     assert missing.value.kind == "not_found"
-    (tmp_path / "note.ics").write_text("Just a note")
+    (tmp_path / "note.ics").write_text("Just a note", encoding="utf-8")
     with pytest.raises(ConnectorError) as wrong:
         read_calendar(CalendarSettings(file=str(tmp_path / "note.ics")), {}, context(tmp_path))
     assert wrong.value.kind == "no_access" and "doesn't hold a calendar" in wrong.value.detail
-    (tmp_path / "big.ics").write_text("BEGIN:VCALENDAR\n" + "X-NOTE:" + "a" * 2048 + "\nEND:VCALENDAR\n")
+    (tmp_path / "big.ics").write_text(
+        "BEGIN:VCALENDAR\n" + "X-NOTE:" + "a" * 2048 + "\nEND:VCALENDAR\n", encoding="utf-8"
+    )
     with pytest.raises(ConnectorError) as large:
         read_calendar(CalendarSettings(file=str(tmp_path / "big.ics"), max_kb=1), {}, context(tmp_path))
     assert large.value.kind == "no_access" and "larger than" in large.value.detail
 
 
 def test_a_hosted_app_refuses_a_file_on_a_computer_plainly(tmp_path):
-    (tmp_path / "work.ics").write_text(text_of("invitation.ics"))
+    (tmp_path / "work.ics").write_text(text_of("invitation.ics"), encoding="utf-8")
     with pytest.raises(ConnectorError) as refused:
         read_calendar(CalendarSettings(file=str(tmp_path / "work.ics")), {}, context(tmp_path, hosted=True))
     assert refused.value.kind == "no_access" and "link" in refused.value.detail
@@ -268,7 +273,7 @@ def source(tmp_path):
         }
     ]
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
-    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     with store.transaction() as tx:
@@ -277,7 +282,7 @@ def source(tmp_path):
         tx.update("person", ME["id"], {"how_to_reach": reach}, _TEST, read_version=found.version)
 
     def put(name_or_text, at=NOW):
-        path.write_text(text_of(name_or_text) if name_or_text.endswith(".ics") else name_or_text)
+        path.write_text(text_of(name_or_text) if name_or_text.endswith(".ics") else name_or_text, encoding="utf-8")
         os.utime(path, (at.timestamp(), at.timestamp()))  # changed at the test's own time, so the copy is fresh (R3)
         return refresh(ws, store, cfg, "calendar", at)
 
@@ -489,9 +494,9 @@ def test_the_calendar_source_form_offers_a_file_picker_and_lists_calendar_files(
     assert "expand_days" in items and items["expand_days"]["default"] == 60
     folder = tmp_path / "mine"
     folder.mkdir()
-    (folder / "work.ics").write_text(text_of("invitation.ics"))
-    (folder / "notes.txt").write_text("not a calendar")
-    (folder / ".hidden.ics").write_text("x")
+    (folder / "work.ics").write_text(text_of("invitation.ics"), encoding="utf-8")
+    (folder / "notes.txt").write_text("not a calendar", encoding="utf-8")
+    (folder / ".hidden.ics").write_text("x", encoding="utf-8")
     listing = c.get(f"{api}/setup/folders", params={"path": str(folder), "files": ".ics"}).json()
     assert listing["files"] == ["work.ics"] and listing["folders"] == []
     plain = c.get(f"{api}/setup/folders", params={"path": str(folder)}).json()
@@ -504,7 +509,7 @@ def test_a_file_source_is_added_from_the_picker_and_a_hosted_app_refuses_it(tmp_
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
     path = tmp_path / "work.ics"
-    path.write_text(text_of("invitation.ics"))
+    path.write_text(text_of("invitation.ics"), encoding="utf-8")
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
     body = {"connector": "calendar", "label": "Work file", "settings": {"file": str(path)}, "fingerprint": fingerprint}
     both = c.post(f"{api}/watch/sources", json={**body, "settings": {"file": str(path), "address": "env:X"}})
@@ -568,24 +573,24 @@ def gone_of(store):
 def test_the_connector_names_an_event_it_listed_before_and_lists_no_more_inside_its_window(tmp_path):
     path = tmp_path / "calendar.ics"
     settings = CalendarSettings(file=str(path), days_ahead=30)
-    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT))
+    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT), encoding="utf-8")
     first = read_calendar(settings, {}, context(tmp_path))
     assert first.removed == [] and first.complete is False
-    path.write_text(calendar_of(BUDGET_EVENT))
+    path.write_text(calendar_of(BUDGET_EVENT), encoding="utf-8")
     second = read_calendar(settings, first.state, context(tmp_path))
     assert second.removed == [SUPPLIER]
     checked_poll(second)
     # Still named on a later read while its date is in the window, so a hold on it can stand; never once listed again.
     third = read_calendar(settings, second.state, context(tmp_path))
     assert third.removed == [SUPPLIER]
-    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT))
+    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT), encoding="utf-8")
     assert read_calendar(settings, third.state, context(tmp_path)).removed == []
 
 
 def test_an_event_that_aged_out_of_the_window_is_not_named_as_removed(tmp_path):
     path = tmp_path / "calendar.ics"
     settings = CalendarSettings(file=str(path), days_ahead=30, days_back=1)
-    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT))
+    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT), encoding="utf-8")
     first = read_calendar(settings, {}, context(tmp_path))
     later = ConnectorContext(tmp_path, now=NOW + timedelta(days=3), timezone=ZONE)
     poll = read_calendar(settings, first.state, later)
@@ -595,7 +600,7 @@ def test_an_event_that_aged_out_of_the_window_is_not_named_as_removed(tmp_path):
 
 def test_a_shorter_window_setting_removes_nothing(tmp_path):
     path = tmp_path / "calendar.ics"
-    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT))
+    path.write_text(calendar_of(BUDGET_EVENT, SUPPLIER_EVENT), encoding="utf-8")
     first = read_calendar(CalendarSettings(file=str(path), days_ahead=30), {}, context(tmp_path))
     poll = read_calendar(CalendarSettings(file=str(path), days_ahead=2), first.state, context(tmp_path))
     assert [i.key for i in poll.items] == [SUPPLIER] and poll.removed == []

@@ -76,7 +76,10 @@ def _env(tmp_path: Path, template: Path):
     ws = init_workspace(tmp_path / "ws", template=template, git=False)
     without_first_go(ws.config_dir)
     checks = ws.root / "config" / "checks.yaml"
-    checks.write_text(checks.read_text().replace("near-duplicate-action: return", "near-duplicate-action: warn"))
+    checks.write_text(
+        checks.read_text(encoding="utf-8").replace("near-duplicate-action: return", "near-duplicate-action: warn"),
+        encoding="utf-8",
+    )
     cfg = ws.config(env={})
     return ws, cfg, Store(ws.db_path, cfg=cfg)
 
@@ -230,8 +233,10 @@ def pack_env(tmp_path):
     plugin = ws.root / "plugins" / "p05"
     (plugin / "prompts").mkdir(parents=True)
     (plugin / "guidance").mkdir()
-    (plugin / "prompts" / "review.md").write_text("You review one chapter for {{assistant_name}}'s writer.")
-    (plugin / "guidance" / "review.md").write_text("Point to the exact passage for every finding.")
+    (plugin / "prompts" / "review.md").write_text(
+        "You review one chapter for {{assistant_name}}'s writer.", encoding="utf-8"
+    )
+    (plugin / "guidance" / "review.md").write_text("Point to the exact passage for every finding.", encoding="utf-8")
     manifest = {
         "name": "p05",
         "version": "0.1.0",
@@ -245,11 +250,11 @@ def pack_env(tmp_path):
             "ai_task_kinds": ["p05/review", "p05/revise"],
         },
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    (plugin / "fixture.py").write_text(PLUGIN_FIXTURE)
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (plugin / "fixture.py").write_text(PLUGIN_FIXTURE, encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p05"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     yield ws, cfg, store

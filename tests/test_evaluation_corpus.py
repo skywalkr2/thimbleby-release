@@ -74,9 +74,9 @@ def test_the_packaged_corpus_has_the_same_eligible_case_count_as_the_checkout(tm
 def _plan(tmp_path, monkeypatch, allowed, *, corpus=True):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["providers"]["narrow"] = {"adapter": "stub", "models": {"default": "n-a"}, "allowed_data": allowed}
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     cfg = ws.config(env={})
     if not corpus:
         monkeypatch.setattr(shipped, "PACKAGED", tmp_path / "empty-app")
@@ -149,10 +149,10 @@ def test_a_case_runs_where_a_plugin_its_starting_records_name_is_not_installed(t
     template = tmp_path / "corpus"
     shutil.copytree(DEMO_B, template, ignore=shutil.ignore_patterns("history", "briefs", "inbox"))
     settings = template / "config" / "workspace.yaml"
-    raw = yaml.safe_load(settings.read_text())
+    raw = yaml.safe_load(settings.read_text(encoding="utf-8"))
     unloaded = raw["plugins"]["enabled"][0]
     raw["plugins"]["enabled"] = raw["plugins"]["enabled"][1:]  # as an app that doesn't carry that plugin loads it
-    settings.write_text(yaml.safe_dump(raw, sort_keys=False))
+    settings.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     assert (template / "data" / unloaded).is_dir()
     with pytest.raises(StoreError, match="enable the record plugins"):
         init_workspace(tmp_path / "person", template=template, git=False)

@@ -26,7 +26,7 @@ class Drop:
     def note(self, name: str, words: str, *, hours: float | None = None):
         """Write a note, last changed `hours` after the first read (before it when not given)."""
         path = self.folder / name
-        path.write_text(words)
+        path.write_text(words, encoding="utf-8")
         when = (NOW + timedelta(hours=hours if hours is not None else -1)).timestamp()
         os.utime(path, (when, when))
         return path

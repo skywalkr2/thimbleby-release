@@ -9,7 +9,7 @@ from engine.ai.adapters.stub import set_responder
 from engine.config import load_config
 from tests.conftest import DEMO_B
 
-CALL = (DEMO_B / "inbox" / "call-notes.md").read_text()
+CALL = (DEMO_B / "inbox" / "call-notes.md").read_text(encoding="utf-8")
 
 
 def wrapped(text, source="call-notes.md"):

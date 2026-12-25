@@ -38,6 +38,7 @@ from typing import Any
 
 from engine import content_log
 from engine.ai.task import AgentIdentity, AiError, AiResult, AiTask, IdentityUnknown, ModelInfo
+from engine.folders import remove as remove_folder
 from engine.prompts import render
 from engine.state_file import write_whole
 
@@ -197,7 +198,7 @@ def sweep_scratch(older_than: float, root: Path | None = None, now: float | None
         except OSError:
             continue
         if old and folder not in live:
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_folder(folder, ignore_errors=True)
             removed += not folder.exists()
     return removed
 
@@ -216,7 +217,7 @@ def end_agent_runs(*, remove_folders: bool = True) -> None:
         with _LIVE_LOCK:
             folders = list(_live_folders)
         for folder in folders:
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_folder(folder, ignore_errors=True)
 
 
 atexit.register(end_agent_runs)
@@ -1229,7 +1230,7 @@ class _scratch:
         return self.path
 
     def __exit__(self, *exc: object) -> None:
-        shutil.rmtree(self.path, ignore_errors=True)
+        remove_folder(self.path, ignore_errors=True)
         with _LIVE_LOCK:
             _live_folders.discard(self.path)
 

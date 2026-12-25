@@ -65,7 +65,7 @@ def workspace(tmp_path, ai=None):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     plugin = ws.root / "plugins" / "p12"
     plugin.mkdir(parents=True)
-    (plugin / "fixture.py").write_text(FIXTURE)
+    (plugin / "fixture.py").write_text(FIXTURE, encoding="utf-8")
     manifest = {
         "name": "p12",
         "version": "0.1.0",
@@ -79,12 +79,12 @@ def workspace(tmp_path, ai=None):
             "ai_task_kinds": ["p12/draft", "p12/review"],
         },
     }
-    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
-    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text())
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    settings = yaml.safe_load((ws.config_dir / "workspace.yaml").read_text(encoding="utf-8"))
     settings["plugins"]["enabled"] = [*settings["plugins"]["enabled"], "p12"]
-    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings))
+    (ws.config_dir / "workspace.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     ai_file = ws.config_dir / "ai.yaml"
-    data = yaml.safe_load(ai_file.read_text())
+    data = yaml.safe_load(ai_file.read_text(encoding="utf-8"))
     data["providers"]["second"] = {
         "adapter": "stub",
         "models": {"default": "scripted"},
@@ -94,7 +94,7 @@ def workspace(tmp_path, ai=None):
     data["budgets"]["confirm_above_usd"] = 100
     for key, value in (ai or {}).items():
         data[key] = value
-    ai_file.write_text(yaml.safe_dump(data))
+    ai_file.write_text(yaml.safe_dump(data), encoding="utf-8")
     cfg = load_config(ws.config_dir, env={})
     store = Store(ws.db_path, cfg=cfg)
     assert store.plugins.active("p12"), store.plugins.status["p12"].reason

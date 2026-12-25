@@ -10,7 +10,6 @@ a person was told."""
 from __future__ import annotations
 
 import re
-import shutil
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,6 +17,7 @@ from typing import Any
 
 from engine import app_update, backup, restore_in_app, updating
 from engine.config.schema import BackupSettings
+from engine.folders import remove as remove_folder
 
 DAILY, BEFORE, UNCHECKED, AWAY = "daily", "before", "unchecked", "away"
 RESTORE, HANDOVER, UPDATE, WAITING = "restore", "handover", "update", "waiting"
@@ -80,7 +80,7 @@ def prune(ws: Any, settings: BackupSettings, now: datetime) -> None:
 def _remove(path: Path) -> bool:
     """Delete a copy; whether it is gone."""
     if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path, ignore_errors=True)
+        remove_folder(path, ignore_errors=True)
     else:
         try:
             path.unlink(missing_ok=True)

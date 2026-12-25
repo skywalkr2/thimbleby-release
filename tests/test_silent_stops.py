@@ -948,7 +948,7 @@ elif mode == "limit":
 @pytest.fixture
 def agent_script(tmp_path):
     path = tmp_path / "fake_agent.py"
-    path.write_text(AGENT)
+    path.write_text(AGENT, encoding="utf-8")
     return str(path)
 
 

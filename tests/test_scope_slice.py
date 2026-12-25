@@ -468,9 +468,9 @@ def test_the_scope_lints_and_the_owed_words_have_defaults_and_demo_values_in_bot
     assert language_words(LanguageFile(), "owed_words") == ["you", "your", "please send", "me"]
     assert "can" in language_words(LanguageFile(), "request_words")
     for template in (DEMO_A, DEMO_B):
-        assert "watched-project: return" in (template / "config" / "checks.yaml").read_text()
-        assert "owed_words:" in (template / "config" / "language.yaml").read_text()
-        assert "request_words:" in (template / "config" / "language.yaml").read_text()
+        assert "watched-project: return" in (template / "config" / "checks.yaml").read_text(encoding="utf-8")
+        assert "owed_words:" in (template / "config" / "language.yaml").read_text(encoding="utf-8")
+        assert "request_words:" in (template / "config" / "language.yaml").read_text(encoding="utf-8")
         assert next(p for p in fixture_records(template, "person") if p["id"] == "PER-1").get("team")
 
 

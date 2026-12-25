@@ -344,5 +344,5 @@ def test_the_golden_case_passes_with_a_fact_only_and_fails_when_the_assistant_as
         f"    text: The spec says TBD for paper, so say whether it is final\n    project: {PROJECT}\n"
         "    would_change: {what: setting, setting: ui.today.stale_after_days}\n    matters_for: The print order\n"
     )
-    path.write_text(path.read_text().rstrip("\n") + "\n" + asking)
+    path.write_text(path.read_text(encoding="utf-8").rstrip("\n") + "\n" + asking, encoding="utf-8")
     assert not evaluate(copy, stub=True, runs=1, env={}, only=only).results[0].passed

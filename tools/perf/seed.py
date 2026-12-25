@@ -369,7 +369,8 @@ def seed_workspace(
         store.close()
     report.seconds = round(time.perf_counter() - started, 1)
     (Path(path) / "seed-report.json").write_text(
-        json.dumps({"size": spec.name, "anchor": report.anchor, "seed": seed, "counts": report.counts}, indent=1)
+        json.dumps({"size": spec.name, "anchor": report.anchor, "seed": seed, "counts": report.counts}, indent=1),
+        encoding="utf-8",
     )
     return report
 

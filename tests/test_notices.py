@@ -33,8 +33,10 @@ def test_the_desktop_extra_is_listed_and_a_library_with_no_licence_file_names_it
         assert "pywebview" in names  # the window, from the desktop extra
     meta = tmp_path / "quiet-1.0.dist-info"
     meta.mkdir()
-    (meta / "METADATA").write_text("Metadata-Version: 2.1\nName: quiet\nVersion: 1.0\nAuthor: A. Maker\n")
-    (meta / "RECORD").write_text("quiet-1.0.dist-info/METADATA,,\n")
+    (meta / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: quiet\nVersion: 1.0\nAuthor: A. Maker\n", encoding="utf-8"
+    )
+    (meta / "RECORD").write_text("quiet-1.0.dist-info/METADATA,,\n", encoding="utf-8")
     [quiet] = importlib.metadata.distributions(path=[str(tmp_path)])
     part = notices.python_part([quiet])
     assert "--- quiet 1.0 (unknown) ---" in part and "ships no licence file" in part and "A. Maker" in part
@@ -42,12 +44,12 @@ def test_the_desktop_extra_is_listed_and_a_library_with_no_licence_file_names_it
 
 def test_the_web_part_is_read_from_the_built_screens_and_its_absence_is_said(tmp_path):
     assert "built without their notices" in notices.web_part(tmp_path)
-    (tmp_path / notices.WEB_NAME).write_text("Web libraries\n--- react 19 (MIT) ---\n")
+    (tmp_path / notices.WEB_NAME).write_text("Web libraries\n--- react 19 (MIT) ---\n", encoding="utf-8")
     assert "--- react 19 (MIT) ---" in notices.web_part(tmp_path)
 
 
 def test_a_builds_own_notices_file_is_the_one_shown(tmp_path):
-    (tmp_path / notices.NAME).write_text("the build's notices\n")
+    (tmp_path / notices.NAME).write_text("the build's notices\n", encoding="utf-8")
     assert notices.current(tmp_path) == "the build's notices\n"
     assert notices.current(tmp_path / "none").startswith("Third-party notices for Thimbleby")
 
@@ -65,5 +67,5 @@ def test_the_app_serves_the_notices_and_the_wheel_and_the_installed_app_carry_th
     from build_model import BUNDLED_FOLDERS
 
     assert "docs/licenses" in BUNDLED_FOLDERS
-    hatch = (REPO / "hatch_build.py").read_text()
+    hatch = (REPO / "hatch_build.py").read_text(encoding="utf-8")
     assert '"docs/licenses": "licenses"' in hatch

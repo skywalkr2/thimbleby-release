@@ -34,6 +34,7 @@ import yaml
 
 from engine import secrets_readable, sync_lock
 from engine.secrets_readable import Cover
+from engine.state_file import put_in_place
 from engine.yaml_load import COMPILED_SAFE_LOADER, load_with
 
 MACHINE = ".cockpit"
@@ -677,7 +678,7 @@ def _write_atomic(
         if now != expect:
             tmp.unlink(missing_ok=True)
             return False
-    os.replace(tmp, path)
+    put_in_place(tmp, path)
     return True
 
 

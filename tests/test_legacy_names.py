@@ -240,11 +240,11 @@ def test_the_app_data_folder_and_the_per_person_files_are_read_under_the_old_nam
     # The remembered workspace.
     old_file = home / ".pm-cockpit" / "last-workspace"
     old_file.parent.mkdir(parents=True)
-    old_file.write_text("/somewhere\n")
+    old_file.write_text("/somewhere\n", encoding="utf-8")
     assert legacy_names.person_file(home, "last-workspace") == old_file
     new_file = home / ".thimbleby" / "last-workspace"
     new_file.parent.mkdir()
-    new_file.write_text("/elsewhere\n")
+    new_file.write_text("/elsewhere\n", encoding="utf-8")
     assert legacy_names.person_file(home, "last-workspace") == new_file
     # The packages the installer kept: the environment's folder under either name, else the per-person folder.
     assert legacy_names.packages_folder(home, {}) == home / ".thimbleby" / "packages"
@@ -263,7 +263,7 @@ def test_the_workspace_remembered_under_the_old_folder_is_still_reopened(tmp_pat
     ws = init_workspace(tmp_path / "home" / "kept", git=False)
     old_file = tmp_path / "home" / ".pm-cockpit" / "last-workspace"
     old_file.parent.mkdir()
-    old_file.write_text(f"{ws.root}\n")
+    old_file.write_text(f"{ws.root}\n", encoding="utf-8")
     assert cli.last_workspace() == ws.root
     # Remembering writes the current name and leaves the old file alone.
     cli.remember_workspace(ws.root)

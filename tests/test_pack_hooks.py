@@ -121,7 +121,7 @@ def register(registrar):
 def folder(tmp_path, name, code, provides):
     path = tmp_path / name
     path.mkdir()
-    (path / "fixture.py").write_text(code)
+    (path / "fixture.py").write_text(code, encoding="utf-8")
     manifest = {
         "name": name,
         "version": "0.1.0",
@@ -131,7 +131,7 @@ def folder(tmp_path, name, code, provides):
         "config_schema": "fixture:Config",
         "provides": provides,
     }
-    (path / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (path / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     return path
 
 
@@ -319,7 +319,7 @@ def test_a_pack_that_does_not_register_a_hook_costs_nothing(tmp_path):
 
 def test_a_pack_that_does_not_start_is_reported_as_before(tmp_path, packs):
     (packs[0] / "fixture.py").write_text(
-        PACK.replace('registrar.on_drop("action", dropped)', 'registrar.on_drop("x", dropped)')
+        PACK.replace('registrar.on_drop("action", dropped)', 'registrar.on_drop("x", dropped)'), encoding="utf-8"
     )
     with pytest.raises(PluginDidNotStart, match="follows one of"), workspace(tmp_path, packs):
         pass

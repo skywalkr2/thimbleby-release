@@ -41,9 +41,9 @@ def api(tmp_path):
     """The app on a workspace whose files ask for the first go (as a fresh install's do), with a priced account."""
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
-    held = yaml.safe_load(path.read_text())
+    held = yaml.safe_load(path.read_text(encoding="utf-8"))
     held.setdefault("budgets", {})["first_go"] = True
-    path.write_text(yaml.safe_dump(held))
+    path.write_text(yaml.safe_dump(held), encoding="utf-8")
     cfg = ws.config(env={}, flags={"server.base_path": "/", "storage.backups.automatic": False})
     _price(cfg, 2.0)
     app = create_app(ws, cfg, TOKEN, ui_dist=tmp_path / "no-ui")

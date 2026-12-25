@@ -215,7 +215,7 @@ def folder(
 ):
     path = tmp_path / "rv"
     path.mkdir(parents=True, exist_ok=True)
-    (path / "fixture.py").write_text(code)
+    (path / "fixture.py").write_text(code, encoding="utf-8")
     manifest = {
         "name": "rv",
         "version": "0.1.0",
@@ -226,7 +226,7 @@ def folder(
         "provides": provides,
         "subscribes": list(subscribes),
     }
-    (path / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (path / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     return path
 
 
@@ -903,7 +903,7 @@ def test_a_tag_that_isnt_a_small_flat_mapping_skips_the_request_and_is_noted(tmp
 def test_the_guide_says_what_the_answers_promised_it_would():
     from pathlib import Path
 
-    guide = (Path(__file__).parents[1] / "docs" / "plugin-guide.md").read_text()
+    guide = (Path(__file__).parents[1] / "docs" / "plugin-guide.md").read_text(encoding="utf-8")
     assert "`groups(op, view) -> str | None` labels each op of an answer" in guide  # 170
     assert '`"$new:<n>"`, the whole value' in guide  # 194
     assert "requests: Sequence[int | str] | None = None) -> Outcome" in guide  # 201

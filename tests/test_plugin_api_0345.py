@@ -51,9 +51,9 @@ def env(tmp_path):
     ws, cfg, store = workspace(tmp_path, TOGETHER)
     store.close()
     manifest = ws.root / "plugins" / "p18" / "plugin.yaml"
-    data = yaml.safe_load(manifest.read_text())
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     data["provides"]["ai_task_kinds"] = ["p18/plan", "p18/apart", "p18/both"]
-    manifest.write_text(yaml.safe_dump(data))
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     store = Store(ws.db_path, cfg=cfg)
     set_responder(lambda task: json.dumps(ANSWER))
     yield ws, cfg, store

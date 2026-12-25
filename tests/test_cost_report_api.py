@@ -61,13 +61,13 @@ class Service:
 def started(tmp_path, monkeypatch):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["providers"][ACCOUNT] = {
         "adapter": NATIVE["adapter"],
         "base_url": f"https://{MODULE.REPORT_HOST}",
         "models": {"default": "m"},
     }
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     cfg = ws.config(env={})
     Store(ws.db_path, cfg=cfg).close()
     client = TestClient(create_app(ws, cfg, "t", start_worker=False))
@@ -144,7 +144,7 @@ def test_a_good_billing_key_is_kept_on_this_computer_with_the_key_and_hours(star
     stored = load_config(ws.config_dir, env={}).ai.providers[ACCOUNT]
     assert stored.billing_auth.startswith("file:") and "admin-secret-value" not in stored.billing_auth
     kept = next(Path(stored.billing_auth.removeprefix("file:")).parent.glob("*billing*"))
-    assert kept.read_text().strip() == "admin-secret-value" and kept.stat().st_mode & 0o077 == 0
+    assert kept.read_text(encoding="utf-8").strip() == "admin-secret-value" and kept.stat().st_mode & 0o077 == 0
     assert service.seen[0].headers["x-api-key"] == "admin-secret-value"
     assert service.seen[0].url.params["api_key_ids[]"] == "apikey_example_one"  # the check used the picked key
 
