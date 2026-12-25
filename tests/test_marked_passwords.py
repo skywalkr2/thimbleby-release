@@ -107,6 +107,25 @@ def test_a_longer_word_with_it_inside_is_another_word(api):
         assert lines(store, cfg, body) == [], body
 
 
+@pytest.mark.parametrize(
+    ("value", "bodies"),
+    [
+        (
+            "sunflower",
+            ["GUEST-sunflower", "The wifi is STUDIO-sunflower", "Room 5.Sunflower gets you on", "WPA2-sunflower"],
+        ),
+        ("731", ["SAFE-731", "The PIN-731 opens it", "ALARM-7-3-1"]),
+        (VALUE, [f"VPN-{VALUE}", f"2026-12-25-{VALUE}.txt"]),
+    ],
+)
+def test_one_joined_to_a_word_or_a_day_by_a_mark_has_its_line_too(api, value, bodies):
+    client, store, cfg = api
+    keep(client, "Studio", value)
+    assert {body: len(lines(store, cfg, body)) for body in bodies} == dict.fromkeys(bodies, 1)
+    title = {"target": {"kind": "event"}, "parts": {"title": f"WIFI-{value}", "note": ""}}
+    assert len(act_codes.codes(store, cfg, title)) == 1
+
+
 def test_no_text_loses_an_everyday_word_or_a_short_number_where_nobody_is_asked(api):
     client, store, cfg = api
     for name, value in texts.KEPT_AS:
@@ -114,6 +133,19 @@ def test_no_text_loses_an_everyday_word_or_a_short_number_where_nobody_is_asked(
     door, cover = secrets_kept.door(store, cfg), secrets_readable.of(store, store.read())
     assert [t for t in texts.harmless() if door(t) != t] == []
     assert [t for t in texts.harmless() if cover.text(t) != t] == []
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["marked", "on file"])
+def test_a_line_that_plainly_gives_one_loses_it_in_a_follow_up_and_a_file(api, marked):
+    client, store, cfg = api
+    for name, value in texts.KEPT_AS:
+        if marked:
+            keep(client, name, value)
+        else:
+            typed(store, f"The {name[0].lower()}{name[1:]} is {value}")
+    door, cover = secrets_kept.door(store, cfg), secrets_readable.of(store, store.read())
+    assert [t for t, value in texts.GIVES_ONE if value in door(t)] == []
+    assert [t for t, value in texts.GIVES_ONE if value in cover.text(t)] == []
 
 
 def test_what_is_about_it_loses_it_there(api):
@@ -238,6 +270,15 @@ def test_the_new_value_is_the_one_its_name_means_and_the_old_one_stays_an_old_on
     assert [f.data["text"] for f in store.read().list("fact")][-1] == "The wifi password is green lamp post"
     assert client.post(f"/api/changesets/{change}/undo", json={}).status_code == 200
     assert shown(client, row(client, "wifi password")) == VALUE and len(rows(client)) == 1
+
+
+def test_one_changed_in_the_very_request_that_asks_for_it_is_the_one_meant(api):
+    client, store, cfg = api
+    keep(client, "Wifi password", "sunflower")
+    note = f"The wifi password changed to tulip77. Send {FIRST} the wifi password"
+    for value, there in (("tulip77", True), ("sunflower", False)):
+        _, made = run(store, cfg, [draft(f"The wifi password is {value}.")], note=note)
+        assert (value in made["ops"][0]["op"]["parts"]["body"]) is there, value
 
 
 def test_changing_one_the_app_told_by_itself_keeps_the_sentence_it_was_said_in(api):
@@ -416,6 +457,47 @@ def test_a_readable_file_shows_it_was_left_out_and_a_whole_one_keeps_it(api, tmp
     assert plain.count("Mittens") == plain.count("Mittens slept all day") > 0
     assert '"name": "Netflix"' in plain and "[left out of this file]" in plain
     assert '"value": "Mittens"' in written(tmp_path / "whole", with_secrets=True)
+
+
+@pytest.mark.parametrize("value", ["4471", "sunflower", VALUE])
+def test_one_picked_in_a_to_do_stays_out_of_the_files_when_the_to_do_is_worded_anew_or_deleted(api, tmp_path, value):
+    client, store, cfg = api
+    with store.transaction() as tx:
+        person = {"text": f"Turn the dial upstairs to {value}", "owners": [{"person": ME}], "project": PROJECT["id"]}
+        todo = tx.create("action", {**person, "status": "open"}, W)
+    keep(client, "Locker", value, record={"kind": "action", "id": todo.id})
+    others = ["We counted 4471 seeds, and one sunflower", "The way to 4471", "Walk to sunflower"]
+    for text in others:
+        put(store, "note", text=text, trust="trusted")
+
+    def files(folder) -> str:
+        export_data(store, tmp_path / folder)
+        return "\n".join(p.read_text("utf-8") for p in sorted((tmp_path / folder).rglob("*")) if p.is_file())
+
+    def left(text) -> int:
+        return text.count(value) - sum(text.count(o) for o in others if value in o)
+
+    assert left(files("picked")) == 0
+    for op in (
+        {"op": "record.edit", "fields": {"text": "Open the locker upstairs"}},
+        {"op": "record.delete"},
+    ):
+        now = store.read().get("action", todo.id).version
+        step = {**op, "record": {"kind": "action", "id": todo.id}, "read_version": now}
+        apply_as_person(store, cfg, [step], "Changed it")
+        written = files(op["op"])
+        assert left(written) == 0, op
+        assert all(o in written for o in others), "an innocent sentence stays whole"
+
+
+@pytest.mark.parametrize("value", ["Blue42 river stone", "Mittens99 paw", "Tr0ub4dor & 3", "P@ss, word7"])
+def test_one_of_several_words_is_one_row_whole_and_none_is_left_when_it_is_none(api, value):
+    client, _store, _cfg = api
+    keep(client, "Wifi password", value)
+    assert [r["name"] for r in rows(client)] == ["Wifi password"]
+    assert shown(client, row(client, "Wifi password")) == value
+    assert client.post("/api/passwords/not-one", json=of(row(client, "Wifi password"))).status_code == 200
+    assert rows(client) == []
 
 
 def test_no_line_of_the_log_and_no_refusal_holds_it(api, caplog):

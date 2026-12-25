@@ -497,7 +497,8 @@ def test_the_account_check_gives_every_account_one_learning_call_and_a_proposal_
     assert found.ok and found.ref == "stub/default" and "proposal" in found.detail
     learning = [t for t in asked if t.request == CHECK_REQUEST]
     assert len(learning) == 1, "one small call for the account, however many tiers use it"
-    assert learning[0].size < 3000 and learning[0].kind == learn.TASK
+    # It names every kind of work there is, add-ons' too, so it grows by a few characters with each.
+    assert learning[0].size < 3500 and learning[0].kind == learn.TASK
     assert store.read().list("lesson") == [], "the check applies nothing"
 
 

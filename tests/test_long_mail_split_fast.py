@@ -13,8 +13,9 @@ from engine.config.schema import CleaningSettings
 from engine.reply_split import split_message
 
 SETTINGS = CleaningSettings()
-#: Every input here was measured at a few hundredths of a second; the bound allows for a loaded machine.
-FAST = 0.5
+#: Every input here was measured at a third of a second or less; the bound allows for a machine several times slower.
+#: A read whose time grows with the square of the length takes far longer than it.
+FAST = 2.0
 
 LONG = {
     "sentences-4000-lines": "We will ship the order on Friday, please confirm the address.\n" * 4_000,

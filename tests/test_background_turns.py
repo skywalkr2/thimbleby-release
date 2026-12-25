@@ -28,6 +28,7 @@ class Drain:
         self.worker = worker_of(env)
         self.mono = [1000.0]
         self.worker.monotonic = lambda: self.mono[0]
+        self.worker._awake_seen = self.mono[0]  # else the change of clock can look like a sleep
         self.worker._loop_threads["requests"] = threading.current_thread()  # the loop under test is alive
         self.ran: list[str] = []
         self.seen: list[tuple[str, object]] = []  # (request, the stuck time seen while it ran)

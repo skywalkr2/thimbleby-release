@@ -24,7 +24,7 @@ from __future__ import annotations
 import copy
 import weakref
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic import ValidationError
@@ -33,7 +33,7 @@ from engine import secret_asked, secret_marks
 from engine.ops import ChangesetIn
 from engine.secret_asked import Asked
 from engine.secret_marks import Mark
-from engine.secret_words import Finder, Secret, bare, finder, replaced
+from engine.secret_words import Finder, Secret, bare, finder, is_part, replaced
 from engine.sides import word
 
 CHECK = "holds-secret"
@@ -134,6 +134,8 @@ class Look:
     find: Finder
     known: Known
     none: frozenset[str] = frozenset()
+    #: The values a fact states or the person marked: a mention elsewhere makes none of these the one meant now.
+    stated: frozenset[str] = frozenset()
 
     def told(self, text: str) -> list[Secret]:
         """The values a text gives away by itself, by a word beside them or their own shape."""
@@ -186,7 +188,12 @@ def held(store: Any, cfg: Any) -> Known:
 def look(store: Any, cfg: Any) -> Look:
     """What a text is looked over with now."""
     now = read(store, cfg)
-    return Look(now.find, _known(store.read(), now), none_of(now.marks.values()))
+    return Look(now.find, _known(store.read(), now), none_of(now.marks.values()), _stated(now))
+
+
+def _stated(now: _Held) -> frozenset[str]:
+    facts = (s.value for (kind, _), found in now.by_record.items() if kind == "fact" for s in found)
+    return frozenset(bare(v) for v in (*facts, *(m.value for m in now.marks.values())))
 
 
 def none_of(marks: Iterable[Mark]) -> frozenset[str]:
@@ -216,7 +223,12 @@ def read(store: Any, cfg: Any) -> _Held:
             by_record.pop((kind, record_id), None)
         marked = [r[0] for r in view.project(kind, (), _ONLY.get(kind), mentioning=find.marks, among=ids)]
         for record in view.get_many(kind, marked).values() if marked else ():
-            found = [s for _, text in texts(record.data) if find.may_hold(text) for s in find.find(text)]
+            found = [
+                replace(s, new=find.is_new(text, s))
+                for _, text in texts(record.data)
+                if find.may_hold(text)
+                for s in find.find(text)
+            ]
             if found:
                 by_record[kind, record.id] = tuple(found)
         fresh = [r for k, r in by_record if k == kind and (k, r) not in made]
@@ -249,13 +261,17 @@ def _marks(view: Any, cfg: Any, marks: dict[str, Mark], written: dict[str, list[
 
 def in_order(view: Any, now: _Held) -> list[tuple[str, str]]:
     """The records that hold one, the one that says what a name means now at the end."""
+    stated = _stated(now)
     newer = replaced_facts(view) if sum(kind == "fact" for kind, _ in now.by_record) > 1 else frozenset()
 
     def when(key: tuple[str, str]) -> tuple[bool, int]:
         """A fact that still stands says what a name means now, before anything that only mentions it. What the person
-        said themselves counts as one does, unless another took its place."""
+        said themselves counts as one does, unless another took its place; so does a note or a to-do that says a
+        value no fact stated is the new one. A request doesn't: what it changed may have been undone."""
         if key[0] == secret_marks.KIND:
             return not now.marks[key[1]].earlier, now.made.get(key, 0)
+        if key[0] not in ("fact", "request"):
+            return any(s.new and bare(s.value) not in stated for s in now.by_record[key]), now.made.get(key, 0)
         return key[0] == "fact" and key[1] not in newer, now.made.get(key, 0)
 
     return sorted([*now.by_record, *((secret_marks.KIND, m) for m in now.marks)], key=when)
@@ -263,10 +279,15 @@ def in_order(view: Any, now: _Held) -> list[tuple[str, str]]:
 
 def told_in(now: _Held, key: tuple[str, str]) -> list[Secret]:
     """The values a record tells of by itself: none the person said are no such thing, and not the one a fact was only
-    written down for, which is known the way the person marked it."""
+    written down for, which is known the way the person marked it, nor a few of the words of one marked there."""
     none = none_of(now.marks.values())
-    own = {bare(m.value) for m in now.marks.values() if m.own_fact and m.stands_in == key[1]}
-    return [s for s in now.by_record[key] if bare(s.value) not in none and bare(s.value) not in own]
+    there = [m for m in now.marks.values() if m.stands_in == key[1]]
+    own = {bare(m.value) for m in there if m.own_fact}
+    return [
+        s
+        for s in now.by_record[key]
+        if bare(s.value) not in none and bare(s.value) not in own and not any(is_part(s.value, m.value) for m in there)
+    ]
 
 
 def _known(view: Any, now: _Held) -> Known:
@@ -347,11 +368,20 @@ class _Seen:
     _all: Look | None = None
 
     def every(self) -> Look:
-        """Every value on file, typed or from outside, read only when words for someone else are checked."""
+        """Every value on file, typed or from outside, read only when words for someone else are checked. What the
+        person says in this very request is the newest there is: a code that no fact states yet, or one said to be the
+        new one."""
         if self._all is None:
             known = {value: list(names) for value, names in self.look.known.items()}
-            for found in (*self.outside.values(), self.look.told(self.typed)):
+            typed = self.look.told(self.typed)
+            for found in (*self.outside.values(), typed):
                 _add(known, found)
+            for secret in typed:
+                value = bare(secret.value)
+                if self.finder.is_new(self.typed, secret) or (
+                    value not in self.look.stated and not self.finder.is_earlier(secret)
+                ):
+                    known[value] = known.pop(value)
             self._all = Look(self.finder, known, self.look.none)
         return self._all
 

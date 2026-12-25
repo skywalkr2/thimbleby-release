@@ -5,11 +5,18 @@
 //   again: after the app was closed and opened again, and after the new version was put over the old one, the walkthrough
 //          is not asked again and Today opens straight away, so the work was kept.
 import { expect, test, type Page, type Request } from "@playwright/test";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const visit = process.env.FRESH_INSTALL_VISIT ?? "first";
 const token = process.env.FRESH_INSTALL_TOKEN ?? "";
 const today = (page: Page) => page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ });
+
+// The walk's buttons, by the names the app itself gives them.
+const words = JSON.parse(readFileSync(new URL("../src/wording/en.json", import.meta.url), "utf8")) as Record<string, string>;
+const said = (key: string) => {
+  if (!words[key]) throw new Error(`the wording sheet has no ${key}`);
+  return words[key];
+};
 
 const slowOrFailed: string[] = [];
 // Written after every visit, passed or failed, beside the pictures.
@@ -60,23 +67,23 @@ test("a fresh install opens on the walkthrough and skipping it reaches Today, an
     if (await name.isVisible()) {
       const before = await heading();
       await name.fill("Sam Example");
-      await main.getByRole("button", { name: "Continue" }).click();
+      await main.getByRole("button", { name: said("walkthrough.next") }).click();
       await expect.poll(heading, { timeout: 60_000 }).not.toBe(before);
     }
-    // Each step's own way on: "I'll do this later" where a step offers it (confirmed with "Leave it out"), else its
+    // Each step's own way on: "Skip for now" where a step offers it (confirmed with "Leave it out"), else its
     // Continue, and on the last step "Go to Today". Setup has no way out as a whole. A button is pressed only once it is
     // enabled and the step is still the one it was found on, and each press waits for the next step's heading rather than
     // a fixed time, so a slow computer takes longer and presses nothing early.
     for (let step = 0; step < 30 && !(await today(page).isVisible()); step++) {
       const here = await heading();
-      const skip = main.getByRole("button", { name: "I'll do this later", exact: true }).first();
-      const next = main.getByRole("button", { name: /^(Continue|Go to Today)$/ }).first();
+      const skip = main.getByRole("button", { name: said("walkthrough.skip"), exact: true }).first();
+      const next = main.getByRole("button", { name: new RegExp(`^(${said("walkthrough.next")}|${said("walkthrough.finish")})$`) }).first();
       const button = (await skip.isVisible()) ? skip : next;
       await expect(button).toBeEnabled({ timeout: 60_000 });
       if ((await today(page).isVisible()) || (await heading()) !== here) continue;
       await button.click({ timeout: 30_000 });
       // A step left out asks first, saying what is given up; the walk answers "Leave it out" and goes on.
-      const leaveOut = page.getByRole("dialog").getByRole("button", { name: "Leave it out", exact: true });
+      const leaveOut = page.getByRole("dialog").getByRole("button", { name: said("walkthrough.skip.confirm"), exact: true });
       const moved = async () => (await today(page).isVisible()) || (await heading()) !== here;
       await expect.poll(async () => (await moved()) || (await leaveOut.isVisible()), { timeout: 60_000 }).toBe(true);
       if (await leaveOut.isVisible()) await leaveOut.click({ timeout: 30_000 });

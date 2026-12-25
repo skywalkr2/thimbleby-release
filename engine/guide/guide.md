@@ -482,7 +482,7 @@ computer. Keys are never written in your settings; they are kept on this compute
 A password, a code or an account number the assistant recognizes in a message isn't written down: it notes the message has one. One
 you type yourself is kept, but goes in no draft unless you ask for it there ("send Sam the alarm code"). The export and a synced
 folder show "[left out of this file]" in its place. **Remember a password or code**, under Options when you hand something in,
-protects one however you word it; Settings lists them all.
+asks you before one goes out, however it is worded; Settings lists them all.
 
 ## Keyboard shortcuts
 

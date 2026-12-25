@@ -14,8 +14,8 @@
 @media (max-width: 1279px) { .table { --cols: var(--cols-mid); } }
 @media (max-width: 1023px) { .table { --cols: var(--cols-small); } }
 .cellBox { --w: 1; max-width: min(calc(16rem * var(--w)), calc(100cqw * var(--w) / var(--cols) - 2 * var(--space-3) - 1px)); overflow: hidden; text-overflow: ellipsis; }
-/* A date or a short name is never cut for want of a share: its cap is never under 8rem, and the name column gives way for it. */
-.cellBox[data-whole] { max-width: max(8rem, min(calc(16rem * var(--w)), calc(100cqw * var(--w) / var(--cols) - 2 * var(--space-3) - 1px))); }
+/* A date or a short name is never cut for want of a share: its cap is never under 8.5rem ("Wed, Dec 22, 2027"), and the name column gives way for it. */
+.cellBox[data-whole] { max-width: max(8.5rem, min(calc(16rem * var(--w)), calc(100cqw * var(--w) / var(--cols) - 2 * var(--space-3) - 1px))); }
 /* The name is the column that gives way: its box adds nothing to the column's own width (the column keeps its share of the table's
    width, 30%, and shrinks to its header when the others, whose headers stay on one line in any font, need the room). */
 .nameBox { width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; }

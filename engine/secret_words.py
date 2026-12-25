@@ -38,6 +38,7 @@ LISTS = (
     "keep_back_words",
     "refusing_words",
     "earlier_words",
+    "newer_words",
     "leaving_words",
     "later_words",
     "greeted_words",
@@ -113,6 +114,8 @@ _ANY_TAG = re.compile(r"</?[A-Za-z][^<>\n]{0,60}>")
 _SHORT_NUMBER = 4
 #: Where one thing said ends and the next begins.
 _SAID_ENDS = re.compile(r"[.!?;](?=\s|$)|\n")
+#: What may stand between a word for a password and the value after it, set off by commas ("the password, again, is").
+_ONCE_MORE = re.compile(r",[^,\n]{1,40},\s{1,4}\S{2,4}")
 #: What a line is about, when it begins with that and a colon ("Wifi: ...").
 _HEADED = re.compile(r"[ \t]{0,8}([^:=\n]{1,60})[:=]")
 #: A scheme is short, so a long run with no address in it isn't read again from each of its letters.
@@ -220,9 +223,9 @@ class Secret:
     """One value found: where it stands in the text, the value itself, and the word that marked it (None when its own
     shape did). `about` holds the other words it was named with ("studio" in "the studio's alarm code", "side" and
     "door" in "the code for the side door"), and `shape` says which shape gave it away: card, iban, key or link.
-    `called` is how it was named there, as it was written ("studio's alarm code"). `marked`: the person said themselves
-    that it is one, under the name `called`; `past` that it is an earlier one, and `beside` holds the texts they marked
-    it in."""
+    `called` is how it was named there, as it was written ("studio's alarm code"), and `new` whether it was said to
+    take the place of the one before it. `marked`: the person said themselves that it is one, under the name `called`;
+    `past` that it is an earlier one, and `beside` holds the texts they marked it in."""
 
     start: int
     end: int
@@ -231,6 +234,7 @@ class Secret:
     about: frozenset[str] = frozenset()
     shape: str | None = None
     called: str = field(default="", compare=False)
+    new: bool = field(default=False, compare=False)
     marked: bool = field(default=False, compare=False)
     past: bool = field(default=False, compare=False)
     beside: frozenset[str] = field(default=frozenset(), compare=False)
@@ -352,6 +356,11 @@ class Finder:
             re.IGNORECASE,
         )
         self._yours = {w.casefold() for w in words["your_words"]}
+        self._says_new = re.compile(
+            rf"(?<!\w)(?:{_any(words['newer_words'])})(?!\w)(?:[^.!?;,\n]{{0,60}}?(?:[:=]|(?<!\w)(?:{links})(?!\w)))?"
+            r"[\s*_`\"'\u201c\u2018(]{0,6}\Z",
+            re.IGNORECASE,
+        )
         self._earlier = {w.casefold() for w in words["earlier_words"]}
         self._short = re.compile(
             rf"{start}(?P<label>{_any(words['short_labels'])}){closed}\s{{0,4}}[:=]{closed}\s{{0,20}}(?:{_MARKS}\s{{0,4}})?(?=\S)",
@@ -413,6 +422,13 @@ class Finder:
         #: Those of them that hardly mean anything else, for a text nobody is asked about.
         self._named_outright = re.compile(
             rf"(?<!\w)(?:{_any([*words['labels'], *words['phrase_labels'], *words['code_labels']])})s?(?!\w)",
+            re.IGNORECASE,
+        )
+        beside = _any([*words["short_labels"], *words["pair_labels"], *words["lock_labels"]])
+        #: The end of a line up to a value it gives: "Laptop pw ", "Combination: ", "Netflix login: guest / ".
+        self._gives = re.compile(
+            rf"(?<!\w)(?:(?:{_any(words['short_labels'])})[^\S\n]{{1,4}}|(?:{beside})s?[^\S\n]{{0,4}}[:=/,]"
+            rf"[^\S\n]{{0,4}}(?:[^\s/|,]{{1,60}}[^\S\n]{{0,4}}[/|,][^\S\n]{{0,4}})?)[\"'\u2018\u201c(*_`]{{0,4}}\Z",
             re.IGNORECASE,
         )
         self._names_one = re.compile(
@@ -536,7 +552,10 @@ class Finder:
         if text in known.beside:
             weak, pattern = False, _however_written(known.value)
         for found in pattern.finditer(text):
-            if weak and (_in_a_day(text, found) or not self._about(text, found, known)):
+            if weak and (
+                _in_a_day(text, found)
+                or not (self._about(text, found, known) or self._given(text, *found.span(), known))
+            ):
                 continue
             if not weak and _odd(found.group(), known.value) and text not in known.beside:
                 continue
@@ -596,6 +615,8 @@ class Finder:
         before, after = text[begin:start], text[stop:end]
         if wide and _PAIRED.search(before) and not after.strip(" \t\r.,;*_`\"')"):
             return True
+        if self._given(text, start, stop, known):
+            return True
         line = f"{before} {after}"
         mine = known.about | self.words_of(known.label or "")
         if any(w in mine and (wide or w in self._opened) for w in self.words_of(line)):
@@ -606,6 +627,29 @@ class Finder:
             if bare(named.group()) != value and not (words and words[-1].casefold().strip("\"'(") in self._ordinary):
                 return True
         return False
+
+    def _given(self, text: str, start: int, stop: int, known: Secret) -> bool:
+        """Whether a line that ends with a plain word, a year or a short number gives it as a password: right after a
+        word for one ("pw coffee", "Login: guest / sunflower"), after its own name ("Netflix: spring"), after a question
+        for one, or alone under a line that ends with such a word."""
+        begin = max(text.rfind("\n", 0, start) + 1, start - _CONTEXT)
+        end = text.find("\n", stop, stop + _CONTEXT)
+        if text[stop : end if end >= 0 else stop + _CONTEXT].strip(" \t\r.,;!*_`\"')"):
+            return False
+        above, before = text[max(0, begin - _CONTEXT) : begin], text[begin:start]
+        if self._gives.search(before) is not None:
+            return True
+        lead = before.strip(" \t>*_`\"'(-\u2022")
+        if not lead:
+            last = above.rstrip().rsplit("\n", 1)[-1][-_CONTEXT:].rstrip(" \t:=.*_`")
+            return any(m.end() == len(last) for m in self._named_outright.finditer(last))
+        if (asks := lead.rfind("?")) >= 0 and not lead[asks:].strip("? "):
+            return self._named_outright.search(lead) is not None
+        for named in self._named_outright.finditer(lead):
+            if _ONCE_MORE.fullmatch(lead[named.end() :]):
+                return True
+        name = self.words_of(lead[:-1]) if lead[-1] in ":=" else frozenset[str]()
+        return bool(name) and name <= known.about | self.words_of(known.called)
 
     # ---- a value beside a word that marks it
 
@@ -681,6 +725,11 @@ class Finder:
     def is_earlier(self, secret: Secret) -> bool:
         """Whether a value is named as another than the one kept now ("the old alarm code")."""
         return secret.past or bool(self._earlier & secret.about)
+
+    def is_new(self, text: str, secret: Secret) -> bool:
+        """Whether a text says that the value found in it takes the place of the one before it ("changed to 4471")."""
+        before = text[max(0, secret.start - _CONTEXT) : secret.start]
+        return not self.is_earlier(secret) and self._says_new.search(before) is not None
 
     def names_a_secret(self, name: str) -> bool:
         """Whether a name says itself that it is a password or a code ("wifi password")."""
@@ -1101,8 +1150,9 @@ def _words_in(value: str) -> list[str]:
 @lru_cache(maxsize=20_000)
 def _however_written(value: str, digits: tuple[tuple[str, int], ...] = ()) -> re.Pattern[str]:
     """How a value the person marked is found where they are asked: its letters and digits in order, whatever small
-    marks stand between them ("s-u-n", "7-3-1"), as words of their own ("sunflowers" is another word). `digits` are
-    the words for them, for a number that may be written out ("seven three one")."""
+    marks stand between them ("s-u-n", "7-3-1"), as words of their own ("sunflowers" is another word), a word joined
+    to it by a mark ("WIFI-sunflower") included. `digits` are the words for them, for a number that may be written out
+    ("seven three one")."""
 
     def one(c: str) -> str:
         said = "|".join(re.escape(w) for w, n in digits if str(n) == c)
@@ -1110,12 +1160,22 @@ def _however_written(value: str, digits: tuple[tuple[str, int], ...] = ()) -> re
 
     parts = [_LOOSE.join(map(one, part)) for part in _words_in(value)]
     body = rf"(?:[\W_]|{_ANY_TAG.pattern}){{0,6}}?".join(parts)
-    return re.compile(rf"(?<![^\W_])(?<![0-9A-Z][-.]){_case(body)}(?![^\W_])")
+    return re.compile(rf"(?<![^\W_]){_case(body)}(?![^\W_])")
+
+
+def places_of(text: str, value: str) -> list[tuple[int, int]]:
+    """Where a text holds a value as words of its own, however its parts are joined there."""
+    return [m.span() for m in _however_written(value).finditer(text)] if bare(value) else []
 
 
 def holds_value(text: str, value: str) -> bool:
-    """Whether a text holds a value as words of its own, however its parts are joined there."""
-    return bool(bare(value)) and _however_written(value).search(text) is not None
+    return bool(places_of(text, value))
+
+
+def is_part(value: str, whole_value: str) -> bool:
+    """Whether a value is only some of the words of a longer one ("Blue42" of "Blue42 river stone")."""
+    part, every = ([w.casefold() for w in _words_in(v)] for v in (value, whole_value))
+    return 0 < len(part) < len(every) and any(every[i : i + len(part)] == part for i in range(len(every)))
 
 
 def _case(body: str) -> str:

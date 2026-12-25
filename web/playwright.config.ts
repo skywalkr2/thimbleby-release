@@ -79,7 +79,8 @@ const answerIsKept = { port: 8757 + offset };
 // And the copy-attestation check: a fresh demo of its own, because it copies a message and leaves it unsent.
 const copyAttest = { port: 8746 + offset };
 // And the put-off check: a fresh demo with a to-do told and a question sent long enough ago that a follow-up is due.
-const followupsDefer = { port: 8748 + offset };
+// Its clock starts on an ordinary Tuesday: on a person's day off no follow-up to them is due.
+const followupsDefer = { port: 8748 + offset, clockAt: "2026-10-20T12:00:00Z" };
 // And the drop-and-note journey: a fresh demo with the stand-in channel for a plain mailbox, a person told about three to-dos and a
 // held drop of two of them.
 const dropNote = { port: 8733 + offset };
@@ -576,7 +577,7 @@ export const allServers = [
       timeout: 60_000,
     }),
     on(followupsDefer.port, {
-      command: `uv run python -m tests.e2e_server --port ${followupsDefer.port} --base-path / --waiting${clockFlag}`,
+      command: `uv run python -m tests.e2e_server --port ${followupsDefer.port} --base-path / --waiting --clock-at ${followupsDefer.clockAt}`,
       cwd: "..",
       url: `http://127.0.0.1:${followupsDefer.port}/api/health`,
       reuseExistingServer: false,

@@ -17,9 +17,19 @@ import yaml
 os.environ.setdefault("THIMBLEBY_FREEZE_SHARED", "1")
 
 from tests import speedups  # noqa: E402
+from tests.parts import in_part  # noqa: E402
 
 # Faster parsing, plugin lookup, route validators and prepared workspaces; before the product's modules are imported.
 speedups.install()
+
+
+def pytest_ignore_collect(collection_path: Path) -> bool | None:
+    """With `TEST_PART` set, the test files of the other parts are left out (`tests/parts.py`)."""
+    part = os.environ.get("TEST_PART")
+    if part and collection_path.name.startswith("test_") and collection_path.suffix == ".py":
+        return True if not in_part(collection_path, part) else None
+    return None
+
 
 # CI's later-clock job: TEST_CLOCK_DAYS_AHEAD moves the date every test process sees that many days on, still ticking,
 # so a test that mixes a fixed date with the real one fails now rather than on that day. TEST_CLOCK_AT starts every test

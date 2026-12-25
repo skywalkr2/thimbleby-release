@@ -26,7 +26,16 @@ import sys
 import tempfile
 from pathlib import Path
 
-from session_check import answering, capture, close_window_windows, page_drawn, pause, running_pids, wait_drawn
+from session_check import (
+    answering,
+    capture,
+    close_window_windows,
+    page_drawn,
+    pause,
+    running_pids,
+    stop_now,
+    wait_drawn,
+)
 
 from engine.desktop import places
 from engine.launcher import InstanceLock, ask_state, ask_to_show, wait_ready
@@ -260,6 +269,9 @@ def main(installer: str, pictures_folder: str, port: int = 8793) -> None:
             raise SystemExit("Removing the app removed the person's work.")
         print("uninstalled: the app is gone and the work is still there")
     finally:
+        # A visit that failed leaves its app open, and the checks after this one would meet it instead of their own.
+        for pid in running_pids(system):
+            stop_now(pid)
         if mounted is not None:
             subprocess.run(["hdiutil", "detach", str(mounted.parent), "-force", "-quiet"], check=False)
         shutil.rmtree(scratch, ignore_errors=True)

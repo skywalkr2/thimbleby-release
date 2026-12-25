@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from functools import lru_cache
 from typing import Any
 
 from engine import secret_marks
-from engine.secret_words import Finder, Secret, bare, finder, replaced
+from engine.secret_words import Finder, Secret, bare, finder, is_part, places_of, replaced
 from engine.secrets_kept import none_of, whole
 from engine.sides import word
 
@@ -45,6 +46,28 @@ def _plain(value: Any) -> bool:
     return not value or isinstance(value, (bool, int, float))
 
 
+#: The words of a text, and the marks a quoted one stands between.
+_A_WORD = re.compile(r"[^\W_]+")
+#: How many words on one side of a value say that a sentence is the one it was picked in.
+_NEAR = 3
+_QUOTES = "'\"\u2018\u2019\u201c\u201d"
+
+
+def _beside(text: str, start: int, end: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The words just before a place in a text and just after it, fewer where the text begins or ends there."""
+    before = [w.casefold() for w in _A_WORD.findall(text, max(0, start - 80), start)][-_NEAR:]
+    after = [w.casefold() for w in _A_WORD.findall(text, end, end + 80)][:_NEAR]
+    return tuple(before), tuple(after)
+
+
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list, tuple)):
+        for inner in value.values() if isinstance(value, dict) else value:
+            yield from _strings(inner)
+
+
 class Cover:
     """Puts the marker in place of each value. `learn` every text first; `covered` counts the values left out."""
 
@@ -58,6 +81,9 @@ class Cover:
         self.none: frozenset[str] = frozenset()
         #: The facts written down with one: they tell of it as the person marked it, not as one the app told itself.
         self.own: dict[str, frozenset[str]] = {}
+        #: Each value the person picked out of a record, with the words that ever stood beside it there: the record may
+        #: have been worded anew or deleted since, and the log and what quotes it still hold the sentence.
+        self.picked: list[tuple[Secret, set[tuple[tuple[str, ...], tuple[str, ...]]]]] = []
         #: The records that say a value is none, which may show it.
         self.shown: frozenset[str] = frozenset()
         #: The records whose text leaves a value out, of those that keep the numbers their message holds.
@@ -78,7 +104,18 @@ class Cover:
         self.marked = frozenset(bare(s.value) for s in self.marks)
         for mark in read:
             if mark.own_fact and mark.stands_in:
-                self.own[mark.stands_in] = self.own.get(mark.stands_in, frozenset()) | {bare(mark.value)}
+                self.own[mark.stands_in] = self.own.get(mark.stands_in, frozenset()) | {mark.value}
+            kind = (
+                secret_marks.kind_of(mark.stands_in) if mark.is_one and mark.stands_in and not mark.own_fact else None
+            )
+            if kind:
+                said = {
+                    text
+                    for entry in view.ledger(kind=kind, record_id=mark.stands_in)
+                    for text in _strings([entry["before"], entry["after"]])
+                }
+                beside = {_beside(text, *place) for text in said for place in places_of(text, mark.value)}
+                self.picked.append((mark.secrets(self.find)[0], beside))
 
     def learn(self, value: Any, record_id: str = "") -> None:
         """Take in the values a record, a value of the log or a text holds."""
@@ -98,7 +135,7 @@ class Cover:
     def _learn(self, value: Any, own: frozenset[str]) -> None:
         if isinstance(value, str):
             for secret in self._in(value):
-                if bare(secret.value) not in own:
+                if not any(bare(secret.value) == bare(v) or is_part(secret.value, v) for v in own):
                     self.known[bare(secret.value)] = secret
         elif isinstance(value, dict):
             for inner in value.values():
@@ -111,7 +148,26 @@ class Cover:
         """The values in a text, in order."""
         every = [*self.marks, *self.known.values()]
         known = list(self.find.alone(text, every)) if every else []
-        return whole([*self._in(text), *known])
+        return whole([*self._in(text), *known, *self._where_picked(text)])
+
+    def _where_picked(self, text: str) -> Iterator[Secret]:
+        """A picked value where the sentence it was picked in stands, whole or quoted in part."""
+        plain = bare(text) if self.picked else ""
+        for secret, beside in self.picked:
+            if bare(secret.value) not in plain:
+                continue
+            for start, end in places_of(text, secret.value):
+                before, after = _beside(text, start, end)
+                quoted = text[max(0, start - 1) : start] in _QUOTES and text[end : end + 1] in _QUOTES
+                for lead, tail in beside:
+                    short = before[len(before) - len(lead) :] == lead and after[: len(tail)] == tail
+                    if (
+                        (len(lead) == _NEAR and before == lead)
+                        or (len(tail) == _NEAR and after == tail)
+                        or (short and (lead or tail or quoted or text.strip() == text[start:end]))
+                    ):
+                        yield replace(secret, start=start, end=end, value=text[start:end])
+                        break
 
     def text(self, text: str) -> str:
         found = self.held(text)

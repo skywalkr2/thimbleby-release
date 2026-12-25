@@ -123,7 +123,9 @@ test.describe("the calendar page", () => {
       const today = await seed(page);
       // A working day with an entry, so the working week is drawn as lanes (a week with nothing in it is a list) when the run's day is a day off.
       const at = new Date(`${today}T12:00:00Z`);
-      do at.setUTCDate(at.getUTCDate() + 1);
+      // From a Friday or a Saturday it is the working day before: the next working day is in the week after, which isn't drawn.
+      const step = [5, 6].includes(at.getUTCDay()) ? -1 : 1;
+      do at.setUTCDate(at.getUTCDate() + step);
       while ([0, 6].includes(at.getUTCDay()));
       expect((await page.request.post("api/calendar/meetings", { data: { what: "Weekday sync", day: at.toISOString().slice(0, 10), time: "11:00" } })).ok()).toBe(true);
       await open(page);

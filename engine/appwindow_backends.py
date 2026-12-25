@@ -25,6 +25,7 @@ from typing import Any
 
 from engine import brandmark
 from engine.appwindow import AppShell, MenuLine, PageRequest, fit_window, page_request
+from engine.system_end import MAY_END
 
 #: The size the window prefers, its smallest size, and the share of a screen it may take (see `fit_window`).
 WINDOW_SIZE = (1280, 860)
@@ -634,6 +635,15 @@ def tray_items(pystray: Any, lines: list[MenuLine], act: Callable[[str], None]) 
         )
 
 
+def let_session_end(icon: Any) -> None:
+    """Windows asks every window of a program, the tray item's hidden one too, whether the session may end. The tray
+    library answers 0, "no", to a message it has no handler for, which holds up the shut-down; this one says yes. What
+    stops the work is told separately (`engine/system_end.py`). Other systems' items have no such handlers."""
+    handlers = getattr(icon, "_message_handlers", None)
+    if isinstance(handlers, dict):
+        handlers[MAY_END] = lambda _value, _more: 1
+
+
 class PystrayTray:
     """The Windows tray item (and the tray where a desktop has one), drawn in full colour."""
 
@@ -650,6 +660,7 @@ class PystrayTray:
         picture = brandmark.render(brandmark.mark_svg(), TRAY_ICON_PIXELS, template=False)
         self.plain = picture
         self.icon = pystray.Icon(title, picture, title, menu=pystray.Menu(items))
+        let_session_end(self.icon)
         self.icon.run_detached()
 
     def badge(self, on: bool) -> None:

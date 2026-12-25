@@ -175,6 +175,17 @@ LEAVES_OUT = [
     "Hi Ana,\nPlease send me the alarm code",
     "Hi\nCould you send me the alarm code?",
     "Hi there,\nCould you send us the alarm code?",
+    "Write to Ana about the studio without mentioning the alarm code",
+    "Write to Ana without giving her the alarm code",
+    "Send Ana the plan without including the alarm code",
+    "Send Ana the plan rather than telling her the alarm code",
+    "Don't include the alarm code yet",
+    "Write to Ana about the move, but don't include the alarm code yet",
+    "Send Ana the alarm code\n\nSent back by the user: Don't include the alarm code yet",
+    "Send Ana the alarm code\n\nSent back by the user: Without mentioning the alarm code",
+    "Send Ana the alarm code\n\nSent back by the user: Rewrite it without including the alarm code",
+    "Send Ana the alarm code\n\nSent back by the user: Don't send her the alarm code yet",
+    "Send Ana the alarm code\n\nSent back by the user: No, don't send the code before I say so",
     # something is said about it
     # another code, or something about a code
     "Send Ana the discount code",

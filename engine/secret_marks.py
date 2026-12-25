@@ -214,7 +214,11 @@ def _not_one(tx: Any, op: Any, w: WriteContext) -> list[dict[str, Any]]:
         raise StoreError(said("secrets.already_none"))
     for old in held:
         tx.delete(KIND, old.id, w, read_version=old.version)
-    made = tx.create(KIND, {"name": name, "value": value, "is_one": False}, w)
+    # The fact written down with it stays, and tells of nothing by itself, a few of its words included.
+    wrote = next((r.data["stands_in"] for r in held if r.data.get("own_fact")), None)
+    made = tx.create(
+        KIND, {"name": name, "value": value, "is_one": False, "stands_in": wrote, "own_fact": wrote is not None}, w
+    )
     return [*({"kind": KIND, "id": old.id} for old in held), {"kind": KIND, "id": made.id}]
 
 

@@ -271,11 +271,11 @@ address_countries: [USA, US, U.S.A., U.S., United States of America, United Stat
 # The words that mark a password, a code or an account number, and the ones around them (see the holds-secret check).
 secrets:
   # Words that name a password, an access code, a one-time code or a key.
-  labels: [password, passcode, pass code, pwd, passwd, pin, pin code, pin number, access code, entry code, door code,
+  labels: [password, passcode, pass code, pwd, passwd, pin, pin code, pin number, gate pin, access code, entry code, door code,
     gate code, door's code, door’s code, key code, alarm code, security code, safe code, lock code, lockbox code, keypad code, wifi code,
     wi-fi code, wifi key, wi-fi key, network key, disarm code, verification code, one-time code, one time code,
     one-time password, one-time passcode, otp, login code, log-in code, sign-in code, signin code, authentication code,
-    two-factor code, 2fa code, recovery code, backup code, reset code, unlock code, activation key, license key, api key,
+    two-factor code, 2fa code, recovery code, backup code, back-up code, scratch code, rescue code, emergency code, reset code, unlock code, activation key, license key, api key,
     api token, access token, access key, secret key, client secret, auth token, private key, encryption key, cvv, cvc,
     safe combination, lock combination, padlock combination]
   # The same for one made of several words.
@@ -320,7 +320,9 @@ secrets:
     nothing, stop, secret, private, hidden, skip]
   # Words before the name of a secret that mean another than the one kept now.
   earlier_words: [old, previous, former, earlier, expired, another, other]
-  # Those of `keep_back_words` that keep a thing out only when it comes right after them ("without the code", not "without a greeting").
+  # Words before a password or a code that say it takes the place of the one before it.
+  newer_words: [new, now, changed to, changed back to, switched to, updated to, reset to]
+  # Those of `keep_back_words` that keep a thing out only when it is named after them ("without the code", not "without a greeting").
   leaving_words: [without, instead of, rather than, except]
   # Words that say a thing is only too early ("not before Friday", "don't send it yet").
   later_words: [before, until, till, yet]
@@ -391,7 +393,8 @@ secrets:
     message from, mail from, email from, text from, letter from]
   # Names a list of codes goes by, whatever the rest of the line says ("Your backup codes for the shop").
   list_labels: [backup code, back-up code, recovery code, rescue code, scratch code, emergency code, door code, gate code,
-    entry code, alarm code, door pin, gate pin, door's code, one-time code, one time code]
+    entry code, alarm code, door pin, gate pin, door's code, one-time code, one time code, login code, security code,
+    two-factor code, 2fa code, verification code]
   # Words that say a list of codes follows: with one of them near "backup codes", the lines under it are the codes.
   list_words: [here are, here is, "here's", here’s, below, following, follow, save, keep, store, print, write down, copy,
     safe, once, each]

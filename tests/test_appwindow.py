@@ -639,6 +639,34 @@ def test_the_tray_menu_builds_with_the_tray_library_and_each_line_runs_its_own_a
     assert ran == ["open", "login"] and items[1].checked is True
 
 
+def test_the_windows_tray_item_never_holds_up_a_shut_down():
+    """The tray library answers "no" to a message it has no handler for, so Windows was told the session may not end."""
+    from types import SimpleNamespace
+
+    from engine.appwindow_backends import let_session_end
+    from engine.system_end import MAY_END
+
+    icon = SimpleNamespace(_message_handlers={0x0205: lambda _value, _more: None})
+
+    def answered(message):  # as the library's own window procedure answers
+        return int(icon._message_handlers.get(message, lambda _value, _more: 0)(0, 0) or 0)
+
+    assert answered(MAY_END) == 0
+    let_session_end(icon)
+    assert answered(MAY_END) == 1 and answered(0x0205) == 0
+    let_session_end(SimpleNamespace())  # an item with no such handlers is left as it is
+
+
+def test_the_tray_library_still_keeps_its_answers_where_the_app_puts_its_own():
+    import importlib.util
+
+    found = importlib.util.find_spec("pystray")
+    if found is None or not found.submodule_search_locations:
+        pytest.skip("pystray is in the desktop extra")
+    source = (Path(found.submodule_search_locations[0]) / "_win32.py").read_text()
+    assert "self._message_handlers = {" in source and "icon._message_handlers.get(" in source
+
+
 @pytest.mark.parametrize(
     "screen,size",
     [((1024, 768), (921, 691)), ((1440, 900), (1280, 810)), ((2560, 1440), (1280, 860))],

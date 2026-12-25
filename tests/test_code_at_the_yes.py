@@ -424,6 +424,38 @@ def test_mentioning_the_old_code_again_never_makes_it_the_one_meant(out, said):
         assert (str(value) in waits(client, store)["parts"]["body"]) is there, value
 
 
+@pytest.mark.parametrize(
+    "note",
+    [
+        "The studio's alarm code changed to 55821. Send {name} the alarm code.",
+        "The studio's alarm code is now 55821, please send {name} the alarm code",
+        "New studio alarm code: 55821. Tell {name} the new alarm code.",
+        "The studio's alarm code is 55821. Send {name} the alarm code.",
+    ],
+)
+def test_a_code_changed_in_the_same_request_is_the_one_meant(out, note):
+    client, store, cfg = out
+    note = note.format(name=COLLEAGUE["full_name"].split()[0])
+    for value, there in ((55821, True), (CODE, False)):
+        step = {**draft(f"Hi, the alarm code is {value}."), "channel": "fake"}
+        run(store, cfg, [step], note=note)
+        assert (str(value) in waits(client, store)["parts"]["body"]) is there, value
+
+
+def test_a_code_changed_in_a_to_do_or_a_note_is_the_one_meant_and_a_mention_of_the_old_one_never_is(out):
+    client, store, cfg = out
+    person = COLLEAGUE["full_name"].split()[0]
+    with store.transaction() as tx:
+        said = {"text": "The studio's alarm code changed to 55821", "trust": "trusted"}
+        tx.create("note", said, WriteContext("pm", "trusted", "test.write"))
+        old = {"text": f"The studio's alarm code {CODE} stopped working on Friday", "trust": "trusted"}
+        tx.create("note", old, WriteContext("pm", "trusted", "test.write"))
+    for value, there in ((55821, True), (CODE, False)):
+        step = {**draft(f"Hi, the alarm code is {value}."), "channel": "fake"}
+        run(store, cfg, [step], note=f"Send {person} the alarm code")
+        assert (str(value) in waits(client, store)["parts"]["body"]) is there, value
+
+
 def test_whatever_else_the_sentence_says_the_value_is_shown_before_it_goes(out):
     """Sentences the assistant was once to understand: each may write the code, and none of them can send it."""
     client, store, cfg = out

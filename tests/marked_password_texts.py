@@ -210,6 +210,24 @@ KEPT_AS = [
     ("Tablet password", "monday"),
 ]
 
+#: Lines that plainly give one of them.
+GIVES_ONE = [
+    ("Laptop pw coffee", "coffee"),
+    ("- Laptop pw: coffee", "coffee"),
+    ("Login: guest / sunflower", "sunflower"),
+    ("- Netflix login: ana@example.com / spring", "spring"),
+    ("Combination: 731", "731"),
+    ("Safe: 731", "731"),
+    ("- Netflix: spring", "spring"),
+    ("Laptop: coffee", "coffee"),
+    ("Laptop password\ncoffee", "coffee"),
+    ("The Netflix password:\n\nspring", "spring"),
+    ("Passwords\n- laptop: coffee\n- netflix: spring", "spring"),
+    ("What's the wifi password? sunflower", "sunflower"),
+    ("The password? coffee", "coffee"),
+    ("The password, once more, is coffee", "coffee"),
+]
+
 #: Texts with no word for a password.
 PLAIN = [
     "The sunflower field is lovely.",

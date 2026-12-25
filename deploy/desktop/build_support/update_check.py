@@ -602,6 +602,8 @@ def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int 
         wait_exit(system, "Quit")
         print("update: passed")
     finally:
+        for pid in running_pids(system):  # left open when the check failed; the checks after this one need it gone
+            stop_now(pid)
         keep_log(logs, pictures / "app-log-update")
         if server is not None:
             server.shutdown()

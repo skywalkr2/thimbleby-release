@@ -310,6 +310,7 @@ secrets:
     nothing, stop, secret, private, hidden, skip]
   # Words before the name of a secret that mean another than the one kept now.
   earlier_words: [old, previous, former, earlier, expired, another, other]
+  newer_words: [new, now, changed to, changed back to, switched to, updated to, reset to]
   # Those of `keep_back_words` that keep a thing out only when it comes right after them ("without the code", not "without a greeting").
   leaving_words: [without, instead of, rather than, except]
   # Words that say a thing is only too early ("not before Friday", "don't send it yet").

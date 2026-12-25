@@ -2909,8 +2909,11 @@ class SecretWords(ConfigModel):
     earlier_words: list[str] | None = word_list(
         "Words before the name of a secret that mean another than the one kept now ('the old alarm code')."
     )
+    newer_words: list[str] | None = word_list(
+        "Words before a password or a code that say it takes the place of the one before it ('the code changed to')."
+    )
     leaving_words: list[str] | None = word_list(
-        "Those of `keep_back_words` that keep a thing out only when it comes right after them ('without the code'), "
+        "Those of `keep_back_words` that keep a thing out only when it is named after them ('without the code'), "
         "and say nothing about it elsewhere ('without a greeting')."
     )
     later_words: list[str] | None = word_list(

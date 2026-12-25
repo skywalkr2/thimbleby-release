@@ -4,7 +4,8 @@ name: checks
 # runs it once), the web unit tests, build and lint, the whole browser suite with its accessibility checks, the Python
 # suite and the web unit tests on macOS in a time zone behind UTC, and the Python suite on Windows. A push to main also
 # runs the speed check on a year of use. A run by hand does the same. A tag is refused unless its commit's checks on main
-# were green (deploy/commit_checks.py, asked by the release workflow).
+# were green (deploy/commit_checks.py, asked by the release workflow). Each Python suite is split in parts (TEST_PART,
+# tests/parts.py), so that a slow runner finishes in its time and names what failed.
 on:
   push:
   workflow_dispatch:
@@ -18,12 +19,13 @@ concurrency:
 
 jobs:
   python:
-    name: python ${{ matrix.python-version }}
+    name: python ${{ matrix.python-version }} (part ${{ matrix.part }} of 2)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.12"]
+        part: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -35,16 +37,24 @@ jobs:
       - name: Format
         run: uv run ruff format --check .
       - name: Tests
+        env:
+          TEST_PART: ${{ matrix.part }}/2
         run: uv run pytest
       - name: Self-check
+        if: matrix.part == 1
         run: uv run python -m engine.selfcheck
 
   # The Python suite with the date 40 days ahead: a test that mixes a fixed date with the real one fails here, before
   # the day it would fail for everyone. The date moves inside each test process (tests/conftest.py,
   # TEST_CLOCK_DAYS_AHEAD); the clocks that time waits stay real.
   python-later:
+    name: python-later (part ${{ matrix.part }} of 2)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -54,6 +64,7 @@ jobs:
       - name: Tests, 40 days on
         env:
           TEST_CLOCK_DAYS_AHEAD: "40"
+          TEST_PART: ${{ matrix.part }}/2
         run: uv run pytest
 
   web:
@@ -80,9 +91,13 @@ jobs:
   # What a tester on a Mac runs: the Python suite and the web unit tests on macOS, in a time zone behind UTC, which is
   # where a test that assumes UTC fails.
   macos:
-    name: macos (time zone America/New_York)
+    name: macos (time zone America/New_York, part ${{ matrix.part }} of 3)
     runs-on: macos-15
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     env:
       TZ: America/New_York
     steps:
@@ -97,12 +112,18 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: uv sync --locked --extra desktop
       - name: Python tests
+        env:
+          TEST_PART: ${{ matrix.part }}/3
         run: uv run pytest
       - run: npm --prefix web ci
+        if: matrix.part == 1
       - name: Web unit tests
+        if: matrix.part == 1
         run: npm --prefix web test
       - run: npm --prefix web run build
+        if: matrix.part == 1
       - name: Copying in WebKit, the engine of the Mac app's window
+        if: matrix.part == 1
         env:
           # A hosted runner starts with less free space than a long run asks for on a person's computer.
           GATE_MIN_FREE_GB: "2"
@@ -113,8 +134,13 @@ jobs:
   # What a tester on Windows runs: the Python suite, where text read or written without its encoding, a path with a
   # backslash, or a file still open when it is moved fails as it would on a person's computer.
   windows:
+    name: windows (part ${{ matrix.part }} of 4)
     runs-on: windows-2022
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -122,6 +148,8 @@ jobs:
           python-version: "3.13"
       - run: uv sync --locked --extra desktop
       - name: Python tests
+        env:
+          TEST_PART: ${{ matrix.part }}/4
         run: uv run pytest
 
   # Every project has a test server of its own, and all of them at once need more memory than a runner has: each part starts

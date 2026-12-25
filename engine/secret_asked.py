@@ -465,7 +465,8 @@ class _Reader:
         no in it say not yet, and neither take anything back nor ask for it."""
         if later or self._not_yet(piece):
             keep = next((k for k in self.keeps.finditer(piece) if self.refuses.fullmatch(k.group())), None)
-            if keep is not None:
+            named = keep is not None and any(start >= keep.end() for start, _, _ in self._names(piece))
+            if keep is not None and not named:  # "don't include the code yet" keeps it out for now
                 piece = piece[: self._begins(piece, keep.start())]
                 if not piece.strip(" ,"):
                     return
@@ -503,10 +504,14 @@ class _Reader:
         before the thing ("not the code"), never where it is about somebody else ("she can't get in")."""
         begun = self._begins(piece, keep.start())
         if self.leaving.fullmatch(keep.group()) is not None:
-            # "without the code", "without it", and not "without a greeting"
+            # "without the code", "without mentioning the code", "without it", and not "without a greeting"
             at = _space(piece, keep.end())
             after = next((start for start, _ in spans if start >= at), None)
-            named = after is not None and not self.find.words_of(piece[at:after]) - self.earlier
+            between = piece[at:after] if after is not None else ""
+            goes_on = any(self.joined.search(between[: m.end()]) for m in re.finditer(r"\s+", between)) or any(
+                m.start() > 0 for m in self.asks.finditer(between)
+            )  # "without a greeting and with the code", "instead of a long text send the code"
+            named = after is not None and not goes_on
             return begun if named or self.pointed.match(piece, at) is not None else None
         if self.refuses.fullmatch(keep.group()) is None:
             return begun

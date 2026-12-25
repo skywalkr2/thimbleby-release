@@ -748,6 +748,26 @@ def test_the_fresh_install_walk_presses_a_button_only_when_it_is_enabled_and_che
     assert "#settings/addons" in spec and '"Add-ons"' in spec and "parcels" not in spec
 
 
+@pytest.mark.parametrize("check", ["fresh_install_check", "update_check"])
+def test_a_check_that_fails_leaves_no_app_open_for_the_next_one(check, tmp_path, monkeypatch):
+    """The checks run one after another on one machine: a copy left open answered the next check instead of its own."""
+    from types import SimpleNamespace
+
+    module = __import__(check)
+    stopped = []
+
+    def refused(*_args, **_named):
+        raise SystemExit("the image would not open")
+
+    monkeypatch.setattr(module, "platform", SimpleNamespace(system=lambda: "Darwin"))
+    monkeypatch.setattr(module, "mount_mac", refused)
+    monkeypatch.setattr(module, "running_pids", lambda _system: [41, 42])
+    monkeypatch.setattr(module, "stop_now", stopped.append)
+    with pytest.raises(SystemExit, match="the image would not open"):
+        module.main("image.dmg", str(tmp_path / "pictures"))
+    assert stopped == [41, 42]
+
+
 def test_the_mac_session_check_closes_the_window_then_quits_by_the_systems_quit():
     """A close must leave the app running and the system's Quit (command-Q, the Dock's Quit) must end it and free the
     workspace; the logic is run here with the system calls replaced, and the release run proves it on a real Mac."""

@@ -200,6 +200,12 @@ def test_a_list_of_codes_is_found_under_every_heading_of_the_outside_check(kind)
     assert missed == []
 
 
+@pytest.mark.parametrize("name", FIND.words["list_labels"])
+def test_every_name_a_list_of_codes_goes_by_finds_a_plain_list(name):
+    text = f"{name.capitalize()}s for Netflix\n48213977\n55120388\n90417721"
+    assert [s.value for s in FIND.find(text)] == ["48213977", "55120388", "90417721"]
+
+
 def test_numbers_under_a_heading_or_a_sentence_of_their_own_are_kept_whatever_line_is_above():
     between = ["\n\nOrders to chase\n", "\nBen has them.\n"]
     texts = [f"{line}{own}{numbers}" for line in SPOKEN_OF for own in between for numbers in BELOW]

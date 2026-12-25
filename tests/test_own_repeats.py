@@ -352,6 +352,7 @@ def test_what_was_written_down_for_a_date_stays_with_that_date_when_the_series_m
 def it_is(env, at: str) -> None:
     """The moment it is where a series moves: which date the new start stands for depends on the ones still to come."""
     env.store.clock = lambda: f"{at}:00+00:00"
+    env.app.state.worker.now = lambda: datetime.fromisoformat(f"{at}:00+00:00")
 
 
 def running(env, day: str, every: str, *, off=(), moved=(), at="10:00", ends="11:00") -> str:
