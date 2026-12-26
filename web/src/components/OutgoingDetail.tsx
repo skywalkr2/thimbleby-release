@@ -35,6 +35,7 @@ import { RewordAct } from "./RewordAct";
 import { BehindNote, LeftOutNote } from "./DraftNotes";
 import { useAct } from "../lib/act";
 import { api, type S } from "../lib/api";
+import { recordView, viewHref } from "../lib/views";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { restoreFocus } from "./ModalPanel";
 import styles from "./Outgoing.module.css";
@@ -71,7 +72,8 @@ export function OutgoingDetail(props: {
   const reviewRecipients: ReviewRecipient[] = (act.recipients ?? []).map((r) => ({
     key: r.key,
     name: r.name,
-    address: r.address,
+    address: r.address || t("outgoing.review.no_address"),
+    addHref: !r.address && r.person ? viewHref(recordView("person", r.person)) : undefined,
     role: r.role,
     where: [...(r.side_names ?? []), ...(r.org_name ? [r.org_name] : [])].join(", ") || null,
   }));
@@ -309,7 +311,7 @@ export function OutgoingDetail(props: {
                     aria-describedby={`${id}-why`}
                     onChange={(e) => toggle(r.key, e.target.checked)}
                   />
-                  <span>{t(r.name === r.address ? "outgoing.callout.ack_bare" : "outgoing.callout.ack", { name: r.name, address: r.address })}</span>
+                  <span>{t(r.name === r.address ? "outgoing.callout.ack_bare" : "outgoing.callout.ack", { name: r.name, address: r.address || t("outgoing.review.no_address") })}</span>
                 </label>
                 <ul className={styles.reasons} id={`${id}-why`}>
                   {(r.reasons ?? []).map((why) => (

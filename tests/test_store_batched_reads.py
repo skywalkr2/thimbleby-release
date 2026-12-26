@@ -237,14 +237,16 @@ def test_a_joined_whole_kind_read_beside_a_busy_thread_stays_near_its_time_alone
     stop = threading.Event()
     spinner = threading.Thread(target=lambda: [None for _ in iter(stop.is_set, True)], daemon=True)
     spinner.start()
+    took = []
     try:
-        start = time.perf_counter()
-        _kind_rows(conn, "action")
-        beside = time.perf_counter() - start
+        for _ in range(3):  # a read that gives way row by row is slow every time; a busy computer isn't
+            start = time.perf_counter()
+            _kind_rows(conn, "action")
+            took.append(time.perf_counter() - start)
     finally:
         stop.set()
         spinner.join()
-    assert beside <= 20 * alone + 0.1
+    assert min(took) <= 20 * alone + 0.1
 
 
 def same_kind(conn, kind):

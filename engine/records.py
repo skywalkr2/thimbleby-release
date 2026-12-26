@@ -3991,7 +3991,10 @@ class ActRecipient(BaseModel):
     person: Annotated[str | None, RefTo("person")] = Field(
         None, description="The known person it goes to, as an id; none for an address no known person holds."
     )
-    address: str = Field(min_length=1, description="The address it goes to, as the act resolved it when it was made.")
+    address: str = Field(
+        description="The address it goes to, as the act resolved it when it was made; empty for a known person with "
+        "none on file, whose message the person copies."
+    )
     kind: str | None = Field(
         None,
         description="Which way of reaching the person the address is (a key of their `how_to_reach`); the publisher "

@@ -348,8 +348,8 @@ def test_a_new_project_or_person_whose_organization_is_not_sure_is_made_and_one_
     pat = contact_tally.Contact(f"pat@{ELSEWHERE}", "Pat Lee", "Pat Lee", 3, 2, None, None)
     monkeypatch.setattr(contact_tally, "tally", lambda store, cfg: [pat])
     person = {"op": "person.add", "full_name": "Pat Lee", "org": ORG_NAME}
-    note = "The Autumn Fair is work for them, and Pat Lee joins it"
-    project = {"op": "project.add", "name": "Autumn Fair", "parent": four.ids["job"], "organization": ORG_NAME}
+    note = "They are a client of mine now, and Pat Lee works there"
+    project = {"op": "project.add", "name": ORG_NAME, "parent": four.ids["job"], "organization": ORG_NAME}
     for op, own_words in ((person, False), (project, True)):
         cs = CHANGESET.validate_python({"ops": [op]}, context={"op_models": store.plugins.ops})
         if own_words:
@@ -368,6 +368,21 @@ def test_a_new_project_or_person_whose_organization_is_not_sure_is_made_and_one_
         release(store, cfg, changeset, 1, organization=org)
         assert store.read().get(kind, record).data[field] == org
     assert _orgs(four) == [org]
+
+
+def test_a_new_project_that_is_only_work_for_an_organization_asks_nothing_and_is_not_linked(four):
+    """A project and the organization it is linked to are one thing with one name, so work done for a client is
+    neither linked to them nor asked about."""
+    org, store, cfg = _summit(four), four.store, four.cfg
+    note = "The Autumn Fair is work for them"
+    op = {"op": "project.add", "name": "Autumn Fair", "parent": four.ids["job"], "organization": ORG_NAME}
+    cs = CHANGESET.validate_python({"ops": [op]}, context={"op_models": store.plugins.ops})
+    inputs = Inputs(request_of(four, "pm", project=four.ids["job"], note=note), None, "", note, "trusted")
+    ctx = Context(store, cfg, People(store, cfg), ("project.add",), inputs, actor="assistant")
+    (made,) = store.read().get("changeset", apply_changeset(cs, check(cs, ctx), ctx, run=None)).data["ops"]
+    assert made["status"] == "applied", made["reason"]
+    assert store.read().get("project", made["records"][0]["id"]).data.get("organization") is None
+    assert _orgs(four) == [org] and store.read().get("organization", org).data["name"] == ORG_NAME
 
 
 def test_a_known_domain_links_to_its_organization(four):

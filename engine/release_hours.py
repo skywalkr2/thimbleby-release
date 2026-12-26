@@ -68,6 +68,15 @@ def _from_request(req: Any, sources: dict[str, Any]) -> datetime | None:
     return _moment(d.get("created_at"))
 
 
+def _of_own_request(reader: Any, requests: Any, by_changeset: Any, question: str) -> bool:
+    """Whether a question was asked by work the person started themselves, as its first entry says."""
+    entries = reader.ledger(kind="question", record_id=question)
+    if not entries:
+        return False
+    request = requests.get(entries[0]["request"] or "") or by_changeset.get(entries[0]["changeset"] or "")
+    return request is not None and request.data.get("origin") == "pm"
+
+
 def causes(
     lines: list[Any],
     reader: Any,
@@ -107,6 +116,8 @@ def causes(
                 found_mine = own_notes()
             if source in found_mine:
                 continue
+            if not source and line.question and _of_own_request(reader, requests, by_changeset, line.question):
+                continue  # asked while reading what the person typed, which keeps no source of its own
             received = _moment((sources.get(source or "") or {}).get("received_at")) if source else None
             at = received or _moment(line.since)
         if at is not None:

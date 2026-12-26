@@ -98,6 +98,14 @@ export function ExactSendReview(props: {
           return (
             <li key={r.key} data-recipient={r.key}>
               {text}
+              {r.addHref && (
+                <>
+                  {" · "}
+                  <a href={r.addHref} aria-label={t("outgoing.review.add_address_named", { name: r.name })}>
+                    {t("outgoing.review.add_address")}
+                  </a>
+                </>
+              )}
             </li>
           );
         })}

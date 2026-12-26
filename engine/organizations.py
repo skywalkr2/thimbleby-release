@@ -203,6 +203,16 @@ def move_names(store: Any) -> int:
     return moved
 
 
+def same_name(tx: Any, value: str, name: str) -> bool:
+    """Whether an organization given by id or name is called `name`, by its own name or an alias, so that a project of
+    that name is the organization itself (a business or job) and not work done for it."""
+    if _normal(value) == _normal(name):
+        return True
+    org = tx.get("organization", value.strip())
+    held = [org] if org is not None else _named(tx, value)
+    return any(_normal(n) == _normal(name) for o in held for n in [o.data["name"], *o.data.get("aliases", [])])
+
+
 def adopt_name(tx: Any, org_id: str, name: str, w: WriteContext) -> None:
     """Give an organization a side's name when it is linked by another form of it (an alias or another spelling): the
     name it had is kept as an alias, so it is still found by it."""

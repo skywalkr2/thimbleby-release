@@ -5,15 +5,17 @@ the employer the note names go under that side. Tokens and ids come from `tests/
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from engine import acts, sides
 from engine import packet as packets
-from engine import sides
 from engine.ai.adapters.stub import set_responder
-from engine.applier import apply_as_person
+from engine.applier import apply_as_person, release
 from engine.intake import hand_in
+from engine.next_steps import NewPersonForm, add_new_person
+from engine.organizations import link_sides
 from engine.today_queue import queue
 from tests import trust_fixture as shared
 from tests.test_question_sides import LINK, Screen
@@ -103,6 +105,25 @@ def test_a_choice_still_open_is_asked_of_the_person_at_once_and_a_later_note_set
     done = {"op": "question.done", "id": asked.id, "answer": "Fennel", "evidence": {"quote": "We went with Fennel"}}
     answers(four, hand(four, "We went with Fennel."), says(done, summary="Closed the choice."))
     assert four.store.read().get("question", asked.id).data["status"] == "answered"
+
+
+@pytest.mark.parametrize("after_a_side", [False, True])
+def test_a_choice_handed_in_out_of_hours_is_on_today_at_once(four, after_a_side):
+    """What the person just typed is theirs: only what the assistant adds by itself waits for working hours."""
+    request = hand(four, CHOICE)
+    if after_a_side:
+        answers(four, request, says({"op": "request.needs_side", "wants": "The caterer"}, summary="It waits."))
+        pick(four, request, four.ids["job"])
+        (queued,) = drafts(four)
+        request = queued.id
+    answers(four, request, says(decision(), summary="Asked you to choose."))
+    asked = the_question(four).id
+    now = datetime.now(UTC)
+    another_day = (now - timedelta(days=3)).strftime("%A").lower()
+    closed = {"first_day": another_day, "last_day": another_day, "start": "09:00", "end": "17:00"}
+    hours = {f"steward.reminders.working_{k}": v for k, v in closed.items()}
+    cfg = four.ws.config(env={}, flags={"steward.hold_outside_hours": True, **hours})
+    assert [x.kind for x in queue(four.ws, four.store, cfg, now) if x.question == asked] == ["decision"]
 
 
 def test_a_decision_with_nobody_named_is_the_persons(four):
@@ -207,6 +228,45 @@ def test_a_draft_to_someone_not_on_file_is_written_once_the_side_is_picked_and_w
     assert "Marco" in f"{asked['title']} {asked.get('text') or ''}"
 
 
+def added(f, draft_op: dict, **contact) -> tuple[str, dict]:
+    """Marco added from the draft's own "Who is this?", and the draft there is then."""
+    change, _ = answers(f, picked(f), says(draft_op, summary="Drafted the note."))
+    (held,) = change["ops"]
+    form = NewPersonForm(full_name="Marco Orrin", **contact)
+    done = add_new_person(f.store, f.cfg, f.ws, held["question"], form, now=NOW)
+    changeset = f.store.read().get("changeset", done.changeset)
+    if changeset.data["ops"][0]["status"] == "held":
+        release(f.store, f.cfg, changeset.id, 0, now=NOW, ws=f.ws)
+    (act,) = f.store.read().list("act")
+    return done.person, act
+
+
+@pytest.mark.parametrize("about", [[], ["Crate sizes for the Spring Exhibit"]])
+def test_adding_the_person_a_draft_is_for_writes_it_with_no_address_on_file_and_whatever_it_says_it_is_about(
+    four, about
+):
+    wanted = to_marco()
+    person, act = added(four, {**wanted, "target": {**wanted["target"], "about": about}})
+    assert four.store.read().get("person", person).data["full_name"] == "Marco Orrin"
+    assert act.data["status"] == "draft" and act.data["channel"] == "copy" and not act.data["target"]["about"]
+    (to,) = act.data["target"]["recipients"]
+    assert (to["person"], to["address"], to["kind"]) == (person, "", None)
+    assert act.data["parts"]["body"] == wanted["parts"]["body"]
+
+
+def test_an_address_added_later_is_the_one_the_draft_shows_and_goes_to(four):
+    person, act = added(four, to_marco())
+    (to,) = act.data["target"]["recipients"]
+    assert acts.current_address(four.store.read(), to) == ""
+    contact = {"op": "person.contact", "person": person, "kind": "email", "value": "marco@example.com"}
+    apply_as_person(four.store, four.cfg, [contact], "Added a contact detail")
+    assert acts.current_address(four.store.read(), to) == "marco@example.com"
+    edit = {"op": "act.edit", "id": act.id, "read_version": act.version, "parts": {"subject": "Crates", "body": "Hi."}}
+    apply_as_person(four.store, four.cfg, [edit], "Changed the draft")
+    (to,) = four.store.read().get("act", act.id).data["target"]["recipients"]
+    assert (to["address"], to["kind"]) == ("marco@example.com", "email")
+
+
 def test_the_drafting_run_that_writes_nothing_is_asked_once_more_and_its_answer_then_stands(four):
     change, seen = answers(four, picked(four), says(summary="Marco isn't in People."), says(to_marco()))
     assert len(seen) == 2 and "nothing was written" in seen[1]
@@ -255,6 +315,23 @@ def test_a_project_still_waits_for_its_side_when_the_note_names_none_another_or_
     said = " and ".join(side_name(four, s) for s in named)
     request, made = started(four, f"I'm running a new project, the Spring Exhibit. {said}")
     assert made["status"] == "held" and needs(four, request)["proposed"]
+
+
+def test_a_project_done_for_the_employer_never_gives_it_the_projects_name(four):
+    link_sides(four.store, four.cfg)
+    job = side_name(four, "job")
+    org = four.store.read().get("project", four.ids["job"]).data["organization"]
+    was = four.store.read().get("organization", org).data
+    for more in ({"parent": four.ids["job"]}, {}):
+        name = f"Spring Exhibit {len(more)}"
+        op = {"op": "project.add", "name": name, "organization": job, **more}
+        request = hand(four, f"At {job} I'm running {name}.")
+        answers(four, request, says({**op, "evidence": {"quote": name}}, summary="Added the project."))
+    after = four.store.read()
+    assert after.get("organization", org).data == was
+    assert side_name(four, "job") == job
+    made = [p.data for p in after.list("project") if p.data["name"].startswith("Spring Exhibit")]
+    assert made and not any(p.get("organization") for p in made)
 
 
 # ---- what the line that asks for the side says ---------------------------------------------------------------------

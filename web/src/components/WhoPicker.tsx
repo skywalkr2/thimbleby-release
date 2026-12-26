@@ -56,7 +56,7 @@ export function WhoPicker(props: { label: string; value: Who[]; onChange: (who: 
   };
   const [said, setSaid] = useState("");
   const { value } = props;
-  const has = (w: Who) => value.some((v) => keyOf(v) === keyOf(w) || v.address.toLowerCase() === w.address.toLowerCase());
+  const has = (w: Who) => value.some((v) => keyOf(v) === keyOf(w) || (w.address !== "" && v.address.toLowerCase() === w.address.toLowerCase()));
   const reachable = (people.data ?? []).filter((p) => !p.is_pm && (p.how_to_reach?.email ?? []).length > 0);
   const free = reachable.filter((p) => !value.some((v) => v.person === p.id));
   const shown = (w: Who) => senderShown(w.name, w.address, t);

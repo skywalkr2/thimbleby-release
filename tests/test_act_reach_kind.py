@@ -1,6 +1,6 @@
 """A drafted message to a person with more than one kind of contact detail and no kind named (S-1417): it goes by the
 email kind when the channel can carry it, and when the channel carries none of the person's kinds the refusal says
-there is more than one way, never that there is no way on file."""
+there is more than one way. With nothing on file the draft is one to copy."""
 
 from __future__ import annotations
 
@@ -58,7 +58,11 @@ def test_two_kinds_and_a_channel_that_carries_neither_asks_which(env):
     assert "no way to reach" not in str(refused.value)
 
 
-def test_a_person_with_no_details_still_says_there_is_no_way(env):
+def test_a_person_with_no_details_gets_a_draft_to_copy_and_no_account_carries_it_without_an_address(env):
     reach(env, {})
-    with pytest.raises(Exception, match="no way to reach"):
-        draft(env)
+    act = env.act(draft(env))
+    (recipient,) = act["target"]["recipients"]
+    assert (act["channel"], act["status"]) == ("copy", "draft")
+    assert (recipient["person"], recipient["kind"], recipient["address"]) == (env.ana, None, "")
+    with pytest.raises(Exception, match="has no email on file"):
+        draft(env, "email")

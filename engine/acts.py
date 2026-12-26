@@ -111,6 +111,11 @@ def current_address(view: Any, recipient: Mapping[str, Any]) -> str:
             written = str(recipient.get("address", "")).strip().lower()
             # An address the person still holds for that way of reaching them is not a moved one, whichever it is.
             return written if written in {v.lower() for v in values} else (values[0].lower() if values else "")
+        if not recipient.get("address"):
+            # Nothing was on file when it was drafted: the one added since, an email address before the others.
+            reach = reach_lists(found.data.get("how_to_reach"))
+            now = next((k for k in reach if "mail" in k.casefold()), next(iter(reach), None))
+            return reach[now][0].strip().lower() if now else ""
     return str(recipient.get("address", "")).strip().lower()
 
 
@@ -856,23 +861,27 @@ def act_recipients(view: Any, data: Mapping[str, Any]) -> list[str]:
 
 def _way_to_reach(name: str, reach: Mapping[str, list[str]], channel: Any) -> str:
     """The kind of contact detail a message goes by when the draft names none: the only kind the person has that the
-    channel carries; with several, an email kind before the others. Raises when the person has none the channel
-    carries, or several and no email kind among them."""
+    channel carries; with several, an email kind before the others. Raises when it carries none of them, or several and
+    no email kind among them."""
     carried = [k for k in reach if not getattr(channel, "reach_kinds", ()) or k in channel.reach_kinds]
     if len(carried) == 1:
         return carried[0]
     mail = next((k for k in carried if "mail" in k.casefold()), None)
     if mail is not None:
         return mail
-    if not reach:
-        raise StoreError(f"{name} has no way to reach them on file")
     raise StoreError(f"{name} can be reached more than one way and this channel carries none of them: say which")
+
+
+def _unreached(recipients: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The ids of the known people among an act's recipients who have no way to reach them on file."""
+    return [r["person"] for r in recipients if r.get("person") and not r["address"]]
 
 
 def _resolved(tx: Tx, ctx: Any, entries: list[ActRecipientIn], channel: Any = None) -> list[dict[str, Any]]:
     """The recipients as an act keeps them: a person by id with the address their record gives for the way they are
     reached, an address of a known person turned back into that person, anyone else by address and marked as taken from
-    outside text when the assistant or an add-on wrote it."""
+    outside text when the assistant or an add-on wrote it. A person with nothing on file, when no way of reaching them
+    was asked for, is kept with no address: the message is still written, for the person to copy."""
     person_made = ctx.actor == "pm"
     found: list[dict[str, Any]] = []
     for r in entries:
@@ -885,12 +894,17 @@ def _resolved(tx: Tx, ctx: Any, entries: list[ActRecipientIn], channel: Any = No
                 raise StoreError(f"{r.person!r} isn't one known person")
             pid = resolved.person
             reach = reach_lists(tx.get("person", pid).data.get("how_to_reach")) if pid else {}
-            if kind is None:
-                kind = _way_to_reach(ctx.people.name(pid), reach, channel)
-            if not reach.get(kind):
-                raise StoreError(f"{ctx.people.name(pid)} has no {kind} on file")
-            # One of the person's own addresses of that kind may be named; otherwise their first is used.
-            address = next((v for v in reach[kind] if address and v.casefold() == address.casefold()), reach[kind][0])
+            if reach or kind is not None:
+                if kind is None:
+                    kind = _way_to_reach(ctx.people.name(pid), reach, channel)
+                if not reach.get(kind):
+                    raise StoreError(f"{ctx.people.name(pid)} has no {kind} on file")
+                # One of the person's own addresses of that kind may be named; otherwise their first is used.
+                address = next(
+                    (v for v in reach[kind] if address and v.casefold() == address.casefold()), reach[kind][0]
+                )
+            else:
+                address = ""
         else:
             for person in ctx.people.records:
                 held = reach_lists(tx.get("person", person).data.get("how_to_reach"))
@@ -934,14 +948,15 @@ def _made_by(ctx: Any) -> str:
 
 
 def _about(tx: Tx, op: ActDraftOp) -> list[str]:
-    """The records a mailbox act or an event act is about, each checked to be the right kind of record."""
+    """The records a mailbox act or an event act is about, each checked to be the right kind of record. A message or a
+    file is about none: what its writer put there says nothing its words don't, so it is left out."""
     target = op.target
+    if target.kind not in ("mailbox", "calendar"):
+        return []
     kind = "source" if target.kind == "mailbox" else "event"
     for rid in target.about:
         if tx.get(kind, rid) is None:
             raise StoreError(f"{rid} isn't {'a saved message' if kind == 'source' else 'a calendar entry'}")
-    if target.kind not in ("mailbox", "calendar") and target.about:
-        raise StoreError("only a mailbox or calendar act is about saved records")
     return list(dict.fromkeys(target.about))
 
 
@@ -1025,6 +1040,9 @@ def _draft(tx: Tx, op: ActDraftOp, ctx: Any, w: WriteContext) -> list[dict[str, 
         )
     )
     target = op.target
+    recipients = _resolved(tx, ctx, _organizer(tx, op), carries)
+    if _unreached(recipients) and not carries.manual:
+        channel, intended = COPY.name, None  # nothing can carry it to them yet, so the person copies it
     # What the run's packet carried is the engine's to say, copied from its request; the model's answer has no part.
     held_sides = act_sides.state_of_draft(
         tx,
@@ -1043,9 +1061,7 @@ def _draft(tx: Tx, op: ActDraftOp, ctx: Any, w: WriteContext) -> list[dict[str, 
             "target": {
                 "kind": target.kind,
                 "action": target.what,
-                "recipients": _resolved(
-                    tx, ctx, _organizer(tx, op), channel_of(ctx.store.plugins, intended or channel)
-                ),
+                "recipients": recipients,
                 "about": about,
                 "calendar": target.calendar,
                 "when": target.when,
@@ -1143,6 +1159,26 @@ def _changed_recipients(
     return found
 
 
+def _reach_again(tx: Tx, ctx: Any, data: Mapping[str, Any], changes: dict[str, Any]) -> None:
+    """Look again for the address of a recipient the draft holds without one, as part of a change to it. A draft an
+    account is to carry needs each of them: without one it is refused with whose is missing."""
+    target = changes.get("target") or data["target"]
+    if not _unreached(target.get("recipients") or []):
+        return
+    channel = channel_of(ctx.store.plugins, changes.get("channel") or data["channel"])
+    again = []
+    for r in target["recipients"]:
+        if r.get("person") and not r["address"]:
+            (now,) = _resolved(tx, ctx, [ActRecipientIn(person=r["person"], role=r["role"])], channel)
+            r = {**r, "address": now["address"], "kind": now["kind"]}
+        again.append(r)
+    missing = _unreached(again)
+    if missing and channel is not None and not channel.manual:
+        name = ctx.people.name(missing[0])
+        raise StoreError(f"{name} has no address on file: add one on their page, or copy the message")
+    changes["target"] = {**target, "recipients": again}
+
+
 def _edit(tx: Tx, op: ActEditOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
     found = _get(tx, op.id)
     if found.version != op.read_version:
@@ -1202,6 +1238,7 @@ def _edit(tx: Tx, op: ActEditOp, ctx: Any, w: WriteContext) -> list[dict[str, An
                 ),
             ),
         }
+    _reach_again(tx, ctx, found.data, changes)
     if op.parts is not None:
         changed = {**found.data, **changes}
         carried = {**changed, "channel": changed.get("intended_channel") or changed["channel"]}

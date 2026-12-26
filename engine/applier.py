@@ -7523,12 +7523,15 @@ def _apply_op(
             if w.actor != "pm" and not _from_pm(tx, ctx):
                 # The person's own note naming their employer says it; outside content only suggests it.
                 raise NeedsPerson("only you can say which organization a project is the work of")
-            from engine.organizations import adopt_name
+            from engine import organizations
 
-            data["organization"] = _resolve_org(
-                tx, ctx, w, op.organization, sides.side_of_project(tx, ctx.cfg, op.parent) if op.parent else None
-            )
-            adopt_name(tx, data["organization"], data["name"], w)
+            if organizations.same_name(tx, op.organization, data["name"]):
+                data["organization"] = _resolve_org(
+                    tx, ctx, w, op.organization, sides.side_of_project(tx, ctx.cfg, op.parent) if op.parent else None
+                )
+                organizations.adopt_name(tx, data["organization"], data["name"], w)
+            # A project that only names who it is for is not that organization: linked, the two would share one name,
+            # so the employer would be renamed to the project. It is left off, and the organization stays as it is.
         if op.link:
             # An address nothing set up can open is kept as a link that says so; nothing is read from it.
             from engine.projects import source_for_link

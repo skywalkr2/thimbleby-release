@@ -2901,7 +2901,7 @@ One thing the app does outside the workspace on the person's behalf (design 6.12
 | `target.action` | str \| None | `None` | What it does (send, reply, archive, create, answer, write and so on); none for an act made before acts named one, which does the first of its kind's actions. |
 | `target.recipients` | list[ActRecipient] | `[]` | Who a message goes to. |
 | `target.recipients[].person` | str \| None | `None` | The known person it goes to, as an id; none for an address no known person holds. |
-| `target.recipients[].address` | str | required | The address it goes to, as the act resolved it when it was made. |
+| `target.recipients[].address` | str | required | The address it goes to, as the act resolved it when it was made; empty for a known person with none on file, whose message the person copies. |
 | `target.recipients[].kind` | str \| None | `None` | Which way of reaching the person the address is (a key of their `how_to_reach`); the publisher reads that key again from the person's record to see whether the address moved. |
 | `target.recipients[].role` | Literal['to', 'cc'] | `'to'` | to: addressed to them; cc: copied to them. |
 | `target.recipients[].from_text` | bool | `False` | True when the address was taken from text that came from outside, which is called out. |

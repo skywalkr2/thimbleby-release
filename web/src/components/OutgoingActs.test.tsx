@@ -125,6 +125,14 @@ describe("the detail", () => {
     expect(within(await screen.findByRole("complementary")).queryByText(/couldn't be read for/)).toBeNull();
   });
 
+  test("a draft to someone with no address on file says so and offers to add one", async () => {
+    show([actFixture({ channel: "copy", channel_label: "Copy", recipients: [recipient({ person: "PER-9", key: "PER-9", name: "Marco Orrin", address: "" })] })]);
+    const pane = await screen.findByRole("complementary");
+    const line = within(pane).getAllByRole("listitem").find((x) => x.textContent?.startsWith("To: Marco Orrin"));
+    expect(line).toHaveTextContent("no address on file");
+    expect(within(line as HTMLElement).getByRole("link", { name: "Add one address for Marco Orrin" })).toHaveAttribute("href", expect.stringContaining("PER-9"));
+  });
+
   test("a reply to the address its message is from says nothing of another", async () => {
     show([actFixture({ action: "reply" })]);
     const pane = await screen.findByRole("complementary", { name: "Reply to Ana Example" });
