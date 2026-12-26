@@ -190,14 +190,16 @@ def test_a_whole_kind_read_beside_a_busy_thread_stays_near_its_time_alone(conn):
     stop = threading.Event()
     spinner = threading.Thread(target=lambda: [None for _ in iter(stop.is_set, True)], daemon=True)
     spinner.start()
+    took = []
     try:
-        start = time.perf_counter()
-        _rows(conn, sql, ("action",))
-        beside = time.perf_counter() - start
+        for _ in range(3):  # a read that gives way row by row is slow every time; a busy computer isn't
+            start = time.perf_counter()
+            _rows(conn, sql, ("action",))
+            took.append(time.perf_counter() - start)
     finally:
         stop.set()
         spinner.join()
-    assert beside <= 20 * alone + 0.1
+    assert min(took) <= 20 * alone + 0.1
 
 
 def test_the_grouped_and_listed_reads_of_the_store_give_what_the_plain_reads_give(store):

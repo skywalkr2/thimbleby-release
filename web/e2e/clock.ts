@@ -21,6 +21,10 @@ export const weekdayAt = (weekday: number, from: string = daytimeAt): string => 
   return `${new Date(start.getTime() + ahead * 86_400_000).toISOString().slice(0, 10)}T12:00:00Z`;
 };
 
+// - `workdayAt`: for a project whose tests expect what the assistant adds on its own to show at once. A work side holds that
+//   until its next working day, so its server starts at noon UTC of the day of `daytimeAt`, or of the Monday after a weekend.
+export const workdayAt: string = [0, 6].includes(new Date(daytimeAt).getUTCDay()) ? weekdayAt(1) : daytimeAt;
+
 // - `mondayAt`: for a project whose screens read the weekday. Today shows the Monday briefing on its weekly day only (and
 //   the weekly form beside the morning brief on the days after it), so a test of what that briefing holds, or of a side's
 //   filter over it, runs on a Monday: its server always starts at noon UTC of the first Monday on or after `daytimeAt`,

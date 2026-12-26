@@ -24,6 +24,7 @@ from engine.ops import CHANGESET
 from engine.storage import Store, StoreError, WriteContext
 from engine.tasks import task_kind
 from engine.texts import read_text, versions
+from engine.today import zone
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, without_first_go
 from tests.test_many_sides import add_side
@@ -683,7 +684,7 @@ def test_a_double_press_of_send_makes_one_message_and_the_briefing_names_the_one
     with store.transaction() as tx:
         who = {"full_name": "Lena Fictional", "stance": "report_to", "sides": [store.job], **REACH}
         lena = tx.create("person", who, _PM).id
-        week, _ = week_plan.week_bounds(store.plugins.cfg, datetime.now(UTC).date())
+        week, _ = week_plan.week_bounds(store.plugins.cfg, datetime.now(zone(store.plugins.cfg)).date())
         person = store.plugins.cfg.workspace.user.person
         plan = tx.create("week_plan", {"person": person, "week": week.isoformat()}, _PM).id
     recipient = {"person": lena, "kind": "email", "role": "to"}

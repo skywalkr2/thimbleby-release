@@ -56,6 +56,7 @@ test.describe("People and record pages", () => {
     await page.getByRole("button", { name: "Add an email to write to Hattie" }).click();
     await page.getByRole("textbox", { name: /^New email for/ }).fill("hattie.fenn@example.com");
     await page.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Remove hattie.fenn@example.com" })).toBeVisible(LOADED);
     // The card's one Add… menu offers what is still missing.
     await page.getByRole("button", { name: "Add…" }).click();
     await page.getByRole("menuitem", { name: "Phone" }).click();

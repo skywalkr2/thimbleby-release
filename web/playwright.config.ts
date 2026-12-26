@@ -5,7 +5,7 @@ import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
-import { daytimeAt, momentAt, mondayAt, weekdayAt } from "./e2e/clock";
+import { daytimeAt, momentAt, mondayAt, weekdayAt, workdayAt } from "./e2e/clock";
 import { lowSpace } from "./free-space";
 import { namedProjects, projectsOfSpecs, selectServers, startsRun, wholeRefused } from "./playwright.select";
 
@@ -53,7 +53,7 @@ const replyAll = { port: 8729 + offset };
 // What the app says is what happened: a reminder that comes due on an open Today, and forty mails changed at once on a slow channel.
 const trueAnswers = { port: 8731 + offset };
 // Late morning in the workspace's own time zone: at noon UTC its quiet hours still hold a reminder back.
-const afterQuietHoursAt = `${daytimeAt.slice(0, 10)}T16:00:00Z`;
+const afterQuietHoursAt = `${workdayAt.slice(0, 10)}T16:00:00Z`;
 
 // And the delivery tracking journey: its server seeds a delivery with an order number and no tracking number.
 const delivery = { port: 8738 + offset };
@@ -889,8 +889,8 @@ export const allServers = [
     // journey tests the walk, not the default limit's edge (a limit reached is shown by test_first_reading_waits.py and test_silent_stops.py).
     // The real-sized journey reads Today's lines, and the since-yesterday line waits for the person's hours (`steward.hold_outside_hours`),
     // so it runs in the daytime whatever moment the run is pinned to.
-    freshServer(re4, "--mail --small-pages", { COCKPIT__AI__BUDGETS__PER_DAY_USD: "10", COCKPIT__AI__BUDGETS__PER_MONTH_USD: "30", E2E_CLOCK_AT: daytimeAt }),
-    fakeServices(re4, "--accounts 1 --big-mailbox", daytimeAt),
+    freshServer(re4, "--mail --small-pages", { COCKPIT__AI__BUDGETS__PER_DAY_USD: "10", COCKPIT__AI__BUDGETS__PER_MONTH_USD: "30", E2E_CLOCK_AT: workdayAt }),
+    fakeServices(re4, "--accounts 1 --big-mailbox", workdayAt),
     // Two real-sized accounts read a month each: the same limit as above, raised for the same reason.
     freshServer(re5, "--mail --small-pages", { COCKPIT__AI__BUDGETS__PER_DAY_USD: "10", COCKPIT__AI__BUDGETS__PER_MONTH_USD: "30" }),
     fakeServices(re5, `--accounts 2 --big-mailbox --quota-rate 1 --quota-penalty ${QUOTA_PENALTY}`),
