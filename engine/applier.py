@@ -5794,8 +5794,11 @@ def _quoted_in_own_mail(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         return []
     view = ctx.store.read()
     request = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
-    if request is not None and request.data.get("origin") == "pm":
-        return []  # they handed the mail in themselves, so what it quotes is there for the assistant to read
+    # Handed in by them, what it quotes is there to be read. A second try at mail read by itself is the person's
+    # request too, and its source still says it was read by itself (`watched`).
+    by_itself = request is not None and (_source_data(view, request) or {}).get("watched")
+    if request is not None and request.data.get("origin") == "pm" and not by_itself:
+        return []
     parts = _own_mail_parts(view, ctx)
     if parts is None:
         return []
