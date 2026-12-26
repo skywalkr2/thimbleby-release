@@ -2,10 +2,15 @@ import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { localDate } from "../lib/dates";
+import { localDate, setClockZone } from "../lib/dates";
 import { RestartProvider } from "../lib/restart";
 import { fakeApi, renderApp, statusFixture } from "../test-utils";
 import { AssistantLine } from "./AssistantLine";
+
+// The times in these made-up answers are UTC's, and are read here on a person's clock that is UTC's too, whatever zone the computer
+// running the tests is in.
+beforeEach(() => setClockZone("UTC"));
+afterEach(() => setClockZone(null));
 
 const TODAY = localDate(new Date());
 

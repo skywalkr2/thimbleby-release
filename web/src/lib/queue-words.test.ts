@@ -1,5 +1,11 @@
+import { setClockZone } from "./dates";
 import { heldAnswers, heldEffect, heldItem, heldMeta, heldTitle, titleWords } from "./queue-words";
 import sheet from "../wording/en.json";
+
+// The times in these made-up answers are UTC's, and are read here on a person's clock that is UTC's too, whatever zone the computer
+// running the tests is in.
+beforeEach(() => setClockZone("UTC"));
+afterEach(() => setClockZone(null));
 
 // A title is "{kind} from {person} · {topic}" (design 7.14): with no topic it says so, and work the app started says what
 // the work was, never a cut-off sentence and never just "Work <assistant> started".

@@ -3,9 +3,15 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { resetAccountChecks, setAccountCheck } from "../lib/account-checks";
+import { setClockZone } from "../lib/dates";
 import { RestartNotice, RestartProvider } from "../lib/restart";
 import { Refuse, fakeApi, renderApp } from "../test-utils";
 import { AiAccounts } from "./AiAccounts";
+
+// The times in these made-up answers are UTC's, and are read here on a person's clock that is UTC's too, whatever zone the computer
+// running the tests is in.
+beforeEach(() => setClockZone("UTC"));
+afterEach(() => setClockZone(null));
 
 /** The amount the person asked to be asked above. */
 const LIMIT = { key: "ai.budgets.confirm_above_usd", value: 0.1 };
