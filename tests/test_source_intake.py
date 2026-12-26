@@ -339,6 +339,30 @@ def test_while_the_intake_runs_its_results_have_no_lines_and_afterwards_one_line
     assert line.outcome == {"actions_added": 2, "questions": 1, "held": 1}
 
 
+def test_what_waits_for_the_persons_yes_stays_on_the_line_while_more_of_the_source_is_read(env):
+    ws, cfg, store = env
+    read(env)
+    first, second, third = requests_of(store, intake="m")
+    with_changeset(store, first.id, [("action.add", "applied"), ("action.add", "held"), ("glossary.add", "refused")])
+    # The two others still wait to be read: what asks the person shows at once, what was only done or refused doesn't.
+    (reading,) = lines_of(env, "review", "intake_review")
+    assert (reading.kind, reading.outcome, reading.count) == ("intake_review", {"held": 1}, 1)
+    assert [row.kind for row in reading.items] == ["held"] and reading.changesets == []
+    assert [x.key for x in queue(ws, store, cfg, NOW) if x.kind == "intake_review"] == [reading.key]
+    # Older mail lines up after everything was read: the question never leaves for it.
+    for r in (second, third):
+        with store.transaction() as tx:
+            cur = tx.get("request", r.id)
+            tx.update("request", r.id, {"state": "done", "waiting": None}, _TEST, read_version=cur.version)
+    (whole,) = lines_of(env, "intake_review")
+    assert whole.key == reading.key and whole.outcome["held"] == 1 and whole.outcome["actions_added"] == 1
+    with store.transaction() as tx:
+        cur = tx.get("request", third.id)
+        tx.update("request", third.id, {"state": "queued"}, _TEST, read_version=cur.version)
+    (again,) = lines_of(env, "intake_review")
+    assert again.key == reading.key and again.outcome == {"held": 1}
+
+
 def test_the_look_over_line_names_an_inbox_by_its_short_name_never_its_full_address(env):
     ws, cfg, store = env
     cfg.watch.sources[0].label = "pat.writer@example.com"

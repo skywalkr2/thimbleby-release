@@ -69,7 +69,7 @@ export function HandledWork(props: { data: S["HandledWorkView"]; query: string; 
   const limit = data.page_rows + more;
   let shown = 0;
   return (
-    <div className={styles.work} data-handled-work="">
+    <div className={styles.work} data-handled-work="" data-wide-rows="">
       {unread.length > 0 && <Unread rows={unread} />}
       {data.days.map((d) => {
         const rows = d.items.slice(0, Math.max(0, limit - shown));

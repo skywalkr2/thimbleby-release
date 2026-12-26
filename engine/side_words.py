@@ -2,8 +2,10 @@
 
 A note or an Ask on no side reads the whole workspace, so what it writes into a to-do, a question or a fact can hold
 another side's words. Once the item sits on a side, that side's work reads it. Such work is shown the person's own
-words instead: the ones the step quoted from their note, else the note itself. Words the person has written on the item
-since are theirs and are shown as they are, and so is everything on the person's own screens.
+words instead: the ones the step quoted from their note, else a note of one sentence when they said which side the item
+is for. An item that was put on its side without asking them came from a note that may say something of another side
+beside it, in the same sentence too, so of that one only the quote is shown, however short. Words the person has written
+on the item since are theirs and are shown as they are, and so is everything on the person's own screens.
 
 `shown_to` gives the store those words for as long as a packet is being built or searched, so whatever reads a record
 then gets them, an add-on's work included, and nothing that builds a packet has to remember the rule.
@@ -22,6 +24,8 @@ _WORDS: dict[str, tuple[str, dict[str, Any]]] = {
     "question": ("title", {"text": "", "options": [], "matters_for": None, "would_change": None}),
     "fact": ("text", {}),
 }
+#: The fields that file an item under a project, which say its side.
+_PLACED = ("project", "projects")
 #: A quote shorter than this many words says too little on its own, so the note stands in for it.
 _QUOTE_WORDS = 4
 _CHARS = 300
@@ -65,7 +69,9 @@ def _words(view: Any, sides: frozenset[str]) -> dict[tuple[str, str], dict[str, 
             theirs = {f for f, row in last.items() if row["op"] != "undo" and not saw_more(row.get("request"))}
             shown = {f: detail[f] for f in fields if f != line and f not in theirs}
             if line not in theirs:
-                shown[line] = _own_words(view, view.get("request", request_id, include_deleted=True), rows)
+                placed = view.ledger(kind=kind, record_id=record_id, fields=list(_PLACED))
+                request = view.get("request", request_id, include_deleted=True)
+                shown[line] = _own_words(view, request, rows, picked=_picked(placed))
             if shown:
                 found[(kind, record_id)] = shown
     return found
@@ -87,8 +93,17 @@ def _saw_more(view: Any, request: Any, sides: frozenset[str]) -> bool:
     return not held.get("bound") and bool(held.get("unknown") or not set(held.get("sides") or []) <= sides)
 
 
-def _own_words(view: Any, request: Any, rows: list[Mapping[str, Any]]) -> str:
-    """The person's words an item was made from: those its step quoted from their note, else the note, on one line."""
+def _picked(placed: list[Mapping[str, Any]]) -> bool:
+    """Whether the person said which project an item is filed under: the last entry that set it is theirs and not an
+    Undo."""
+    return bool(placed) and placed[-1].get("actor") == "pm" and placed[-1]["op"] != "undo"
+
+
+def _own_words(view: Any, request: Any, rows: list[Mapping[str, Any]], *, picked: bool) -> str:
+    """The person's words an item was made from: those its step quoted from their note, else the note, on one line. The
+    note counts only when it is one sentence and the person said which side the item is for."""
+    from engine.sure import sentences
+
     source = view.get("source", request.data["source"]) if request.data.get("source") else None
     trusted = source is not None and source.data.get("trust") == "trusted"
     theirs = {"note", *([source.id] if trusted else [])}
@@ -96,5 +111,7 @@ def _own_words(view: Any, request: Any, rows: list[Mapping[str, Any]]) -> str:
     quote = " ".join(str(quotes[0].get("quote") or "").split()) if quotes else ""
     note = " ".join(str(request.data.get("note") or "").split()) if request.data.get("origin") == "pm" else ""
     title = " ".join(str(source.data.get("title") or "").split()) if trusted else ""
+    if not picked or len(sentences(str(request.data.get("note") or ""))) > 1:
+        note = title = ""
     words = quote if len(quote.split()) >= _QUOTE_WORDS else note or quote or title or _LEFT_OUT
     return words if len(words) <= _CHARS else words[:_CHARS].rstrip() + "..."

@@ -61,7 +61,7 @@ def test_the_later_dates_of_a_series_changed_from_a_date_on_go_on_in_their_new_r
         assert cal.off() == [] and cal.gone() == set() and told(cal) == [], f"read {read}"
         untouched(cal, promise, "2030-03-26")
     (read_by_the_assistant,) = cal.inputs()  # a promise is due at one of its dates, so the change is read, once
-    assert read_by_the_assistant.startswith(f"{SPLIT_NEW}\n\nNew in Work calendar: Weekly sync")
+    assert read_by_the_assistant.startswith(f"New in Work calendar: Weekly sync\n{SPLIT_NEW}\n\n")
     rooms = places(cal)
     assert rooms["2030-03-05"] == rooms["2030-03-12"] == "Room 1"
     assert {room for day, room in rooms.items() if day >= "2030-03-19"} == {"Room 2"}
@@ -83,13 +83,13 @@ def test_the_assistant_is_told_that_the_dates_of_the_new_series_were_not_called_
     cal.read(calendar_of(weekly("weekly-1", at(5), more=asks), SUPPLIER, FAR), NOW)
     old = weekly("weekly-1", at(5), rule=CUT, more=asks)
     cal.read(calendar_of(old, weekly("weekly-2", at(19), room="Room 2", more=asks), SUPPLIER, FAR), minutes(1))
-    ended, new = sorted(cal.inputs(), key=lambda text: text.startswith(SPLIT_NEW))
-    assert ended.startswith(f"{SPLIT_OLD}\n\nChanged in Work calendar: Weekly sync")
-    assert new.startswith(f"{SPLIT_NEW}\n\nNew in Work calendar: Weekly sync")
-    # A meeting that really is new, or that only ends, is handed in with nothing before it.
+    ended, new = sorted(cal.inputs(), key=lambda text: SPLIT_NEW in text)
+    assert ended.startswith(f"Changed in Work calendar: Weekly sync\n{SPLIT_OLD}\n\n")
+    assert new.startswith(f"New in Work calendar: Weekly sync\n{SPLIT_NEW}\n\n")
+    # A meeting that really is new, or that only ends, is handed in with nothing said of a split.
     other = weekly("weekly-3", at(20), rule="FREQ=WEEKLY;BYDAY=WE", title="Planning", more=asks)
     cal.read(calendar_of(old, weekly("weekly-2", at(19), room="Room 2", more=asks), other, SUPPLIER, FAR), minutes(2))
-    assert any(text.startswith("New in Work calendar: Planning") for text in cal.inputs())
+    assert any(text.startswith("New in Work calendar: Planning\n\n") for text in cal.inputs())
 
 
 def test_a_later_date_the_new_series_does_not_have_comes_off_and_is_told_once(calendar):  # noqa: F811
@@ -121,7 +121,7 @@ def test_a_series_whose_every_date_ahead_went_to_the_new_one_is_not_said_to_be_g
         assert [e.id for e in cal.entries("Weekly sync")] == before and cal.off() == []
         untouched(cal, promise, "2030-03-12")
         (told_of,) = cal.inputs()  # the new series, since a promise is due at it; never that the old one is gone
-        assert told_of.startswith(f"{SPLIT_NEW}\n\nNew in Work calendar: Weekly sync")
+        assert told_of.startswith(f"New in Work calendar: Weekly sync\n{SPLIT_NEW}\n\n")
         assert removal_hold(cal.store.read(), cal.cfg.watch.sources[0]) is None
     assert set(places(cal).values()) == {"Room 2"}
     # The old series is listed nowhere, so each date is on the agenda once.

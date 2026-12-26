@@ -20,6 +20,7 @@ from typing import Any
 from engine import endings, typed_note
 from engine.cleaning import normalize
 from engine.language_words import language_words
+from engine.quoted_words import after
 
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 _CLAUSE = re.compile(r"[,;:]\s|\s+(?:and|but|or|while)\s+")
@@ -40,8 +41,8 @@ class Words:
 
 def following(text: str, quote: str) -> str:
     """The sentence of a text that comes right after a quote in it, or nothing."""
-    before, found, rest = normalize(text).partition(normalize(quote))
-    left = sentences(rest.lstrip(" .!?")) if found else []
+    rest = after(quote, text)
+    left = sentences(rest.lstrip(" .!?")) if rest else []
     return left[0] if left else ""
 
 

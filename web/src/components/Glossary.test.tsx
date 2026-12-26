@@ -45,7 +45,7 @@ function show(entries: Item[], known: string[] = [], extra: Routes = {}, onActed
 
 test("an answer to a question about a word is listed with the word, what it means and that it is the person's own", async () => {
   show([entry()]);
-  const list = await screen.findByRole("list", { name: "Your words" });
+  const list = await screen.findByRole("list", { name: "Words and what they mean" });
   const [row] = within(list).getAllByRole("listitem");
   expect(row).toHaveTextContent("folio");
   expect(row).toHaveTextContent("a page number");
@@ -55,7 +55,7 @@ test("an answer to a question about a word is listed with the word, what it mean
 
 test("with no words there is no list, only the two boxes", async () => {
   show([]);
-  expect(await screen.findByRole("heading", { level: 2, name: "Your words" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { level: 2, name: "Words and what they mean" })).toBeInTheDocument();
   expect(screen.queryByRole("list")).toBeNull();
   expect(screen.getByLabelText("A word")).toBeInTheDocument();
   expect(screen.getByLabelText("What it means")).toBeInTheDocument();
@@ -106,7 +106,7 @@ test("a word already there, in any case, as a word with a meaning or without, is
   const { calls } = show([entry()], ["Acme"]);
   await user.type(await screen.findByLabelText("A word"), "FOLIO");
   expect(screen.getByRole("button", { name: "Add word" })).toBeDisabled();
-  expect(screen.getByText("FOLIO is in your words already.")).toBeInTheDocument();
+  expect(screen.getByText("FOLIO is in the list already.")).toBeInTheDocument();
   await user.clear(screen.getByLabelText("A word"));
   await user.type(screen.getByLabelText("A word"), "acme");
   expect(screen.getByRole("button", { name: "Add word" })).toBeDisabled();

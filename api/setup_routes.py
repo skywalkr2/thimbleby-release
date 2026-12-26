@@ -7,7 +7,7 @@ import logging
 import os
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 
+from api.own_clock import on_their_clock
 from api.pack_routes import entry_in
 from api.schemas import (
     AccountReadinessView,
@@ -167,6 +168,7 @@ from engine.secrets import NotAPlace, checked_reference
 from engine.sign_in_sources import accounts_of
 from engine.state_file import write_whole
 from engine.storage import Store, StoreError
+from engine.today import zone
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
 
@@ -760,7 +762,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             walkthrough=WalkthroughView(**vars(setup.walkthrough(ws, now, steps, reading.state))),
             first_go_waiting=setup.first_go_waiting(store),
             first_go_given=setup.first_go_given(ws, now),
-            reading=ReadingView(**vars(reading)),
+            reading=ReadingView(**on_their_clock(asdict(reading), zone(now))),
             people_by_hand=setup.people_by_hand(steps),
             company_words=sorted(people_suggestions.company_words_of(now)),
             sides_later=setup.sides_later(ws),
@@ -1520,7 +1522,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         """A folder the account doesn't have is refused before anything is saved, said in plain words. The add-on's
         own read is tried once (reading changes nothing); only its answer that there is no such thing refuses, so a
         service that is down or a sign-in to renew never blocks adding a source, and the read says so when it runs."""
-        from datetime import UTC, datetime
+        from datetime import UTC
 
         from engine import watch
         from engine.connectors import ConnectorError
@@ -2005,7 +2007,6 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         from engine.ai.backup_cover import backup_limits as cover_limits
         from engine.ai.catalog import Catalogs
         from engine.secrets import SecretError, describe_secret, resolve_secret
-        from engine.today import zone
 
         ai = current().ai
         states = account_states(ws, store, current(), worker.now())
@@ -2695,7 +2696,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                         name=name,
                         label=p.label,
                         scope=next((d.scope for d in rows if d.scope), None),  # type: ignore[arg-type]
-                        read_at=datetime.fromisoformat(row["read_at"]) if row.get("read_at") else None,
+                        read_at=on_their_clock(row["read_at"], zone(cfg_now)) if row.get("read_at") else None,
                         partial=bool(row.get("partial")),
                         failing=failing,
                         days=[

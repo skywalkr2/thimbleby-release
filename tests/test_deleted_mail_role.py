@@ -37,7 +37,7 @@ def _one(**more):
 
 
 def test_the_version_is_the_one_with_roles():
-    assert PLUGIN_API_VERSION == "0.3.118"
+    assert PLUGIN_API_VERSION == "0.3.119"
 
 
 def test_a_role_is_kept_and_the_old_sent_flag_reads_as_the_sent_role(signing):  # noqa: F811

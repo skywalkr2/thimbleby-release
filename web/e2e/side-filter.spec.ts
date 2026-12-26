@@ -4,6 +4,7 @@
 // for the job and one for the business, and two meetings of the business calendar that clash; /__e2e/sides says what they are called.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
+import { expectPageAndMenuInView, shortenUnderMenu } from "./page-shortens";
 import { pickSide, sideFilter } from "./side-pick";
 
 const LOADED = { timeout: 20_000 };
@@ -206,5 +207,42 @@ test.describe("The side filter changes what the screens show", () => {
     await expect(main.getByText(views.todo).first(), "the second view still shows the shared project").toBeVisible(LOADED);
     await expect(main.getByText(views.only_todo), "the second view hides what only the first holds").toHaveCount(0, LOADED);
     await expect(main.getByText(todos.none).first()).toBeVisible(LOADED);
+  });
+
+  test("a long list that a side makes short leaves the page in the window, with the menu still under its button", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 560 });
+    await go(page, "work/handled");
+    await expect(page.locator("main h1").first()).toBeVisible(LOADED);
+    await expect(page.locator("main [data-skeleton]")).toHaveCount(0, LOADED);
+    const button = page.locator("[data-side-select]").first();
+    const menu = page.getByRole("dialog", { name: "Choose a side" });
+    await shortenUnderMenu(page, button, menu);
+    await expectPageAndMenuInView(page, button, menu);
+    await menu.locator("[data-side-option]").nth(1).click();
+    await expectPageAndMenuInView(page, button, menu);
+    await menu.getByRole("button", { name: "Done" }).click();
+    await expect(menu).toBeHidden();
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  });
+
+  test("a page that grows past the window keeps its width, with scroll bars always drawn", async ({ page, baseURL }) => {
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined;
+    const browser = await page.context().browser()!.browserType().launch({ executablePath, ignoreDefaultArgs: ["--hide-scrollbars"] });
+    try {
+      const own = await browser.newPage({ baseURL, viewport: { width: 1000, height: 5000 } });
+      await own.goto("?token=e2e-token");
+      await expect(sideFilter(own)).toBeVisible(LOADED);
+      const widths = () => own.evaluate(() => [document.querySelector("header")!.getBoundingClientRect().right, document.querySelector("main")!.getBoundingClientRect().right].map(Math.round));
+      await expect.poll(() => own.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
+      const short = await widths();
+      await own.evaluate(() => {
+        document.getElementById("root")!.style.minHeight = "9000px";
+      });
+      await expect.poll(() => own.evaluate(() => document.documentElement.scrollHeight > window.innerHeight)).toBe(true);
+      expect(short[0], "the scroll bar has a width here").toBeLessThan(1000);
+      expect(await widths()).toEqual(short);
+    } finally {
+      await browser.close();
+    }
   });
 });

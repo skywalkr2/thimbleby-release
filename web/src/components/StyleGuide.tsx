@@ -120,7 +120,7 @@ export function StyleGuide() {
             label={t("styleguide.theme")}
             value={theme}
             onChange={setThemeShown}
-            options={(["system", "light", "dark"] as Theme[]).map((id) => ({ value: id, label: t(`user.theme.${id}`) }))}
+            options={(["system", "light", "dark"] as Theme[]).map((id) => ({ value: id, label: t(`settings.option.ui.theme.${id}`) }))}
           />
         }
       />
@@ -347,7 +347,7 @@ export function StyleGuide() {
             groups={[
               { id: "one", entries: [{ id: "a", label: t("styleguide.menu_item"), icon: "check" }, { id: "b", label: t("styleguide.menu_disabled"), disabled: true, reason: t("styleguide.reason") }] },
               { id: "drop", entries: [{ id: "c", label: t("styleguide.menu_danger"), danger: true }] },
-              { id: "two", title: t("user.theme"), selected: "light", entries: [{ id: "light", label: t("user.theme.light"), icon: "sun" }, { id: "dark", label: t("user.theme.dark"), icon: "moon" }] },
+              { id: "two", title: t("settings.key.ui.theme"), selected: "light", entries: [{ id: "light", label: t("settings.option.ui.theme.light"), icon: "sun" }, { id: "dark", label: t("settings.option.ui.theme.dark"), icon: "moon" }] },
             ]}
             trigger={<MenuTriggerButton icon="chevron-down">{t("styleguide.open_menu")}</MenuTriggerButton>}
           />

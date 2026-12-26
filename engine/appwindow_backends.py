@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from engine import brandmark
-from engine.appwindow import AppShell, MenuLine, PageRequest, fit_window, page_request
+from engine.appwindow import APP_REQUESTS, AppShell, MenuLine, PageRequest, fit_window, page_request
 from engine.system_end import MAY_END
 
 #: The size the window prefers, its smallest size, and the share of a screen it may take (see `fit_window`).
@@ -206,6 +206,24 @@ def guard_page_messages(chrome: Any, api: Any, address: Callable[[], str]) -> No
     chrome.on_script_notify = on_script_notify
 
 
+def do_without_answer(cocoa: Any, api: Any, address: Callable[[], str]) -> None:
+    """On the Mac, do what the app's page asks (`APP_REQUESTS`) and send no answer back. `cocoa` is the library's module
+    for the Mac window, whose bridge looks up the function it calls there; `api` and `address` as in
+    `guard_page_messages`. The library answers with a script the app's content policy refuses, and the refusal is an
+    error nothing catches. Any other request goes to the library as before: the starting window's page waits for its
+    answers and gets them."""
+    library = cocoa.js_bridge_call
+
+    def js_bridge_call(window: Any, name: str, params: Any, value_id: str) -> None:
+        if not address() or name not in APP_REQUESTS:
+            library(window, name, params, value_id)
+            return
+        request = PageRequest(name, tuple(params) if isinstance(params, list) else (), True)
+        threading.Thread(target=lambda: _do_request(api, request), name="page-request", daemon=True).start()
+
+    cocoa.js_bridge_call = js_bridge_call
+
+
 def _do_request(api: Any, request: PageRequest) -> None:
     try:
         getattr(api, request.name)(*request.params)
@@ -288,6 +306,12 @@ class WebviewWindow:
                 self.system_quit = quit_asked
             except Exception as error:  # the closing event below then answers a Quit, as "not now"
                 _note(f"the system's quit can't be answered later ({type(error).__name__})")
+            try:
+                from webview.platforms import cocoa
+
+                do_without_answer(cocoa, api, lambda: self.address)
+            except Exception as error:  # the page's requests are then answered as the library does it
+                _note(f"the page's requests can't be done without an answer ({type(error).__name__})")
         fit = fit_window(primary_screen() or WINDOW_SIZE, WINDOW_SIZE, WINDOW_MINIMUM, WINDOW_SCREEN_SHARE)
         self.window = webview.create_window(
             title,

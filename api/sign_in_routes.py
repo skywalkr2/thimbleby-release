@@ -28,12 +28,13 @@ from api.schemas import (
 from api.scoped import read_scoped, waits_outside
 from engine import act_accounts, audit
 from engine import sign_in as flow
-from engine.config import Config, load_config
+from engine.config import Config, ConfigError, load_config
 from engine.connectors import ConnectorError
 from engine.legacy_names import private_dir
 from engine.route_words import refusal_words, said
+from engine.settings import SettingsError
 from engine.sides import word
-from engine.sign_in_sources import not_read, refused_accounts, start_sources
+from engine.sign_in_sources import not_read, refused_accounts, sign_in_of, start_sources
 from engine.storage import Store
 from engine.worker import Worker
 from engine.workspace import Workspace
@@ -94,7 +95,10 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         refused = {
             flow.account_key(src.account)
             for src in cfg.watch.sources
-            if src.account and src.connector.split("/", 1)[0] == s.plugin and src.id in refused_ids
+            if src.account
+            and src.id in refused_ids
+            and src.connector.split("/", 1)[0] == s.plugin
+            and getattr(sign_in_of(ws, store, src), "name", s.name) == s.name
         }
         return SignInView(
             can_act=bool(s.acting_scopes),
@@ -194,13 +198,18 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
 
     @r.post("/sign-ins/{name:path}/start")
     def start(
-        name: str, acting: bool = False, account: str | None = None, away_from_app: bool = False
+        name: str,
+        acting: bool = False,
+        account: str | None = None,
+        away_from_app: bool = False,
+        turn_on: bool = False,
     ) -> SignInStarted:
         """The address of the service's sign-in page. With `acting` it asks for the acting access as well as reading
         (the person turned acting on for the account); without it, reading only. With `account` (an address), the
         sign-in is for that account: if the service answers with another address, nothing is kept. With
         `away_from_app`, the page opens in the person's own browser: the answer carries a ticket to ask for the outcome
-        with, and the browser is told only how it went."""
+        with, and the browser is told only how it went. With `turn_on` beside `acting`, acting is switched on for the
+        account that comes back, once it is known and the access was given; one already signed in keeps its choice."""
         s = find(name)
         if acting and not s.acting_scopes:
             raise HTTPException(status_code=409, detail=said("routes.label_has_no_acting_access_to_ask", label=s.label))
@@ -212,7 +221,12 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
             )
         try:
             url = flow.start(
-                s, host.sign_in_app(s, ws.root)[0] or "", flow.redirect_uri(cfg.server), acting=acting, expected=account
+                s,
+                host.sign_in_app(s, ws.root)[0] or "",
+                flow.redirect_uri(cfg.server),
+                acting=acting,
+                expected=account,
+                turn_on=turn_on,
             )
         except flow.SignInError as err:
             raise HTTPException(status_code=409, detail=refusal_words(err)) from None
@@ -304,6 +318,8 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
             address=got.get("address"),
             expected=got.get("expected"),
             again=got.get("again"),
+            acting=got.get("acting"),
+            lacks=got.get("lacks", "").split(),
         )
         outcomes[ticket] = (time.monotonic(), result)
         key = "sign_in.away.done" if result.outcome == "done" else "sign_in.away.not_done"
@@ -324,6 +340,34 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
             f'<body><p><a href="{target}">Back to the app</a></p></body></html>'
         )
         return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+    def switch_acting(s: flow.SignIn, address: str, on: bool) -> bool:
+        """Switch acting on for an account that has just been signed in, as its box in Settings does, or off for one
+        that was signed out. Returns whether it stands as asked."""
+        from engine import settings as config_screens
+
+        account = act_accounts.account_id(s.name, address)
+        for _ in range(3):  # a save made at the same moment moves the settings on: look again, then save
+            read = config_screens.fingerprint(ws.config_dir)
+            now_cfg = load_config(ws.config_dir, env=dict(os.environ))
+            if act_accounts.acting_on(now_cfg, account) == on:
+                return True
+            others = [a for a in now_cfg.watch.acting if not act_accounts.same(account, a)]
+            try:
+                config_screens.save(
+                    ws,
+                    cfg,
+                    store,
+                    changes={"watch.acting": [*others, account] if on else others},
+                    reset=[],
+                    read_fingerprint=read,
+                    env=dict(os.environ),
+                )
+            except config_screens.SettingsConflict:
+                continue
+            worker.apply_live()
+            return True
+        return False
 
     @r.get("/sign-ins/callback", include_in_schema=False)
     @waits_outside
@@ -351,6 +395,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
 
         web = WebClient(list(host.manifests[s.plugin].requires.network))
         expected = flow.pending_expected(state)
+        turn_on = flow.pending_turn_on(state)
         try:
             client_id, client_secret, _ = host.sign_in_app(s, ws.root)
             done, tokens = flow.finish(state, code, web, client_id or "", client_secret)
@@ -387,7 +432,23 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         # Every source of this account is read at once, signing in again included.
         worker.read_account_soon(done, address)
         again = f"&again={quote(address[:200])}" if refreshed and address else ""
-        return back(f"sign_in=done&name={quote(s.name)}{again}")
+        allowed = flow.allowed_scopes(done, tokens)
+        lacks = flow.missing(done, allowed)
+        choice = ""
+        if turn_on and refreshed:
+            choice = "&acting=as_before"
+        elif turn_on:
+            not_given = flow.missing_acting(done, allowed)
+            lacks = [*lacks, *not_given]
+            on = False
+            if address and not not_given:
+                try:
+                    on = switch_acting(done, address, True)
+                except (SettingsError, ConfigError, OSError) as err:  # the sign-in stands; Settings has the same switch
+                    log.warning("Couldn't switch acting on for %s: %s", done.name, err)
+            choice = "&acting=on" if on else "&acting=off"
+        named = f"&lacks={quote(' '.join(lacks))}" if lacks else ""
+        return back(f"sign_in=done&name={quote(s.name)}{again}{choice}{named}")
 
     @r.delete("/sign-ins/{name:path}")
     @waits_outside
@@ -410,6 +471,12 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
             finally:
                 web.close()
         for a in accounts:
+            if a.address:
+                # Signing in to it later starts as setup says it does: it only reads until the person says otherwise.
+                try:
+                    switch_acting(s, a.address, False)
+                except (SettingsError, ConfigError, OSError) as err:
+                    log.warning("Couldn't switch acting off for %s: %s", s.name, err)
             if flow.forget(keys(s.plugin), s, a.key):
                 detail = "The service was told to withdraw the access." if withdrawn_all.get(a.key) else None
                 audit.record(

@@ -64,7 +64,7 @@ test.describe.serial("journey: a first evening", () => {
     await expect(fullName).not.toBeFocused();
     await fullName.click();
     await page.keyboard.type(me);
-    await expect(main.getByLabel("Name at the top of the menu")).toHaveCount(0);
+    await expect(main.getByLabel("Name in the menu behind your initials")).toHaveCount(0);
     await expect(main.getByLabel("Your assistant's name")).toHaveCount(0);
     await expect(main.getByRole("radio")).toHaveCount(0);
     const zone = main.getByRole("combobox", { name: "Your time zone" });
@@ -259,7 +259,7 @@ test.describe.serial("journey: a first evening", () => {
 
     // Nothing on the Knowledge page says a word is not known yet.
     await openView(page, "Knowledge");
-    await expect(page.getByRole("heading", { level: 2, name: "Your words" })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByRole("heading", { level: 2, name: "Words and what they mean" })).toBeVisible({ timeout: 60_000 });
     await expect(page.getByText(/not known yet/i)).toHaveCount(0);
 
     expect(restarts()).toBe(1);

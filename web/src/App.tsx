@@ -13,6 +13,7 @@ import { ReadyMark } from "./lib/ready";
 import { applyBrand } from "./lib/theme";
 import { showNewLines } from "./lib/queue-hold";
 import { backUndoes, useBackCloses } from "./lib/back-closes";
+import { useKeepsPageInView } from "./lib/page-foot";
 import { usePaneEscape } from "./lib/pane-escape";
 import { moved, settle, trackPlace } from "./lib/origin-place";
 import { onRevealNote, preferControl, reveal, revealOrKeep } from "./lib/reveal";
@@ -42,7 +43,7 @@ import { FollowUps } from "./components/FollowUps";
 import { HandIn } from "./components/HandIn";
 import { usePagePaste, type PastedThing } from "./lib/paste";
 import { onPasteIt, type PasteIt } from "./lib/paste-it";
-import { onHandInRequest } from "./lib/open-hand-in";
+import { onHandInRequest, type HandInAbout } from "./lib/open-hand-in";
 import { NotAvailable } from "./components/NotAvailable";
 import { NotFound } from "./ui/NotFound";
 import { MissedOneProvider } from "./components/MissedOne";
@@ -150,8 +151,16 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
       }),
     [],
   );
-  // An empty page that says how things get there starts it: Hand in opens.
-  useEffect(() => onHandInRequest(() => setHandIn(true)), []);
+  // An empty page that says how things get there starts it: Hand in opens, on the project the page is about when it names one.
+  const [handInAbout, setHandInAbout] = useState<HandInAbout | null>(null);
+  useEffect(
+    () =>
+      onHandInRequest((about) => {
+        setHandInAbout(about);
+        setHandIn(true);
+      }),
+    [],
+  );
   // A paste outside any field: Hand in opens on it, with the words as a source and any files staged.
   const [pagePaste, setPagePaste] = useState<PastedThing | null>(null);
   usePagePaste((pasted) => {
@@ -336,6 +345,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
   const say = useRef<(key: string) => void>(() => undefined);
   say.current = (key) => push({ message: t(key) });
   useEffect(() => trackPlace(() => viewNow.current), []);
+  useKeepsPageInView();
   useEffect(() => {
     if (first.current) {
       first.current = false;
@@ -666,10 +676,12 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
           <HandIn
             preset={pasteIt}
             paste={pagePaste}
+            about={handInAbout}
             onClose={() => {
               setHandIn(false);
               setPasteIt(null);
               setPagePaste(null);
+              setHandInAbout(null);
             }}
           />
         )}
@@ -740,10 +752,12 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
           <HandIn
             preset={pasteIt}
             paste={pagePaste}
+            about={handInAbout}
             onClose={() => {
               setHandIn(false);
               setPasteIt(null);
               setPagePaste(null);
+              setHandInAbout(null);
             }}
           />
         )}

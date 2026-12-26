@@ -150,6 +150,7 @@ class _Pending:
     started: float
     acting: bool = False
     expected: str | None = None
+    turn_on: bool = False
 
 
 _PENDING: dict[str, _Pending] = {}
@@ -184,11 +185,13 @@ def start(
     now: float | None = None,
     acting: bool = False,
     expected: str | None = None,
+    turn_on: bool = False,
 ) -> str:
     """The address of the service's sign-in page for this sign-in; the answer comes back to `redirect`. With `acting`
     it asks for the sign-in's acting scopes as well as its reading ones (the person turned acting on); never
     otherwise. With `expected`, the address of the account being signed in again: the answer is checked against it
-    (see `pending_expected` and `same_account`)."""
+    (see `pending_expected` and `same_account`). With `turn_on` beside `acting`, the person asked for acting before the
+    account was known: it is switched on when they come back (see `pending_turn_on`)."""
     if not client_id:
         raise SignInError(f"{sign_in.label} needs an app registration first: paste one on its Sign-ins row")
     now = time.time() if now is None else now
@@ -199,7 +202,13 @@ def start(
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     asked = (*sign_in.scopes, *(sign_in.acting_scopes if acting else ()))
     _PENDING[state] = _Pending(
-        sign_in, verifier, redirect, now, bool(acting and sign_in.acting_scopes), (expected or "").strip() or None
+        sign_in,
+        verifier,
+        redirect,
+        now,
+        bool(acting and sign_in.acting_scopes),
+        (expected or "").strip() or None,
+        bool(turn_on and acting and sign_in.acting_scopes),
     )
     query = {
         **sign_in.params,
@@ -244,6 +253,12 @@ def pending_expected(state: str) -> str | None:
     """The address of the account a started sign-in is for, when it was started to sign in again to one account."""
     pending = _PENDING.get(state)
     return pending.expected if pending else None
+
+
+def pending_turn_on(state: str) -> bool:
+    """Whether acting is to be switched on for the account a started sign-in comes back with."""
+    pending = _PENDING.get(state)
+    return pending is not None and pending.turn_on
 
 
 def same_account(address: str, expected: str) -> bool:
@@ -644,14 +659,19 @@ def _is_granted(scope: str, allowed: set[str]) -> bool:
     )
 
 
+#: The standard scope that asks for a sign-in that can be renewed. It reads nothing, and a service that gives it need
+#: not name it among what it gave, so it is never said to be missing.
+_RENEWS = "offline_access"
+
+
 def missing(sign_in: SignIn, allowed: set[str]) -> list[str]:
     """Scopes asked for and not granted."""
-    return [s for s in sign_in.scopes if not _is_granted(s, allowed)]
+    return [s for s in sign_in.scopes if s != _RENEWS and not _is_granted(s, allowed)]
 
 
 def missing_acting(sign_in: SignIn, allowed: set[str]) -> list[str]:
     """Acting scopes asked for and not granted, by the same reading as `missing`."""
-    return [s for s in sign_in.acting_scopes if not _is_granted(s, allowed)]
+    return [s for s in sign_in.acting_scopes if s != _RENEWS and not _is_granted(s, allowed)]
 
 
 def revoke(web: Any, sign_in: SignIn, tokens: dict[str, Any] | None, client_id: str | None) -> bool:

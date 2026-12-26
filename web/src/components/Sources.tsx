@@ -20,7 +20,7 @@ import { serverFromAddress } from "../lib/mail-server";
 import { formValues, labelOf, nest, prefill, valueAt, type Draft, type Item } from "../lib/settings";
 import { useSettingWordsFromCache } from "../lib/setting-words";
 import { freshSettings, inOrder, useAfterSave, useFreshFingerprint } from "../lib/settings-save";
-import { signInNeed } from "../lib/connections";
+import { signInNeed, signInOf } from "../lib/connections";
 import { useSides } from "../lib/sides";
 import { useToasts } from "../lib/toasts";
 import { settingsView, viewHref } from "../lib/views";
@@ -420,7 +420,7 @@ export function Sources(props: {
                     alert={announce?.has(source.id) ?? false}
                     kinds={kinds.data}
                     kindsFailed={kinds.isError}
-                    signedOutOf={signedOutOf(source.connector, signIns.data)}
+                    signedOutOf={signedOutOf(source, signIns.data)}
                     onOpenAddons={props.onOpenAddons}
                     changing={form?.type === "change" && form.id === source.id}
                     onChange={() => setForm({ type: "change", id: source.id })}
@@ -464,12 +464,12 @@ function PrivacyText(props: { source: Source }) {
   );
 }
 
-/** The label of the sign-in a source reads through when every sign-in of its add-on is signed out, else none. */
-export function signedOutOf(connector: string, signIns: S["SignInView"][] | undefined): string | null {
-  const addon = addonOfConnector(connector);
-  if (!addon || !signIns) return null;
-  const mine = signIns.filter((s) => addonOfSignIn(s.name) === addon);
-  return mine.length > 0 && mine.every((s) => s.status !== "signed_in") ? mine[0].label : null;
+/** The label of the sign-in a source reads through when nobody is signed in to it, else none. */
+export function signedOutOf(source: Pick<Source, "connector" | "account" | "sign_in">, signIns: S["SignInView"][] | undefined): string | null {
+  const mine = signInOf(source, signIns);
+  // A source whose sign-in isn't named could read through any of its add-on's: signed out only when all of them are.
+  const could = source.sign_in ? [mine] : (signIns ?? []).filter((s) => addonOfSignIn(s.name) === addonOfConnector(source.connector));
+  return mine && could.every((s) => s?.status !== "signed_in") ? mine.label : null;
 }
 
 /** What kind of part of an account a connection is: its inbox, the mail the person sent, or a calendar; none for a place that is

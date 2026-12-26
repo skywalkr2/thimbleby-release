@@ -211,15 +211,15 @@ test("the person's initials open the user menu, where theme and density are save
   // Theme and spacing are two compact segmented controls under the items, never a column of radio items.
   expect(screen.queryByRole("menuitemradio")).toBeNull();
   const theme = screen.getByRole("radiogroup", { name: "Theme" });
-  expect(within(theme).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Day", "Night", "Auto"]);
-  expect(within(screen.getByRole("radiogroup", { name: "Spacing" })).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Comfortable", "Compact"]);
-  expect(within(theme).getByRole("radio", { name: "Auto" })).toBeChecked();
-  await user.click(within(theme).getByRole("radio", { name: "Night" }));
+  expect(within(theme).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Light", "Dark", "Match the computer"]);
+  expect(within(screen.getByRole("radiogroup", { name: "Row height" })).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Roomy", "Compact"]);
+  expect(within(theme).getByRole("radio", { name: "Match the computer" })).toBeChecked();
+  await user.click(within(theme).getByRole("radio", { name: "Dark" }));
   expect(document.documentElement).toHaveAttribute("data-theme", "dark");
   expect(window.localStorage.getItem("cockpit:theme")).toBe("dark");
   // The choice acts at once and the menu stays open for the next one.
-  expect(within(screen.getByRole("radiogroup", { name: "Theme" })).getByRole("radio", { name: "Night" })).toBeChecked();
-  await user.click(within(screen.getByRole("radiogroup", { name: "Spacing" })).getByRole("radio", { name: "Compact" }));
+  expect(within(screen.getByRole("radiogroup", { name: "Theme" })).getByRole("radio", { name: "Dark" })).toBeChecked();
+  await user.click(within(screen.getByRole("radiogroup", { name: "Row height" })).getByRole("radio", { name: "Compact" }));
   expect(document.documentElement).toHaveAttribute("data-density", "compact");
   expect(window.localStorage.getItem("cockpit:density")).toBe("compact");
 });
@@ -375,7 +375,7 @@ test("the header has no Quick links button: the links are the first group of the
   // The person and Settings lead, then the links under their own title, then the figures and the appearance choices.
   const groups = screen.getAllByRole("group").map((g) => g.getAttribute("aria-label"));
   expect(groups.slice(0, 3)).toEqual(["Casey Example · Example Workspace", "Quick links", "Helper's accuracy and costs"]);
-  expect(screen.getAllByRole("radiogroup").map((g) => g.getAttribute("aria-label"))).toEqual(["Theme", "Spacing"]);
+  expect(screen.getAllByRole("radiogroup").map((g) => g.getAttribute("aria-label"))).toEqual(["Theme", "Row height"]);
 });
 
 test("the person's menu leads with their name and the workspace's, then Settings, and the button is named after them, not after what is in the menu", async () => {
@@ -512,4 +512,13 @@ test("the user guide is the first entry of Help and opens the guide, free, with 
   await user.click(screen.getByRole("button", { name: "Help" }));
   await user.click(screen.getAllByRole("menuitem")[0]);
   await waitFor(() => expect(window.location.hash).toBe("#guide"));
+});
+
+test("the workspace's name shows where its setting says: the heading of the menu behind the initials and the logo's hover text (S-2736)", async () => {
+  const user = userEvent.setup();
+  show();
+  await user.click(await screen.findByRole("button", { name: "Menu for Casey Example" }));
+  const name = document.querySelector("header a[title]")?.getAttribute("title") ?? "";
+  expect(name).not.toBe("");
+  expect(screen.getByRole("menu")).toHaveTextContent(`Casey Example · ${name}`);
 });

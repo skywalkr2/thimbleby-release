@@ -5,7 +5,7 @@
 // page with nothing in any part says so in one line. Who reads it is one plain line, never a part of its own.
 import { useQuery } from "@tanstack/react-query";
 import { useAct } from "../lib/act";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { monthDay } from "../lib/dates";
 import { useLoadFailure } from "../lib/load-failure";
@@ -13,6 +13,9 @@ import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { useAccountNames } from "../lib/account-names";
 import { isHostName } from "../lib/ai-accounts";
+import { requestHandInAbout } from "../lib/open-hand-in";
+import { Actions } from "../ui/Actions";
+import { Button } from "../ui/Button";
 import { LoadFailed } from "../ui/LoadFailed";
 import { Pill } from "../ui/Pill";
 import { Row } from "../ui/Row";
@@ -193,6 +196,33 @@ function Unknown(props: { rows: S["KnowsUnknown"][] }) {
   );
 }
 
+/** Two ways to tell the assistant about a project it has nothing on yet: words, or a file. Each opens Hand in on this project. */
+function TellIt(props: { project: string; name: string }) {
+  const { t } = useWords();
+  const file = useRef<HTMLInputElement>(null);
+  const about = { project: props.project, name: props.name };
+  return (
+    <Actions data-knows-tell="">
+      <Button onClick={() => requestHandInAbout(about)}>{t("knows.tell.write")}</Button>
+      <Button icon="upload" onClick={() => file.current?.click()}>
+        {t("knows.tell.file")}
+      </Button>
+      <input
+        ref={file}
+        hidden
+        type="file"
+        multiple
+        aria-label={t("knows.tell.file")}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          event.target.value = "";
+          if (files.length > 0) requestHandInAbout({ ...about, files });
+        }}
+      />
+    </Actions>
+  );
+}
+
 /** `plain` is for Personal when the person has no side beside it: the parts about who answers what, the terms used and what
  * is still unknown are left out. A part with nothing in it is never shown. */
 export function ProjectKnows(props: { id: string; plain?: boolean }) {
@@ -214,6 +244,8 @@ export function ProjectKnows(props: { id: string; plain?: boolean }) {
           <Reading reading={data.reading} area={data.area} />
           {data.area && (data.reading.choices ?? []).length > 0 && <Readers project={props.id} name={data.name} choices={data.reading.choices ?? []} />}
           {nothing && <p className="hint">{t("knows.nothing_yet")}</p>}
+          {/* Terms and who answers what can come from the whole workspace, so they don't say that anything was told about this one. */}
+          {data.sources.length + data.facts.length === 0 && <TellIt project={props.id} name={data.name} />}
           <Sources rows={data.sources} />
           <Facts rows={data.facts} />
           {!props.plain && (

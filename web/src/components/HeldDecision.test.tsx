@@ -40,7 +40,7 @@ test("a held decision of every kind is one decision: what yes does, then its ans
   fakeApi({ "GET changes": () => [] });
   for (const held of KINDS) {
     const view = renderApp(<HeldDetail line={{ changeset: "CS-1", op: 0, request: "REQ-1", title: null, waiting: "waits", held }} />);
-    await screen.findByText("If you say yes");
+    await screen.findByText(/^Yes: /);
     const region = document.querySelector<HTMLElement>("[data-held-decision]")!;
     expect(region, held.ask).toBeTruthy();
     const effect = region.querySelector("[data-effect]");
@@ -120,7 +120,7 @@ test("Keep, Correct, Create draft and an exact approval each say what they did o
       <Approve />
     </>,
   );
-  await screen.findAllByText("If you say yes");
+  await screen.findAllByText(/^Yes: /);
   // One receipt shows at a time (the newest replaces the one before it): each answer's own words, exactly once, none repeated.
   const toast = () => [...document.querySelectorAll("[data-toast]")].map((e) => e.textContent ?? "");
   const seen: string[] = [];
@@ -155,17 +155,17 @@ test("the same proposal made by four messages is one decision with every message
     quotes: ["that one is done", "the proofs went out", "Ana sent them"],
   };
   renderApp(<HeldDetail line={{ changeset: "CS-1", op: 0, request: "REQ-1", title: null, waiting: "waits", held, copies: 4 }} />);
-  await screen.findByText("If you say yes");
+  await screen.findByText(/^Yes: /);
   const region = document.querySelector<HTMLElement>("[data-held-decision]")!;
   for (const words of ["that one is done", "the proofs went out", "Ana sent them"]) expect(region).toHaveTextContent(`\u201c${words}\u201d`);
-  expect(region.querySelector("[data-copies]")).toHaveTextContent("4 messages, the same proposal each time. Your one answer applies to all of them.");
+  expect(region.querySelector("[data-copies]")).toHaveTextContent("Made by 4 messages, the same each time. Your one answer applies to all of them.");
   expect(document.querySelectorAll("[data-held-decision]")).toHaveLength(1);
 });
 
 test("a proposal made once says nothing about copies", async () => {
   fakeApi({ "GET changes": () => [] });
   renderApp(<HeldDetail line={{ changeset: "CS-1", op: 0, request: "REQ-1", title: null, waiting: "waits", held: { ask: "close", item: "Send the proofs", quote: "done" }, copies: 1 }} />);
-  await screen.findByText("If you say yes");
+  await screen.findByText(/^Yes: /);
   expect(document.querySelector("[data-copies]")).toBeNull();
 });
 

@@ -286,13 +286,15 @@ def release_served(store: Store, cfg: Any) -> int:
 
 def release_account(store: Store, accounts: Collection[str]) -> int:
     """Let the requests that wait on these accounts (at a usage limit, or held for a refused key or a lock-down check,
-    and now answering) try again at once, with nothing counted against them. Returns how many were let go."""
+    and now answering) try again at once, with nothing counted against them: one that waits on several goes when any of
+    them does. Returns how many were let go."""
     ctx = WriteContext(actor="engine", trust="trusted", op="worker.release")
     released = 0
     with store.transaction() as tx:
         for r in tx.requests_unfinished():
             cause = r.data.get("cause") or {}
-            if r.data["state"] == "queued" and cause.get("kind") == "paused" and cause.get("account") in accounts:
+            waits_on = {cause.get("account"), *(cause.get("accounts") or [])}
+            if r.data["state"] == "queued" and cause.get("kind") == "paused" and waits_on & set(accounts):
                 tx.update(
                     "request",
                     r.id,
@@ -2080,7 +2082,7 @@ class Worker:
         """Once a day, give what still waits for an OK its end (`engine.settle_learned`): records loaded from a file
         an earlier version wrote can hold some. Returns the change made, if any."""
         from engine import secrets_sweep
-        from engine.settle_learned import settle
+        from engine.settle_learned import settle, settle_words
 
         now = self.now()
         if self._swept_on == now.date():
@@ -2090,6 +2092,7 @@ class Worker:
         if new_terms.clear_old_entries(self.store, self.cfg) is not None:
             self.events.wrote()
         settled = settle(self.store, self.cfg, now)
+        settled = settle_words(self.store, self.cfg, now) or settled
         # Questions an earlier version left open about to-dos that had ended.
         ended = ended_questions.settle_standing(self.store, self.cfg)
         # Passwords and codes an earlier version learned from outside: looked for once in a run of the app.

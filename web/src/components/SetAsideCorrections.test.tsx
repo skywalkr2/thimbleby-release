@@ -48,7 +48,11 @@ function today(extra: Routes = {}, setAside = 6, more: Partial<S["ArrivedView"]>
   return { calls, onView };
 }
 
-const column = (name: string) => screen.findByRole("region", { name });
+/** A card of Today by its name, once what it asks has answered (it stands in its place while it loads). */
+const column = async (name: string) => {
+  await waitFor(() => expect(screen.getByRole("region", { name }).querySelector("[data-skeleton]")).toBeNull());
+  return screen.getByRole("region", { name });
+};
 const body = (calls: ReturnType<typeof fakeApi>, route: string) => calls.find((c) => c.route === route)?.body;
 
 test("Came in carries no count of what was set aside, whatever it is: Today lists only what the person does", async () => {

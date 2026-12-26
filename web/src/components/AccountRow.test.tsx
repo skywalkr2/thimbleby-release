@@ -77,3 +77,25 @@ test("an account with everything granted has no such line and no button", async 
   expect(screen.queryByText("Sending needs you to sign in again.")).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
 });
+
+test("with two services in one add-on, the second's expired account opens the second sign-in, its address held at both (S-1430)", async () => {
+  const user = userEvent.setup();
+  const [first] = signIns([]);
+  const expired = { key: "k", address: ADDRESS, status: "expired" as const, missing: [], acting: false, acting_missing: [] };
+  const calls = fakeApi({
+    "GET sign-ins": () => [first, { ...first, name: "demo/second", label: "The second service", status: "expired", accounts: [expired] }],
+    "POST sign-ins/demo/service/start": () => ({ url: "about:blank#first" }),
+    "POST sign-ins/demo/second/start": () => ({ url: "about:blank#second" }),
+  });
+  const part = (id: string, connector: string, signIn: string, state: string) => ({ ...account.sources[0], id, connector, sign_in: signIn, account_state: state }) as AccountState["sources"][number];
+  renderApp(
+    <ul>
+      <AccountRow
+        account={{ ...account, need: "again", tone: "danger", sources: [part("inbox", "demo/mail", "demo/service", "signed_in"), part("other", "demo/other", "demo/second", "expired")] }}
+      />
+    </ul>,
+  );
+  await user.click(await screen.findByRole("button", { name: `Sign in again as ${ADDRESS}` }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST sign-ins/demo/second/start?account=pat%40example.com")).toBe(true));
+  expect(calls.some((c) => c.route.startsWith("POST sign-ins/demo/service/start"))).toBe(false);
+});

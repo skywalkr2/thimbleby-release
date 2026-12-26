@@ -9,6 +9,9 @@
   font-family: var(--font-ui); font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-semibold); white-space: nowrap;
   min-width: 0; /* every segment is as wide as the widest, so the chosen one fills its own share of the track, and a long name is cut with an ellipsis rather than making the control wider than the window */
 }
+/* In a menu or a phone's sheet: each segment takes its own name's width, with the narrower padding a 320px window needs. */
+.track[data-own-widths] { grid-auto-columns: minmax(0, auto); }
+.track[data-own-widths] .segment { padding: 0 var(--space-2); }
 .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .count { margin-left: var(--space-2); padding: 0 var(--space-2); border-radius: var(--radius-full); background: var(--surface-sunk); font-size: var(--text-xs); line-height: var(--lh-xs); font-variant-numeric: tabular-nums; }
 .segment:hover { color: var(--text); background: var(--surface-sunk); }

@@ -126,9 +126,12 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
             raise HTTPException(status_code=409, detail=CONFLICT_WORDS)
         return found
 
-    def act(found: Any, op: dict[str, Any], summary: str, kind: str) -> Applied:
+    def act(
+        found: Any, op: dict[str, Any], summary: str, kind: str, first: list[dict[str, Any]] | None = None
+    ) -> Applied:
+        """One change with one Undo: what has to go `first`, then the op itself."""
         try:
-            changeset = apply_as_person(store, cfg, [op], summary)
+            changeset = apply_as_person(store, cfg, [*(first or []), op], summary)
         except (StoreError, ValueError) as err:
             raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         signal(store, kind, [found.id])
@@ -240,7 +243,14 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
             fields = knowledge.reuse_fields(found, person, store.clock())
         except StoreError as err:
             raise HTTPException(status_code=409, detail=refusal_words(err)) from None
-        return act(found, edit(found, fields), titled("used_again", found), "kept")
+        # One word has one meaning: what is in use for it makes way for the one the person chose.
+        other = proposals.duplicate_of(store.read(), found.kind, found.data, own_id=found.id, cfg=cfg)
+        first = (
+            [{"op": "knowledge.retire", "id": other.id}]
+            if found.kind == "glossary_entry" and other is not None and other.data["status"] == "active"
+            else []
+        )
+        return act(found, edit(found, fields), titled("used_again", found), "kept", first)
 
     @r.post("/knowledge/{entry_id}/retire")
     def retire(entry_id: str, body: ReadVersion) -> Applied:

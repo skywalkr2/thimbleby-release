@@ -22,6 +22,7 @@ from engine.language_words import language_words, shipped
 from engine.mail_addresses import one, split
 from engine.origin import marked_words, name_from_outside
 from engine.replies_owed import Address
+from engine.reply_split import handed_in
 from engine.scan_limits import SCAN_MAX_CHARS, scanned
 from engine.storage import Store, frozen
 
@@ -96,11 +97,11 @@ _PEOPLE_HEADERS = ("from", "to", "cc")
 
 def header_entries(text: str) -> list[str]:
     """The people named in a message's leading header block (From, To and Cc lines, with their folded continuation
-    lines), each as written: a name, an address, or `Name <address>`. The block ends at the first blank line, so
-    quoted headers further down are not read."""
+    lines), each as written: a name, an address, or `Name <address>`. The line a watcher puts in front of a message is
+    not part of it. The block ends at the first blank line, so quoted headers further down are not read."""
     values: dict[str, list[str]] = {}
     current: str | None = None
-    for line in text.lstrip("\n").splitlines():
+    for line in handed_in(text).lstrip("\n").splitlines():
         if not line.strip():
             break
         if line[0] in " \t":
@@ -562,7 +563,8 @@ class People:
 
     def mentions_as_reached(self, text: str, person: str) -> bool:
         """Whether a text holds the person's id, or an address of theirs on its leading lines."""
-        return person in _ID_WORDS.findall(text) or person in self.match_entries(header_entries(text))
+        reached = [entry for entry in header_entries(text) if _parts(entry)[1].strip()]
+        return person in _ID_WORDS.findall(text) or person in self.match_entries(reached)
 
     def _of_its_side(self, name: str, found: Resolved) -> Resolved:
         """What a short name for someone on file ("Mr Smith", "Aunt May") says in the input being read. Every side has

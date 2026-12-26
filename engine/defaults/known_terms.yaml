@@ -1,6 +1,6 @@
 # Known terms: names that mean the same thing everywhere, so the assistant never asks what they mean (design 6.22). It
-# holds unmistakable names: countries, time zones, the names a mail program gives its folders, widely used services, the
-# names of common file types, and everyday abbreviations a mail carries. Other short abbreviations, state and province
+# holds unmistakable names: countries, time zones, the names a mail program gives its folders, widely used services, big
+# parcel carriers, the names of common file types, and everyday abbreviations a mail carries. Other short abbreviations, state and province
 # codes among them (an address is recognized as a whole instead), are left off on purpose, since two to four letters often mean something particular where a person works
 # (the glossary is where a workspace records such a meaning). Written for the core, by hand, not taken from any outside
 # list. Case is ignored and whole words are matched. The setting `language.known_terms_shipped` turns the whole list off;
@@ -28,6 +28,9 @@ services: [
   skype, discord, dropbox, box, notion, trello, asana, jira, confluence, salesforce, hubspot, shopify, paypal, stripe,
   venmo, netflix, spotify, uber, airbnb, ebay, etsy, wikipedia, chrome, firefox, safari, edge,
   wordpress, mailchimp, canva, figma, evernote, zapier, docusign, quickbooks, xero,
+]
+carriers: [
+  usps, ups, fedex, dhl, dpd, gls, evri, ontrac, purolator, postnl, bpost,
 ]
 file_types: [
   pdf, doc, docx, xls, xlsx, ppt, pptx, csv, txt, rtf, odt, ods, html, htm, xml, json, zip, jpg, jpeg, png, gif, bmp,

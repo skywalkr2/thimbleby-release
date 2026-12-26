@@ -100,22 +100,24 @@ export function BottomBar(props: {
           <Links entries={kept} current={props.current} onPick={close} />
           <GroupLabel as="p" className={styles.section}>{t("nav.more.settings")}</GroupLabel>
           <Links entries={nav.bottom} current={props.current} onPick={close} />
-          <GroupLabel as="p" className={styles.section}>{t("user.theme")}</GroupLabel>
+          <GroupLabel as="p" className={styles.section}>{t("settings.key.ui.theme")}</GroupLabel>
           <div className={styles.choices}>
             <SegmentedControl<Theme>
-              label={t("user.theme")}
+              ownWidths
+              label={t("settings.key.ui.theme")}
               value={theme}
               onChange={setTheme}
-              options={(["light", "dark", "system"] as Theme[]).map((id) => ({ value: id, label: t(`user.theme.${id}`) }))}
+              options={(["light", "dark", "system"] as Theme[]).map((id) => ({ value: id, label: t(`settings.option.ui.theme.${id}`) }))}
             />
           </div>
-          <GroupLabel as="p" className={styles.section}>{t("user.density")}</GroupLabel>
+          <GroupLabel as="p" className={styles.section}>{t("settings.key.ui.density")}</GroupLabel>
           <div className={styles.choices}>
             <SegmentedControl<Density>
-              label={t("user.density")}
+              ownWidths
+              label={t("settings.key.ui.density")}
               value={density}
               onChange={setDensity}
-              options={(["comfortable", "compact"] as Density[]).map((id) => ({ value: id, label: t(`user.density.${id}`) }))}
+              options={(["comfortable", "compact"] as Density[]).map((id) => ({ value: id, label: t(`settings.option.ui.density.${id}`) }))}
             />
           </div>
           <GroupLabel as="p" className={styles.section}>{t("header.help")}</GroupLabel>

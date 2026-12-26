@@ -1,9 +1,15 @@
-/* The review sheet: the whole window, the pane's heading fixed at the top, its body the one scroll area, the batch's footer fixed at
-   the bottom. The pane inside keeps its own markup (heading, count, Close); only its frame changes here. */
+/* The review panel: from the window's right edge, as wide as a wide drawer (Overlay.module.css) and as high as the window, over Today,
+   which is dimmed and does not scroll; on a phone it is the whole window. The pane's heading is fixed at the top, its body is the one
+   scroll area and the batch's footer is fixed at the bottom. The pane inside keeps its own markup (heading, count, Close); only its
+   frame changes here. */
+.overlay { position: fixed; inset: 0; z-index: 60; display: flex; justify-content: flex-end; background: var(--overlay); }
 .sheet {
-  position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; height: 100dvh; min-width: 0;
+  display: flex; flex-direction: column; width: min(640px, 100%); height: 100dvh; min-width: 0;
   background: var(--surface-raised); color: var(--text); overflow: hidden;
+  border-left: 1px solid var(--border); box-shadow: var(--elev-3), var(--overlay-edge);
 }
+@media (max-width: 639.98px) { .sheet { width: 100%; border-left: 0; } }
+:global([data-narrow]) .sheet { width: 100%; border-left: 0; }
 .sheet > aside { position: static; flex: 1 1 auto; min-height: 0; max-height: none; overflow: hidden; display: flex; flex-direction: column; outline: none; }
 .sheet > aside > section { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; border: 0; border-radius: 0; box-shadow: none; }
 /* The pane's body is the scroll area; nothing in it scrolls sideways. */

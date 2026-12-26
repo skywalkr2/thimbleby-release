@@ -1336,7 +1336,7 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
         <div className="title">{op.op === "fact" ? readable(factLine(op.title, op.meta.said_by, op.meta.said_by_you)) : aTodo ? itemWords : readable(itemWords)}</div>
         {heldWords && op.held && !history && (
           <div className="meta" data-effect="">
-            {t("queue.held.detail.will")}: {heldEffect(op.held, t, tn)} {t("queue.held.stays")}
+            {t("queue.held.yes", { effect: heldEffect(op.held, t, tn) })} {t("queue.held.stays")}
           </div>
         )}
         {heldWords && op.held && ruleWords(op.held) && !history && (
@@ -1516,7 +1516,7 @@ function ReleaseAll(props: { cs: S["ChangesetView"] }) {
 }
 
 /** What the assistant did, in words; a filed note also says where it went. */
-function opLabel(op: S["OpView"], t: T, has: (key: string) => boolean, alone = false): string {
+export function opLabel(op: S["OpView"], t: T, has: (key: string) => boolean, alone = false): string {
   // Before it is decided an op is only what would happen ("Would close a to-do"); done is said once it is.
   const word = op.status === "held" && has(`op.would.${op.op}`) ? "op.would" : "op";
   if (op.op === "note") {

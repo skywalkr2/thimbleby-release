@@ -62,6 +62,10 @@ test.describe.serial("setup: the mail step after a sign-in", () => {
     await expect(row).toHaveAttribute("data-state", "ready", LOADED);
     // S-1853: before anything is connected the step says what is kept and how to delete it.
     await expect(main.locator("[data-mail-kept]")).toContainText("use Delete everything in Settings, Advanced");
+    // S-2735: whether the assistant may also send there is asked before the sign-in, and is off until the person says so.
+    const maySend = main.getByRole("checkbox", { name: /send mail and change calendar entries here/ });
+    await expect(maySend).toHaveCount(1);
+    await expect(maySend).not.toBeChecked();
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/setup-mail-1280.png`, fullPage: true });
     // S-1652: with no account yet the privacy sentence is behind "What it can access", closed, as on the service's card.
     const privacy = main.locator("details[data-sorting-privacy]");

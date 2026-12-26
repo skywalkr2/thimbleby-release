@@ -542,6 +542,8 @@ export const api = {
   quality: () => call<S["QualityView"]>("GET", "quality"),
   /** How long a screen that looks over the assistant's work was open and in view on one visit. */
   reviewTime: (body: S["ReviewTimeIn"]) => call<S["ReviewTimeSaved"]>("POST", "quality/review-time", body),
+  /** An error in the screens, for the app's log: its kind and its place in the code (`lib/screen-errors.ts`). */
+  screenError: (error: S["ScreenErrorIn"]) => call<S["Ok"]>("POST", "screen-errors", error),
   /** The last failures Send feedback may add to a message, already masked by the server. */
   feedbackProblems: () => call<S["FeedbackProblems"]>("GET", "feedback/problems"),
   alphaMeasures: () => call<S["AlphaNumbers"]>("GET", "alpha-measures"),
@@ -1157,9 +1159,10 @@ export const api = {
   signIns: () => call<S["SignInView"][]>("GET", "sign-ins"),
   /** How a sign-in opened in the person's own browser went, by the ticket its start gave. */
   signInOutcome: (ticket: string) => call<S["SignInOutcome"]>("GET", `sign-ins/outcome/${encodeURIComponent(ticket)}`),
-  /** The service's sign-in page; with `acting`, asking for the wider access that acting needs as well. */
-  startSignIn: (name: string, acting = false, account?: string, awayFromApp = false) => {
-    const query = [acting ? "acting=true" : "", account ? `account=${encodeURIComponent(account)}` : "", awayFromApp ? "away_from_app=true" : ""]
+  /** The service's sign-in page; with `acting`, asking for the wider access that acting needs as well. With `turnOn` beside it,
+   * acting is switched on for the account that comes back, once it is known and gave the access. */
+  startSignIn: (name: string, acting = false, account?: string, awayFromApp = false, turnOn = false) => {
+    const query = [acting ? "acting=true" : "", account ? `account=${encodeURIComponent(account)}` : "", awayFromApp ? "away_from_app=true" : "", turnOn ? "turn_on=true" : ""]
       .filter(Boolean)
       .join("&");
     return slow<S["SignInStarted"]>("POST", `sign-ins/${named(name)}/start${query ? `?${query}` : ""}`);

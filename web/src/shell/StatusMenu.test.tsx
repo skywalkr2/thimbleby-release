@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
+import { setClockZone } from "../lib/dates";
 import { RestartAnnouncer, RestartProvider, useRestart } from "../lib/restart";
 import { Refuse, fakeApi, renderApp, statusFixture } from "../test-utils";
 import { StatusMenu } from "./StatusMenu";
@@ -206,10 +207,12 @@ test("the spend line shows today's and this month's cost, and says which limit i
 });
 
 test("a reached daily limit says it is reached and when it starts over", async () => {
+  setClockZone("Etc/GMT+5");
+  onTestFinished(() => setClockZone(undefined));
   const user = userEvent.setup();
   show(statusFixture({}, { backup: { configured: true, age_hours: 1 }, spend: { today_usd: 2, month_usd: 5, per_day_usd: 2, per_month_usd: 20, warn: true, warn_today: true, day_state: "reached", day_resets_at: "2026-11-27T19:00:00-05:00" } }));
   const dialog = await open(user);
-  // The server gives the time on the person's own clock, and it is said as written, whatever zone the browser is in (S-1437).
+  // The time is said on the person's own clock, whatever zone the browser is in (S-1437).
   expect(within(dialog).getByText(/today's limit reached: \$2\.00 of \$2\.00 used; it starts over at .*7:00/)).toBeInTheDocument();
 });
 

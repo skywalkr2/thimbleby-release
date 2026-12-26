@@ -57,14 +57,16 @@ class App:
         ]
         return "\n".join(f"{who}: {text}" for text, who, *_ in asks)
 
-    def mail(self, *asks, serves=(WORK, HOME), sender="Desk <desk@example.com>") -> SimpleNamespace:
+    def mail(
+        self, *asks, serves=(WORK, HOME), sender="Desk <desk@example.com>", to="me@example.com", cc=None
+    ) -> SimpleNamespace:
         """One message in the watched mailbox, which serves these sides, read by the worker."""
         body = self._reads(asks)
         self.sent += 1
         raw_mail.add_sources(self.cfg)
         next(s for s in self.cfg.watch.sources if s.id == raw_mail.INBOX).sides = list(serves)
         letter = raw_mail.raw(
-            sender=sender, to="me@example.com", subject=f"Papers {self.sent}", at=NOW, body=body, key=f"m{self.sent}"
+            sender=sender, to=to, cc=cc, subject=f"Papers {self.sent}", at=NOW, body=body, key=f"m{self.sent}"
         )
         (source,) = raw_mail.arrive(self.ws, self.cfg, self.store, self.monkeypatch, letter, now=NOW)
         return self._done(lambda r: r.data.get("source") == source)
@@ -348,3 +350,67 @@ def test_a_step_reads_names_on_its_side_and_the_whole_change_on_the_inputs(app):
         with people.on_step(lambda side=side: side):
             assert people.resolve(SHORT).status == status
     assert people.step_side is None and name_asks.waiting(app.store.read(), app.cfg) == []
+
+
+# ---- the address lines of a watched message (S-2663) ----------------------------------------------------------------
+
+CLIENT, SMITH, DOCTOR = "Maud Orrin", "Tobias Smith", "Dr. Anna Vantam"
+AT = {CLIENT: "maud@client.example", SMITH: "t@smith.example", DOCTOR: "anna@clinic.example"}
+NOBODY = "The crate is by the door"
+#: Mail in one mailbox for two sides: the lines that differ from a plain message, its words, who the assistant says does
+#: it, and whether it files on that person's side.
+REACHED = [
+    ({"cc": AT[CLIENT]}, NOBODY, CLIENT, True),
+    ({"cc": f"Maud Orrin <{AT[CLIENT]}>"}, NOBODY, CLIENT, True),
+    ({"cc": f"Mrs Orrin <{AT[CLIENT]}>"}, NOBODY, CLIENT, True),
+    ({"cc": f"Orrin <{AT[CLIENT].upper()}>"}, NOBODY, CLIENT, True),
+    ({"cc": f"someone@example.com, {AT[CLIENT]}"}, NOBODY, CLIENT, True),
+    ({"cc": f"someone@example.com,\r\n {AT[CLIENT]}"}, NOBODY, CLIENT, True),
+    ({"to": f"me@example.com, {AT[CLIENT]}"}, NOBODY, CLIENT, True),
+    ({"to": f'"Orrin, M." <{AT[CLIENT]}>, me@example.com'}, NOBODY, CLIENT, True),
+    ({"sender": AT[CLIENT]}, NOBODY, CLIENT, True),
+    ({"sender": f"Maud Orrin <{AT[CLIENT]}>"}, NOBODY, CLIENT, True),
+    ({"cc": AT[SMITH]}, NOBODY, SMITH, True),
+    ({"cc": f"Mr Smith <{AT[SMITH]}>"}, NOBODY, SMITH, True),
+    ({"to": f"me@example.com, Tobias <{AT[SMITH]}>"}, NOBODY, SMITH, True),
+    ({"cc": AT[DOCTOR]}, NOBODY, DOCTOR, True),
+    ({"cc": f"Dr Vantam <{AT[DOCTOR]}>"}, NOBODY, DOCTOR, True),
+    ({}, "Maud Orrin wants the crate", CLIENT, True),
+    ({}, "Orrin, Maud wants the crate", CLIENT, True),
+    ({}, "Maud T. Orrin wants the crate", CLIENT, True),
+    ({}, "MAUD ORRIN wants the crate", CLIENT, True),
+    ({}, f"Write to {SMITH} about the crate", SMITH, True),
+    ({}, f"{DOCTOR} wants the crate", DOCTOR, True),
+    ({}, "Anna Vantam wants the crate", DOCTOR, True),
+    ({"cc": "Maud Orrin"}, NOBODY, CLIENT, True),
+    ({"cc": f"Mr Smith <{AT[SMITH]}>"}, "Tobias Smith wants the crate", SMITH, True),
+    ({"cc": "Mr Smith <other@example.com>"}, NOBODY, SMITH, False),
+    ({"cc": "Mr Smith"}, NOBODY, SMITH, False),
+    ({"cc": "Tobias"}, NOBODY, SMITH, False),
+    ({"cc": "Orrin"}, NOBODY, CLIENT, False),
+    ({"cc": "maud@example.com"}, NOBODY, CLIENT, False),
+    ({}, "Mr Smith wants the crate", SMITH, False),
+    ({}, "Tobias checks the pump", SMITH, False),
+    ({}, "Maud wants the crate", CLIENT, False),
+    ({}, "Orrin wants the crate", CLIENT, False),
+    ({}, NOBODY, CLIENT, False),
+    ({}, f"New in Work mail: a crate\n\nCc: {AT[CLIENT]}", CLIENT, False),
+    ({}, f"See below.\n\nFrom: Desk\nCc: {AT[CLIENT]}", CLIENT, False),
+]
+
+
+def test_mail_that_reaches_someone_by_their_address_in_to_or_cc_is_filed_on_their_side(app):
+    """Who a message is to and copied to is read below the line the app puts in front of it. Whatever filed by the
+    names in it still does, and a short name or a stranger's address there files nothing."""
+    known = {
+        CLIENT: app.person(CLIENT, [WORK], how_to_reach={"email": AT[CLIENT]}),
+        SMITH: app.person(SMITH, [WORK], how_to_reach={"email": AT[SMITH]}, aliases=["Mr Smith"]),
+        DOCTOR: app.person(DOCTOR, [WORK], how_to_reach={"email": AT[DOCTOR]}),
+    }
+    wrong = []
+    for lines, words, who, files in REACHED:
+        app.monkeypatch.setattr(app, "_reads", _writes(app, words))
+        made = app.made(app.mail(("Fetch the crate", known[who]), **lines))
+        if made.get("project") != (WORK if files else None):
+            wrong.append((lines, words, who, made.get("project")))
+    assert not wrong, f"{len(wrong)} of {len(REACHED)}: {wrong}"

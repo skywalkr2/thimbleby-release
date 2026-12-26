@@ -203,7 +203,7 @@ test("on a workspace made by the init command, the defaults written in its files
   });
   open();
   expect(await screen.findByLabelText("Your time zone")).toHaveValue("America/Chicago");
-  expect(screen.queryByLabelText("Name at the top of the menu")).toBeNull();
+  expect(screen.queryByLabelText("Name in the menu behind your initials")).toBeNull();
   vi.restoreAllMocks();
 });
 
@@ -341,14 +341,14 @@ test("a plugin's step shows the settings it suggests in words, and Apply sends t
   );
   open();
   const suggested = await screen.findByRole("list", { name: "Suggested settings" });
-  expect(within(suggested).getByText("Name at the top of the menu: Harbor")).toBeInTheDocument();
+  expect(within(suggested).getByText("Name in the menu behind your initials: Harbor")).toBeInTheDocument();
   expect(within(suggested).getByText("Back up automatically: Yes")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Apply these settings" }));
   await waitFor(() =>
     expect(calls.find((c) => c.route === "POST setup/plugin/tidy/apply-settings")?.body).toEqual({ fingerprint: "fp-1" }),
   );
   // The read-back with Undo, as after any saved setting.
-  expect(await screen.findByText("Saved. Name at the top of the menu changed from Workspace to Harbor")).toBeInTheDocument();
+  expect(await screen.findByText("Saved. Name in the menu behind your initials changed from Workspace to Harbor")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
 });
 

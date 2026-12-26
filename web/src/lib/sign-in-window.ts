@@ -17,6 +17,11 @@ export interface SignInAnnounced {
   expected?: string;
   /** For a sign-in to an account that was already signed in: its address. Its tokens were replaced, nothing was added. */
   again?: string;
+  /** For a sign-in that asked to switch acting on: whether it is on now, stayed off (the access wasn't given), or was left as it
+   * was because the account was already signed in. */
+  acting?: "on" | "off" | "as_before";
+  /** The scopes asked for that the person didn't allow on the service's page. */
+  lacks?: string[];
 }
 
 const CHANNEL = "cockpit.sign-in";
@@ -69,8 +74,9 @@ const WATCH_MS = 1000;
 export const GIVE_UP_MS = 10 * 60 * 1000;
 
 export function useSignInWindow(name: string): {
-  /** Opens the service's page. With `account` (an address) the sign-in is for that account: another one is refused. */
-  start: (account?: string) => Promise<void>;
+  /** Opens the service's page. With `account` (an address) the sign-in is for that account: another one is refused. With
+   * `turnOn` the page asks for the acting access too, and acting is switched on for the account that comes back. */
+  start: (account?: string, turnOn?: boolean) => Promise<void>;
   /** Stops waiting: the window is closed if it is still open and the screen goes back to where it was, with nothing signed in. */
   cancel: () => void;
   phase: SignInPhase;
@@ -81,6 +87,8 @@ export function useSignInWindow(name: string): {
   problem: string;
   /** After a sign-in to an account that was already signed in: "Already signed in as …; refreshed." Empty otherwise. */
   refreshed: string;
+  /** What the service's page sent back, once a sign-in is done; null until then and when only the window was seen closed. */
+  answer: SignInAnnounced | null;
   /** The service's page opened in the person's own browser (the installed app's window), not in a window of this app. */
   away: boolean;
 } {
@@ -88,6 +96,7 @@ export function useSignInWindow(name: string): {
   const [phase, setPhase] = useState<SignInPhase>("idle");
   const [text, setText] = useState("");
   const [refreshed, setRefreshed] = useState("");
+  const [answer, setAnswer] = useState<SignInAnnounced | null>(null);
   const [away, setAway] = useState(false);
   const opened = useRef<Window | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -130,6 +139,7 @@ export function useSignInWindow(name: string): {
       stop();
       const t = words.current;
       if (m.outcome === "done") {
+        setAnswer(m);
         setPhase("done");
         setText("");
         setRefreshed(m.again ? t("sign_in.return.refreshed", { address: m.again }) : "");
@@ -162,13 +172,14 @@ export function useSignInWindow(name: string): {
     setPhase("idle");
   }, [stop]);
 
-  const start = useCallback(async (account?: string) => {
+  const start = useCallback(async (account?: string, turnOn = false) => {
     stop();
     const mine = turn.current;
     sentFor.current = current.current;
     const t = words.current;
     setText("");
     setRefreshed("");
+    setAnswer(null);
     setPhase("starting");
     if (inAppWindow()) {
       // The app's own window opens no pop-ups: the service's page opens in the person's browser, which comes back to a
@@ -176,7 +187,7 @@ export function useSignInWindow(name: string): {
       setAway(true);
       let ticket = "";
       try {
-        const started = await api.startSignIn(current.current, false, account, true);
+        const started = await api.startSignIn(current.current, turnOn, account, true, turnOn);
         if (turn.current !== mine) return;
         ticket = started.ticket ?? "";
         if (!ticket || !openInBrowser(started.url)) throw new Error("not opened");
@@ -199,6 +210,8 @@ export function useSignInWindow(name: string): {
               address: o.address ?? undefined,
               expected: o.expected ?? undefined,
               again: o.again ?? undefined,
+              acting: o.acting ?? undefined,
+              lacks: o.lacks ?? [],
             });
           },
           () => undefined, // A read that failed is asked again at the next tick.
@@ -216,7 +229,7 @@ export function useSignInWindow(name: string): {
     }
     opened.current = win;
     try {
-      const started = await api.startSignIn(current.current, false, account);
+      const started = await api.startSignIn(current.current, turnOn, account, false, turnOn);
       if (turn.current !== mine) return;
       win.location.href = started.url;
     } catch (err) {
@@ -256,5 +269,5 @@ export function useSignInWindow(name: string): {
   }, [stop, stopWatching, wait]);
 
   const busy = phase === "starting" || phase === "waiting";
-  return { start, cancel, phase, text, refreshed, busy, problem: phase === "done" ? "" : text, away };
+  return { start, cancel, phase, text, refreshed, answer, busy, problem: phase === "done" ? "" : text, away };
 }

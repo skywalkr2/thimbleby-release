@@ -84,13 +84,13 @@ test.describe("The review shell for one review of 41 items", () => {
       await expect(panel).toBeVisible();
       const p = await box(panel);
       const q = await box(page.locator('[data-queue-line="review"]'));
-      const railCards = page.getByRole("region", { name: "Schedule" });
+      const railCards = page.locator("[data-today-rail] [data-brief], [data-today-rail] [data-brief-closed]").filter({ visible: true });
       console.log(`MEASURE ${width} panel x=${Math.round(p.x)} w=${Math.round(p.width)} h=${Math.round(p.height)} queueRight=${Math.round(q.x + q.width)}`);
       expect(p.x, "the panel is right of the queue").toBeGreaterThanOrEqual(q.x + q.width - 1);
       expect(p.width, "wide enough for long titles").toBeGreaterThanOrEqual(480);
       expect(p.x + p.width).toBeLessThanOrEqual(width);
       // The rail's own cards give way to it (at 1680 the rail keeps its own column beside the panel).
-      if (width < 1680) await expect(railCards).toBeHidden();
+      await expect(railCards).toHaveCount(width < 1680 ? 0 : 1);
       // Long titles wrap inside the panel and the action label shows in full.
       const first = page.locator("[data-batch-item]").nth(5);
       await first.scrollIntoViewIfNeeded();
@@ -479,9 +479,9 @@ test.describe("S-1263: a row that could not be recorded is not squeezed", () => 
       const li = await box(refused);
       const widths = await refused.evaluate((el) => [...el.children].map((c) => Math.round(c.getBoundingClientRect().width)));
       console.log(`MEASURE S-1263 ${width} refused row ${Math.round(li.width)} children ${JSON.stringify(widths)}`);
-      const note = await box(refused.locator("p.hint"));
+      const note = await box(page.locator("[data-nothing-done]"));
       expect(note.width, "the note is at least most of the row").toBeGreaterThan(li.width * 0.6);
-      const text = await box(refused.locator("span").nth(1));
+      const text = await box(refused.locator("span").first());
       expect(text.width, "the words are wider than a word").toBeGreaterThan(Math.min(180, li.width * 0.5));
       expect(await sideways(page)).toBe(true);
     });
@@ -673,8 +673,8 @@ test.describe("S-1262: Today after reading two mailboxes", () => {
       for (const line of await intake.all()) {
         const text = (await line.innerText()).replace(/\s+/g, " ");
         expect(text.match(/look over/gi) ?? [], text).toHaveLength(1);
-        expect(text).toContain("19 items found in");
-        expect(text).not.toMatch(/@|waiting for you|couldn't be recorded/);
+        expect(text).toContain("16 to answer from");
+        expect(text).not.toMatch(/@|waiting for you|couldn't be/);
       }
       const card = page.locator('[data-queue-line="area"]');
       await expect(card.locator("[data-area-item]")).toHaveCount(3);

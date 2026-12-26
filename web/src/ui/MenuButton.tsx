@@ -144,7 +144,7 @@ export function MenuButton(props: { trigger: ReactNode; groups: MenuGroup[]; pla
                 <span className={`${label.label} ${styles.segmentedName}`} aria-hidden="true">
                   {group.title}
                 </span>
-                <SegmentedControl label={group.title ?? group.label ?? group.id} value={group.segments!.value} options={group.segments!.options} onChange={group.segments!.onChange} />
+                <SegmentedControl ownWidths label={group.title ?? group.label ?? group.id} value={group.segments!.value} options={group.segments!.options} onChange={group.segments!.onChange} />
               </div>
             ))}
           </div>

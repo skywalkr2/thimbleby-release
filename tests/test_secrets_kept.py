@@ -54,14 +54,18 @@ def draft(body: str, **more) -> dict:
     return {"op": "act.draft", "channel": "copy", "target": to, "parts": {"subject": "The move", "body": body}, **more}
 
 
-def test_a_password_and_a_code_in_a_message_go_back_once_and_are_then_left_out_of_what_is_kept(api):
+@pytest.mark.parametrize("sent", [False, True], ids=["received", "sent by the person"])
+def test_a_password_and_a_code_in_a_message_go_back_once_and_are_then_left_out_of_what_is_kept(api, sent):
     _, store, cfg = api
+    if sent:
+        cfg.workspace.user.accounts = ["Me <me@example.com>"]
+    head = "From: Me <me@example.com>\nTo: colleague@example.com\nSubject: The move\n\n" if sent else ""
     ops = [
         fact(f"The shared mailbox password is {PASSWORD}", f"The new password for the shared mailbox is {PASSWORD}"),
         fact(f"The studio's alarm code: {CODE}", f"The alarm code is {CODE}"),
         fact("The studio moves on 4 January", "The studio moves on 4 January"),
     ]
-    found, kept = run(store, cfg, ops, mail=MAIL, summary=f"Noted the move and the alarm code {CODE}")
+    found, kept = run(store, cfg, ops, mail=head + MAIL, summary=f"Noted the move and the alarm code {CODE}")
     assert [p.op for p in found] == [0, 1, None] and needs_another_round(found)
     assert not needs_another_round(found, judgment_asked=True), "once, then it is left out"
     assert not any(CODE in p.message or PASSWORD in p.message or p.passage for p in found)

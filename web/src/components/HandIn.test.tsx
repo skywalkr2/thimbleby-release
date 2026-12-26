@@ -743,3 +743,15 @@ test("who may read it is not asked with one AI account, and the sentence about i
   // Choosing a file sits inside the paste box's own field, not on a row of its own below it.
   expect(screen.getByRole("button", { name: "Choose a file" }).closest("[data-field]")).toContainElement(screen.getByLabelText("Paste or type it here"));
 });
+
+// Opened from a project's page (S-2734): it goes to that project without choosing it, says so, and the files picked there are staged.
+test("opened on a project, it says which, holds the files picked there and is handed in on it", async () => {
+  const user = userEvent.setup();
+  const file = new File(["The berth is 40 m."], "berth.txt", { type: "text/plain" });
+  const calls = fakeApi({ "POST handin/sheet": handed, "GET projects": () => PROJECTS, "GET ai/accounts": () => TWO_ACCOUNTS });
+  renderApp(<HandIn onClose={() => {}} about={{ project: "P-4", name: "Ferry", files: [file] }} />);
+  expect(await screen.findByText("This goes to Ferry.")).toBeInTheDocument();
+  expect(await screen.findByText("berth.txt")).toBeInTheDocument();
+  await clickHandIn(user);
+  await waitFor(() => expect(sent(calls)).toMatchObject({ project: "P-4", files: ["berth.txt"] }));
+});

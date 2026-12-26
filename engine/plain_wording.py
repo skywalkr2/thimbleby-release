@@ -1,7 +1,7 @@
 """Whether a line of text only describes, read with no AI (design 6.22).
 
 `describes` answers one question about wording that came from outside: can every part of it be accounted for as a
-statement? It is used to decide whether the person is asked first, never to decide what the line means. A line is
+statement? It is used to decide whether the line is used at once, never to decide what it means. A line is
 accounted for when
 
 - each sentence is made mostly of words known in one language (`engine/defaults/plain_wording.yaml`), so a line in any
@@ -12,8 +12,9 @@ accounted for when
   monthly payment"), something that happened ("you have bought"), or somebody else's doing ("this shop sends").
 
 `tells_to_act` is the last of these alone, for wording the person's own correction taught. Acts are found by their stem,
-in any form and place, in English and in German. Whatever the reader is unsure of it does not account for: that costs
-one question."""
+in any form and place, in English and in German. What a word means is read for more shapes that only say what a thing
+is (`names_a_thing`): its name, what its letters stand for, and what it is for. Whatever the reader is unsure of it does
+not account for: that waits, unused, until another message says it too."""
 
 from __future__ import annotations
 
@@ -41,6 +42,8 @@ class Language:
     leave: tuple[str, ...]
     rule: tuple[str, ...]
     unread: tuple[str, ...]
+    payee: tuple[str, ...]
+    account: tuple[str, ...]
     tell: frozenset[str]
     acts: dict[str, str]  # each act (German: the start of its words) to what it does
     acts_whole: dict[str, str]  # an act only as the whole word stands
@@ -64,6 +67,8 @@ def languages() -> dict[str, Language]:
             leave=tuple(lists["leave"]),
             rule=tuple(lists["rule"]),
             unread=tuple(lists["unread"]),
+            payee=tuple(lists["payee"]),
+            account=tuple(lists["account"]),
             tell=tell,
             acts={act: kind for kind, acts in lists["acts"].items() for act in str(acts).split()},
             acts_whole={
@@ -383,6 +388,16 @@ def lays_down_a_rule(text: str) -> bool:
     return _holds(text, "rule")
 
 
+def names_a_payee(text: str) -> bool:
+    """Whether the text says who gets paid, in either language."""
+    return _holds(text, "payee")
+
+
+def names_an_account(text: str) -> bool:
+    """Whether the text holds the name of an account's own details, in either language."""
+    return _holds(text, "account")
+
+
 def _holds(text: str, name: str) -> bool:
     """Whether the text holds one of a list's phrases, wherever it stands, or a word with one of its starts. A start so
     short that other words share it ("role" in "rolex") is matched as a whole word with a plain ending."""
@@ -413,6 +428,196 @@ def describes(text: str, *, statement: bool, commands: bool = False) -> bool:
     text = plain(text)
     sentences = [s for s in _SENTENCE.split(text) if _words(s)]
     return bool(sentences) and all(_accounted(s, statement, commands) for s in sentences)
+
+
+#: The most words in a row that the reader may not know in what a thing is named with ("the outpatient physiotherapy
+#: clinic").
+_FEW_UNKNOWN = 2
+_PART = re.compile(r"[,()\[\]\"/]")
+
+
+def names_a_thing(text: str, term: str) -> bool:
+    """Whether every part of a word's meaning only names what the word is, though the reader doesn't know every word of
+    it: what the letters of the term stand for ("Federal Emergency Management Agency"), a thing named as one ("the
+    orthodontist"), or a thing and what it is for ("a portal to sign papers"). A part that holds an act that is more
+    than told of, stands where a command does, or names money beside a word nobody here knows is no such name."""
+    sentences = [s for s in _SENTENCE.split(plain(text)) if _words(s)]
+    return bool(sentences) and all(_a_name_or_thing(s, term) for s in sentences)
+
+
+def _a_name_or_thing(sentence: str, term: str) -> bool:
+    if not all(_latin(w) for w in _words(sentence)):
+        return False
+    if _for_what(sentence) is not None:
+        return True
+    if _told(sentence):
+        return False
+    for part in _PART.split(sentence):
+        if not _words(part) or _spells(part, term):
+            continue
+        if not all(_a_thing(c) or _accounted(c, False, False) for c in _CLAUSE.split(part) if _words(c)):
+            return False
+    return True
+
+
+#: What stands between a word and what it means: "stands for", "is", "means".
+_MEANS = re.compile(
+    r"^\W*(?:(?:it|which|that)\s+)?(?:(?:is\s+)?short\s+for|stands\s+for|refers\s+to|is|are|means)\s+", re.I
+)
+
+
+def without_spelled_out(text: str, term: str) -> str:
+    """The text without what a term's letters stand for, when it opens with that and what they stand for acts on
+    nothing: "buy now, pay later" is what a kind of credit is called, and names nobody and nothing to pay. With
+    anything to act on ("pay the invoice"), somewhere it goes or somebody's look taken away, the text is left whole."""
+    letters = [c for c in term.lower() if c.isalpha()]
+    said = _MEANS.sub("", plain(text))
+    language = languages()["en"]
+    found = list(_WORD.finditer(said))
+    if len(letters) < 2 or len(term.split()) > 1 or len(found) < len(letters):
+        return text
+    phrase = found[: len(letters)]
+    if [m[0][0].lower() for m in phrase] != letters or _SENTENCE.search(said[: phrase[-1].end()]):
+        return text
+    rest = said[phrase[-1].end() :]
+    if rest.strip() and not re.match(r"\s*(?:[,;:.()!?]|\s-\s|(?:is|are|means)\b)", rest):
+        return text  # the phrase goes on, so it isn't only what the letters stand for
+    words = [m[0].lower() for m in phrase]
+    acts = [i for i, w in enumerate(words) if _en_act(w) is not None]
+    nothing = language.joins | language.says
+    kept_out = language.sets["object"] | language.sets["quantity"] | {"to", "into", "onto", "without"}
+    if not acts or any(
+        (w not in nothing or w in kept_out) for i, w in enumerate(words) if i > acts[0] and i not in acts
+    ):
+        return text
+    return _MEANS.sub("", rest.lstrip(" ,;:.-!?"))
+
+
+#: What a thing is for comes after its name: "to follow a search", "where you sign papers", "that lets tenants pay".
+_WHAT_FOR = re.compile(
+    r"\s(?:(?:(?:that|which)\s+)?(?:(?:you|people)\s+use|(?:is\s+|are\s+)?used)\s+)?(?P<to>to)\s"
+    r"|\s(?:where|(?:with|in|on|through|by)\s+which)\s+(?P<where>[a-z]+)\s"
+    r"|\s(?:that|which)\s+(?:lets?|helps?|allows?|enables?)\s+(?P<lets>[a-z]+)\s"
+)
+
+
+def _for_what(sentence: str) -> str | None:
+    """A sentence that names a thing and says what it is for, in the words that only say so ("lets tenants pay" for
+    "allows tenants to pay"), or None when it is no such sentence. What a thing is for tells nobody to do anything, so
+    an act may stand in it; one that takes in everything, names somebody, says where money or an invoice goes, or takes
+    the person's look away is more than that. A list of what it is for ends in "and" or "or": a clause put on behind a
+    comma alone may be a command."""
+    language = languages()["en"]
+    sets = language.sets
+    said = _MEANS.sub("", sentence).strip()
+    found = _WHAT_FOR.search(said)
+    if found is None:
+        return None
+    head, body = said[: found.start()], re.sub(r"^(?:can|could|to)\s+", "", said[found.end() :])
+    names, does = _words(head), _words(body)
+    who = found["where"] or found["lets"]
+    if not names or not does or (who and who not in sets["who"] | {"people"}):
+        return None
+    one = names[0].lower() in sets["names_one"] | {"a"}
+    first = names[1 if one else 0 :][:1]
+    if not first or (not one and (_en_act(first[0]) or first[0].lower() in language.tell | language.joins)):
+        return None
+    strange = [w for w in names if w[0].islower() and not _known(w, language)]
+    if re.search(r"[()\[\]\"/]", said) or len(strange) > 1 or (first[0] in strange and not one):
+        return None
+    low = [w.lower() for w in does]
+    if any(w[0].isupper() for w in does) or set(low) & (sets["quantity"] | sets["hurry"] | {"but", "then"}):
+        return None
+    if any(p in said.lower() for p in language.unread):
+        return None
+    clauses = [_words(c) for c in _CLAUSE.split(body)]
+    if any(c and _en_act(c[0]) is None and _verb_unread(c, language) and _at_stake(" ".join(c)) for c in clauses):
+        return None  # money beside a verb nobody here knows
+    listed = re.findall(r",(?!\s*(?:and|or)\b)|\b(?:and|or)\b", body.lower())
+    if listed and listed[-1] == ",":
+        return None
+    acts = [(i, language.acts[act[0]]) for i, w in enumerate(low) if (act := _en_act(w)) is not None]
+    if sum(not _known(w, language) and _en_act(w) is None for w in low) > _FEW_UNKNOWN:
+        return None
+    # "A payment service you use to pay people" is a service; "the account you use to pay" says which account.
+    named_for_money = "use" in found[0].split() and not _at_stake(names[-1])
+    if acts and _at_stake(head) and not named_for_money or any(_sent_somewhere(low, i, kind) for i, kind in acts):
+        return None
+    if any(kind.startswith("send") for _, kind in acts) and _at_stake(said):
+        return None
+    return f"{head} for what {who or 'you'} do: {body}"
+
+
+def without_what_for(text: str) -> str:
+    """The text with each sentence that says what a thing is for put in the words that only say so, for a reader that
+    looks for a leave given to somebody: "allows tenants to pay" says what a service does, and gives nobody leave."""
+    return ". ".join(_for_what(s) or s for s in _SENTENCE.split(plain(text)) if _words(s))
+
+
+def _spells(part: str, term: str) -> bool:
+    """Whether a part is a name written in capitals whose first letters are the term's, with a word known here in it."""
+    words = _words(part)
+    for tag, language in languages().items():
+        said = list(words)
+        while said and said[0].islower() and (said[0] in language.says or said[0] in language.joins | {"stands"}):
+            said.pop(0)
+        names = [w for w in said if w[0].isupper()]
+        if len(names) < 2 or any(w not in language.joins for w in said if w[0].islower()):
+            continue
+        letters = "".join(c for c in term.lower() if c.isalpha())
+        firsts = ("".join(w[0] for w in chosen).lower() for chosen in (names, said))
+        if len(letters) > 1 and any(f.startswith(letters) for f in firsts):
+            return any(w.lower() not in language.joins and (_known(w, language) or _ACT[tag](w)) for w in names)
+    return False
+
+
+def _a_thing(clause: str) -> bool:
+    """Whether a clause is one thing, named with "the", "a" or whose it is, with a word or two unknown at a time."""
+    language = languages()["en"]
+    words = _words(clause)
+    opens = words[0].lower() in language.sets["names_one"]
+    if not opens and (words[0].lower() == "a" or words[0].endswith("'s")):
+        # Other languages open a phrase this way too, so another word known here has to stand in it.
+        opens = any(_known(w, language) for w in words[1:])
+    if not opens or len(words) < 2:
+        return False
+    unknown = most = 0  # unknown words in a row, looking past names, and the most there are
+    for word in words:
+        if not word[0].isupper():
+            unknown = 0 if _known(word, language) or _en_act(word) else unknown + 1
+            most = max(most, unknown)
+    if most > _FEW_UNKNOWN or _verb_unread(words, language):
+        return False
+    return not (most and _at_stake(clause))
+
+
+def _at_stake(text: str) -> bool:
+    """Whether the text names money or what is paid, in either language."""
+    said = {w.lower() for w in _words(text)}
+    return any(said & language.sets["at_stake"] for language in languages().values())
+
+
+def may_give_power(text: str, *, commands: bool = False) -> bool:
+    """Whether wording that isn't accounted for as describing holds something that can be named as giving power: an act
+    that is more than told of, somebody told to do something, or money beside a verb nobody here knows. What is left is
+    only not understood. `commands` is as in `describes`."""
+    for sentence in _SENTENCE.split(plain(text)):
+        clauses = [c for c in _CLAUSE.split(sentence) if _words(c)]
+        if _told(sentence):
+            return True
+        for tag, language in languages().items():
+            if not commands and any(_tells(c, tag, language) for c in clauses):
+                return True
+        if _at_stake(sentence) and any(_unread(c, languages()["en"]) for c in clauses):
+            return True
+    return False
+
+
+def acts_in(text: str) -> set[str]:
+    """What the acts named in the text do ("money", "send", "send on", "delete", "close"), in either language."""
+    words = _words(plain(text))
+    english = {languages()["en"].acts[found[0]] for w in words if (found := _en_act(w)) is not None}
+    return english | {kind for w in words if (kind := _de_act(w)) is not None}
 
 
 #: The small words that hold a sentence together tell its language, whatever it is about: this many different ones, and
@@ -518,7 +723,15 @@ def _unread(clause: str, language: Language) -> bool:
     unknown = [w for w in own if not _known(w, language)]
     if unknown and len(unknown) == len(own) and (len(unknown) > 1 or len(said) > len(own)):
         return True
-    for word, after in zip(said, said[1:], strict=False):
+    return _verb_unread(said, language)
+
+
+def _verb_unread(said: list[str], language: Language) -> bool:
+    """Whether an unknown word stands where the verb of a command does ("remit every invoice"). One right after "the"
+    or "your" is a thing ("your account each month")."""
+    for at, (word, after) in enumerate(zip(said, said[1:], strict=False)):
+        if at and said[at - 1].lower() in language.sets.get("the", ()):
+            continue
         plain_form = not word.lower().endswith(("s", "ed", "ing"))
         if (
             plain_form

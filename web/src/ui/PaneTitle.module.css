@@ -1,0 +1,3 @@
+.title { font-size: var(--text-md); line-height: var(--lh-md); }
+.title a { color: inherit; text-decoration-line: none; }
+.title a:hover, .title a:focus-visible { text-decoration-line: underline; }

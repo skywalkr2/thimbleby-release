@@ -121,7 +121,7 @@ test("the time this screen is open and in view is counted as time spent looking 
 test("the page reads What Helper follows, Your words, and Not used in a while behind a link; nothing on it waits for an OK", async () => {
   open();
   await screen.findByRole("list", { name: "How things are filed" });
-  expect(sections()).toEqual(["What Helper follows", "Your words"]);
+  expect(sections()).toEqual(["What Helper follows", "Words and what they mean"]);
   expect(screen.queryByText("Waiting for your OK")).toBeNull();
   expect(screen.queryByRole("button", { name: /^Keep/ })).toBeNull();
   expect(past().closest("details")).not.toHaveAttribute("open");
@@ -247,7 +247,7 @@ test("limiting where something applies keeps what was picked and says why when i
 test("Your words lists each word with what it means, where it came from and how often it was used, with Stop using", async () => {
   const user = userEvent.setup();
   const { calls } = open({ "POST knowledge/GLOSS-1/retire": () => ({ changeset: "CS-9" }) });
-  const list = await screen.findByRole("list", { name: "Your words" });
+  const list = await screen.findByRole("list", { name: "Words and what they mean" });
   const [row] = within(list).getAllByRole("listitem");
   expect(title(row)).toBe("launch review");
   expect(row).toHaveTextContent("the meeting before release");
@@ -260,7 +260,7 @@ test("Your words lists each word with what it means, where it came from and how 
 test("a word is added with its meaning at once, and the boxes are emptied", async () => {
   const user = userEvent.setup();
   const { calls } = open({ "POST knowledge/terms": () => ({ changeset: "CS-10" }) });
-  await screen.findByRole("list", { name: "Your words" });
+  await screen.findByRole("list", { name: "Words and what they mean" });
   await user.type(screen.getByLabelText("A word"), "  gutter ");
   await user.type(screen.getByLabelText("What it means"), "the inner margin");
   await user.click(screen.getByRole("button", { name: "Add word" }));
@@ -306,7 +306,7 @@ test("a retired entry is brought back from where it is listed, with Undo (T3-10)
 
 test("an entry that was set aside or never used is listed under What was set aside, with Use again (T3-10)", async () => {
   const user = userEvent.setup();
-  const set = entry("LES-8", "Always copy the venue.", { status: "discarded", learned_at: ago(3) });
+  const set = entry("LES-8", "Always copy the venue.", { status: "discarded", discard_reason: "This could decide who is paid", learned_at: ago(3) });
   const never = entry("LES-7", "Copy the caterer too.", { status: "expired", learned_at: ago(4) });
   open({ "GET knowledge": () => [...ENTRIES, set, never], "POST knowledge/LES-8/reuse": () => ({ changeset: "CS-21" }) });
   await screen.findByRole("list", { name: "How things are filed" });
@@ -314,6 +314,7 @@ test("an entry that was set aside or never used is listed under What was set asi
   const aside = screen.getByRole("list", { name: "What was set aside" });
   expect(texts(aside)).toEqual(["Always copy the venue.", "Copy the caterer too."]);
   expect(within(aside).getAllByRole("listitem")[0]).toHaveTextContent("Set aside");
+  expect(within(aside).getAllByRole("listitem")[0]).toHaveTextContent("This could decide who is paid");
   await user.click(within(aside).getByRole("button", { name: "Use again: Always copy the venue." }));
   expect(await screen.findByText("Using this again.")).toBeInTheDocument();
 });
@@ -345,7 +346,7 @@ test("a recent lesson never used yet is followed, not called idle", async () => 
 test("with nothing in use, one line says how things arrive and no part shows", async () => {
   open({ "GET knowledge": () => [], "GET knowledge/rules": () => [] });
   expect(await screen.findByText("Nothing learned yet. When Helper learns something from a correction, an answer you give or what comes in, it shows here, with a way to say it's wrong.")).toBeInTheDocument();
-  expect(sections()).toEqual(["What Helper has learned", "Your words"]);
+  expect(sections()).toEqual(["What Helper has learned", "Words and what they mean"]);
   // The rules to look over are reachable with their count even when there are none.
   expect(screen.getByText("Rules to look over (0)")).toBeInTheDocument();
   expect(screen.queryByText(/Everything active has been used|Nothing kept yet|Nothing to review|No saved learning/)).toBeNull();
@@ -360,7 +361,7 @@ test("with only the person's own rules and what came at setup, the page says not
     "GET knowledge/rules": () => [rule("RULE-1", "Friday is for planning.", { learned_from: "person", learned_at: ago(1) }), rule("RULE-2", "Keep titles short.")],
   });
   expect(await screen.findByText(/^Nothing learned yet\. .* it shows here, with a way to say it's wrong\.$/)).toBeInTheDocument();
-  expect(sections()).toEqual(["What Helper has learned", "What Helper follows", "Your words"]);
+  expect(sections()).toEqual(["What Helper has learned", "What Helper follows", "Words and what they mean"]);
   expect(screen.getByText(/^What you told Helper and what it has learned/)).toBeInTheDocument();
   expect(screen.getByText("Friday is for planning.")).toBeInTheDocument();
 });
@@ -377,7 +378,7 @@ test("when only the person's plain words exist the page is not empty", async () 
   // Their own words aren't something learned.
   expect(screen.getByText(/^Nothing learned yet/)).toBeInTheDocument();
   // A heading over nothing is left out: with nothing in use the part isn't there.
-  expect(sections()).toEqual(["What Helper has learned", "Your words"]);
+  expect(sections()).toEqual(["What Helper has learned", "Words and what they mean"]);
   expect(screen.queryByText("Nothing is in use yet.")).toBeNull();
 });
 

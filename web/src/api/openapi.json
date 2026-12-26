@@ -229,6 +229,18 @@
             },
             "title": "Sides",
             "type": "array"
+          },
+          "sign_in": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of the sign-in it reads through, which signing in again opens; none when it has none.",
+            "title": "Sign In"
           }
         },
         "required": [
@@ -35199,7 +35211,7 @@
                 "type": "null"
               }
             ],
-            "description": "For a `batch_item` with a `quote`: the id of the input the words are in (GET /api/sources/{id}).",
+            "description": "For a `batch_item`: the id of the input the `quote`'s words are in, or that a `refused` one was found in (GET /api/sources/{id}).",
             "title": "Evidence Source"
           },
           "fact": {
@@ -35884,6 +35896,17 @@
             ],
             "description": "For a model_watch line of a newer model: why it isn't moved to on its own (asks, costs_more, price_unknown, check_failed or check_cost). For an update line: other_key when its files are signed by a key the person's settings add, not by the one built into the app.",
             "title": "Reason"
+          },
+          "record": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordReference"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a row of a batch: the to-do or question the assistant made, so its words open it; for a `refused` one, the to-do it would have changed."
           },
           "reminders": {
             "description": "For a reminder_digest line: the reminders it lists, oldest first.",
@@ -40711,6 +40734,99 @@
         "title": "ScopedWorkMade",
         "type": "object"
       },
+      "ScreenErrorIn": {
+        "additionalProperties": false,
+        "description": "An error in the screens, for the app's log: its kind and where in the code it happened. Never its message, which\ncan quote what is on the screen; anything else sent is refused.",
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "maximum": 9999.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The number the drawing library gives its own errors.",
+            "title": "Code"
+          },
+          "kind": {
+            "description": "The kind of error, one of the language's own; anything else is `other`.",
+            "enum": [
+              "Error",
+              "TypeError",
+              "RangeError",
+              "ReferenceError",
+              "SyntaxError",
+              "URIError",
+              "DOMException",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "places": {
+            "description": "Where it happened, innermost first.",
+            "items": {
+              "$ref": "#/components/schemas/ScreenPlace"
+            },
+            "maxItems": 6,
+            "title": "Places",
+            "type": "array"
+          },
+          "way": {
+            "description": "How it reached the page: a part or a whole screen that couldn't be drawn, or an error or a failed promise nothing caught.",
+            "enum": [
+              "part",
+              "screen",
+              "page",
+              "promise"
+            ],
+            "title": "Way",
+            "type": "string"
+          }
+        },
+        "required": [
+          "way",
+          "kind",
+          "places"
+        ],
+        "title": "ScreenErrorIn",
+        "type": "object"
+      },
+      "ScreenPlace": {
+        "additionalProperties": false,
+        "description": "One place in the app's own built screens: a file, a line and a column.",
+        "properties": {
+          "column": {
+            "maximum": 100000000.0,
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "file": {
+            "description": "The built file's name.",
+            "pattern": "^[A-Za-z0-9_.-]{1,80}\\.js$",
+            "title": "File",
+            "type": "string"
+          },
+          "line": {
+            "maximum": 10000000.0,
+            "minimum": 1.0,
+            "title": "Line",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file",
+          "line",
+          "column"
+        ],
+        "title": "ScreenPlace",
+        "type": "object"
+      },
       "SearchHit": {
         "properties": {
           "detail": {
@@ -43252,6 +43368,23 @@
       "SignInOutcome": {
         "description": "How a sign-in opened in the person's own browser went.",
         "properties": {
+          "acting": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off",
+                  "as_before"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a sign-in started to switch acting on: `on`, `off` when the access wasn't given, or `as_before` for an account that was already signed in, which keeps the choice it had.",
+            "title": "Acting"
+          },
           "address": {
             "anyOf": [
               {
@@ -43299,6 +43432,14 @@
             ],
             "description": "For `different`: the address it was meant for.",
             "title": "Expected"
+          },
+          "lacks": {
+            "description": "For `done`: the scopes asked for that the person didn't allow.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Lacks",
+            "type": "array"
           },
           "name": {
             "anyOf": [
@@ -49487,6 +49628,18 @@
             },
             "title": "Sides",
             "type": "array"
+          },
+          "sign_in": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of the sign-in it reads through, which signing in again opens; none when it has none.",
+            "title": "Sign In"
           },
           "skipped": {
             "additionalProperties": {
@@ -67051,6 +67204,45 @@
         "summary": "Schedule Timeline"
       }
     },
+    "/api/screen-errors": {
+      "post": {
+        "description": "Write an error in the screens to the app's log: its kind and its place in the code, a few lines at most.",
+        "operationId": "note_screen_error_api_screen_errors_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScreenErrorIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Note Screen Error"
+      }
+    },
     "/api/search": {
       "get": {
         "description": "What matches the typed words, up to a few of each kind (every match of the kinds named in `all`), and how\nmany of each kind matched; nothing for empty words.",
@@ -69127,7 +69319,7 @@
     },
     "/api/sign-ins/{name}/start": {
       "post": {
-        "description": "The address of the service's sign-in page. With `acting` it asks for the acting access as well as reading\n(the person turned acting on for the account); without it, reading only. With `account` (an address), the\nsign-in is for that account: if the service answers with another address, nothing is kept. With\n`away_from_app`, the page opens in the person's own browser: the answer carries a ticket to ask for the outcome\nwith, and the browser is told only how it went.",
+        "description": "The address of the service's sign-in page. With `acting` it asks for the acting access as well as reading\n(the person turned acting on for the account); without it, reading only. With `account` (an address), the\nsign-in is for that account: if the service answers with another address, nothing is kept. With\n`away_from_app`, the page opens in the person's own browser: the answer carries a ticket to ask for the outcome\nwith, and the browser is told only how it went. With `turn_on` beside `acting`, acting is switched on for the\naccount that comes back, once it is known and the access was given; one already signed in keeps its choice.",
         "operationId": "start_api_sign_ins__name__start_post",
         "parameters": [
           {
@@ -69172,6 +69364,16 @@
             "schema": {
               "default": false,
               "title": "Away From App",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "turn_on",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Turn On",
               "type": "boolean"
             }
           }

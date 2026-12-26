@@ -104,6 +104,7 @@ def test_the_shipped_list_holds_only_unmistakable_names():
         "currencies",
         "places",
         "ordinary_words",
+        "carriers",
     }
     shipped = new_terms.shipped_known()
     assert not [word for word in AMBIGUOUS if word in shipped]

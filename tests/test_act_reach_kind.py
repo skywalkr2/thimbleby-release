@@ -7,9 +7,11 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from pydantic import ValidationError
 
 from engine.applier import apply_as_person
 from engine.channels import FakeChannel
+from engine.ops import ActRecipientIn
 from tests.test_publisher import _TEST, Env
 
 
@@ -66,3 +68,26 @@ def test_a_person_with_no_details_gets_a_draft_to_copy_and_no_account_carries_it
     assert (recipient["person"], recipient["kind"], recipient["address"]) == (env.ana, None, "")
     with pytest.raises(Exception, match="has no email on file"):
         draft(env, "email")
+
+
+@pytest.mark.parametrize(
+    ("given", "read"),
+    [
+        ("Rosa Whitlock", ("Rosa Whitlock", None, False)),
+        ({"from_text": "Rosa Whitlock"}, ("Rosa Whitlock", None, False)),
+        ("rosa@example.com", (None, "rosa@example.com", False)),
+        ({"from_text": "rosa@example.com"}, (None, "rosa@example.com", True)),
+        ({"address": "rosa@example.com", "from_text": "her note gives it"}, (None, "rosa@example.com", True)),
+        ({"person": "Rosa Whitlock", "from_text": "write to Rosa"}, ("Rosa Whitlock", None, False)),
+        ({"address": "rosa@example.com", "from_text": "true"}, (None, "rosa@example.com", True)),
+    ],
+)
+def test_a_recipient_is_read_from_the_words_that_say_who_it_is(given, read):
+    found = ActRecipientIn.model_validate(given)
+    assert (found.person, found.address, found.from_text) == read
+
+
+@pytest.mark.parametrize("given", [{"from_text": "write to her about the sizes"}, {"role": "to"}, "", "to them."])
+def test_a_recipient_nobody_is_named_in_is_not_made_up(given):
+    with pytest.raises(ValidationError):
+        ActRecipientIn.model_validate(given)

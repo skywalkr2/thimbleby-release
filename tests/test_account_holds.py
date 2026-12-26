@@ -14,7 +14,7 @@ from engine.ai.smoke import SmokeResult, lift_pauses
 from engine.ai.task import AiError
 from engine.legacy_names import private_dir
 from engine.today_queue import queue
-from engine.worker import release_account, release_paused
+from engine.worker import Events, Worker, release_account, release_paused
 from tests.test_silent_stops import (  # noqa: F401  (the fixtures and helpers)
     ANSWER,
     TASK,
@@ -24,6 +24,7 @@ from tests.test_silent_stops import (  # noqa: F401  (the fixtures and helpers)
     data,
     env,
     hand,
+    quota,
     worker_of,
 )
 
@@ -214,3 +215,51 @@ def test_an_account_its_lock_down_check_holds_is_named_so_on_every_screen_never_
     # Once the check passes, only a real refusal is said, and nothing once that is over too.
     release_unsafe(private, account)
     assert account_states(ws, store, cfg, clock())[account].hold_cause is None
+
+
+def two_paused(setup, first_reset: float | None, second_reset: float | None):
+    """A request that found its account and the one behind it both at their limit: the worker, the request, and what
+    each account says."""
+    ws, cfg, store, clock = setup
+    first = account_of(cfg)
+    cfg.ai.providers["second"] = cfg.ai.providers[first].model_copy(update={"accepted_unchecked": True})
+    cfg.ai.tiers["routine"].fallback = ["second/default"]
+    says = {first: Scripted(quota(first_reset)), "second": Scripted(quota(second_reset))}
+    factory = adapters_by_account(cfg, says)
+    worker = Worker(
+        ws,
+        store,
+        cfg,
+        Events(),
+        router_factory=lambda: Router(cfg, store, env={}, now=clock, adapter_factory=factory),
+        now=clock,
+    )
+    request = hand(setup)
+    while worker.run_pending():
+        pass
+    waiting = data(setup, request)
+    assert waiting["cause"]["kind"] == "paused" and [s.calls for s in says.values()] == [1, 1]
+    return worker, request, says
+
+
+@pytest.mark.parametrize("topped_up", ["first", "second"])
+@pytest.mark.parametrize("resets", [(None, 7200), (7200, None), (None, None)])
+def test_a_passing_check_of_either_account_releases_work_that_found_both_paused(env, resets, topped_up):  # noqa: F811
+    """An account out of credit has no reset to wait for. Topped up and checked, it takes its work at once, also when
+    another account is paused too and is the one said to come back first."""
+    ws, _, store, _ = env
+    worker, request, says = two_paused(env, *resets)
+    account = list(says)[topped_up == "second"]
+    says[account].script = [ANSWER]
+    freed = lift_pauses(ws, answered_check(account))
+    assert freed == {account} and release_account(store, freed) == 1
+    while worker.run_pending():
+        pass
+    assert data(env, request)["state"] == "review" and data(env, request)["cause"] is None
+
+
+def test_a_passing_check_of_another_account_lets_nothing_go_that_did_not_wait_on_it(env):  # noqa: F811
+    ws, _, store, _ = env
+    _, request, _ = two_paused(env, None, None)
+    freed = lift_pauses(ws, answered_check("third"))
+    assert release_account(store, freed) == 0 and data(env, request)["cause"]["kind"] == "paused"

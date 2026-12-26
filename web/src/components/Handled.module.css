@@ -2,7 +2,7 @@
 .bar { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3) var(--space-4); min-width: 0; }
 .search { flex: 1 1 16rem; max-width: 32rem; min-width: 0; }
 .tabs { max-width: 100%; flex-wrap: wrap; }
-.groups { display: grid; gap: var(--space-3); min-width: 0; max-width: 56rem; } /* a reading width, so a row's words and its action stay close on a wide window */
+.groups { display: grid; gap: var(--space-3); min-width: 0; }
 .group { min-width: 0; }
 .group h2 { margin: 0 0 var(--space-1); font-size: var(--text-md); line-height: var(--lh-md); }
 .head { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
@@ -21,10 +21,10 @@
 .preview p { margin: 0; }
 .whole { min-width: 0; max-width: 100%; max-height: 24rem; overflow: auto; overflow-wrap: anywhere; padding: var(--space-3); border-radius: var(--radius-md); background: var(--surface-sunk); }
 /* What the assistant did: the items not read yet, and a row for each thing under its day, opened into its steps. */
-.work { display: grid; gap: var(--space-4); min-width: 0; max-width: 56rem; }
+.work { display: grid; gap: var(--space-4); min-width: 0; }
 .workGroup { min-width: 0; }
 .workGroup h2 { margin: 0 0 var(--space-1); font-size: var(--text-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
-.workIntro { margin: 0 0 var(--space-1); }
+.workIntro { margin: 0 0 var(--space-1); max-width: var(--measure); }
 .result { display: grid; gap: var(--space-2); justify-items: start; min-width: 0; padding: 0 var(--space-4) var(--space-3); }
 .steps { width: 100%; min-width: 0; }
 /* On a phone a step's ways back go under its words, so its words keep the whole width. */

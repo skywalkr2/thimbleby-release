@@ -88,7 +88,6 @@ def test_a_change_of_one_model_leaves_the_other_models_price_alone(account):
 def test_a_price_written_for_another_model_counts_nowhere(account):
     """The settings file can be edited by hand, so the model a price names is looked at wherever a price is read."""
     from engine.ai import check_cost, model_watch
-    from engine.submit_disclosure import _price_known
 
     ws, _c, _api = account
     path = ws.config_dir / "ai.yaml"
@@ -100,4 +99,4 @@ def test_a_price_written_for_another_model_counts_nowhere(account):
         assert (pricing.own_price(cfg, "priced", "everyday") is not None) is known
         assert (model_watch.quote_of(cfg, "priced", "model-a", {}) is not None) is known
         assert (check_cost.cost(cfg, "priced", NoCatalog()) is not None) is known
-        assert _price_known(cfg, None, NoCatalog(), "priced", "everyday", "model-a") is known
+        assert pricing.rates_of(cfg, "priced", "everyday", "model-a", None).known is known

@@ -251,7 +251,7 @@ test("Add-ons holds the catalog settings in a closed More settings fold, and Kno
   await expect(page.getByRole("group", { name: "Access keys for private downloads" })).toBeVisible();
   await notWider(page, "Add-ons, More settings");
   await openScreen(page, "records/knowledge");
-  await expect(page.getByRole("heading", { level: 2, name: "Your words" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Words and what they mean" })).toBeVisible();
   await expect(page.getByLabel("A word", { exact: true })).toBeVisible();
   await expect(page.getByLabel("What it means")).toBeVisible();
   await notWider(page, "Knowledge");

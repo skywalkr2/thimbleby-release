@@ -801,6 +801,33 @@ class SlowIncident(BaseModel):
     text: str = Field(description="The words the report carries for it, exactly as sent.")
 
 
+class ScreenPlace(BaseModel):
+    """One place in the app's own built screens: a file, a line and a column."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file: str = Field(description="The built file's name.", pattern=r"^[A-Za-z0-9_.-]{1,80}\.js$")
+    line: int = Field(ge=1, le=10_000_000)
+    column: int = Field(ge=1, le=100_000_000)
+
+
+class ScreenErrorIn(BaseModel):
+    """An error in the screens, for the app's log: its kind and where in the code it happened. Never its message, which
+    can quote what is on the screen; anything else sent is refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    way: Literal["part", "screen", "page", "promise"] = Field(
+        description="How it reached the page: a part or a whole screen that couldn't be drawn, or an error or a failed "
+        "promise nothing caught."
+    )
+    kind: Literal[
+        "Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "URIError", "DOMException", "other"
+    ] = Field(description="The kind of error, one of the language's own; anything else is `other`.")
+    code: int | None = Field(None, ge=0, le=9999, description="The number the drawing library gives its own errors.")
+    places: list[ScreenPlace] = Field(description="Where it happened, innermost first.", max_length=6)
+
+
 class Noted(BaseModel):
     ok: str
     request: str | None = Field(
@@ -6062,7 +6089,8 @@ class QueueLineView(BaseModel):
     )
     evidence_source: str | None = Field(
         None,
-        description="For a `batch_item` with a `quote`: the id of the input the words are in (GET /api/sources/{id}).",
+        description="For a `batch_item`: the id of the input the `quote`'s words are in, or that a `refused` one was "
+        "found in (GET /api/sources/{id}).",
     )
     assistant_settles: bool | None = Field(
         None,
@@ -6081,6 +6109,11 @@ class QueueLineView(BaseModel):
     )
     settled_op: int | None = Field(
         None, description="With `settled_change`: the op in that change that settled it, the only one Undo takes back."
+    )
+    record: RecordReference | None = Field(
+        None,
+        description="For a row of a batch: the to-do or question the assistant made, so its words open it; for a "
+        "`refused` one, the to-do it would have changed.",
     )
     person_you: bool | None = Field(None, description="The line's `person` is the person using the app, shown as You.")
     copies: int | None = Field(
@@ -9089,6 +9122,10 @@ class WatchSourceView(BaseModel):
         "for a source that signs in to nothing. Only a source whose account is signed in is being read: the screens "
         "never say Read for another.",
     )
+    sign_in: str | None = Field(
+        None,
+        description="The name of the sign-in it reads through, which signing in again opens; none when it has none.",
+    )
     sides: list[str] = Field(
         default_factory=list,
         description="The sides (top projects) it serves, in the order they are kept; empty when it names none.",
@@ -9245,6 +9282,10 @@ class AccountHealthSource(BaseModel):
         None,
         description="Where the sign-in the source reads through stands for its account, as the source list says it; "
         "none for a source that signs in to nothing.",
+    )
+    sign_in: str | None = Field(
+        None,
+        description="The name of the sign-in it reads through, which signing in again opens; none when it has none.",
     )
     sides: list[str] = Field(default_factory=list)
     last: AccountHealthRun | None = Field(None, description="Its latest try; none before the first.")
@@ -10135,6 +10176,14 @@ class SignInOutcome(BaseModel):
     expected: str | None = Field(None, description="For `different`: the address it was meant for.")
     again: str | None = Field(
         None, description="For an account already signed in: its address; its tokens were replaced."
+    )
+    acting: Literal["on", "off", "as_before"] | None = Field(
+        None,
+        description="For a sign-in started to switch acting on: `on`, `off` when the access wasn't given, or "
+        "`as_before` for an account that was already signed in, which keeps the choice it had.",
+    )
+    lacks: list[str] = Field(
+        default_factory=list, description="For `done`: the scopes asked for that the person didn't allow."
     )
 
 

@@ -145,8 +145,8 @@ export function TodayQueue(props: {
   workspace?: string;
   /** Where a line's items open: an element in the rail's column (the queue then holds still), or none, under the line. */
   detailSlot?: HTMLElement | null;
-  /** Where the setup card is drawn, at the end of the rail: undefined draws it under the queue, and null waits for the rail. */
-  setupSlot?: HTMLElement | null;
+  /** Where the setup card is drawn, after the other cards (null until that place is on the page). */
+  setupSlot: HTMLElement | null;
 }) {
   const { t, tn } = useWords();
   // A link that names a line (the one that blocks a read) takes the cursor to it once the lines are drawn.
@@ -699,11 +699,10 @@ export function TodayQueue(props: {
             )}
           </ListState>
         </Panel>
-        {queue.data && props.setupSlot === undefined && setupCard}
       </div>
-      {/* Beside the queue the setup card is the rail's last card, so the queue holds only what needs the person. */}
+      {/* The setup card comes after the other cards, so the queue holds only what needs the person. */}
       {queue.data && props.setupSlot && createPortal(setupCard, props.setupSlot)}
-      {/* A line opened from 1280px shows in the rail's column. */}
+      {/* A line opened from 1280px shows in the right column. */}
       {paned && props.detailSlot && openLine && createPortal(
         <QueueInspector
           line={openLine}
@@ -1086,11 +1085,12 @@ function reviewParts(line: QueueLine) {
 /** How many of an area offer's items its line names; the rest are one click away. */
 const AREA_NAMES_SHOWN = 3;
 
-/** What an intake's results were, in the order a person thinks of them: "3 actions, 2 questions, 4 to answer". A row that couldn't be recorded is counted in the title and listed in the panel, never said on Today. */
-const INTAKE_KINDS = [...REVIEW_KINDS, "other", "held"] as const;
+/** What an intake's results were, in the order a person thinks of them: "3 actions, 2 questions". What waits for an answer is the line's title, and a row that couldn't be
+ * added is listed in the panel, never said beside something else on Today. */
+const INTAKE_KINDS = [...REVIEW_KINDS, "other"] as const;
 
-/** How many things the look-over lists: every row its panel opens, so the line's number and the panel's are the same count
- * (a row that couldn't be recorded is one of them). Before the rows are known, the kinds its own words count. */
+/** How many things a look-over with nothing to answer lists: every row its panel opens, so the line's number and the panel's are the
+ * same count (a row that couldn't be added is one of them). Before the rows are known, the kinds its own words count. */
 function intakeTotal(line: QueueLine): number {
   if ((line.items ?? []).length > 0) return line.items!.length;
   const found = (line.outcome ?? {}) as Record<string, number>;
@@ -1196,14 +1196,23 @@ export function useLineTitle(): (line: QueueLine) => string {
       case "overdue":
         return line.count === 1 && line.subject ? shortTitle(line.subject) : tn("queue.overdue", line.count);
       case "review": {
+        const asked = (line.outcome ?? {}).held ?? 0;
+        // What the person has to answer is what the line is for, so it is what the line counts.
+        if (asked > 0) return tn("queue.batch.section.asks", asked);
         if (!(line.count === 1 && line.subject && !reviewParts(line).refusedOnly)) return reviewCount(line);
         // What the assistant did is said as done, never as an order: "<name> dropped 'X'". Under Decide it stays a question.
         const did = line.did;
         const what = did && `queue.review.did.${did.op}${did.unsent ? ".unsent" : ""}`;
         return did && what && has(what) ? t(what, { item: did.item }) : line.subject;
       }
-      case "intake_review":
-        return tn("queue.intake_review.title", intakeTotal(line), { source: midSentence(line.subject ?? line.source ?? "") });
+      case "intake_review": {
+        const source = midSentence(line.subject ?? line.source ?? "");
+        const asked = (line.outcome ?? {}).held ?? 0;
+        if (asked > 0) return tn("queue.intake_review.asks", asked, { source });
+        const { done, refusedOnly } = reviewParts(line);
+        if (refusedOnly && done + ((line.outcome ?? {}).other ?? 0) === 0) return tn("queue.intake_review.refused_only", (line.outcome ?? {}).refused ?? 0, { source });
+        return tn("queue.intake_review.title", intakeTotal(line), { source });
+      }
       case "batches":
         return tn("queue.batches.title", line.count);
       case "send": {
@@ -1732,7 +1741,7 @@ function QueueRow(props: {
         return {
           pill: t("queue.pill.review"),
           tone: "neutral",
-          meta: meta(single && reviewCount(line), what, held > 0 && tn("queue.review.waits", held), deciding.length > 0 && tn("queue.review.waits_decide", deciding.length)),
+          meta: meta(held > 0 ? intakeWords(line) : single && reviewCount(line), what, deciding.length > 0 && tn("queue.review.waits_decide", deciding.length)),
           primary: { label: t("queue.act.look_over") },
           menu: [...goToDeciding, { id: "send-back", label: t("changes.send_back"), run: () => select(true, true) }, ...dismiss],
         };

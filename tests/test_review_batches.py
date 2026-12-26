@@ -323,11 +323,11 @@ def _label(store, cs_id, index, label):
         tx.update("changeset", cs_id, {"ops": ops}, review_batches._PM, read_version=found.version)
 
 
-def _plain_request(store):
+def _plain_request(store, origin="pm"):
     with store.transaction() as tx:
         return tx.create(
             "request",
-            {"task": "notes", "origin": "pm", "state": "queued", "created_at": NOW.isoformat()},
+            {"task": "notes", "origin": origin, "state": "queued", "created_at": NOW.isoformat()},
             review_batches._PM,
         ).id
 
@@ -392,6 +392,62 @@ def test_a_batch_of_only_refused_items_counts_none_to_look_over_and_is_dismissed
     (line,) = lines_of(env, "review")
     assert line.outcome == {"refused": 2} and line.changesets == [cs_id]
     assert [i.what for i in line.items] == ["refused", "refused"]
+
+
+def test_a_fact_a_word_or_a_parcel_a_message_could_not_give_asks_nothing_but_a_to_do_or_an_appointment_does(env):
+    """What was only worth knowing and couldn't be recorded from someone else's message is told in what the assistant
+    did. A to-do or an appointment that couldn't be made is work that didn't happen: it still shows."""
+    ws, cfg, store = env
+    names = ("fact", "note", "glossary.add", "event.add", "event.add", "action.add")
+
+    def made(request):
+        cs_id = with_changeset(store, request, [(name, "refused") for name in names])
+        found = store.read().get("changeset", cs_id)
+        ops = found.data["ops"]
+        ops[3]["op"]["delivery"] = {"tracking": "1Z999"}
+        with store.transaction() as tx:
+            tx.update("changeset", cs_id, {"ops": ops}, review_batches._PM, read_version=found.version)
+        return cs_id
+
+    cs_id = made(_plain_request(store, "input"))
+    (line,) = lines_of(env, "review")
+    assert line.outcome == {"refused": 2} and [i.op for i in line.items] == [4, 5]
+    data = store.read().get("changeset", cs_id).data
+    # The person's own note is another matter: whatever of it couldn't be recorded is shown.
+    assert [review_batches.look_word(o) for o in data["ops"]] == ["refused"] * 6
+    assert review_batches.review_of(data) == "not_done"
+
+
+def test_a_change_with_only_a_small_thing_refused_is_looked_at_once_its_list_was_opened(env):
+    """It has no line on Today to dismiss, so opening what the assistant did is what clears it from the count."""
+    ws, cfg, store = env
+    cs_id = with_changeset(store, _plain_request(store, "input"), [("fact", "applied"), ("fact", "refused")])
+    assert lines_of(env, "review") == []
+    assert review_batches.shown(store) == [cs_id]
+    changed = store.read().get("changeset", cs_id).data
+    assert changed["reviewed"] and not review_batches.is_new({"state": "done"}, changed)
+    kept = with_changeset(store, _plain_request(store), [("fact", "applied"), ("action.add", "refused")])
+    assert review_batches.shown(store) == [] and not store.read().get("changeset", kept).data.get("reviewed")
+
+
+def test_words_the_person_handed_in_that_were_not_recorded_still_show_beside_a_paste(env):
+    ws, cfg, store = env
+    plain = _plain_request(store)
+    cs_id = with_changeset(store, plain, [("fact", "applied"), ("fact", "refused")])
+    changed = store.read().get("changeset", cs_id)
+    with store.transaction() as tx:
+        tx.update("changeset", cs_id, {"trust": "untrusted"}, review_batches._PM, read_version=changed.version)
+    (line,) = lines_of(env, "review")
+    assert line.outcome == {"refused": 1}
+    assert review_batches.shown(store) == []
+
+
+def test_a_change_whose_every_step_was_refused_is_said_to_be_not_done(env):
+    ws, cfg, store = env
+    data = store.read().get("changeset", with_changeset(store, _plain_request(store), [("fact", "refused")])).data
+    assert review_batches.review_of({**data, "status": "rejected"}) == "not_done"
+    done = {**data, "status": "rejected", "ops": [{**data["ops"][0], "status": "undone"}]}
+    assert review_batches.review_of(done) is None
 
 
 def test_a_mixed_batch_counts_only_what_was_done_to_look_over_and_dismiss_lets_the_rest_go(env):

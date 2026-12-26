@@ -8,6 +8,8 @@ type Source = S["WatchSourceView"];
 /** What an account's standing is told from, of one source: the source list gives it whole and the compact account-health read
  * gives just this, so Today and the header say the same thing whichever they read. */
 export type AccountSource = Pick<Source, "id" | "label" | "connector" | "connector_label" | "enabled" | "account" | "account_state" | "read_at"> & {
+  /** The name of the sign-in it reads through; absent when it signs in to nothing. */
+  sign_in?: Source["sign_in"];
   reads?: Source["reads"];
   sides?: Source["sides"];
   last?: Pick<NonNullable<Source["last"]>, "outcome" | "error_kind"> | null;
@@ -71,6 +73,18 @@ export function sourceState(source: AccountSource): SourceState {
     default:
       return "read";
   }
+}
+
+/** The sign-in a source reads through: the one the app names for it, else its add-on's own, the one that holds its account where the
+ * add-on offers several. Signing in again opens this one, never another service of the same add-on. */
+export function signInOf<T extends Pick<S["SignInView"], "name" | "accounts">>(source: Pick<AccountSource, "connector" | "account" | "sign_in">, signIns: readonly T[] | undefined): T | undefined {
+  const all = signIns ?? [];
+  const named = source.sign_in ? all.find((s) => s.name === source.sign_in) : undefined;
+  if (named) return named;
+  const addon = source.connector.includes("/") ? source.connector.split("/", 1)[0] : null;
+  const own = addon ? all.filter((s) => s.name.split("/", 1)[0] === addon) : [];
+  const address = source.account?.toLowerCase();
+  return own.find((s) => address && (s.accounts ?? []).some((a) => a.address?.toLowerCase() === address)) ?? own[0];
 }
 
 /** One account that has to sign in: the address (none for a source that signs in with no named account) and the sources it

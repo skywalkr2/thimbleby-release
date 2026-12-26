@@ -649,21 +649,59 @@ def test_the_ways_a_note_asks_for_a_message_and_the_ways_it_does_not(env, note, 
     assert (_asks_for_a_message(cfg, note, _recipients(store, cfg)) is not None) is asks, note
 
 
-@pytest.mark.parametrize("shape", ["person", "name"])
-def test_a_draft_to_someone_not_on_file_waits_with_who_is_this_and_is_never_refused(env, shape):
+@pytest.mark.parametrize(
+    ("said", "goes_to"),
+    [
+        ("Sam Oakes", ("Sam Oakes", None)),
+        ("sam@maker.example", (None, "sam@maker.example")),
+        ("the note names them", ("Sam", None)),
+        (True, ("Sam", None)),
+    ],
+)
+def test_a_recipient_given_in_the_wrong_place_is_kept_and_not_replaced_by_who_the_message_greets(said, goes_to):
+    from engine.dispatcher import _name_who_is_greeted
+    from engine.ops import ActDraftOp
+
+    draft = {
+        "op": "act.draft",
+        "channel": "copy",
+        "target": {"kind": "message", "action": "send", "recipients": [{"from_text": said}]},
+        "parts": {"subject": "The crate", "body": "Hi Sam,\n\nIt is by the door."},
+    }
+    _name_who_is_greeted({"ops": [draft]}, ["Hi"])
+    (recipient,) = ActDraftOp.model_validate(draft).target.recipients
+    assert (recipient.person, recipient.address) == goes_to
+
+
+NEWCOMER = "Quentin Halloway"
+
+
+@pytest.mark.parametrize(
+    "to",
+    [
+        {"person": NEWCOMER},
+        {"name": NEWCOMER},
+        {"from_text": NEWCOMER},
+        {"person": NEWCOMER, "from_text": f"Draft a note to {NEWCOMER}"},
+        {"role": "to", "from_text": True},
+        {"person": None, "address": "", "from_text": "the note names them"},
+        NEWCOMER,
+    ],
+)
+def test_a_draft_to_someone_not_on_file_waits_with_who_is_this_and_is_never_refused(env, to):
     """The #70 re-check (N-1): the person not yet on file was held in an earlier note, so the draft to them had no
     recipient the checks took and six answers were refused. A draft that names someone not on file comes in held with
     the question who they are, as a to-do does; once answered, it comes in with that person."""
     from engine.applier import release
 
     ws, cfg, store = env
-    newcomer = "Quentin Halloway"
+    newcomer = NEWCOMER
     note = f"Draft a note to {newcomer} with the crate dimensions."
     draft = {
         "op": "act.draft",
         "channel": "copy",
-        "target": {"kind": "message", "action": "send", "recipients": [{shape: newcomer}]},
-        "parts": {"subject": "Crate dimensions", "body": "The crate is 40 by 30 by 20 inches."},
+        "target": {"kind": "message", "action": "send", "recipients": [to]},
+        "parts": {"subject": "Crate dimensions", "body": f"Hi {newcomer},\n\nThe crate is 40 by 30 by 20 inches."},
     }
     answer = {"summary": "Drafted the note.", "ops": [draft]}
     asked = _returned_twice(env, note, answer, answer)

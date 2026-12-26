@@ -61,7 +61,7 @@ export function RecordFactInPlace(props: {
       shown={props.shown}
       value={value}
       choices={choices}
-      long={field.name === "notes"}
+      long={field.name === "notes" || field.name === "summary"}
       required={field.required || field.name === "name"}
       disabled={props.disabled}
       startOpen={props.startOpen}

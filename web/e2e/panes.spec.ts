@@ -23,6 +23,13 @@ async function signIn(page: Page, hash = "") {
   await openScreen(page, hash);
 }
 
+/** Where the page ends on the right: the window's edge, less the room kept free for the scroll bar. */
+async function rightEdge(page: Page): Promise<number> {
+  const [edge, across] = await page.evaluate(() => [document.documentElement.getBoundingClientRect().right, window.innerWidth]);
+  expect(across - edge, "only a scroll bar's room is left beside the page").toBeLessThanOrEqual(17);
+  return edge;
+}
+
 const noSidewaysScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 
 test.describe("Hand something in", () => {
@@ -33,7 +40,7 @@ test.describe("Hand something in", () => {
     const drawer = page.getByRole("dialog", { name: "Hand something in" });
     await expect(drawer).toBeVisible();
     const box = (await drawer.boundingBox())!;
-    expect(box.x + box.width).toBeGreaterThanOrEqual(1440 - 1);
+    expect(box.x + box.width).toBeGreaterThanOrEqual((await rightEdge(page)) - 1);
     expect(box.width).toBeGreaterThan(560);
     expect(box.width).toBeLessThanOrEqual(641);
     await expect(drawer.getByLabel("Paste or type it here")).toBeFocused();
@@ -135,7 +142,7 @@ test.describe("Ask", () => {
       await expect(page.getByRole("dialog")).toHaveCount(0);
       await expect(pane.getByLabel("Your question")).toBeFocused();
       const paneBox = (await pane.boundingBox())!;
-      expect(paneBox.x + paneBox.width).toBeGreaterThanOrEqual(width - 1);
+      expect(paneBox.x + paneBox.width).toBeGreaterThanOrEqual((await rightEdge(page)) - 1);
       expect(paneBox.width).toBeGreaterThanOrEqual(419);
       expect(paneBox.width).toBeLessThanOrEqual(601);
       // The work stays where it was and reachable: the content keeps its place and width, and a link outside the pane still works.

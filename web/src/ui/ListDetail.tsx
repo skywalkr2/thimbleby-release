@@ -16,6 +16,7 @@ import { Drawer } from "./Drawer";
 import { IconButton } from "./IconButton";
 import { PaneContext } from "./paneContext";
 import { placeCard, placeCardAway, type Box, type CardPlace } from "./cardPlacement";
+import { PaneTitle } from "./PaneTitle";
 import styles from "./ListDetail.module.css";
 
 /** The gap between the list and the pane, as the layout sets it (--gutter, 24px from 1024px). */
@@ -166,7 +167,7 @@ export function ListDetail(props: { children: ReactNode; detail: ReactNode | nul
               }}
             >
               <div className={styles.head}>
-                <h2 className={styles.title}>{props.titleHref ? <a href={props.titleHref}>{props.title}</a> : props.title}</h2>
+                <h2 className={styles.title}><PaneTitle title={props.title} href={props.titleHref} /></h2>
                 <IconButton icon="close" label={t("action.close")} onPress={props.onClose} />
               </div>
               <div className={styles.body} key={props.detailKey}>{props.detail}</div>

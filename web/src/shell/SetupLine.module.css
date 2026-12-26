@@ -7,5 +7,5 @@
 :global([data-narrow]) .progressRow { flex-wrap: wrap; row-gap: var(--space-1); }
 :global([data-narrow]) .progress { flex: 1 1 100%; width: auto; }
 :global([data-narrow]) .next { flex: 1 1 100%; }
-/* "Finish setting up" is a card of its own under the list's card, a step apart from it. */
-.setupCard { margin-top: var(--space-4); }
+/* "Finish setting up" is a card of its own, with room under its button like every other card. */
+.setupCard { padding-bottom: var(--space-2); }

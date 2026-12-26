@@ -8,12 +8,13 @@ from __future__ import annotations
 import pytest
 
 from engine import proposals
+from engine.proposals import OTHER_MEANING_REASON
 from tests.test_knowledge_records import added, app, apply, source  # noqa: F401  (the `app` fixture)
 from tests.test_sides import base, env  # noqa: F401  (the fixtures `four` builds on)
 from tests.trust_fixture import four, make  # noqa: F401
 
 HELD = "Quotes are sent to the customer in the first week and kept on the project's page."
-PARAPHRASE = "The customer is sent a quote within the opening week, and the project page keeps it."
+PARAPHRASE = "The customer gets a quote within a week, and a copy is kept on the page of the project."
 
 
 def learn(store, cfg, op):
@@ -70,7 +71,7 @@ def test_an_ordinary_word_with_its_dictionary_meaning_is_not_learned(app, term, 
 # ---- a fact already held, restated ---------------------------------------------------------------------------------
 
 
-def test_the_same_term_with_another_meaning_from_an_input_is_a_question_and_the_persons_words_stay(app):
+def test_the_same_term_with_another_meaning_from_an_input_is_not_used_and_the_persons_words_stay(app):
     _, store, cfg, _ = app
     first = {
         "op": "glossary.add",
@@ -87,8 +88,9 @@ def test_the_same_term_with_another_meaning_from_an_input_is_a_question_and_the_
     cs_id, _ = apply(store, cfg, [first], origin="pm")
     held_id = store.read().get("changeset", cs_id).data["ops"][0]["records"][0]["id"]
     cs_id, statuses = learn(store, cfg, again)
-    assert statuses == ["held"], "it says something else than the person did, so they are asked"
-    assert len(store.read().list("glossary_entry")) == 1
+    assert statuses == ["applied"], "it says something else than the person did, and nobody is asked"
+    (other,) = [e.data for e in store.read().list("glossary_entry") if e.id != held_id]
+    assert (other["status"], other["discard_reason"]) == ("discarded", OTHER_MEANING_REASON)
     kept = store.read().get("glossary_entry", held_id).data
     assert (kept["text"], kept["meaning"]) == (first["text"], first["meaning"])
     assert store.read().get("glossary_entry", held_id).data["status"] == "active"

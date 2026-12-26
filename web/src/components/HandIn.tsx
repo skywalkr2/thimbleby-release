@@ -18,6 +18,7 @@ import { Select } from "../ui/Select";
 import { FormField } from "../ui/FormField";
 import { FormBlock } from "../ui/FormBlock";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
+import type { HandInAbout } from "../lib/open-hand-in";
 import type { PasteIt } from "../lib/paste-it";
 import { apart, authorOf, useOwnWords } from "../lib/own-words";
 import { speakerOf, type PastedThing } from "../lib/paste";
@@ -60,7 +61,7 @@ const statusOf = (file: S["HandedPart"]): HandedStatus => (file.state === "unrea
 /** A mark for one sheet, so pressing Hand in again after an answer that never came doesn't hand it in twice. */
 const newKey = (): string => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
-export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; paste?: PastedThing | null }) {
+export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; paste?: PastedThing | null; about?: HandInAbout | null }) {
   const { t } = useWords();
   const act = useAct();
   const own = useContext(OwnContext);
@@ -78,7 +79,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
   const brought = split ? split.brought : text;
   const [todo, setTodo] = useState("");
   const [sensitivity, setSensitivity] = useState<Sensitivity>("");
-  const [project, setProject] = useState(props.preset?.project ?? "");
+  const [project, setProject] = useState(props.preset?.project ?? props.about?.project ?? "");
   // Parts the note pointed at that couldn't be read: told after the hand-in, each with Paste it. `explain` says which part the
   // paste is for, when the person came here from one.
   const [receipt, setReceipt] = useState<S["PointedView"] | null>(null);
@@ -86,7 +87,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
   const { justMe } = useSides();
   // With several sides the place starts on the side the screen is narrowed to, once that is known, until the person picks one.
   const filter = useSideFilter();
-  const placed = useRef(!!props.preset?.project);
+  const placed = useRef(!!(props.preset?.project ?? props.about?.project));
   const pickProject = (next: string) => {
     placed.current = true;
     setProject(next);
@@ -115,6 +116,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
 
   useEffect(() => {
     if (props.paste?.files.length) stage(props.paste.files);
+    if (props.about?.files?.length) stage(props.about.files);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -247,6 +249,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
           </p>
         )}
         {explain && <p className="hint" data-paste-explain="">{t("pointed.explain", { words: explain })}</p>}
+        {props.about && project === props.about.project && <p className="hint" data-handin-about="">{t("handin.about", { project: props.about.name })}</p>}
         <FormField id="handin-box" label={t("handin.box")}>
           <textarea
             id="handin-box"

@@ -407,7 +407,7 @@ function Choice(props: { id: string; label: string; value: string; onChange: (v:
 
 type ActionRowProps = { action: OpenAction; inlineOrigin: boolean; "data-needs-row"?: string; /** The row's one primary, in place of the one its state gives (the date picker of a to-do that needs a date). */ primary?: ReactNode; choice?: ListChoice; /** The list's to-dos just ticked (`useTickedRows`), which keep their row and its Undo; null for a list that keeps none, whose Undo is then in the message. */ kept: KeptRows | null };
 
-/** One to-do's row: what is done to it goes one at a time, so a second press while the first is out is ignored. One just ticked is
+/** One to-do's row: the circle finishes it, and a button stands at its end only for a step of its own (Pick an owner, Nudge). What is done to it goes one at a time, so a second press while the first is out is ignored. One just ticked is
  * drawn struck through, with its Undo. */
 export function ActionRow(props: ActionRowProps) {
   if (props.kept?.has(props.action.id)) return <DoneRow action={props.action} onUndone={props.kept.undone} />;
@@ -486,6 +486,7 @@ function ActionRowBody(props: ActionRowProps) {
   };
   // The menu's sections: what changes the to-do, then when it comes back, then taking it away (in red, last).
   const menu: MenuAction[] = [
+    { id: "done", label: t("open.mark_done"), run: () => void done() },
     ...(unowned ? [] : [{ id: "note", label: t("note.add"), run: () => setNoting(true) } satisfies MenuAction]),
     edit.entry,
     ...(merge ? [merge] : []),
@@ -614,11 +615,7 @@ function ActionRowBody(props: ActionRowProps) {
           <Button variant="primary" data-nudge="" onClick={nudge}>
             {t("open.nudge")}
           </Button>
-        ) : (
-          <Button variant="primary" data-mark-done="" onClick={() => void done()}>
-            {t("open.mark_done")}
-          </Button>
-        )
+        ) : undefined
       }
       menu={
         <RowMenu
@@ -649,7 +646,8 @@ function ActionRowBody(props: ActionRowProps) {
       {drop.form}
       {hand.line}
       <GuessLine action={a} />
-      <LearnedLines records={[a.id]} />
+      {/* While the to-do is open beside the list, its page says this, and the row doesn't say it again. */}
+      {props.choice?.chosen !== a.id && <LearnedLines records={[a.id]} />}
     </Row>
   );
 }

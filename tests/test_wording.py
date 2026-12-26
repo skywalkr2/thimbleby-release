@@ -110,3 +110,32 @@ def test_no_screen_wording_or_setting_help_names_the_browser():
     found = {k: v for k, v in {**said, **shown}.items() if _BROWSER.search(v)}
     assert found == {}
     assert words["notices.browser.title"] == "This computer"
+
+
+def _sheet():
+    return json.loads(WORDING.read_text(encoding="utf-8"))
+
+
+def test_the_lines_under_the_look_use_the_words_of_its_choices():
+    """The theme and the row height have one set of words, in the menu and in Settings, and the line under each says its
+    choices by those words (S-2738)."""
+    from engine.config.schema import UiFile
+
+    sheet = _sheet()
+    for key in ("theme", "density"):
+        line = UiFile.model_fields[key].description
+        options = [text for name, text in sheet.items() if name.startswith(f"settings.option.ui.{key}.")]
+        assert options and all(option in line for option in options), (key, options, line)
+    assert not [name for name in sheet if name.startswith(("user.theme", "user.density"))]
+
+
+def test_the_name_setting_says_the_places_the_name_shows():
+    """The name shows in the heading of the menu behind the initials, on the logo and in the title of its tab (S-2736;
+    `web/src/shell/Header.test.tsx` holds the places themselves)."""
+    from engine.config.schema import WorkspaceFile
+
+    sheet = _sheet()
+    assert "{workspace}" in sheet["user.heading"] and "{workspace}" in sheet["app.tab_title"]
+    assert "menu behind your initials" in sheet["settings.key.workspace.name"]
+    line = WorkspaceFile.model_fields["name"].description
+    assert all(place in line for place in ("menu behind your initials", "logo", "tab"))

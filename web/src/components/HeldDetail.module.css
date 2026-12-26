@@ -1,3 +1,10 @@
 /* What a held line opens: only the decision it asks (design 7.6), never the change it came from. */
-.held { display: grid; gap: var(--space-3); min-width: 0; }
-.answers { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: flex-end; }
+.held { display: grid; gap: var(--space-2); min-width: 0; }
+.held > p { margin: 0; min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+.asks { margin: 0; font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+/* The words it rests on, where they came from and the way to the original: one quiet line that wraps, under the question. */
+.said { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-3); min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--text-muted); }
+.said > p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.held > .quiet { color: var(--text-muted); }
+/* The answers stand under the words they answer, on one edge down a list; a way to look or to add something comes after them. */
+.answers { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }

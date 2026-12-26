@@ -10,6 +10,7 @@ with no button to press. It waits until the workspace knows who the person is, a
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -88,6 +89,32 @@ def declared_settings(wanted: dict[str, Any], connectors: dict[str, Any] | None)
     if connector is None:
         return dict(wanted["settings"])
     return connector.settings.model_validate(wanted["settings"]).model_dump(mode="json", exclude_defaults=True)
+
+
+def _take_new_settings(
+    sources: list[dict[str, Any]], sign_in: Any, connectors: dict[str, Any], person: str | None, started: set[str]
+) -> set[str]:
+    """Give each source that still has the settings an earlier version of the plugin started it with (`replaces`) the
+    ones declared now, once for each set of settings: a person who puts the earlier ones back keeps them. Everything
+    else about the source stays, and one the person changed is left alone. Returns the marks of those that changed, to
+    remember with the sign-ins that had their sources started."""
+    moved = set()
+    for wanted in sign_in.sources:
+        if not wanted.get("replaces") or wanted["connector"] not in connectors:
+            continue
+        settings = declared_settings(wanted, connectors)
+        earlier = [declared_settings({**wanted, "settings": s}, connectors) for s in wanted["replaces"]]
+        for source in sources:
+            role = source.get("role") or ("sent" if person and source.get("author") == person else None)
+            if source["connector"] != wanted["connector"] or role != wanted.get("role"):
+                continue
+            kept = dict(source.get("settings") or {})
+            said = hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode()).hexdigest()[:12]
+            mark = f"{sign_in.name}!settings:{source['id']}:{said}"
+            if kept != settings and kept in earlier and mark not in started:
+                source["settings"] = dict(settings)
+                moved.add(mark)
+    return moved
 
 
 def _own_sent(
@@ -228,7 +255,8 @@ def _start_sources(
     # reading, the first one.
     named = [a for a in signed if a is not None]
     first = named[0] if named else None
-    changed = False
+    moved = _take_new_settings(sources, sign_in, connectors, person, started)
+    changed = bool(moved)
     if len(named) > 1 and first is not None:
         for source in sources:
             if source["connector"].split("/", 1)[0] == sign_in.plugin and not source.get("account"):
@@ -341,8 +369,9 @@ def _start_sources(
             env=dict(os.environ),
             allow=("watch.sources",),
         )
-    if pending or pending_sent:
-        _remember(ws, {*(_marker(sign_in, a) for a in pending), *(_sent_marker(sign_in, a) for a in pending_sent)})
+    if pending or pending_sent or moved:
+        marks = {*(_marker(sign_in, a) for a in pending), *(_sent_marker(sign_in, a) for a in pending_sent)}
+        _remember(ws, marks | moved)
     return added
 
 
@@ -370,8 +399,9 @@ def start_signed_in(ws: Any, cfg: Any, store: Any) -> list[str]:
             ]
             if fresh:
                 added += start_sources(ws, cfg, store, sign_in, accounts=fresh)
-            elif len(list_accounts(keys, sign_in)) > 1:
-                # Sources made before a second account joined are named by their account now (nothing is added).
+            elif len(list_accounts(keys, sign_in)) > 1 or any(w.get("replaces") for w in sign_in.sources):
+                # Sources made before a second account joined are named by their account now, and those an earlier
+                # version of the plugin started take the settings it declares today (nothing is added).
                 start_sources(ws, cfg, store, sign_in, accounts=[])
     return added
 
@@ -411,8 +441,9 @@ def account_state(
     return "expired" if state == "signed_in" and refused else state
 
 
-def _account_state(ws: Any, store: Any, source: Any) -> str | None:
-    """The account state of a source before a refused read is counted."""
+def sign_in_of(ws: Any, store: Any, source: Any) -> Any | None:
+    """The sign-in a watched source reads through: the one its add-on declares the source's connector for. Where two
+    declare the same one, the one that holds the source's account. None for a source that signs in to nothing."""
     from engine import sign_in as flow
 
     plugin = source.connector.split("/", 1)[0] if "/" in source.connector else None
@@ -423,9 +454,21 @@ def _account_state(ws: Any, store: Any, source: Any) -> str | None:
         for s in store.plugins.sign_ins().values()
         if s.plugin == plugin and any(d.get("connector") == source.connector for d in s.sources)
     ]
-    if not own:
+    if len(own) > 1 and source.account:
+        for sign_in in own:
+            held = flow.list_accounts(_keys(ws, sign_in), sign_in)
+            if any(a.address and flow.same_account(a.address, source.account) for a in held):
+                return sign_in
+    return own[0] if own else None
+
+
+def _account_state(ws: Any, store: Any, source: Any) -> str | None:
+    """The account state of a source before a refused read is counted."""
+    from engine import sign_in as flow
+
+    sign_in = sign_in_of(ws, store, source)
+    if sign_in is None:
         return None
-    sign_in = own[0]
     keys = _keys(ws, sign_in)
     if sign_in.account is None:
         found = flow.status(keys, sign_in)

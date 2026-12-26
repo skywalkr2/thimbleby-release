@@ -280,9 +280,10 @@ export function clockTime(iso: string): string {
   return Number.isNaN(parsed.getTime()) ? wallTime(iso) : time(parsed);
 }
 
-/** A time as the server wrote it, on the person's own clock: the time alone today, otherwise the day and the time. */
+/** A time the server wrote, on the person's own clock (a moment with an offset is moved to their zone, a time with none is already
+ * theirs): the time alone today, otherwise the day and the time. */
 export function wallWhen(iso: string): string {
-  const clock = wallTime(iso);
+  const clock = clockTime(iso);
   return clockDay(iso) === todayOn(new Date()) ? clock : `${day(iso)}, ${clock}`;
 }
 

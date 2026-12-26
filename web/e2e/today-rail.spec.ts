@@ -33,12 +33,12 @@ const lines = [
 
 async function serve(page: Page) {
   await page.route("**/api/today/queue", (route) => route.fulfill({ json: lines }));
-  // No briefing and no calendar entries, so the rail is the schedule's one line and the setup card: short enough to stay in view.
+  // No briefing, so the rail is short enough to stay in view, and no calendar entries, so the schedule is one line.
   await page.route("**/api/brief*", (route) => route.fulfill({ json: { form: null, day: "2026-10-12", forms: [], quiet: true, afternoon_from_hour: 12, on_today: 0, sections: [], goals: null, message: null } }));
   await page.route("**/api/today/agenda", (route) => route.fulfill({ json: [] }));
 }
 
-const railOf = (page: Page) => page.getByRole("group", { name: "Briefing, schedule and mail" });
+const railOf = (page: Page) => page.getByRole("group", { name: "Briefing, this week and setup" });
 const tops = (page: Page) => page.locator("[data-queue-line]").evaluateAll((rows) => rows.map((row) => Math.round(row.getBoundingClientRect().top + window.scrollY)));
 const filled = (page: Page) => page.locator('[data-weight="filled"]:visible').count();
 
@@ -49,9 +49,9 @@ test.describe("Today's rail", () => {
       await page.setViewportSize({ width, height: 900 });
       await openScreen(page, "today");
       const rail = railOf(page);
-      await expect(rail.getByRole("region", { name: "Schedule" })).toBeVisible();
-      // The schedule with nothing today or tomorrow is one line, not a panel.
-      await expect(rail.getByText("No entries today or tomorrow")).toBeVisible();
+      await expect(rail.locator("[data-setup-card]")).toBeVisible();
+      // The schedule is in the middle, under the queue; with nothing today or tomorrow it is one line, not a panel.
+      await expect(page.getByRole("group", { name: "Schedule and mail" }).getByRole("region", { name: "Schedule" }).getByText("No entries today or tomorrow")).toBeVisible();
       const first = (await rail.boundingBox())!;
       const queue = (await page.locator("[data-queue-line]").first().boundingBox())!;
       expect(first.x).toBeGreaterThan(queue.x + queue.width);
@@ -96,7 +96,7 @@ test.describe("Today's rail", () => {
     await expect(pane.getByRole("button", { name: /^Dismiss/ })).toBeVisible();
     expect(await filled(page)).toBe(0);
     // The rail says what is out of sight while the line is open, and says no more once it is closed.
-    await expect(railOf(page).locator("[data-rail-returns]")).toHaveText("This week, your schedule and setup come back when you close this.");
+    await expect(railOf(page).locator("[data-rail-returns]")).toHaveText("Your briefing, this week and setup come back when you close this.");
     await page.keyboard.press("Escape");
     await expect(pane).toHaveCount(0);
     await expect(railOf(page).locator("[data-rail-returns]")).toHaveCount(0);

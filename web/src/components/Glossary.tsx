@@ -1,4 +1,4 @@
-// Knowledge, Your words (design 7.18): the person's own words with what each means here, which includes the answers to "What
+// Knowledge, Words and what they mean (design 7.18): the person's words and the ones learned, with what each means here, which includes the answers to "What
 // does X mean here?". An entry is a row with its meaning and Stop using, like anything else in use. A word is added from the
 // two boxes: with a meaning it is a glossary entry in the person's words, active at once; with no meaning it is only added to
 // the words the assistant never asks about (`language.known_terms`), saved at once with the same read-back and Undo as on

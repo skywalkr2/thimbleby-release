@@ -5,7 +5,8 @@ What closes a step that would wait, with no answer to this one, is kept here. Th
 second time, whichever message carries them, once the person said no (`settled_before`) or while they are still being
 asked. What the person types anew asks anew, and Undo of the no asks again. Someone a message names whom the person
 never wrote to isn't asked about at all (`NOT_WRITTEN`). A question about an item that ended, or about something changed
-since it was asked, is settled (`settle`): a yes to it could do nothing. Each is kept on the step (`lapsed`, a name an
+since it was asked, is settled (`settle`): a yes to it could do nothing. So is one about what a word means, once the
+word is in use, when it only explains the word. Each is kept on the step (`lapsed`, a name an
 earlier version gave it), what the assistant did says why, and Undo asks it (`ask_again`): so does a step an earlier
 version closed because nobody answered it."""
 
@@ -183,9 +184,56 @@ def _with_it(outcomes: list[dict[str, Any]], index: int) -> list[int]:
     return found[1:]
 
 
-def _is_settled(view: Any, change: Any, outcome: dict[str, Any]) -> bool:
+def asks_a_word(outcome: dict[str, Any]) -> bool:
+    """Whether a step waits for a yes to what a word means, and for nothing else: one that goes with another step of
+    its answer waits for that."""
+    op = outcome.get("op") or {}
+    other = outcome.get("question") or outcome.get("waits_for") is not None or referenced(op)
+    return outcome.get("status") == "held" and op.get("op") == "glossary.add" and not other
+
+
+def asked_back(view: Any, change: Any, outcome: dict[str, Any]) -> bool:
+    """Whether the person took back that this step was closed, so it waits because they want it to."""
+    return bool(outcome.get("asked_at")) and any(
+        row["op"] == _PM.op for row in view.ledger(kind="changeset", record_id=change.id)
+    )
+
+
+def word_known(view: Any, cfg: Any, change: Any, outcome: dict[str, Any]) -> bool:
+    """Whether the word a held step explains is in use, whichever message taught it, over the same work and sides, and
+    the step does no more than explain it. One that would grant power is still the person's to answer, and so is one
+    asked because it says something else than what is in use. A question an Undo asked again stays until the word comes
+    into use anew."""
+    from engine import addresses, knowledge, learning_effects, proposals
+
+    if any(p.get("check") == knowledge.KNOWN_OTHERWISE for p in outcome.get("problems") or []):
+        return False
+    op = outcome["op"]
+    source = view.get("request", change.data.get("request") or "")
+    cited = source.data.get("source") if source is not None else None
+    says = {"text": op.get("text"), "term": op.get("term"), "meaning": op.get("meaning")}
+    data = {
+        **says,
+        "applies_to": op.get("applies_to") or {},
+        "project": op.get("project"),
+        "evidence": {"source": cited, "request": change.data.get("request")},
+    }
+    reads = {"assistant": cfg.workspace.assistant_name, "postal": addresses.address_patterns(cfg.language)}
+    if learning_effects.effect("glossary_entry", says, **reads) != learning_effects.DESCRIBES:
+        return False
+    known = proposals.duplicate_of(view, "glossary_entry", data, cfg=cfg)
+    if known is None or known.data.get("status") != "active":
+        return False
+    again = outcome.get("asked_at")
+    came = [e["at"] for e in view.ledger(kind="glossary_entry", record_id=known.id, fields=("status",))]
+    return not again or bool(came) and max(came) > again
+
+
+def _is_settled(view: Any, cfg: Any, change: Any, outcome: dict[str, Any]) -> bool:
     """Whether something newer settled what a held step asks: the to-do, question or entry it is about is gone or
-    ended, or the field it would set has another value than when it was asked."""
+    ended, the field it would set has another value than when it was asked, or the word it explains is in use."""
+    if asks_a_word(outcome):
+        return cfg is not None and word_known(view, cfg, change, outcome)
     op = outcome.get("op") or {}
     name, record_id = str(op.get("op") or ""), op.get("id")
     if outcome.get("status") != "held" or outcome.get("question") or not isinstance(record_id, str):
@@ -229,7 +277,7 @@ def settle(store: Any, now: datetime | None = None) -> list[tuple[str, int]]:
         outcomes = change.data.get("ops") or []
         over: dict[int, int | None] = {}
         for outcome in outcomes:
-            if outcome["index"] not in over and _is_settled(view, change, outcome):
+            if outcome["index"] not in over and _is_settled(view, store.plugins.cfg, change, outcome):
                 over[outcome["index"]] = None
                 over |= {i: outcome["index"] for i in _with_it(outcomes, outcome["index"]) if i not in over}
         if not over:
@@ -238,15 +286,19 @@ def settle(store: Any, now: datetime | None = None) -> list[tuple[str, int]]:
             current = tx.get("changeset", change.id)
             if current is None or current.version != change.version:
                 continue  # answered this moment: the next look sees it as it is now
-            for outcome in current.data["ops"]:
-                if (index := outcome["index"]) in over:
-                    outcome["lapsed"] = {"at": now.isoformat(), "reason": outcome.get("reason"), "with": over[index]}
-                    outcome.update(status="undone", reason=SETTLED)
-                    closed.append((change.id, index))
-            still = "held" if any(o["status"] == "held" for o in current.data["ops"]) else "applied"
-            changes = {"ops": current.data["ops"], "status": still}
-            tx.update("changeset", change.id, changes, _SETTLES, read_version=current.version)
+            close(tx, current, over, now, _SETTLES)
+            closed += [(change.id, o["index"]) for o in outcomes if o["index"] in over]
     return closed
+
+
+def close(tx: Any, change: Any, over: dict[int, int | None], now: datetime, w: WriteContext) -> None:
+    """Close steps of a change as settled: `over` is each one's place, with the place of the step it went with."""
+    for outcome in change.data["ops"]:
+        if (index := outcome["index"]) in over:
+            outcome["lapsed"] = {"at": now.isoformat(), "reason": outcome.get("reason"), "with": over[index]}
+            outcome.update(status="undone", reason=SETTLED)
+    still = "held" if any(o["status"] == "held" for o in change.data["ops"]) else "applied"
+    tx.update("changeset", change.id, {"ops": change.data["ops"], "status": still}, w, read_version=change.version)
 
 
 # ---- how a step was closed, and its Undo -----------------------------------------------------------------------------

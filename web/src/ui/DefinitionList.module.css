@@ -4,6 +4,13 @@
 .item dt { margin: 0; color: var(--text-muted); font-weight: var(--weight-regular); overflow-wrap: anywhere; }
 .item dd { margin: 0; color: var(--text); overflow-wrap: anywhere; display: grid; gap: var(--space-1); min-width: 0; }
 .item dd:empty { display: none; }
+/* A value with a button after it (Change, Add tracking): the button stands on the value's own line at its own size, and goes under
+   the value only where the two don't fit. It is never an item of the grid, which would give it a row to fill. */
+.valueLine { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-4); min-width: 0; }
+.valueLine > * { flex: 0 1 auto; min-width: 0; }
+/* A quiet button's words start at the value's own edge when it stands under the value: its side padding is taken back. */
+.valueLine > button, .valueLine > span > button { flex: none; margin-inline: calc(-1 * var(--space-2)); }
+.item dd > button, .item dd > span > button { align-self: start; justify-self: start; }
 /* In a narrow place (the side panel, a phone) the label sits above its value. */
 @media (max-width: 639.98px) { .item { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 :global([data-narrow]) .item { grid-template-columns: minmax(0, 1fr); gap: 0; }

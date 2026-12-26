@@ -47,6 +47,31 @@ def test_a_word_cut_in_one_place_counts_where_it_stands_whole():
     assert proves("art", "We started late. The art arrives Monday.", PLAIN)
 
 
+LINK = "https" + "://carrier.example.com/t?a=1"
+PAGE = (
+    f"Your package is scheduled for delivery ({LINK}) today.\nTracking number: 1Z999 ({LINK})\n"
+    f"*Out for delivery*: the lamp <{LINK}> you ordered\nAr\u00adriving\u200c \u200c Friday. Pay 5*3*2."
+)
+
+
+@pytest.mark.parametrize(
+    "quote",
+    ["scheduled for delivery today", "delivery today.", "Out for delivery: the lamp you ordered", "Arriving Friday"]
+    + [f"delivery ({LINK}) today", "Tracking number: 1Z999", "5*3*2"],
+)
+def test_the_words_as_a_reader_sees_them_count_whatever_the_mail_puts_between_them(quote):
+    assert proves(quote, PAGE, PLAIN)
+
+
+@pytest.mark.parametrize(
+    "quote",
+    ["scheduled for delivery tomorrow", "scheduled delivery today", "532", "Friday. Pay 6", "Riving Friday"]
+    + [f"delivery ({LINK.replace('carrier', 'other')}) today"],
+)
+def test_words_or_an_address_that_are_not_in_the_mail_never_count(quote):
+    assert not proves(quote, PAGE, PLAIN)
+
+
 def test_a_quote_and_a_text_share_a_word_a_number_or_a_stem():
     for quote, text in [
         ("the lamps were delivered", "Delivery of the lamps is done"),

@@ -237,6 +237,36 @@ test.describe("the calendar page", () => {
     await expect(page.locator("main [data-weekdays-only]")).toHaveCount(0);
   });
 
+  test("S-2644: a week that leaves its weekend out says what the weekend holds, and one press shows it", async ({ page }, info) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Five weeks ahead, where no other test adds anything, so the entry is the only one of its week and covers none of theirs.
+    const saturday = new Date(`${await seed(page)}T12:00:00Z`);
+    saturday.setUTCDate(saturday.getUTCDate() - ((saturday.getUTCDay() + 6) % 7) + 5 + 5 * 7);
+    const made = await page.request.post("api/calendar/meetings", { data: { what: "Visit the market", day: saturday.toISOString().slice(0, 10), time: "10:00" } });
+    expect(made.ok()).toBe(true);
+    await open(page);
+    await pick(page, "2");
+    await weekends(page, false);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    for (let n = 0; n < 5; n++) {
+      await page.locator("body").press("ArrowRight");
+      await expect(page.locator("main [data-skeleton]")).toHaveCount(0, { timeout: 15_000 });
+    }
+    const line = page.locator("main [data-weekend-holds]");
+    await expect(line).toContainText("The weekend has 1 entry that isn't shown.", LOADED);
+    for (const width of [390, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(line).toBeVisible(LOADED);
+      const size = await measure(page);
+      expect(size.page).toBeLessThanOrEqual(size.window);
+      await page.screenshot({ path: info.outputPath(`weekend-holds-${width}.png`) });
+    }
+    await line.getByRole("button", { name: "Show the weekend" }).click();
+    await expect(page.getByRole("main").getByRole("button", { name: /Visit the market/ }).first()).toBeVisible(LOADED);
+    await expect(line).toHaveCount(0);
+    await expect(page.getByRole("switch", { name: "Show weekends" })).toBeChecked();
+  });
+
   test("on a phone the week is a list by day, each entry a row that opens its details, and nothing scrolls sideways", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const today = await seed(page);

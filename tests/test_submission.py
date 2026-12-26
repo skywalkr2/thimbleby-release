@@ -18,6 +18,7 @@ from engine.applier import undo
 from engine.dispatcher import process, retry
 from engine.extract import fixtures
 from engine.intake import IntakeError, source_text, waiting_hand_ins
+from engine.project_knows import knows
 from engine.stages import approve_stage_request
 from tests.test_capture import NOW, PICTURE, SOUND, workspace
 
@@ -110,6 +111,19 @@ def test_a_note_a_paste_two_documents_and_a_picture_are_one_request_one_change_a
     assert text.startswith(PASTED)
     assert text.index("a.docx") < text.index("plan.png") < text.index("b.docx")
     assert len(list(ws.sources_dir.glob("*.txt"))) == 1  # the text from before the picture was read is gone
+
+
+def test_words_and_a_file_handed_in_on_a_project_are_what_is_known_about_it(opened):
+    """A project nobody has told anything about offers both; each lands on that project with nothing chosen again."""
+    ws, cfg, store = opened
+    answers([], ops=[])
+    project = store.read().list("project")[0].id
+    before = {s["key"]: s["inputs"] for s in knows(store.read(), project, cfg)["sources"]}
+    run(opened, handed(opened, pasted=PASTED, project=project).request)
+    run(opened, handed(opened, files=[given("berths.docx")], project=project).request)
+    assert all(project in s.data["projects"] for s in store.read().list("source"))
+    after = knows(store.read(), project, cfg)["sources"]
+    assert sum(s["inputs"] for s in after) == sum(before.values()) + 2
 
 
 def test_a_file_that_is_too_large_refuses_all_of_it_by_name_and_saves_nothing(opened):

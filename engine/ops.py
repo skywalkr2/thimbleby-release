@@ -2403,6 +2403,32 @@ class KnowledgeRetireOp(OpModel):
         return f"Retire {named_one_of(view, KNOWLEDGE_KINDS, self.id)}"
 
 
+def _is_words(value: Any) -> bool:
+    """Whether a value given for a yes or no is words instead."""
+    return isinstance(value, str) and value.strip().casefold() not in ("", *_YES_OR_NO)
+
+
+def gives_who(value: Any) -> bool:
+    """Whether words given for a yes or no are a recipient's name or address."""
+    return _is_words(value) and bool(_named_or_address(value))
+
+
+_YES_OR_NO = ("true", "false", "yes", "no", "y", "n", "t", "f", "on", "off", "1", "0")
+
+
+def _named_or_address(words: str) -> dict[str, str] | None:
+    """Words given where a recipient belongs: an address, or a name of at most five words written as one. None for
+    anything else (a sentence says who only to someone who reads it)."""
+    words = " ".join(words.split()).strip(" ,;")
+    if "@" in words:
+        return {"address": words} if " " not in words else None
+    named = words.split()
+    if not 1 <= len(named) <= 5 or any(mark in words for mark in ',;:!?()"'):
+        return None
+    ends = named[0], named[-1]
+    return {"person": words} if all(w[0].isalpha() and not w[0].islower() for w in ends) else None
+
+
 class ActRecipientIn(BaseModel):
     """Someone an act goes to: a known person (by name or id) with `kind`, which of the ways of reaching them to use, or
     an address alone for someone who isn't a known person. An address no known person holds is called out to the person
@@ -2426,7 +2452,17 @@ class ActRecipientIn(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _plain_shapes(cls, data: Any) -> Any:
-        """A recipient given by "name" or "full_name" names the person."""
+        """A recipient given by "name" or "full_name", or as words alone, names the person, or is an address. So do the
+        words given for `from_text` when nothing else says who: a yes or no is what it takes, so words there are the
+        name or the address the text gave."""
+        if isinstance(data, str):
+            data = _named_or_address(data) or data
+        if isinstance(data, dict) and _is_words(data.get("from_text")):
+            said = data["from_text"]
+            data = {k: v for k, v in data.items() if k != "from_text"}
+            if not any(data.get(k) for k in ("person", "address", "name", "full_name")):
+                data |= _named_or_address(said) or {}
+            data["from_text"] = bool(data.get("address")) and not data.get("person")
         if isinstance(data, dict) and not data.get("person"):
             for alias in ("name", "full_name"):
                 if isinstance(data.get(alias), str) and data[alias].strip():

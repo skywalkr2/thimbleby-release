@@ -22,6 +22,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import AwareDatetime
 
+from api import review_lines
+from api.own_clock import on_their_clock
 from api.repeat_routes import repeat_op
 from api.schemas import (
     AccountChoice,
@@ -271,6 +273,7 @@ from engine import (
     answer_groups,
     answer_hold,
     area_readers,
+    change_account,
     change_rows,
     deferral,
     document_author,
@@ -525,7 +528,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
 
     def _summary_of(changeset_id: str | None) -> str | None:
         found = store.read().get("changeset", changeset_id) if changeset_id else None
-        return found.data.get("summary") if found is not None else None
+        return change_account.account(cfg, found.data) if found is not None else None
 
     def _applied_views(ids: list[str]) -> list[AppliedEntryView]:
         """The entries a run said it applied that still exist, in plain words."""
@@ -963,16 +966,19 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         problems: list[Problem] = []
         live = current()
 
+        here = today.zone(cfg)
+
         def held(kind: str, source_id: str, name: str, why: str | None = None) -> Problem:
             """A source this check couldn't read, with when it is tried again and when it was last read."""
             last, good = watch.last_run(store, source_id), watch.last_read(store, source_id)
             retry = last.data.get("retry_at") if last is not None and kind == "throttled" else None
+            retry, read_at = on_their_clock([retry, good.data["started_at"] if good is not None else None], here)
             return Problem(
                 kind,
                 name,
                 why,
                 until=str(retry) if retry else None,
-                last_read=str(good.data["started_at"]) if good is not None else None,
+                last_read=str(read_at) if read_at else None,
             )
 
         for source in [s for s in live.watch.sources if s.enabled]:
@@ -1002,7 +1008,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
             worker.read_sources_now()  # the newest messages are in; the worker reads the rest at once
         if new or changed or removed or older:
             worker.poke()
-        now = worker.now()
+        now = worker.now().astimezone(here)
         acquisition.keep_last_check(
             store,
             LastCheck(
@@ -1059,8 +1065,11 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         here = zone(cfg)
 
         def shown(line: Any) -> QueueLineView:
-            skip = ("title", "since", "items", "parts", "side", "copy_key", "sender_alike")
+            skip = ("title", "since", "items", "parts", "side", "copy_key", "sender_alike", "made")
             data = {k: v for k, v in vars(line).items() if k not in skip}
+            if line.made:
+                kind, _, record = line.made.partition(":")
+                data["record"] = RecordReference(kind=kind, id=record) if kind != "draft" else None
             if line.until:
                 # A time of the person's own clock, so the screen shows it as they would say it.
                 data["until"] = datetime.fromisoformat(line.until).astimezone(here)
@@ -1099,18 +1108,16 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                 made_by=line_maker.of_line(view, line, here),
             )
 
-        return [
-            shown(line)
-            for line in queue(
-                ws,
-                store,
-                cfg,
-                worker.now(),
-                handover=worker.handover_state(),
-                stuck=worker.stuck_since_text(),
-                side=side,
-            )
-        ]
+        found = queue(
+            ws,
+            store,
+            cfg,
+            worker.now(),
+            handover=worker.handover_state(),
+            stuck=worker.stuck_since_text(),
+            side=side,
+        )
+        return [shown(line) for line in review_lines.shown_lines(view, found)]
 
     @r.get("/today/held")
     def today_held() -> HeldWork:
@@ -1933,7 +1940,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                 older_waiting=alive.older_waiting,
                 older_held=alive.older_held,
                 new_waiting=alive.new_waiting,
-                reading=alive.reading,
+                reading=on_their_clock(alive.reading, zone(cfg)),
             ),
             spend=SpendStatus(
                 today_usd=spent.today_usd,
@@ -2357,7 +2364,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                 written = _written_by_op(store.read().changes_of(cs.id)) if details else None
                 view = ChangesetView(
                     id=cs.id,
-                    summary=cs.data["summary"],
+                    summary=change_account.account(cfg, cs.data),
                     status=cs.data["status"],
                     reviewed=cs.data["reviewed"],
                     trust=cs.data["trust"],
@@ -2428,7 +2435,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                     redoes=learned.request_changeset(store.read(), d.get("previous")),
                     changeset=view,
                     views=change_rows.views_of(d, cs.data if cs is not None else None),
-                    review=review_batches.review_of(cs.data)
+                    review=review_batches.review_of(cs.data, d.get("origin"))
                     if cs is not None and d["state"] in ("review", "done")
                     else None,
                     mail_item=mail_item(watched.get("source"), watched.get("key")) if watched else None,
@@ -5147,7 +5154,7 @@ def _op_view(
         index=o["index"],
         op=op["op"],
         status=o["status"],
-        reason=held_ask.reason_of(o) if asked else o.get("reason"),
+        reason=review_lines.own_reason(held_ask.reason_of(o)) if asked else o.get("reason"),
         held=asked,
         lapsed=held_lapse.how_closed(o),
         group=o["group"],

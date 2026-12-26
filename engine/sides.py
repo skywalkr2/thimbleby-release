@@ -661,6 +661,25 @@ def _side_words(view: Any, cfg: Any) -> dict[str, Patterns]:
     return found
 
 
+#: What stands between the parts of a project's name ("Novel: The Lighthouse"), each of which a person may call it by.
+_NAME_PARTS = re.compile(r"[:()\[\]|/]|\s[-\u2013\u2014]\s")
+
+
+def sides_of_projects_called(view: Any, cfg: Any, text: str) -> set[Side]:
+    """The sides of the projects a text calls by name: by an alias, by a name that counts by itself (`_name_counts`), or
+    by a part of one, of two words or more. It says which sides the words speak of, and files nothing."""
+    words = _side_words(view, cfg)
+    found = {
+        s for rank in ("alias", "name") for s, listed in words[rank].items() if any(p.search(text) for p, *_ in listed)
+    }
+    for project in view.list("project"):
+        side = side_of_project(view, cfg, project.id)
+        parts = _NAME_PARTS.split(str(project.data.get("name") or "")) if side and side not in found else []
+        if any(len(part.split()) > 1 and (p := _phrase(part)) and p.search(text) for part in parts):
+            found.add(side)
+    return found
+
+
 @dataclass(frozen=True)
 class Filing:
     """The project an item is filed under and why: the signal (`FiledBy.by`), the word, domain or source that matched

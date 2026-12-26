@@ -40,6 +40,8 @@ export interface Item {
   activated: S["KnowledgeView"]["activated"] | null;
   /** In how many different messages it was seen. */
   messages: number;
+  /** Why the assistant doesn't use it, for one that was set aside; empty when nothing says. */
+  asideFor?: string;
 }
 
 /** Every entry and rule as items, newest first. */
@@ -65,6 +67,7 @@ export function itemsOf(entries: S["KnowledgeView"][], rules: S["RuleView"][]): 
       meaning: e.meaning ?? "",
       activated: e.activated ?? null,
       messages: e.messages ?? 0,
+      asideFor: e.discard_reason ?? "",
     })),
     ...rules.map((r) => ({
       id: r.id,
@@ -86,6 +89,7 @@ export function itemsOf(entries: S["KnowledgeView"][], rules: S["RuleView"][]): 
       meaning: "",
       activated: null,
       messages: 0,
+      asideFor: r.discard_reason ?? "",
     })),
   ];
   // Nothing waits here: what the person has to answer is a question on Today, never an entry of this list.

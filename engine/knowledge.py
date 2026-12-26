@@ -4,7 +4,9 @@ The four kinds share one shape (`engine.records.KnowledgeRecord`). They change o
 change is in the ledger with Undo. What is learned is in use at once, marked with where it came from, and the person
 takes a wrong one out ("That's wrong"). Two things never happen without them: learning that grants power
 (`engine.learning_effects`), and learning that says something else than what is in use for the same word. Those are
-steps held for the person's yes (`held_for`), never entries that wait. Nothing the person took out comes back in the
+steps held for the person's yes (`held_for`), never entries that wait. What the reader can't tell about is neither used
+nor asked until another message says it too (`seen_elsewhere`). What a message says a word means is never a step held:
+what isn't used at once is kept as not used, with why (`from_outside`). Nothing the person took out comes back in the
 same words (`said_no`).
 """
 
@@ -16,7 +18,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from engine import learning_effects
+from engine import addresses, learning_effects
 from engine.plain_errors import reason_of
 from engine.records import REGISTRY, KnowledgeRecord, Person, kind_label, path_field, ref_fields, values_at
 from engine.references import join_scope
@@ -42,14 +44,33 @@ OWN_FIELDS = {
 }
 #: The kinds whose reach over a kind of work is applied as a marked guess until the person makes it their own.
 GUESS_KINDS = ("lesson", "routing_entry")
+_ANY_POWER = "This could decide who gets something, who is trusted, what is paid, or what is deleted or closed."
 #: Why a step that would teach the assistant something waits, by the check that holds it.
-GIVES_POWER, KNOWN_OTHERWISE = "gives-power", "known-otherwise"
+GIVES_POWER, CANT_TELL, KNOWN_OTHERWISE = "gives-power", "cant-tell", "known-otherwise"
 WAITS = {
-    GIVES_POWER: "This could decide who gets something, who is trusted, what is paid, or what is "
-    "deleted or closed. It isn't used unless you say yes.",
+    GIVES_POWER: f"{_ANY_POWER} It isn't used unless you say yes.",
+    CANT_TELL: "More than one message says this, and it isn't clear that it only says what something is. It isn't used "
+    "unless you say yes.",
     KNOWN_OTHERWISE: "This says something else than what is in use for the same word. That stays in use until you say "
     "yes to this.",
 }
+#: What in a piece of learning gives power (`learning_effects.power_in`), as the person is told why it waits.
+_NAMES = {
+    learning_effects.ACCOUNT: "This names an account or a long number, which could decide what is paid.",
+    learning_effects.ADDRESS: "This names an address, which could decide where something goes.",
+    learning_effects.AMOUNT: "This names an amount, which could decide what is paid.",
+    learning_effects.PAYEE: "This could decide who is paid.",
+    learning_effects.TRUST: "This could decide who is trusted, or what someone may do.",
+    learning_effects.GOES: "This says where something goes, or what has to be done.",
+    learning_effects.ASSISTANT: "This says what the assistant does.",
+    learning_effects.SPEND: "This could decide what is paid or bought.",
+    learning_effects.SEND: "This could decide what is sent, and to whom.",
+    learning_effects.DELETE: "This could decide what is deleted.",
+    learning_effects.CLOSE: "This could decide what is closed or dropped.",
+    learning_effects.EVERY: "This would decide for every item of a kind of work.",
+}
+_UNREAD = "This is worded in a way the assistant can't read in full."
+_UNLESS_YES = "It isn't used unless you say yes."
 
 
 class WaitsForYes(StoreError):
@@ -226,7 +247,7 @@ def apply(tx: Any, op: Any, w: WriteContext, st: Standing) -> list[dict[str, Any
             return take_over(tx, kind, twin, data, w)
         return [{"kind": kind, "id": tx.create(kind, data, w).id}]
     if (held := held_for(tx, kind, data, st)) is not None:
-        raise WaitsForYes(WAITS[held])
+        raise WaitsForYes(why_waits(kind, data, held, st))
     if (aside := set_aside_reason(tx, kind, data, st)) is not None:
         return [set_aside(tx, kind, data, w, aside)]
     own = st.origin == "person"
@@ -282,6 +303,11 @@ def _assistant(cfg: Any) -> str | None:
     return cfg.workspace.assistant_name if cfg is not None else None
 
 
+def _postal(cfg: Any) -> list[str]:
+    """The patterns that find a postal address here."""
+    return addresses.address_patterns(cfg.language) if cfg is not None else []
+
+
 def _data(view: Any, op: Any, st: Standing, cited: str | None, *, soft: bool = False) -> dict[str, Any]:
     """The entry an add op makes, before what its standing decides. With `soft`, a name in its reach that matches
     nothing is left as written (applying it refuses that; looking at it doesn't)."""
@@ -295,16 +321,18 @@ def _data(view: Any, op: Any, st: Standing, cited: str | None, *, soft: bool = F
         **{name: _stored(getattr(op, name)) for name in OWN_FIELDS[OP_KIND[op.op]]},
     }
     unexplained = op.op == "glossary.add" and op.confidence == "unknown" and st.origin == "input" and not st.corrected
-    if unexplained and learning_effects.grants_power("glossary_entry", data, assistant=_assistant(st.cfg)):
-        # Nobody has said what the word means, so what the input says around it is no meaning. When those words would
+    if unexplained and learning_effects.grants_power(
+        "glossary_entry", data, assistant=_assistant(st.cfg), postal=_postal(st.cfg)
+    ):
+        # Nobody has said what the word means, so what the input says around it is no meaning. When those words may
         # grant power, the word is kept by its name alone, and there is nothing to ask a yes for.
         data |= {"text": op.term, "meaning": op.term}
     return data
 
 
-def held_step(view: Any, op: Any, st: Standing) -> str | None:
-    """The check that holds a step that would teach the assistant something (`WAITS` says why in words), or None when
-    it applies: `held_for` over what the step would add."""
+def held_step(view: Any, op: Any, st: Standing) -> tuple[str, str] | None:
+    """The check that holds a step that would teach the assistant something and why it waits in words, or None when it
+    applies: `held_for` over what the step would add."""
     if op.op == "rule.add":
         # A rule is described by its words alone: nothing else in it is compared.
         data = {
@@ -312,10 +340,15 @@ def held_step(view: Any, op: Any, st: Standing) -> str | None:
             "applies_to": join_scope(view, op.applies_to.model_dump(mode="json", by_alias=True), soft=True),
             "evidence": _evidence(view, op, st.source, st),
         }
-        return held_for(view, "rule", data, st)
+        return _held_because(view, "rule", data, st)
     if op.op not in OP_KIND or not op.op.endswith(".add") or unfit(op, st) is not None:
         return None  # what teaches nothing is refused, never asked about
-    return held_for(view, OP_KIND[op.op], _data(view, op, st, st.source, soft=True), st)
+    return _held_because(view, OP_KIND[op.op], _data(view, op, st, st.source, soft=True), st)
+
+
+def _held_because(view: Any, kind: str, data: dict[str, Any], st: Standing) -> tuple[str, str] | None:
+    held = held_for(view, kind, data, st)
+    return None if held is None else (held, why_waits(kind, data, held, st))
 
 
 def held_for(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str | None:
@@ -333,22 +366,57 @@ def _would_wait(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str
         return None
     corrected = st.corrected or st.origin == "person"
     twin = proposals.duplicate_of(view, kind, data, alike=st.alike, cfg=st.cfg)
-    if twin is not None and twin.data.get("status") == "active":
+    explains = twin is not None and kind == "glossary_entry" and not corrected and _knows_more(data, twin.data)
+    # A first meaning for a word only known to be unknown is judged as any new one is: it would be what is used.
+    if twin is not None and twin.data.get("status") == "active" and not explains:
         if not disagrees(kind, data, twin.data):
             return None
         if not corrected or twin.data.get("kept_by") is not None:
             return KNOWN_OTHERWISE
+    reads = {"assistant": _assistant(st.cfg), "postal": _postal(st.cfg)}
     if st.app_worded or not learning_effects.needs_yes(
-        kind, data, corrected=corrected, own=st.origin == "person", assistant=_assistant(st.cfg)
+        kind, data, corrected=corrected, own=st.origin == "person", **reads
     ):
         return None
-    return GIVES_POWER
+    return GIVES_POWER if corrected or learning_effects.power_in(kind, data, **reads) is not None else CANT_TELL
+
+
+def from_outside(kind: str, st: Standing) -> bool:
+    """Whether this says what a word means in somebody else's words (mail, a feed, a file). Such a meaning is never a
+    question: it is used when it only describes, and otherwise kept as not used, for the person to use themselves."""
+    return kind == "glossary_entry" and st.origin == "input" and st.trust == "untrusted" and not st.corrected
+
+
+def _why_not_used(view: Any, kind: str, data: dict[str, Any], held: str, st: Standing) -> str:
+    """Why a word's meaning from outside is kept as not used, in words."""
+    from engine import proposals
+
+    if held == KNOWN_OTHERWISE:
+        return proposals.OTHER_MEANING_REASON
+    if held == CANT_TELL:
+        again = seen_elsewhere(view, kind, data, st)
+        return proposals.SAID_MORE_REASON if again else proposals.SEEN_ONCE_REASON
+    reads = {"assistant": _assistant(st.cfg), "postal": _postal(st.cfg)}
+    named = learning_effects.power_in(kind, data, **reads)
+    return (_NAMES.get(named or "") or _ANY_POWER).rstrip(".")
+
+
+def why_waits(kind: str, data: dict[str, Any], held: str, st: Standing) -> str:
+    """Why a held piece of learning waits, in words: what in it gives power, named, and nothing that isn't in it."""
+    if held != GIVES_POWER:
+        return WAITS[held]
+    named = learning_effects.power_in(kind, data, assistant=_assistant(st.cfg), postal=_postal(st.cfg))
+    if named is None:
+        return f"{_UNREAD} {_UNLESS_YES}"
+    return f"{_NAMES[named]} {_UNLESS_YES}" if named in _NAMES else WAITS[held]
 
 
 def set_aside_reason(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str | None:
-    """Why a piece of learning is kept as set aside, never used and never asked, or None: the person took it out, it
-    would wait for a yes and the person was already asked (the question still stands, or they said no), or it is a
-    message saying who does what, which is offered on a to-do that has nobody to do it (`owners.suggest_owner`)."""
+    """Why a piece of learning is kept as set aside, never used and never asked, or None: the person took it out; it
+    would wait for a yes and the person was already asked (the question still stands, or they said no); it is a word's
+    meaning from outside, which never asks (`from_outside`); no other message has said yet what the reader can't tell
+    about; or it is a message saying who does what, which is offered on a to-do
+    that has nobody to do it (`owners.suggest_owner`)."""
     from engine import proposals
 
     if st.person:
@@ -357,10 +425,33 @@ def set_aside_reason(view: Any, kind: str, data: dict[str, Any], st: Standing) -
         return proposals.NEAR_DISCARD_REASON
     why = _would_wait(view, kind, data, st)
     if why is None:
-        return None
+        # Asked about once and declined: the same meaning from another message doesn't come into use instead.
+        return proposals.ASKED_REASON if from_outside(kind, st) and declined(view, kind, data) else None
     if kind == "routing_entry" and st.origin == "input" and not st.corrected:
         return proposals.MENTIONED_REASON
-    return proposals.ASKED_REASON if asked_before(view, kind, data) else None
+    if asked_before(view, kind, data):
+        return proposals.ASKED_REASON
+    if from_outside(kind, st):
+        return _why_not_used(view, kind, data, why, st)
+    return proposals.SEEN_ONCE_REASON if why == CANT_TELL and not seen_elsewhere(view, kind, data, st) else None
+
+
+def seen_elsewhere(view: Any, kind: str, data: dict[str, Any], st: Standing) -> bool:
+    """Whether another message already said what the reader can't tell about: it is kept as seen once, over the same
+    work, and what it rests on is not what this rests on. The same message read again is one message."""
+    from engine import proposals
+
+    subject, mine = proposals.subject_of(kind, data), proposals.evidence_keys(view, data)
+    return any(
+        found.data.get("discard_reason") in (proposals.SEEN_ONCE_REASON, proposals.SAID_MORE_REASON)
+        and found.data.get("status") == "discarded"
+        and proposals.subject_of(kind, found.data) == subject
+        and not disagrees(kind, found.data, data)
+        and proposals.scopes_overlap(found.data.get("applies_to") or {}, data.get("applies_to") or {})
+        and proposals.same_reach(view, st.cfg, found.data, data)
+        and bool(mine and proposals.evidence_keys(view, found.data) - mine)
+        for found in view.list(kind)
+    )
 
 
 def set_aside(tx: Any, kind: str, data: dict[str, Any], w: WriteContext, reason: str) -> dict[str, Any]:
@@ -368,12 +459,17 @@ def set_aside(tx: Any, kind: str, data: dict[str, Any], w: WriteContext, reason:
     from engine import proposals
 
     subject = proposals.subject_of(kind, data)
+    once = reason == proposals.SAID_MORE_REASON
+    reasons = (reason, proposals.SEEN_ONCE_REASON) if once else (reason,)
     for found in tx.list(kind):
         d = found.data
-        if d.get("status") != "discarded" or d.get("discard_reason") != reason:
+        if d.get("status") != "discarded" or d.get("discard_reason") not in reasons:
             continue
         if proposals.subject_of(kind, d) == subject and not disagrees(kind, d, data):
             merge_into(tx, kind, found, data.get("evidence"), w)
+            if d["discard_reason"] != reason:
+                version = tx.get(kind, found.id).version
+                tx.update(kind, found.id, {"discard_reason": reason}, w, read_version=version)
             return {"kind": kind, "id": found.id}
     data.update(status="discarded", discard_reason=reason)
     return {"kind": kind, "id": tx.create(kind, data, w).id}
@@ -390,9 +486,20 @@ def asked_before(view: Any, kind: str, data: dict[str, Any]) -> bool:
         for outcome in changeset.data.get("ops") or []
         if outcome.get("status") == "held" and proposals.ADDS.get((outcome.get("op") or {}).get("op")) == kind
     ]
-    asked += [no.data for no, _ in proposals.declined(view, kind)]
-    subject = proposals.subject_of(kind, data)
-    return any(proposals.subject_of(kind, op) == subject and not disagrees(kind, op, data) for op in asked)
+    return any(_teaches_the_same(kind, op, data) for op in asked) or declined(view, kind, data)
+
+
+def declined(view: Any, kind: str, data: dict[str, Any]) -> bool:
+    """Whether the person said no to a step that would have taught the same words."""
+    from engine import proposals
+
+    return any(_teaches_the_same(kind, no.data, data) for no, _ in proposals.declined(view, kind))
+
+
+def _teaches_the_same(kind: str, one: dict[str, Any], two: dict[str, Any]) -> bool:
+    from engine import proposals
+
+    return proposals.subject_of(kind, one) == proposals.subject_of(kind, two) and not disagrees(kind, one, two)
 
 
 #: Words that say nothing of what a term means, left out when two meanings are compared.

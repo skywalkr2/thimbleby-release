@@ -20,6 +20,15 @@ _POSSESSIVE = re.compile(r"'s(?!\w)")
 _SHORT_FORM = re.compile(r"'[^\W\d_]")
 
 
+#: Marks that take no room on a page: zero-width characters and soft hyphens, which mail puts between and inside words.
+_INVISIBLE = dict.fromkeys((0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF, 0x034F, 0x00AD))
+#: The address behind a linked word, as a message's text writes it after the word: "delivery (https://...) today".
+_LINK_BEHIND = re.compile(r"(?<![^\S\n])[^\S\n]*(?:\(https?://[^\s()<>]*\)|<https?://[^\s<>]*>)", re.IGNORECASE)
+
+#: Stars a plain message puts around words to stand for bold: "*Out for delivery* today".
+_STARRED = re.compile(r"(?<![\w*])\*{1,3}(?=\S)([^*\n]+)(?<=\S)\*{1,3}(?![\w*])")
+
+
 def _runs_on(a: str, b: str) -> bool:
     """Whether two characters side by side are inside one word or number: two letters or two digits. Letters of a
     writing without capitals (many of which put no space between words) never are."""
@@ -38,9 +47,34 @@ def _whole_at(text: str, start: int, end: int) -> bool:
     return not cut
 
 
+def _readings(quote: str, text: str) -> list[tuple[str, str]]:
+    """The quote and the text as they are, and as a reader sees them: without the marks that take no room, the stars
+    that stand for bold and the addresses behind the text's linked words. A quote that gives an address itself is only
+    looked for as written, so one that isn't in the text never passes."""
+    as_seen = tuple(_STARRED.sub(r"\1", words.translate(_INVISIBLE)) for words in (quote, text))
+    if "://" not in quote:
+        as_seen = as_seen[0], _LINK_BEHIND.sub("", as_seen[1])
+    return [(quote, text)] if as_seen == (quote, text) else [(quote, text), as_seen]
+
+
+def after(quote: str, text: str) -> str | None:
+    """What a text says right after a quote in it, comparable (`normalize`), wherever the evidence check finds the
+    quote (`_readings`); None when it isn't there."""
+    for q, held in _readings(quote, text):
+        _, found, rest = normalize(held).partition(normalize(q))
+        if found:
+            return rest
+    return None
+
+
 def in_whole_words(quote: str, text: str) -> bool:
-    """Whether `text` holds the quote with no word or number cut at either end. Case, spacing and the shape of quote
-    marks and dashes don't count."""
+    """Whether `text` holds the quote with no word or number cut at either end. Case, spacing, the shape of quote
+    marks and dashes, marks that take no room,
+    stars for bold and the addresses behind linked words don't count (`_readings`)."""
+    return any(_held(q, held) for q, held in _readings(quote, text))
+
+
+def _held(quote: str, text: str) -> bool:
     q, held = normalize(quote), normalize(text)
     at = held.find(q) if q else -1
     while at != -1:
@@ -57,11 +91,10 @@ def _bare(text: str) -> str:
 def proves(quote: str, text: str, plain: Collection[str]) -> bool:
     """Whether the quote is in `text` as whole words and says something: it holds a word that isn't one of the `plain`
     ones (lowercase), or it is all that was said at that point."""
-    if not in_whole_words(quote, text):
-        return False
-    if any(word not in plain for word in _WORDS.findall(normalize(quote))):
-        return True
-    return _all_said(quote, text)
+    for q, held in _readings(quote, text):
+        if _held(q, held) and (any(word not in plain for word in _WORDS.findall(normalize(q))) or _all_said(q, held)):
+            return True
+    return False
 
 
 def _all_said(quote: str, text: str) -> bool:

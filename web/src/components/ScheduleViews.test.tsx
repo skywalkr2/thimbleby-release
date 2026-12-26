@@ -107,6 +107,53 @@ describe("the views", () => {
     expect(window.localStorage.getItem("cockpit:schedule-weekends")).toBe("0");
   });
 
+  // The Saturday and Sunday of the fixtures' week, which Week leaves out until the person asks for them.
+  const SATURDAY = addDays(TODAY, 5);
+  const SUNDAY = addDays(TODAY, 6);
+  const market = entry({ title: "Market", source: "cal-home" }, SATURDAY);
+  const visit = allDay("Visit", SATURDAY, { days: [SATURDAY, SUNDAY] });
+  const BUSY_WEEKEND: Content = (date) => (date === SATURDAY ? { timed: [market], all_day: [visit] } : date === SUNDAY ? { all_day: [visit] } : WEEK(date));
+  const holds = () => document.querySelector("[data-weekend-holds]");
+
+  test("a hidden weekend that holds something is said above the days, with how many, and one press shows it (S-2644)", async () => {
+    const user = userEvent.setup();
+    await open(BUSY_WEEKEND);
+    expect(lanes()).toHaveLength(5);
+    // An entry over both days is one entry.
+    expect(holds()).toHaveTextContent("The weekend has 2 entries that aren't shown.");
+    expect(holds()!.compareDocumentPosition(document.querySelector("ul[data-day]")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Show the weekend" }));
+    await waitFor(() => expect(lanes()).toHaveLength(7));
+    expect(screen.getByRole("button", { name: /Market/ })).toBeInTheDocument();
+    expect(holds()).toBeNull();
+    expect(screen.getByRole("switch", { name: "Show weekends" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Show weekends" })).toHaveFocus();
+  });
+
+  test("a weekend with nothing says nothing, and one whose entries are all of a hidden calendar says nothing either (S-2644)", async () => {
+    const { view } = await open();
+    expect(lanes()).toHaveLength(5);
+    expect(holds()).toBeNull();
+    view.unmount();
+    window.localStorage.setItem("cockpit:schedule:hidden-calendars", JSON.stringify(["cal-home"]));
+    await open((date) => (date === SATURDAY ? { timed: [market] } : WEEK(date)));
+    expect(holds()).toBeNull();
+  });
+
+  test("a week with nothing on its working days still says what its weekend holds (S-2644)", async () => {
+    await open((date) => (date === SUNDAY ? { timed: [entry({ title: "Lunch" }, SUNDAY)] } : {}));
+    expect(holds()).toHaveTextContent("The weekend has 1 entry that isn't shown.");
+  });
+
+  test("without room for seven days the press opens the day that holds something (S-2644)", async () => {
+    room({ width: 600 });
+    const user = userEvent.setup();
+    await open(BUSY_WEEKEND);
+    await user.click(screen.getByRole("button", { name: `Open ${fullDay(SATURDAY)}` }));
+    await waitFor(() => expect(lanes()).toEqual([SATURDAY]));
+    expect(screen.getByRole("button", { name: /Market/ })).toBeInTheDocument();
+  });
+
   test("a view saved as the old Work week opens as Week (S-1381)", async () => {
     window.localStorage.setItem("cockpit:schedule-view", "work_week");
     await open();

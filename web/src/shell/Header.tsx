@@ -41,21 +41,21 @@ export function useAppearanceGroups(): MenuGroup[] {
   return [
     {
       id: "theme",
-      title: t("user.theme"),
+      title: t("settings.key.ui.theme"),
       entries: [],
       segments: {
         value: theme,
-        options: (["light", "dark", "system"] as Theme[]).map((id) => ({ value: id, label: t(`user.theme.${id}`) })),
+        options: (["light", "dark", "system"] as Theme[]).map((id) => ({ value: id, label: t(`settings.option.ui.theme.${id}`) })),
         onChange: (id) => setTheme(id as Theme),
       },
     },
     {
       id: "density",
-      title: t("user.density"),
+      title: t("settings.key.ui.density"),
       entries: [],
       segments: {
         value: density,
-        options: (["comfortable", "compact"] as Density[]).map((id) => ({ value: id, label: t(`user.density.${id}`) })),
+        options: (["comfortable", "compact"] as Density[]).map((id) => ({ value: id, label: t(`settings.option.ui.density.${id}`) })),
         onChange: (id) => setDensity(id as Density),
       },
     },

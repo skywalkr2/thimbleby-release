@@ -91,7 +91,7 @@ import { Select } from "../ui/Select";
 import { FormField } from "../ui/FormField";
 import { FormBlock } from "../ui/FormBlock";
 import { Actions } from "../ui/Actions";
-import { DefinitionList, Definition } from "../ui/DefinitionList";
+import { DefinitionList, Definition, ValueLine } from "../ui/DefinitionList";
 import { TabStrip } from "../ui/TabStrip";
 import styles from "./RecordPage.module.css";
 import { whoTheyAre } from "../lib/people-who";
@@ -105,6 +105,11 @@ import { undone } from "../lib/undo-outcome";
 function repeatLines(value: { every?: string; until?: string | null } | null, t: (key: string, vars?: Record<string, string | number>) => string, dayText: (iso: string) => string): string[] {
   if (!value?.every) return [];
   return [value.until ? t("record.repeat_until", { how: t(`meeting.repeat.${value.every}`), date: dayText(value.until) }) : t(`meeting.repeat.${value.every}`)];
+}
+
+/** A value's lines, with what follows the value on its line where there is something. */
+function WithAfter(props: { after: ReactNode; children: ReactNode }) {
+  return props.after ? <ValueLine after={props.after}>{props.children}</ValueLine> : <>{props.children}</>;
 }
 
 /** `embedded` draws the page inside a list's detail pane (design 7.13): the pane's own head carries the name and the way to this
@@ -215,6 +220,8 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   // The name is said by the heading, so it is changed from Rename beside it rather than a row of its own.
   const [renaming, setRenaming] = useState(false);
   const renameButton = useRef<HTMLButtonElement>(null);
+  const [writingSummary, setWritingSummary] = useState(false);
+  const summaryButton = useRef<HTMLButtonElement>(null);
   // A kind of contact detail the person chose to add from the card (Add…, or "Add an email to write to"): its row opens with its box.
   const [wanted, setWanted] = useState<{ kind: string; n: number } | null>(null);
   // A person and a project are edited in the same drawer as on their own screens.
@@ -446,6 +453,37 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   const sentLines = generic.find((row) => row.name === "sent_at")?.lines.join("|");
   const sameTime = (row: Row) => kind === "source" && row.name === "received_at" && sentLines !== undefined && row.lines.join("|") === sentLines;
   const placed = new Set(factsInPlace.map((f) => f.name));
+  // A project with no summary offers to write one where it would be said.
+  const summaryField = kind === "project" && !isSide && id !== personal ? info.get("summary") : undefined;
+  const summaryOffer: Row[] =
+    data && settled && summaryField && summaryField.editable !== false && !String(data.fields.summary ?? "").trim()
+      ? [
+          {
+            name: "summary",
+            lines: [],
+            custom: writingSummary ? (
+              <RecordFactInPlace
+                kind={kind}
+                record={data}
+                field={summaryField}
+                label={labelOf("summary")}
+                people={[]}
+                projects={[]}
+                shown={null}
+                startOpen
+                onClose={() => {
+                  setWritingSummary(false);
+                  focusAfterRender(() => summaryButton.current);
+                }}
+              />
+            ) : (
+              <Button ref={summaryButton} variant="quiet" size="sm" icon="plus" className={styles.add} onClick={() => setWritingSummary(true)}>
+                {t("record.write_summary")}
+              </Button>
+            ),
+          },
+        ]
+      : [];
   const inPlaceRows: Row[] =
     data && settled && !forgottenOn
       ? factsInPlace
@@ -473,7 +511,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   const rows =
     kind === "person"
       ? personRows
-      : [...inPlaceRows, ...generic.filter((row) => !placed.has(row.name) && !FOLDED.has(row.name) && !sameTime(row) && !(peopleLine && row === peopleUnderName))];
+      : [...inPlaceRows, ...summaryOffer, ...generic.filter((row) => !placed.has(row.name) && !FOLDED.has(row.name) && !sameTime(row) && !(peopleLine && row === peopleUnderName))];
   const folded = kind === "person" ? [] : generic.filter((row) => FOLDED.has(row.name));
   // How each open item relates to the person whose page this is, in a few words.
   const how = new Map<string, string>();
@@ -581,13 +619,15 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
                       {row.lines[0] as string}
                     </Button>
                   ) : (
-                    row.lines.map((line, i) => (
-                      <div key={i} className={row.muted ? "muted" : undefined}>
-                        {typeof line === "string" ? <AddressText text={line} /> : <SafeLink label={line.label || domainOf(line.url) || line.url} url={line.url} />}
-                      </div>
-                    ))
+                    <WithAfter after={row.lines.length > 0 ? row.after : undefined}>
+                      {row.lines.map((line, i) => (
+                        <div key={i} className={row.muted ? "muted" : undefined}>
+                          {typeof line === "string" ? <AddressText text={line} /> : <SafeLink label={line.label || domainOf(line.url) || line.url} url={line.url} />}
+                        </div>
+                      ))}
+                    </WithAfter>
                   )}
-                  {row.after}
+                  {row.lines.length === 0 && row.after}
                   {kind === "project" && row.name === "status" && projectOut && (
                     <div data-detail-status-mark="">
                       <ProjectStatusMark project={projectSeen!} />

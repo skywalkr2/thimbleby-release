@@ -1,8 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { S } from "../lib/api";
 import { Refuse, fakeApi, renderApp, type Routes } from "../test-utils";
 import { RuleReview } from "./RuleReview";
@@ -134,9 +132,4 @@ test("a row carries no tag that says the same word on every row, and the intro n
   const [first] = rows();
   expect(within(first).queryByText("Rule")).toBeNull();
   expect(screen.getByText(/Stop using takes one out of use.*menu to limit where it applies/)).toBeInTheDocument();
-});
-
-test("the intro, the sizes and the rows share one reading width, so their right edges meet", () => {
-  const css = readFileSync(join(__dirname, "Knowledge.module.css"), "utf8");
-  expect(css).toMatch(/\.review \{ max-width: 56rem; \}/);
 });

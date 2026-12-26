@@ -305,3 +305,19 @@ def line_groups(text: str) -> tuple[list[str], list[str], bool]:
         index = end
 
     return lines, groups, forwarded
+
+
+#: The words a watcher's own first line begins with.
+_WRAPPERS = ("New in ", "Changed in ")
+
+
+def handed_in(text: str) -> str:
+    """The message itself inside what a watcher handed in: its text after the line that says it is new, or after the
+    words that say what it now reads for a changed one."""
+    marker = "\nIt now reads:\n"
+    if text.startswith("Changed in ") and marker in text:
+        return text.split(marker, 1)[1]
+    if text.startswith(_WRAPPERS):
+        head, _, rest = text.partition("\n\n")
+        return rest if head.strip() else text
+    return text

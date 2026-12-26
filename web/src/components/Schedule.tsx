@@ -215,6 +215,15 @@ export function Schedule() {
     // shownUnder and visible are rebuilt every render from filter.picked and hidden, which the memo is keyed on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, range, filter.picked, hidden, stacked, today]);
+  // What the days a week leaves out hold, under the same filters: how many entries, and the first day that has one.
+  const leftOut = useMemo(() => {
+    const rows = view === "week" ? (data?.days ?? []).filter((d) => d.date >= range.first && d.date < addDays(range.first, 7) && !range.shown.includes(d.date)) : [];
+    const held = rows.map((d) => ({ date: d.date, entries: [...d.all_day, ...d.timed].filter((e) => shownUnder(e) && visible(e)) })).filter((d) => d.entries.length > 0);
+    // An entry over both days is one entry.
+    const count = new Set(held.flatMap((d) => d.entries.map((e) => [e.kind, e.snapshot, e.action ?? "", e.begins ?? e.start].join("|")))).size;
+    return { count, first: held[0]?.date ?? null };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, range, view, filter.picked, hidden]);
   // The days nobody works, the target days under the side filter, and which entries are the stack of overdue ones.
   const off = useMemo(() => new Map((data?.off_days ?? []).map((o) => [o.day, o.reason])), [data]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -504,17 +513,42 @@ export function Schedule() {
   );
   // The week's weekend switch: on while the week on screen draws a day nobody works; the person's choice is remembered on this browser.
   const weekendsOn = weekendsPick ?? weekendDrawn;
+  const weekendBox = useRef<HTMLInputElement>(null);
+  const setWeekends = (on: boolean) => {
+    setWeekendsPick(on);
+    rememberWeekends(on);
+  };
+  // Said above the days while the week leaves out a day that holds something. Without room for seven days the press opens that day instead.
+  const weekendHolds = view === "week" && leftOut.first !== null && (
+    <div className={styles.holds} data-weekend-holds="">
+      <p>{tn("schedule.weekend_holds", leftOut.count)}</p>
+      {roomForWeekend ? (
+        <Button
+          size="sm"
+          onClick={() => {
+            setWeekends(true);
+            // The line goes with the press, so the cursor moves to the switch it turned on.
+            weekendBox.current?.focus();
+          }}
+        >
+          {t("schedule.weekend_show")}
+        </Button>
+      ) : (
+        <Button size="sm" onClick={() => openDay(leftOut.first!)}>
+          {t("schedule.weekend_show_day", { day: fullDay(leftOut.first) })}
+        </Button>
+      )}
+    </div>
+  );
   const weekendsSwitch =
     view === "week" ? (
       <label className={styles.weekends} data-weekends="">
         <input
           type="checkbox"
           role="switch"
+          ref={weekendBox}
           checked={weekendsOn}
-          onChange={() => {
-            setWeekendsPick(!weekendsOn);
-            rememberWeekends(!weekendsOn);
-          }}
+          onChange={() => setWeekends(!weekendsOn)}
         />
         {t("schedule.weekends")}
       </label>
@@ -632,6 +666,7 @@ export function Schedule() {
           <div className={styles.frame} data-swipe="" data-view={view} data-shown={view} onTouchStart={swipeStart} onTouchEnd={swipeEnd} onTouchCancel={() => (touch.current = null)}>
             {/* Said above the week, where it is seen before the days: the weekend is left out for want of room, never silently. */}
             {view === "week" && weekendsPick === true && !roomForWeekend && !empty && <p className={styles.none} data-weekdays-only="">{t("schedule.weekdays_only")}</p>}
+            {!page.isPlaceholderData && weekendHolds}
             {page.isPlaceholderData ? (
               // The answer for a new range is on its way: the days of the new range are never drawn from the answer for another one (a bare
               // lane for a day that holds entries). The frame stays, so a swipe or a key goes on working; its days wait for their answer.

@@ -181,6 +181,8 @@ function KnowledgeRow(props: {
     // What is no longer used says so, so state is never color alone.
     props.as === "retired" ? t("knowledge.status.retired") : "",
     props.as === "setAside" ? t("knowledge.status.set_aside") : "",
+    // And why the assistant doesn't use it, which is all a word from mail ever says about it.
+    props.as === "setAside" ? (item.asideFor ?? "") : "",
     t(`knowledge.from.${item.learnedFrom}`),
     props.marked ? t("knowledge.outside.row") : "",
     seenWords(item, props.words),

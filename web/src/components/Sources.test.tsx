@@ -1700,13 +1700,15 @@ test("a connection the app itself reads has no add-on line", async () => {
 
 test("a source reads through its add-on's sign-in: signed out of every one of them it says it is not read, and signed in to one it reads", () => {
   const signIn = (name: string, status: S["SignInView"]["status"]) => ({ name, label: `Service ${name}`, status }) as S["SignInView"];
-  expect(signedOutOf("pack/inbox", [signIn("pack/account", "signed_out")])).toBe("Service pack/account");
-  expect(signedOutOf("pack/inbox", [signIn("pack/account", "expired")])).toBe("Service pack/account");
-  expect(signedOutOf("pack/inbox", [signIn("pack/a", "signed_out"), signIn("pack/b", "signed_in")])).toBeNull();
+  expect(signedOutOf({ connector: "pack/inbox", account: null }, [signIn("pack/account", "signed_out")])).toBe("Service pack/account");
+  expect(signedOutOf({ connector: "pack/inbox", account: null }, [signIn("pack/account", "expired")])).toBe("Service pack/account");
+  expect(signedOutOf({ connector: "pack/inbox", account: null }, [signIn("pack/a", "signed_out"), signIn("pack/b", "signed_in")])).toBeNull();
   // A connection of the app's own, or of an add-on with no sign-in, is never held back by one.
-  expect(signedOutOf("folder", [signIn("pack/account", "signed_out")])).toBeNull();
-  expect(signedOutOf("other/inbox", [signIn("pack/account", "signed_out")])).toBeNull();
-  expect(signedOutOf("pack/inbox", undefined)).toBeNull();
+  // A source that names its sign-in is told from that one alone.
+  expect(signedOutOf({ connector: "pack/inbox", account: null, sign_in: "pack/a" }, [signIn("pack/a", "signed_out"), signIn("pack/b", "signed_in")])).toBe("Service pack/a");
+  expect(signedOutOf({ connector: "folder", account: null }, [signIn("pack/account", "signed_out")])).toBeNull();
+  expect(signedOutOf({ connector: "other/inbox", account: null }, [signIn("pack/account", "signed_out")])).toBeNull();
+  expect(signedOutOf({ connector: "pack/inbox", account: null }, undefined)).toBeNull();
 });
 
 describe("several accounts", () => {

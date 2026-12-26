@@ -29,6 +29,11 @@ CORRECTION_TASKS: tuple[str, ...] = ("learn-correction",)
 #: The reasons a proposal is kept as discarded without the person having said no to its wording.
 NEAR_DISCARD_REASON = "Close to one you took out"
 ASKED_REASON = "You were already asked about this"
+#: Why what a message says, which may be more than what something is, is neither used nor asked about yet.
+SEEN_ONCE_REASON = "One message said this, and it isn't clear enough to use"
+#: The same once another message said it too, and why a message's other meaning for a word in use is not used.
+SAID_MORE_REASON = "More than one message said this, and it isn't clear that it only says what something is"
+OTHER_MEANING_REASON = "It says something else than what is in use for the same word"
 #: Why who handles a kind of work, read from a message, is kept on record and not used: a to-do with no owner asks.
 MENTIONED_REASON = "A message said this. You are asked only when something has nobody to do it"
 

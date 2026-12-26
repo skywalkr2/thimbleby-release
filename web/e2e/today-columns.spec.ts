@@ -1,0 +1,122 @@
+// Today's columns (design 7.7; S-2745): from 1280px the list, and under it the schedule and Came in side by side, with the briefing
+// first in the right column, so the evening wrap-up is on the first screen; under 1280px one column in the same order. A line the
+// person opens takes the right column and nothing in the middle moves, and no part is pushed down while the page loads. The page's
+// answers are served by the test (`today-columns.ts`), and the same places are checked in WebKit (`layout-copy-webkit.spec.ts`).
+import { expect } from "@playwright/test";
+import { openScreen } from "./open-screen";
+import { test } from "./test";
+import { places, serveEvening, wrongColumns } from "./today-columns";
+
+const shot = (name: string) => (process.env.SHOT_DIR ? `${process.env.SHOT_DIR}/${name}.png` : null);
+
+test("from 1280px the schedule and Came in stand side by side under the list with the wrap-up first on the right, and below it they are one column, with no sideways scroll at any width", async ({ page, baseURL }) => {
+  await serveEvening(page, baseURL);
+  await openScreen(page, "today");
+  for (const width of [320, 390, 768, 1024, 1100, 1279, 1280, 1440, 1679, 1680, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(async () => {
+      const p = await places(page);
+      expect(p.width).toBe(width);
+      expect(wrongColumns(p)).toEqual([]);
+    }).toPass({ timeout: 10_000 });
+    const path = shot(`columns-${width}`);
+    if (path) await page.screenshot({ path, fullPage: true });
+  }
+});
+
+test("with one line in the list and four messages in, the whole evening wrap-up is inside a window 900px high from 1280px", async ({ page, baseURL }) => {
+  await serveEvening(page, baseURL);
+  await openScreen(page, "today");
+  for (const width of [1280, 1440, 1680]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(page.locator("[data-today-rail] [data-brief]")).toBeVisible();
+    const p = await places(page);
+    expect(p.brief!.bottom, `${width}px`).toBeLessThanOrEqual(900);
+  }
+});
+
+test("a line opened from 1280px takes the right column, and the list, the schedule and Came in hold still", async ({ page, baseURL }) => {
+  await serveEvening(page, baseURL);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openScreen(page, "today");
+  await expect(page.locator("[data-setup-card]")).toBeVisible();
+  const before = await places(page);
+  const line = page.locator('[data-queue-line="decision"]');
+  await line.getByRole("button", { name: "Answer", exact: true }).click();
+  await expect(page.locator("[data-today-rail] [data-queue-inspector]")).toBeVisible();
+  const open = await places(page);
+  expect([open.list, open.schedule, open.cameIn]).toEqual([before.list, before.schedule, before.cameIn]);
+  expect(open.brief).toBeNull();
+  const path = shot("columns-1440-open");
+  if (path) await page.screenshot({ path });
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-today-rail] [data-brief]")).toBeVisible();
+  expect(await places(page)).toEqual(before);
+});
+
+test("a review, which is wider, leaves the schedule and Came in readable, one over the other where two don't fit", async ({ page, baseURL }) => {
+  await serveEvening(page, baseURL);
+  await openScreen(page, "today");
+  for (const width of [1280, 1440, 1680]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.locator('[data-queue-line="review"]').getByRole("button", { name: "Look over", exact: true }).click();
+    await expect(page.getByText("Send two spine options").first()).toBeVisible();
+    const p = await places(page);
+    expect(p.sideways, `${width}px`).toBeLessThanOrEqual(0);
+    for (const card of [p.schedule, p.cameIn]) expect(card.right - card.left, `${width}px`).toBeGreaterThanOrEqual(255);
+    const path = shot(`columns-${width}-review`);
+    if (path) await page.screenshot({ path });
+    await page.keyboard.press("Escape");
+  }
+});
+
+test("a right column with nothing in it gives its width to the list, and takes it back for a line that opens", async ({ page, baseURL }) => {
+  await serveEvening(page, baseURL, { right: false });
+  await page.route("**/api/setup", async (route) => {
+    const setup = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...setup, finished: true, steps: setup.steps.map((step: object) => ({ ...step, done: true })) } });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openScreen(page, "today");
+  await expect(page.locator('[data-col="arrived"]')).toBeVisible();
+  const path = shot("columns-1440-bare");
+  if (path) await page.screenshot({ path });
+  const main = (await page.locator("[data-today-center]").boundingBox())!;
+  const head = (await page.locator("[data-today-center]").evaluate((el) => el.parentElement!.getBoundingClientRect().width));
+  expect(Math.round(main.width)).toBe(Math.round(head));
+  await page.locator('[data-queue-line="decision"]').getByRole("button", { name: "Answer", exact: true }).click();
+  await expect(page.locator("[data-today-rail] [data-queue-inspector]")).toBeVisible();
+  expect((await page.locator("[data-today-center]").boundingBox())!.width).toBeLessThan(main.width - 300);
+});
+
+for (const width of [1440, 1200]) {
+  test(`at ${width}px no part of Today moves once it is drawn, however late each answer comes`, async ({ page, baseURL }) => {
+    // The list, the mail, the schedule, the week and the briefing answer one after another, the ones that stand highest last.
+    await serveEvening(page, baseURL, { held: { "today/queue": 500, "today/arrived": 900, "today/agenda": 700, "week-ahead": 100, brief: 1100 } });
+    await page.setViewportSize({ width, height: 900 });
+    await page.addInitScript(() => {
+      const seen: Record<string, number[]> = {};
+      Object.assign(window, { __tops: seen });
+      const parts = { list: "[data-queue-line]", schedule: '[data-col="schedule"]', cameIn: '[data-col="arrived"]', brief: "[data-today-rail] [data-brief]", week: '[data-col="this-week"]', setup: "[data-setup-card]" };
+      const look = () => {
+        for (const [name, selector] of Object.entries(parts)) {
+          const el = document.querySelector(selector);
+          if (!el || getComputedStyle(el).visibility === "hidden") continue;
+          const r = el.getBoundingClientRect();
+          const top = Math.round(r.top + window.scrollY);
+          const tops = (seen[name] ??= []);
+          if (r.height > 0 && tops[tops.length - 1] !== top) tops.push(top);
+        }
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    await openScreen(page, "today");
+    await expect(page.locator("[data-today-rail] [data-brief]")).toBeVisible();
+    await expect(page.locator("[data-setup-card]")).toBeVisible();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const tops = await page.evaluate(() => (window as unknown as { __tops: Record<string, number[]> }).__tops);
+    console.log(`MEASURE tops ${width} ${JSON.stringify(tops)}`);
+    for (const [name, at] of Object.entries(tops)) expect(at, name).toHaveLength(1);
+  });
+}

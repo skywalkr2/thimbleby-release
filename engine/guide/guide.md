@@ -79,7 +79,7 @@ handed in before that waits on Today for its Start. The steps are:
 
 It ends with what was set up, what you skipped (each with a Set up button) and optional extras such as a starting template.
 
-The assistant only reads your mail and calendar. Connecting a source starts reading its first window: your last 7 days of
+The assistant reads your mail and calendar. Connecting a source starts reading its first window: your last 7 days of
 mail by default, at most 14 days or 500 messages, within the spending limits, even when the price isn't known (it says so,
 never that it is free). Reading further back is its own choice, with its cost; From now on reads nothing older. The app's
 daily and monthly limits are its own limits on what it starts, not limits on what a service bills. What it reads stays if you
@@ -281,10 +281,10 @@ workspace is on that add-on's screen. Not built yet: removing a file also removi
 and from what comes in, is used at once; you never have to approve a list. When something is wrong, press **That's wrong**
 (or **Stop using**) and it is taken out everywhere at once, with Undo, and the same words are not learned again. It shows
 **What your assistant follows** (your rules too, each with where it came from and how often it was used; Limit where this
-applies is in its menu), Your words (names and terms you use), and, behind a link, what is not used in a while, no longer
+applies is in its menu), Words and what they mean, and, behind a link, what is not used in a while, no longer
 used or set aside, each with **Use again**. What would let someone else decide something for you (who gets written to, who is
 trusted, money, deleting, closing your work) is asked about once, on Today, when it comes
-from a message; so is a new meaning for one of your words. The assistant goes by the wording, so a
+from a message. What a message says a word means never asks. The assistant goes by the wording, so a
 roundabout line can slip through: it shows in Handled for you with **That's wrong**, and nothing is sent, paid or deleted without your yes.
 
 ## Quality

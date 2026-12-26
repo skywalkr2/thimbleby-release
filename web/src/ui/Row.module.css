@@ -40,6 +40,9 @@
 .actions { position: relative; }
 .title :global(a):is(:hover, :focus-visible) { text-decoration-line: underline; }
 .title { margin: 0; font-size: var(--text-md); line-height: var(--row-lh-title); font-weight: var(--row-title-weight); overflow-wrap: anywhere; }
+/* A list as wide as its screen whose rows are sentences (`data-wide-rows` on what holds it): the words keep a reading width, and the
+   buttons stay at the row's end. */
+:global([data-wide-rows]) :is(.title, .meta) { max-width: var(--measure); }
 .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .meta { margin: var(--row-meta-gap) 0 0; color: var(--text-muted); font-size: var(--text-meta); line-height: var(--row-lh-meta); overflow-wrap: anywhere; }
 /* An expandable row's title is one button that covers the whole text of the row (the meta opens it too): plain text to look at,

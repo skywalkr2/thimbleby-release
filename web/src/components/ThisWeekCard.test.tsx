@@ -12,6 +12,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -65,7 +66,7 @@ test("while a line's detail is open in the rail the cards are out of sight and t
   fakeApi(routes(TUESDAY) as never);
   const slot = { current: null as HTMLDivElement | null };
   renderApp(<TodayRail onView={() => undefined} workspace="ws" detailRef={slot} detailOpen />);
-  expect(await screen.findByText("This week, your schedule and setup come back when you close this.")).toBeInTheDocument();
+  expect(await screen.findByText("Your briefing, this week and setup come back when you close this.")).toBeInTheDocument();
   expect(screen.queryByRole("region", { name: /This week/ })).toBeNull();
   cleanup();
   renderApp(<TodayRail onView={() => undefined} workspace="ws" detailRef={slot} detailOpen={false} />);
@@ -74,6 +75,7 @@ test("while a line's detail is open in the rail the cards are out of sight and t
 });
 
 test("a week with days off has one line under Today's date where the rail is below the queue (the browser test checks it goes from 1100px)", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width: 1099/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
   fakeApi(routes(TUESDAY) as never);
   const { Today } = await import("./Today");
   renderApp(<Today workspace="ws" onView={() => undefined} onAddSource={() => undefined} onOpenGuide={() => undefined} onOpenRecord={() => undefined} />);

@@ -196,7 +196,7 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
             </RowList>
           )}
           {entries.length > 0 && (
-        <div className="since-days" aria-label={t("since.list_label")} role="group">
+        <div className="since-days" data-wide-rows="" aria-label={t("since.list_label")} role="group">
           {days.map((d) => {
             const limit = pageRows + (more[d.key] ?? 0);
             return (

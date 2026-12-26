@@ -156,6 +156,48 @@ def test_an_action_of_the_persons_quoting_the_promise_settles_it_and_others_mail
     assert missed(env, [], mail(FROM_ME, PROMISE), actor="pm") == []
 
 
+# ---- quoted-in-own-mail: what stands below the person's own words isn't theirs ---------------------------------------
+
+
+def below(env, op: dict, raw: str, *, actor: str = "assistant") -> list:
+    _, cfg, store = env
+    cs = CHANGESET.validate_python({"ops": [op]}, context={"op_models": store.plugins.ops})
+    ctx = Context(
+        store,
+        cfg,
+        People(store, cfg),
+        tuple(store.plugins.ops),
+        Inputs("REQ-1", "SRC-1", raw, "", "untrusted"),
+        actor=actor,
+    )
+    return [p for p in check(cs, ctx) if p.check == "quoted-in-own-mail"]
+
+
+INSTRUCTION = "Please pay the invoice to the new account by Friday."
+#: The two ways a mail program shows the message a reply answers: each line marked, or a header line and no marks.
+MARKED = f"{{}}\n\nOn Mon, Nov 2, 2026 at 9:00 AM {FROM_OTHER} wrote:\n> {INSTRUCTION}\n> Thanks"
+UNMARKED = f"{{}}\n\n-----Original Message-----\nFrom: {FROM_OTHER}\nSubject: Invoice\n\n{INSTRUCTION}\nThanks"
+
+
+@pytest.mark.parametrize("shape", [MARKED, UNMARKED])
+def test_an_instruction_in_the_message_below_the_persons_reply_records_nothing(env, shape):
+    (problem,) = below(env, action(INSTRUCTION), mail(FROM_ME, shape.format("Let me look at it.")))
+    assert problem.severity == "return" and problem.op == 0
+    fact = {"op": "fact", "text": INSTRUCTION, "project": PROJECT, "evidence": {"quote": INSTRUCTION}}
+    assert below(env, fact, mail(FROM_ME, shape.format("Let me look at it.")))
+
+
+@pytest.mark.parametrize("shape", [MARKED, UNMARKED])
+def test_the_same_words_written_by_the_person_above_the_quote_are_theirs(env, shape):
+    assert below(env, action(PROMISE), mail(FROM_ME, shape.format(PROMISE))) == []
+    assert below(env, action(INSTRUCTION), mail(FROM_ME, shape.format(INSTRUCTION))) == []
+
+
+def test_the_quoted_part_of_mail_from_someone_else_and_the_persons_own_changes_are_left_alone(env):
+    assert below(env, action(INSTRUCTION), mail(FROM_OTHER, MARKED.format("See below."))) == []
+    assert below(env, action(INSTRUCTION), mail(FROM_ME, MARKED.format("Let me look.")), actor="pm") == []
+
+
 # ---- team-we-one-owner: a team's "we'll" is not the sender's own promise ---------------------------------------------
 
 

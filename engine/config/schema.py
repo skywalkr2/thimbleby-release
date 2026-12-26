@@ -334,7 +334,8 @@ class WorkspaceFile(FileModel):
     name: str = Field(
         "Workspace",
         max_length=80,
-        description="The name shown in the window's tab and at the top of your menu. Setup names it after you.",
+        description="Shown in the heading of the menu behind your initials, when you point at the logo, and in the "
+        "title of its tab. Setup names it after you.",
     )
     assistant_name: str = Field(
         "Reginald",
@@ -2279,6 +2280,7 @@ def _default_lints() -> dict[str, Severity]:
         "thread-promise-unanswered": "return",
         "own-request-not-promise": "return",
         "own-promise-missed": "return",
+        "quoted-in-own-mail": "return",
         "team-we-one-owner": "return",
         "promise-as-fact": "return",
         "someone-given-owner": "return",
@@ -4471,11 +4473,11 @@ class UiFile(FileModel):
     )
     theme: Literal["system", "light", "dark"] = Field(
         "system",
-        description="Light or dark screens, or follow the computer's setting.",
+        description="Match the computer's own setting, or always Light or always Dark.",
     )
     density: Literal["comfortable", "compact"] = Field(
         "comfortable",
-        description="How much fits on screen, with comfortable rows or compact ones that show more.",
+        description="How much fits on screen. Roomy leaves space around each row and Compact shows more rows.",
     )
     text_size: Literal["normal", "larger", "largest"] = Field(
         "normal",

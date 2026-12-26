@@ -98,3 +98,34 @@ def test_runs_on_a_service_that_lists_no_prices_count_against_the_daily_limit(cf
     # The limit is a ceiling: a second run like the first would take the day past it, so it never starts.
     with pytest.raises(BudgetReached):
         router.call(TASK, request_id="REQ-2")
+
+
+def test_the_line_under_ask_and_the_accounts_line_know_the_price_the_runs_are_counted_at(cfg, store, table):  # noqa: F811
+    """An account whose service lists no prices and whose model the app ships a price for: both lines said the price
+    isn't known, so each run waits, while its runs were counted at that price (S-2733)."""
+    from engine import submit_disclosure
+    from engine.ai import check_cost, pricing
+
+    main = cfg.ai.providers["main"]
+    main.kind = "made-up-service"
+    cfg.ai.prices.clear()
+    router, _ = router_with(cfg, store, {"main": lambda r: httpx.Response(200, json=ok_body())})
+
+    def said():
+        return (
+            submit_disclosure.disclose(store, cfg, router.catalogs, "ask"),
+            pricing.account_price(cfg, "main", router.catalogs),
+        )
+
+    for short in main.models:
+        main.models[short] = "fit-2"
+    line, account = said()
+    assert line.account == "main" and line.price_state == "priced" and not line.go_needed
+    assert account["kind"] == "priced" and {u["input_per_million"] for u in account["uses"]} == {5}
+    assert check_cost.cost(cfg, "main", router.catalogs) is not None
+    # A model with no price anywhere still says so, on both lines, and its runs wait.
+    for short in main.models:
+        main.models[short] = "fit-9"
+    line, account = said()
+    assert line.price_state == "unknown" and line.go_needed and account["kind"] == "unknown"
+    assert router.estimate(TASK) is None

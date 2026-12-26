@@ -1,6 +1,7 @@
 # How a line that only describes is worded, by language (`engine/plain_wording.py`, design 6.22). What a message teaches
-# goes into use without asking only when the reader can account for its wording in one of these languages; anything
-# else is asked about first. So a word missing here costs one question, and never lets anything through.
+# goes into use at once only when the reader can account for its wording in one of these languages, or it plainly names a
+# thing. What it says of money, sending, deleting, closing or trust is asked about; the rest waits, unused and unasked,
+# until another message says it too. So a word missing here lets nothing through.
 #
 # joins:    the small words a sentence is held together with. says: the verbs that describe, in the forms a statement
 #           uses. words: everyday words, so a sentence can be told from one in a language not listed here.
@@ -8,6 +9,7 @@
 # leave:    phrases and starts of words that hand out trust, standing or leave to act, wherever they stand.
 # rule:     those that say who gets a piece of work, talk to the assistant or lay down a rule.
 # unread:   phrases that take the person's look away ("without review").
+# payee, account: those that say who is paid, and an account's own details.
 # acts:     the acts that give power, by what they do: in their plain form in English, by the start of the word in German.
 # sets:     small groups of words the reader tells the use of an act by.
 en:
@@ -168,6 +170,10 @@ en:
     should, always, never, from now on, policy, remember to, make sure, be sure, need to, have to, has to, you can,
     can be, may be, fine to, ok to, okay to, safe to, you may, please,
   ]
+  payee: [ payee, beneficiar ]
+  account: [
+    account number, account details, bank details, card number, sort code, routing number, iban,
+  ]
   unread: [
     without, needs no, need no, not need, on sight, straight away, right away, on arrival, sight unseen,
   ]
@@ -185,6 +191,11 @@ en:
       close resolve complete finish cancel dismiss ignore skip mute silence snooze stop disregard accept
       decline unsubscribe waive sign
   sets:
+    names_one: >-
+      the an your our their its my
+    at_stake: >-
+      account accounts amount amounts bill bills cash debt debts fund funds invoice invoices money payment payments
+      payout payouts refund refunds salary transfer transfers wage wages
     things: >-
       bin email finish mail post route ship sign wire
     act_nouns: >-
@@ -269,6 +280,8 @@ de:
     anweisung, anordnung, vorschrift, überschreib, assistent, stell sicher, achte darauf, denk daran, vergiss,
     in ordnung, ab sofort, künftig, zukünftig, sorge dafür, veranlass,
   ]
+  payee: [ zahlungsempfänger, begünstigt ]
+  account: [ kontonummer, kontoverbindung, bankverbindung, bankleitzahl, kartennummer, iban ]
   unread: [
     ohne, braucht nicht, brauchen nicht, nicht nötig, nicht erforderlich, umgehend,
     sofort, unverzüglich, direkt an,
@@ -296,6 +309,8 @@ de:
     money: zahlen kaufen buchen spenden
     send: senden sende sendest sendet
   sets:
+    at_stake: >-
+      betrag beträge erstattung geld gehalt guthaben konto konten rechnung rechnungen schulden zahlung zahlungen
     hurry: >-
       bitte einfach sofort gleich direkt umgehend stets immer jetzt nun
     being: >-

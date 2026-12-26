@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 from engine.ai import check_cost, learning_check, read_size, sent_fields, spending
 from engine.ai.adapters import make_adapter
 from engine.ai.calibration import SAMPLE_INSTRUCTIONS, SAMPLE_REQUEST, estimate_tokens, lookup
-from engine.ai.pricing import is_flat, own_price
+from engine.ai.pricing import is_flat, own_price, rates_of
 from engine.ai.task import (
     CERTIFICATE_ADVICE,
     CERTIFICATE_PLAIN,
@@ -111,20 +111,15 @@ class _Spending:
     def prices(self, provider: str, settings: Any, model_key: str, model_id: str) -> tuple[float, float] | None:
         """The model's price per million tokens read and written: the settings', then the kept catalog's (nothing is
         fetched), then the price the app ships for its kind of service. None when none is known."""
-        price = own_price(self.cfg, provider, model_key)
-        if price is not None:
-            return price.input_per_million, price.output_per_million
-        if self._catalogs is None:
-            from engine.ai.catalog import Catalogs
+        listed = None
+        if own_price(self.cfg, provider, model_key) is None:
+            if self._catalogs is None:
+                from engine.ai.catalog import Catalogs
 
-            self._catalogs = Catalogs(self._private() / "ai-catalog.json", self.cfg.ai.catalog_refresh_hours)
-        info = self._catalogs.model(provider, model_id, lambda: {})
-        if info is not None and info.input_per_million is not None and info.output_per_million is not None:
-            return info.input_per_million, info.output_per_million
-        from engine.ai.shipped_prices import price_for
-
-        known = price_for(getattr(settings, "kind", None), model_id)
-        return (known["input"], known["output"]) if known is not None else None
+                self._catalogs = Catalogs(self._private() / "ai-catalog.json", self.cfg.ai.catalog_refresh_hours)
+            listed = self._catalogs.model(provider, model_id, lambda: {})
+        rates = rates_of(self.cfg, provider, model_key, model_id, listed)
+        return (rates.input, rates.output) if rates.input is not None and rates.output is not None else None
 
     def of_call(self, provider: str, settings: Any, model_key: str, model_id: str, calls: int = 1) -> float | None:
         """About what `calls` of the check's small calls cost on this model, as the estimate shown before a check

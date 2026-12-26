@@ -10,14 +10,14 @@
 import { screeningHintKey, useAssistantState } from "../lib/assistant-state";
 import { useSortingCostWords } from "../lib/sorting-cost";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { api, ApiError, type S } from "../lib/api";
 import { stillReading } from "../lib/olderRead";
 import { serviceReachLines, waitsForRestart } from "../lib/packs";
 import { problemText } from "../lib/problem";
 import { useRestart } from "../lib/restart";
 import { freshSettings, useAfterSave, useFreshFingerprint } from "../lib/settings-save";
-import { useSignInWindow } from "../lib/sign-in-window";
+import { useSignInWindow, type SignInAnnounced } from "../lib/sign-in-window";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Drawer";
@@ -336,6 +336,9 @@ export function WalkthroughMail(props: {
   const count = names.length + (signIns.data ?? []).filter((s) => !s.several && s.status === "signed_in" && !s.account).length;
   // The accounts that joined while the panel was open, named under the list once it has closed.
   const [added, setAdded] = useState<string[]>([]);
+  // What the last sign-in here answered about sending and about what the person didn't allow: kept here, since the row it was
+  // started from goes once the account is connected.
+  const [answer, setAnswer] = useState<SignInAnnounced | null>(null);
   const knownNames = useRef<string[]>([]);
   const namesKey = names.join("\n");
   const { calendars, onCalendars } = props;
@@ -586,6 +589,7 @@ export function WalkthroughMail(props: {
           </p>
         </FormBlock>
       )}
+      {any && answer && <ActAnswer answer={answer} />}
       {any && (
         <FormBlock>
           <div>
@@ -625,6 +629,7 @@ export function WalkthroughMail(props: {
                         onOpenAddons={props.onOpenAddons}
                         canRestart={canRestart}
                         canUseMailbox={hasMailGuide}
+                        onAnswer={setAnswer}
                         onMailbox={() => undefined}
                       />
                     ))}
@@ -667,6 +672,7 @@ export function WalkthroughMail(props: {
                     onOpenAddons={props.onOpenAddons}
                     canRestart={canRestart}
                     canUseMailbox={hasMailGuide}
+                    onAnswer={setAnswer}
                     onMailbox={() => setMailbox(true)}
                   />
                 ))}
@@ -747,7 +753,7 @@ function AccountSignOut(props: { item: SignIn; address: string }) {
         <SignOutConfirm
           label={item.label}
           account={who}
-          acting={false}
+          acting={(item.accounts ?? []).some((a) => a.address === props.address && a.acting)}
           onCancel={() => setLeaving(false)}
           onConfirm={() => {
             setLeaving(false);
@@ -763,7 +769,7 @@ function AccountSignOut(props: { item: SignIn; address: string }) {
 const MAIL_GUIDE_PICK = "mail-service-pick";
 
 /** One service: what it reads, where it stands and the one button for the next thing to do. */
-function ServiceRow(props: { service: Service; title: string; plain: boolean; panel?: boolean; onMailbox: () => void; signIns: SignIn[]; onOpenAddons: () => void; canRestart: boolean; canUseMailbox: boolean }) {
+function ServiceRow(props: { service: Service; title: string; plain: boolean; panel?: boolean; onMailbox: () => void; signIns: SignIn[]; onOpenAddons: () => void; canRestart: boolean; canUseMailbox: boolean; onAnswer: (answer: SignInAnnounced | null) => void }) {
   const { t, tn } = useWords();
   const client = useQueryClient();
   const write = useWrite();
@@ -926,6 +932,7 @@ function ServiceRow(props: { service: Service; title: string; plain: boolean; pa
                 resumed={after && i === 0 ? props.title : undefined}
                 hideAccounts={props.panel}
                 onStarted={() => setAfter(false)}
+                onAnswer={props.onAnswer}
               />
             ))}
 </Row>
@@ -955,15 +962,56 @@ function WaitingBanner(props: { onCancel: () => void; away?: boolean }) {
   );
 }
 
+/** Before the sign-in: whether the assistant may also send mail and change calendar entries there, in the words of the box in
+ * Settings. Off until the person ticks it, with where to turn it on later. */
+function MayAct(props: { checked: boolean; disabled: boolean; onChange: (on: boolean) => void }) {
+  const { t } = useWords();
+  const id = useId();
+  return (
+    <div data-may-act="">
+      <label className="check-line" htmlFor={id}>
+        <input id={id} type="checkbox" checked={props.checked} disabled={props.disabled} aria-describedby={`${id}-hint`} onChange={(e) => props.onChange(e.target.checked)} />
+        <span>{t("acting.switch")}</span>
+      </label>
+      <p className="hint" id={`${id}-hint`}>
+        {t(props.checked ? "walkthrough.mail.may_act.on" : "walkthrough.mail.may_act.off")}
+      </p>
+    </div>
+  );
+}
+
+/** What came of the box, and what the person didn't allow on the service's page, by the name the service gives it. */
+function ActAnswer(props: { answer: SignInAnnounced }) {
+  const { t } = useWords();
+  const { acting, lacks = [], again } = props.answer;
+  const list = lacks.map((scope) => scope.split("/").pop() || scope).join(", ");
+  const lines = [
+    acting === "on" ? t("walkthrough.mail.may_act.is_on") : "",
+    acting === "as_before" ? t("walkthrough.mail.may_act.as_before", { account: again ?? "" }) : "",
+    acting === "off" ? t(list ? "walkthrough.mail.may_act.not_given" : "walkthrough.mail.may_act.not_kept", { list }) : "",
+    acting !== "off" && list ? t("walkthrough.mail.not_allowed", { list }) : "",
+  ].filter(Boolean);
+  if (lines.length === 0) return null;
+  return (
+    <FormBlock>
+      <p className="hint" role="status" data-act-answer={acting ?? ""}>
+        {lines.join(" ")}
+      </p>
+    </FormBlock>
+  );
+}
+
 /** A sign-in of a running service: where it stands, and the button that opens the service's own page in its own window.
  *  The screen says it is waiting, then how it went; a refusal shows the service's reason and Try again. Right after the
  *  restart a connection needed (`resumed`, the service's name), the button reads "Sign in to {service}" and holds the cursor:
  *  the window opens from the person's click. */
-function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: boolean; onStarted?: () => void }) {
+function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: boolean; onStarted?: () => void; onAnswer: (answer: SignInAnnounced | null) => void }) {
   const { t } = useWords();
   const client = useQueryClient();
   const { item } = props;
-  const { start, cancel, phase, text, refreshed, away } = useSignInWindow(item.name);
+  const { start, cancel, phase, text, refreshed, answer, away } = useSignInWindow(item.name);
+  // Whether the assistant may also send there, after each yes: off until the person ticks it, for the one account signed in next.
+  const [mayAct, setMayAct] = useState(false);
   const [leaving, setLeaving] = useState<{ key: string | null; who: string } | null>(null);
   const signOut = useSignOut();
   const button = useRef<HTMLButtonElement>(null);
@@ -971,13 +1019,27 @@ function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: b
   useEffect(() => {
     if (resumed) button.current?.focus();
   }, [resumed]);
+  const { onAnswer } = props;
   useEffect(() => {
-    if (phase === "done") void refreshEverything(client);
-  }, [phase, client]);
+    if (phase !== "done") return;
+    setMayAct(false);
+    onAnswer(answer);
+    void refreshEverything(client);
+  }, [phase, answer, onAnswer, client]);
   const signedIn = item.status === "signed_in";
   const several = Boolean(item.several);
   const signedAccounts = (item.accounts ?? []).filter((a) => a.status === "signed_in").map((a) => a.address);
   const again = item.status === "expired";
+  // The one account that ran out: its sign-in is asked for by name, so it keeps the access it had.
+  const ranOut = (item.accounts ?? []).filter((a) => a.status === "expired").map((a) => a.address);
+  const only = again && ranOut.length === 1 ? (ranOut[0] ?? undefined) : undefined;
+  // An account already signed in keeps its choice, so the box is only there for one that is still to come.
+  const asks = !!item.can_act && several && !again;
+  const begin = () => {
+    props.onStarted?.();
+    onAnswer(null);
+    void start(only, asks && mayAct);
+  };
   const busy = phase === "starting" || phase === "waiting";
   const retry = phase === "refused" || phase === "closed" || phase === "failed" || phase === "blocked";
   return (
@@ -1008,7 +1070,7 @@ function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: b
             <SignOutConfirm
               label={item.label}
               account={leaving.who}
-              acting={false}
+              acting={(item.accounts ?? []).some((a) => a.address === leaving.who && a.acting)}
               onCancel={() => setLeaving(null)}
               onConfirm={() => {
                 const { key, who } = leaving;
@@ -1025,14 +1087,12 @@ function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: b
                   {text}
                 </p>
               )}
+              {asks && phase !== "waiting" && <MayAct checked={mayAct} disabled={busy} onChange={setMayAct} />}
               <Actions align="end">
                 <Button variant="quiet"
                   disabled={busy || !item.ready}
                   aria-label={t("sign_in.add_account_named", { label: item.label })}
-                  onClick={() => {
-                    props.onStarted?.();
-                    void start();
-                  }}
+                  onClick={begin}
                 >
                   {busy ? t("sign_in.working") : t("sign_in.add_account")}
                 </Button>
@@ -1061,16 +1121,14 @@ function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: b
               {text}
             </p>
           )}
+          {asks && phase !== "waiting" && phase !== "done" && <MayAct checked={mayAct} disabled={busy} onChange={setMayAct} />}
           {phase !== "waiting" && (
           <Actions align="end">
             <Button variant="primary"
               ref={button}
               disabled={busy}
               aria-label={resumed ? undefined : t(again ? "sign_in.sign_in_again_named" : "sign_in.sign_in_named", { label: item.label })}
-              onClick={() => {
-                props.onStarted?.();
-                void start();
-              }}
+              onClick={begin}
             >
               {busy
                 ? t("sign_in.working")

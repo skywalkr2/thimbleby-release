@@ -63,17 +63,17 @@ test.describe("Today and the work screens", () => {
     }
   });
 
-  test("an inbox review's title number is the number of rows it opens (S-1114)", async ({ page }) => {
+  test("an inbox review's title number is the number of things it asks, and every row is listed (S-1114, S-2760)", async ({ page }) => {
     const base = { group: "review", count: 1, untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {} };
     const todo = (n: number) => ({ ...base, key: `item:CS-1:${n}`, kind: "batch_item", what: "action", text: `Send list ${n}`, request: "REQ-1", changeset: "CS-1", op: n });
     const held = (n: number) => ({ ...base, group: "decide", key: `held:CS-1:${n}`, kind: "held", text: `Place project ${n}`, request: "REQ-1", changeset: "CS-1", op: n, waiting: "Add it, or say where this belongs?" });
     const found = { ...base, key: "intake_review:m", kind: "intake_review", count: 2, source: "m", subject: "Inbox", outcome: { actions_added: 2, held: 3 }, changesets: ["CS-1"], items: [todo(0), todo(1), held(2), held(3), held(4)] };
     await page.route("**/api/today/queue*", (route) => route.fulfill({ json: [found] }));
     await open(page);
-    await expect(page.getByText("5 items found in Inbox")).toBeVisible(LOADED);
+    await expect(page.getByText("3 to answer from Inbox")).toBeVisible(LOADED);
     await page.getByRole("button", { name: "Look over" }).click();
     await expect(page.locator("[data-batch-item]")).toHaveCount(2);
-    await expect(page.locator("ul:has([data-batch-item]) > li")).toHaveCount(5);
+    await expect(page.locator("[data-batch-detail] ul > li")).toHaveCount(5);
   });
 
   test("the Follow-ups band lists only to-dos that still wait on the person (X89)", async ({ page }) => {

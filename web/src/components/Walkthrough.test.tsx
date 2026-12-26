@@ -1005,7 +1005,7 @@ describe("each screen", () => {
     expect(await screenTitle()).toHaveTextContent("You");
     expect(await screen.findByLabelText("Your full name")).toBeInTheDocument();
     expect(screen.getByLabelText("Your time zone")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Name at the top of the menu")).toBeNull();
+    expect(screen.queryByLabelText("Name in the menu behind your initials")).toBeNull();
     expect(screen.queryByLabelText("Your assistant's name")).toBeNull();
     expect(screen.queryByRole("radio")).toBeNull();
     expect(screen.queryByText(/Saving adds you to People/)).toBeNull();
@@ -2979,6 +2979,86 @@ describe("Mail and calendar", () => {
     expect(mine.queryByText(/^Signed in as /)).toBeNull();
     await user.click(mine.getByRole("button", { name: "Add another account to The account" }));
     await waitFor(() => expect(popup.location.href).toBe("http://localhost:9090/login?another=1"));
+  });
+
+  describe("whether the assistant may also send there, asked before the sign-in (S-2735)", () => {
+    const START = "POST sign-ins/mail-addon/account/start";
+    const mayAct = () => screen.findByRole("checkbox", { name: /^Let .+ send mail and change calendar entries here, each time after your yes$/ });
+    /** A running service that can send and names its accounts, with nobody signed in until `state.signed`. */
+    function sending(over: Partial<S["SignInView"]> = {}) {
+      const state = { signed: false };
+      const account = { key: "k1", address: "me@example.com", status: "signed_in" as const, missing: [] as string[], acting: false };
+      const calls = fakeApi({
+        ...routes({}, CORE.map((c) => step(c)), { step: "mail" }),
+        "GET packs": () => ({
+          enabled: true,
+          feeds: [],
+          available: [available("mail-addon", { installed_version: "1.0.0", enabled: true })],
+          installed: [installedPack("mail-addon", { enabled: true, state: "enabled" })],
+        }),
+        "GET sign-ins": () => [
+          signIn("mail-addon/account", { can_act: true, several: true, ...(state.signed ? { status: "signed_in", account: "me@example.com", accounts: [account] } : {}), ...over }),
+        ],
+        "GET watch": () => (state.signed ? [source("s1", "Your inbox", { account: "me@example.com", account_state: "signed_in" })] : []),
+        [START]: () => ({ url: "http://localhost:9090/login?reading=1" }),
+        [`${START}?acting=true&turn_on=true`]: () => ({ url: "http://localhost:9090/login?both=1" }),
+        [`${START}?account=me%40example.com`]: () => ({ url: "http://localhost:9090/login?again=1" }),
+      });
+      return { state, calls };
+    }
+    const comesBack = (state: { signed: boolean }, over: Record<string, unknown>) => {
+      state.signed = true;
+      act(() => announceSignIn({ outcome: "done", name: "mail-addon/account", error: "", detail: "", ...over }));
+    };
+
+    test("the box starts empty, says where to turn it on later, and left alone the sign-in asks for reading only", async () => {
+      const user = userEvent.setup();
+      sending();
+      open();
+      expect(await mayAct()).not.toBeChecked();
+      expect(screen.getByText("Left off, it only reads. You can turn this on later in Settings, You.")).toBeInTheDocument();
+      expect(await screenTitle()).toHaveFocus();
+      await user.click(screen.getByRole("button", { name: "Sign in to The account" }));
+      await waitFor(() => expect(popup.location.href).toBe("http://localhost:9090/login?reading=1"));
+    });
+
+    test("ticked, one page is asked for both, and once connected the step says it is on", async () => {
+      const user = userEvent.setup();
+      const { state } = sending();
+      open();
+      await user.click(await mayAct());
+      await user.click(screen.getByRole("button", { name: "Sign in to The account" }));
+      await waitFor(() => expect(popup.location.href).toBe("http://localhost:9090/login?both=1"));
+      expect(opener).toHaveBeenCalledTimes(1);
+      comesBack(state, { acting: "on", lacks: [] });
+      expect(await screen.findByText("Sending mail and changing calendar entries is on for the account you just connected, each time after your yes.")).toBeInTheDocument();
+    });
+
+    test("an access unticked on the service's page is named, and the step says sending stays off and where to turn it on", async () => {
+      const user = userEvent.setup();
+      const { state } = sending();
+      open();
+      await user.click(await mayAct());
+      await user.click(screen.getByRole("button", { name: "Sign in to The account" }));
+      await waitFor(() => expect(popup.location.href).not.toBe(""));
+      comesBack(state, { acting: "off", lacks: ["service.example/auth/mail.send"] });
+      expect(await screen.findByText(/stays off: on the service's page you didn't allow mail\.send\. You can turn it on later in Settings, You\./)).toBeInTheDocument();
+    });
+
+    test("the box for another account starts empty again, and an account that ran out is signed in again by its address with no box", async () => {
+      const user = userEvent.setup();
+      const { state } = sending();
+      state.signed = true;
+      const { unmount } = open();
+      const opened = within(await panel(user));
+      expect(opened.getByRole("checkbox", { name: /send mail and change calendar entries here/ })).not.toBeChecked();
+      unmount();
+      sending({ status: "expired", accounts: [{ key: "k1", address: "me@example.com", status: "expired", missing: [], acting: true, acting_missing: [] }] });
+      open();
+      await user.click(await screen.findByRole("button", { name: "Sign in again to The account" }));
+      expect(screen.queryByRole("checkbox", { name: /send mail and change calendar entries here/ })).toBeNull();
+      await waitFor(() => expect(popup.location.href).toBe("http://localhost:9090/login?again=1"));
+    });
   });
 
   test("each signed-in account has its own Sign out, asked about first, and signing out calls for that account only", async () => {

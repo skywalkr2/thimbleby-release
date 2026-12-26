@@ -31,10 +31,10 @@ const measure = (page: Page) =>
     // The first row whose type label says Decide: its own row, not the queue's first block.
     const decideRow = document.querySelector('[data-row-type="decide"]')?.closest("[data-queue-line]") ?? null;
     const decide = box(decideRow);
-    const railEl = document.querySelector('[role="group"][data-region]');
-    // Under 1100px the rail is no box of its own (its cards sit in the one column), so its height is its cards' together.
-    const cards = railEl ? [...railEl.querySelectorAll("section, [data-event]")].map((c) => c.getBoundingClientRect()).filter((r) => r.height > 0) : [];
-    const rail = railEl && railEl.getBoundingClientRect().height > 0 ? railEl.getBoundingClientRect() : cards.length ? new DOMRect(cards[0].left, Math.min(...cards.map((r) => r.top)), cards[0].width, Math.max(...cards.map((r) => r.bottom)) - Math.min(...cards.map((r) => r.top))) : null;
+    const day = document.querySelector("[data-today-day]");
+    // The day's cards: many entries make them taller than the queue. From 1280px the right column stands apart from them.
+    const rail = box(day);
+    const side = box(document.querySelector("[data-today-rail]"));
     return {
       noticeBottom: notice && Math.round(notice.bottom + window.scrollY),
       decideTop: decide && Math.round(decide.top + window.scrollY),
@@ -43,7 +43,7 @@ const measure = (page: Page) =>
       queueRight: queue && Math.round(queue.right),
       // The queue's first block: the first group's box, which holds its heading and the first decision.
       queueTop: (() => { const r = document.querySelector("[data-queue-line]")?.closest("section")?.getBoundingClientRect(); return r ? Math.round(r.top + window.scrollY) : null; })(),
-      railX: rail && Math.round(rail.left),
+      railX: side && Math.round(side.left),
       railHeight: rail && Math.round(rail.height),
       queueHeight: queue && Math.round(queue.height),
       scrollWidth: document.documentElement.scrollWidth,
@@ -66,23 +66,25 @@ async function freshAt(page: Page, width: number) {
 
 test.describe("Today's center and rail", () => {
   test("the first Decide row starts within 24px of the notice at 1099, 1100, 1279, 1280, 1679 and 1680px and does not move for a rail taller than the queue", async ({ page }) => {
+    // Twelve fresh reads of the page, each waiting for the week's answer.
+    test.setTimeout(180_000);
     await serve(page);
     await page.setViewportSize({ width: 1099, height: 900 });
     await openScreen(page, "today");
     const seen: Record<number, Awaited<ReturnType<typeof measure>>> = {};
     for (const width of [1099, 1100, 1279, 1280, 1679, 1680]) {
       await freshAt(page, width);
-      // The served entries are on the server's day, so the rail shows them: a rail left empty would prove nothing below.
+      // The served entries are on the server's day, so the schedule shows them: a card left empty would prove nothing below.
       await expect(page.getByText("Proof meeting number 1", { exact: true })).toBeVisible();
       const m = await measure(page);
       console.log(`MEASURE ${width} ${JSON.stringify(m)}`);
       seen[width] = m;
-      expect(m.railHeight!, `${width}px: the rail is the taller column`).toBeGreaterThan(300);
+      expect(m.railHeight!, `${width}px: the day's cards are taller than the queue`).toBeGreaterThan(300);
       expect(m.decideTop, `${width}px: a Decide row is on screen`).not.toBeNull();
       expect(m.decideTop! - m.noticeBottom!, `${width}px: notice to the first Decide row`).toBeGreaterThanOrEqual(0);
       expect(m.decideTop! - m.noticeBottom!, `${width}px: notice to the first Decide row`).toBeLessThanOrEqual(24);
     }
-    // The same page with a short rail puts the first decision in the same place: the rail's height is not the queue's.
+    // The same page with a short schedule puts the first decision in the same place: the cards' height is not the queue's.
     await page.unroute("**/api/today/agenda");
     await page.route("**/api/today/agenda", (route) => route.fulfill({ json: [] }));
     for (const width of [1099, 1100, 1279, 1280, 1679, 1680]) {

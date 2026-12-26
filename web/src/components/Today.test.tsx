@@ -42,7 +42,7 @@ const review: Line = line("review", {
   changesets: ["CS-1"],
   items: [todo(0, "Send two spine options"), todo(1, "Book the proof run"), todo(2, "Confirm the hall")],
   title: emptyTitle,
-  outcome: { actions_added: 3, held: 1 },
+  outcome: { actions_added: 3 },
 });
 const send: Line = line("send", { key: "send:PER-2", person: "PER-2", person_name: "Robin Sample", count: 2, questions: ["Q-2"], actions: ["ACT-2"] });
 
@@ -111,9 +111,9 @@ function Keys() {
 
 const emptyWeek: S["ThisWeekView"] = { first: "2026-10-19", last: "2026-10-23", due: [], waiting: [], meetings: [] };
 
-function show(lines: Line[], extra: Routes = {}, over: { wide?: boolean; unnamed?: boolean } = {}) {
+function show(lines: Line[], extra: Routes = {}, over: { wide?: boolean; beside?: boolean; unnamed?: boolean } = {}) {
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: !!over.wide && /min-width: 1680px/.test(query),
+    matches: (!!over.wide && /min-width: 1680px/.test(query)) || (!!(over.wide || over.beside) && /min-width: 1280px/.test(query)),
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
   }));
@@ -375,15 +375,18 @@ test("a review card is titled by what it holds", async () => {
   show([
     review,
     line("review", { key: "review:REQ-2", count: 4, request: "REQ-2", changeset: "CS-2", outcome: { actions_added: 2, questions: 1, notes: 1 } }),
+    line("review", { key: "review:REQ-3", count: 3, request: "REQ-3", changeset: "CS-3", outcome: { actions_added: 2, held: 1 } }),
   ]);
   expect(await screen.findByText("Look over 3 to-dos Helper added")).toBeInTheDocument();
   expect(screen.getByText("Look over 4 things Helper did")).toBeInTheDocument();
-  expect(within(row("review")).getByText(/1 waits for you/)).toBeInTheDocument();
+  // One that asks something is titled by how much it asks, and what was made is under it (S-2760).
+  const asks = screen.getByText("1 to answer").closest<HTMLElement>("[data-queue-line]")!;
+  expect(within(asks).getByText("2 to-dos")).toBeInTheDocument();
 });
 
 test("a review card whose every change was refused says so instead of counting nothing", async () => {
   show([line("review", { key: "review:REQ-3", count: 2, request: "REQ-3", changeset: "CS-3", outcome: { refused: 2 } })]);
-  expect(await screen.findByText("Not done: 2 things Helper found couldn't be recorded")).toBeInTheDocument();
+  expect(await screen.findByText("2 things Helper found couldn't be added")).toBeInTheDocument();
 });
 
 test("a review card whose every item was refused has Correct as its button and Dismiss in its menu, which lets it go with Undo", async () => {
@@ -392,7 +395,7 @@ test("a review card whose every item was refused has Correct as its button and D
     "POST changesets/dismiss": () => ({ changesets: ["CS-3"], signals: ["SIG-3"] }),
     "POST changesets/bring-back": () => ({ reopened: 1 }),
   });
-  const card = await screen.findByText("Not done: 2 things Helper found couldn't be recorded");
+  const card = await screen.findByText("2 things Helper found couldn't be added");
   expect(within(row("review")).getByRole("button", { name: "Correct" })).toBeInTheDocument();
   expect(within(row("review")).queryByRole("button", { name: "Look over" })).toBeNull();
   await user.click(await screen.findByRole("button", { name: /More actions for/ }));
@@ -453,19 +456,21 @@ const intakeReview: Line = line("intake_review", {
 
 test("what a new source's intake found is one review line that counts it in plain words", async () => {
   show([intakeReview]);
-  // The title counts what its own words list (3 to-dos, 2 questions and 4 waiting), not the inputs they were found in.
-  expect(await screen.findByText("9 items found in Inbox")).toBeInTheDocument();
-  expect(within(row("intake_review")).getByText("3 to-dos, 2 questions, 4 to answer")).toBeInTheDocument();
+  // The title counts what is asked, and the words under it what was made.
+  expect(await screen.findByText("4 to answer from Inbox")).toBeInTheDocument();
+  expect(within(row("intake_review")).getByText("3 to-dos, 2 questions")).toBeInTheDocument();
 });
 
-test("an intake with 2 to-dos and 3 held suggestions says 5 items, the number of rows it opens (S-1114)", async () => {
+test("an intake with 2 to-dos and 3 held suggestions says 3 to answer, the number its panel asks, and lists all 5 (S-1114, S-2760)", async () => {
   const user = userEvent.setup();
   const held = (i: number): Line => line("held", { key: `held:CS-1:${i}`, request: "REQ-1", changeset: "CS-1", op: i, text: `Held ${i}`, waiting: "Add it, or say where this belongs?" });
   show([{ ...intakeReview, count: 2, outcome: { actions_added: 2, held: 3 }, changesets: ["CS-1"], items: [todo(0, "One"), todo(1, "Two"), held(2), held(3), held(4)] }]);
-  expect(await screen.findByText("5 items found in Inbox")).toBeInTheDocument();
-  expect(within(row("intake_review")).getByText("2 to-dos, 3 to answer")).toBeInTheDocument();
+  expect(await screen.findByText("3 to answer from Inbox")).toBeInTheDocument();
+  expect(within(row("intake_review")).getByText("2 to-dos")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Look over" }));
   expect(await within(opened("intake_review")).findByText("One")).toBeInTheDocument();
+  expect(within(opened("intake_review")).getByRole("heading", { name: "3 to answer" })).toBeInTheDocument();
+  expect(within(opened("intake_review")).getByRole("heading", { name: "2 added" })).toBeInTheDocument();
   expect(opened("intake_review").querySelectorAll("ul li")).toHaveLength(5);
 });
 
@@ -477,10 +482,10 @@ test("an intake whose panel also lists what could not be recorded says as many i
 
 test("the look-over line says its verb once, in the button, and says what waits and leaves what couldn't be recorded to the panel (S-1262)", async () => {
   show([{ ...intakeReview, count: 3, outcome: { actions_added: 2, held: 16, refused: 1 }, items: [] }]);
-  await screen.findByText("19 items found in Inbox");
+  await screen.findByText("16 to answer from Inbox");
   const line = row("intake_review");
-  expect(line).toHaveTextContent("2 to-dos, 16 to answer");
-  expect(line).not.toHaveTextContent(/waiting for you|couldn't be recorded/);
+  expect(line).toHaveTextContent("2 to-dos");
+  expect(line).not.toHaveTextContent(/waiting for you|couldn't be/);
   expect(line.textContent?.match(/look over/gi) ?? []).toHaveLength(1);
 });
 
@@ -757,20 +762,24 @@ test("a line opened in place is an inset card under its row, closed by its own C
   expect(within(inset).getByRole("button", { name: "Close" })).toBeInTheDocument();
 });
 
-test("the pane keys take the cursor from the queue into the details and the rail and back, so neither is reached only by the mouse", async () => {
+test("the pane keys take the cursor from the queue into the details, the day's cards and the right column and back, so none is reached only by the mouse", async () => {
   const user = userEvent.setup();
-  show([decision, review, send], {}, { wide: true });
+  show([decision, review, send], { "GET brief": () => briefing, "GET today/arrived": () => mail() }, { wide: true });
+  await screen.findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
   await screen.findByText("Matte or soft-touch?", { selector: "li *" });
   await waitFor(() => expect(row("decision")).toHaveFocus());
   const inspector = document.querySelector<HTMLElement>("[data-queue-inspector]")!;
+  const holds = (selector: string) => document.querySelector(selector)?.contains(document.activeElement) ?? false;
   await user.keyboard("]");
   expect(inspector.contains(document.activeElement)).toBe(true);
   await user.keyboard("]");
-  expect(document.querySelector("[role='group'][data-region]")?.contains(document.activeElement) ?? false).toBe(true);
+  expect(holds("[data-today-day][data-region]")).toBe(true);
+  await user.keyboard("]");
+  expect(holds("[data-today-rail][data-region]")).toBe(true);
   await user.keyboard("]");
   expect(document.querySelector("[data-queue-line]")?.closest("[data-region]")?.contains(document.activeElement)).toBe(true);
   await user.keyboard("[[");
-  expect(document.querySelector("[role='group'][data-region]")?.contains(document.activeElement) ?? false).toBe(true);
+  expect(holds("[data-today-rail][data-region]")).toBe(true);
 });
 
 test("the arrow keys and the shortcut letters never act while the cursor is in a field", async () => {
@@ -1367,6 +1376,47 @@ test("the rail is at most three cards, Schedule and Came in first, then the Brie
   expect(screen.queryByText("Nothing else needs you today")).toBeNull();
 });
 
+const weekWithDayOff = (): S["WeekAheadView"] => ({ first: todayIso(), last: todayIso(), state: "empty", sentence: null, rows: [], read_again: true, days_off: [{ day: todayIso(), reason: "Founders' Day" }], working_days: 4 });
+const BESIDE = "Briefing, this week and setup";
+const setupSteps = () => setupView(["workspace", "work", "ai"].map((id) => setupStep(id, id === "workspace" ? { done: true } : {})));
+const after = (first: Element, second: Element) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+test("from 1280px the Schedule and Came in stand under the list, and the right column holds the briefing first, then This week and setup (S-2745)", async () => {
+  show([decision], { "GET brief": () => briefing, "GET today/agenda": () => [meeting()], "GET today/arrived": () => mail(), "GET week-ahead": weekWithDayOff, "GET setup": setupSteps }, { beside: true });
+  const day = await screen.findByRole("group", { name: "Schedule and mail" });
+  const side = await screen.findByRole("group", { name: BESIDE });
+  await within(day).findByText("Proof is ready");
+  expect(within(day).getAllByRole("region").map((r) => r.parentElement?.getAttribute("data-col"))).toEqual(["schedule", "arrived"]);
+  const brief = await within(side).findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
+  const week = await within(side).findByRole("region", { name: /This week/ });
+  const setup = await waitFor(() => {
+    const found = side.querySelector("[data-setup-card]");
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  expect(after(brief, week)).toBe(true);
+  expect(after(week, setup)).toBe(true);
+  // The list, then the day's cards, then the right column: the order the keyboard and a screen reader meet them in.
+  const line = document.querySelector("[data-queue-line]")!;
+  expect(document.querySelector("[data-today-center]")).toContainElement(day);
+  expect(after(line, day)).toBe(true);
+  expect(after(day, side)).toBe(true);
+  expect(within(side).queryByRole("region", { name: "Schedule" })).toBeNull();
+});
+
+test("a line opened from 1280px takes the place of the right column's cards, and the list, the Schedule and Came in stay (S-2745)", async () => {
+  const user = userEvent.setup();
+  show([review], { "GET brief": () => briefing, "GET today/agenda": () => [meeting()], "GET today/arrived": () => mail() }, { beside: true });
+  const side = await screen.findByRole("group", { name: BESIDE });
+  await within(side).findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
+  await user.click(await screen.findByRole("button", { name: "Look over" }));
+  await waitFor(() => expect(side.querySelector("[data-queue-inspector]")).not.toBeNull());
+  expect(within(side).queryByRole("region", { name: /^(Morning|Afternoon) brief$/ })).toBeNull();
+  const day = screen.getByRole("group", { name: "Schedule and mail" });
+  expect(within(day).getByRole("region", { name: "Schedule" })).toBeInTheDocument();
+  expect(within(day).getByRole("region", { name: "Came in" })).toBeInTheDocument();
+});
+
 test("a message in the rail from an address nobody known has shows the address beside the name", async () => {
   const address = "robin.sample@example.net";
   const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", sender_address: address, sender_known: false, received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0 });
@@ -1790,8 +1840,8 @@ test("the setup line is under the work, never a row of controls above the one de
   const css = readFileSync(join(__dirname, "Today.module.css"), "utf8");
   expect(css).not.toMatch(/align-items:\s*stretch/);
   expect(css).toMatch(/\.metaLine \{[^}]*flex-wrap: wrap/);
-  // Round 4 (r4-t4): in one column the schedule and what came in follow the list, then the setup card, then the briefing.
-  expect(css).toMatch(/@media \(max-width: 1099\.98px\) \{\s*\.center, \.queue, \.rail \{ display: contents; \}[\s\S]*setup-card\]\) \{ order: 3; \}[\s\S]*data-brief\]\) \{ order: 4; \}/);
+  // The page's order is the reading order at every width: nothing in it is placed by an order of its own.
+  expect(css).not.toMatch(/[{;]\s*order:/);
   // The rail's card titles are plain ink, underlined only under the pointer or the keyboard, never always.
   expect(css).not.toMatch(/:is\(p, :global\(\.tb-title\)\)/);
 });

@@ -125,7 +125,9 @@ test("an empty value is no row, and a list of maps shows each map's parts joined
   renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
   const details = await screen.findByRole("region", { name: "Details" });
   await within(details).findByText("Roles");
-  expect(within(details).getAllByRole("term").map((x) => x.textContent)).toEqual(["Roles"]);
+  // No row for the tags; the summary's place offers to write one, and says nothing else.
+  expect(within(details).getAllByRole("term").map((x) => x.textContent)).toEqual(["Summary", "Roles"]);
+  expect(within(details).getByText("Summary").closest("[data-definition]")!.querySelector("dd")!.textContent).toBe("Write a summary");
   const lines = within(details).getByText("Roles").closest("[data-definition]")!.querySelectorAll("dd > div");
   expect([...lines].map((l) => l.textContent)).toEqual(["Robin Sample · Run", "Robin Sample"]);
 });

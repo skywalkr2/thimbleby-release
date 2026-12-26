@@ -3,12 +3,16 @@ import { useQuery } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { api, type S } from "../lib/api";
-import { addDays, localDate } from "../lib/dates";
+import { addDays, localDate, setClockZone } from "../lib/dates";
 import { OpenReportProvider } from "../lib/open-report";
 import { RestartProvider } from "../lib/restart";
 import { Refuse, fakeApi, renderApp, statusFixture, wholeText } from "../test-utils";
 import { HeldLine, isHeld } from "./HeldLines";
 import sheet from "../wording/en.json";
+
+// The person's own zone, which the app sets from the workspace: a time the server writes at -05:00 is said as written.
+beforeEach(() => setClockZone("Etc/GMT+5"));
+afterEach(() => setClockZone(undefined));
 
 /** The held lines of the queue on their own, as the Today queue draws them among the others. */
 function HeldLines(props: {

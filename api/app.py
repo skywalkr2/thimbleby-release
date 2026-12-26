@@ -271,9 +271,10 @@ def create_app(
         log.warning("Couldn't make the catch-up list: %s", err)
     try:
         # What an earlier version left waiting for an OK is in use or closed, and nothing learned waits in a list.
-        from engine.settle_learned import settle
+        from engine.settle_learned import settle, settle_words
 
         settle(store, cfg)
+        settle_words(store, cfg)
     except Exception as err:  # never stops the app from starting
         log.warning("Couldn't settle what the assistant had learned: %s", err)
     try:

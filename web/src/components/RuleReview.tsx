@@ -57,7 +57,7 @@ export function RuleReview(props: { onBack: () => void }) {
       ) : !found ? (
         <Skeleton />
       ) : (
-        <div className={styles.review}>
+        <div className={styles.lookOver} data-wide-rows="">
           {found.flagged.length > 0 && (
             <p className={styles.intro}>{t("rules_review.intro", { days: found.days })}</p>
           )}

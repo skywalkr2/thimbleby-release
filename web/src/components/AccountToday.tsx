@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api } from "../lib/api";
 import { sidesOfAccount, unreadParts, useAccountHealth } from "../lib/account-today";
-import { accountStates, type AccountSource, type AccountState } from "../lib/connections";
+import { accountStates, signInOf, type AccountSource, type AccountState } from "../lib/connections";
 import { whenWords } from "../lib/coverage";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
@@ -16,7 +16,6 @@ import { FilledPrimary } from "../ui/rowContext";
 import { accountName, coreServiceWord, serviceKey } from "../lib/account-name";
 import { useSignInAgain } from "./AccountRow";
 import { addonOfConnector } from "./MissingAddon";
-import { addonOfSignIn } from "./SignIns";
 import { SignInWaiting } from "./SignInWaiting";
 import styles from "./Today.module.css";
 
@@ -31,7 +30,7 @@ function AccountTodayRow(props: { account: AccountState<AccountSource>; /** Ever
   const addon = addonOfConnector(account.connector);
   // An add-on's service is named as its sign-in is; one the app itself provides, by the wording sheet's word for it, never the picker's label.
   const service = addon
-    ? ((signIns.data ?? []).find((s) => addonOfSignIn(s.name) === addon)?.label ?? account.sources[0]?.connector_label ?? "")
+    ? ((again.item ?? signInOf({ connector: account.connector, account: account.sources[0]?.account, sign_in: account.sources[0]?.sign_in }, signIns.data))?.label ?? account.sources[0]?.connector_label ?? "")
     : coreServiceWord(account.connector, { has, t });
   const name = accountName(account, service, same, {
     single: (svc) => t("account_today.service", { service: svc }),

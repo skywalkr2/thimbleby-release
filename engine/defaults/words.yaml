@@ -60,6 +60,14 @@ learned.settled: "Started using what I had learned that was waiting for your OK 
 learned.settled_used: "Started using what I had learned that was waiting for your OK ({used})"
 learned.settled_closed: "Set aside what I had learned that was waiting for your OK, not used ({closed})"
 
+# What a change's own sentence is followed by when some of it hasn't happened: {what} names the steps, {count} the rest.
+account.waits: "Not done yet, waiting for you: {what}."
+account.waits.more: "Not done yet, waiting for you: {what}; and {count} more."
+account.waits.count: "Not done yet, waiting for you: {count}."
+account.declined: "Not done, because you said no: {what}."
+account.declined.more: "Not done, because you said no: {what}; and {count} more."
+account.declined.count: "Not done, because you said no: {count}."
+
 # What stands in a record where a password, a code or an account number from a message is not written down, and in the
 # readable export where the workspace holds one.
 secrets.in_message: "[not written down: it is in the message]"

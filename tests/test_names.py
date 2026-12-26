@@ -176,6 +176,8 @@ def test_header_entries_come_from_the_leading_header_block_only():
     text = "From: A One <a@example.com>\nTo: B Two,\n  C Three <c@example.com>\nCc: D Four\nSubject: S\n\n"
     text += "From: E Five\nBody"
     assert header_entries(text) == ["A One <a@example.com>", "B Two", "C Three <c@example.com>", "D Four"]
+    for first in ("New in Mail: The proofs", "Changed in Mail: The proofs\n\nWhat changed:\n+x\n\nIt now reads:"):
+        assert header_entries(f"{first}\n\nCc: a@example.com\n\nCc: b@example.com") == ["a@example.com"]
     assert header_entries("Minutes\n\nTo: nobody") == []
     assert header_entries("") == []
 

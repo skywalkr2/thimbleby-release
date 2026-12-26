@@ -9,9 +9,10 @@ dropped and shown, returned lints hold an op that would reach another person and
 from __future__ import annotations
 
 import contextlib
+import copy
 import logging
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -23,6 +24,7 @@ from engine import (
     act_sides,
     action_work,
     acts,
+    added_settles,
     answer_pointed,
     audience,
     called_off,
@@ -211,7 +213,7 @@ from engine.plugin_api import NeedsPerson
 from engine.quoted_words import brief_answer, in_whole_words, proves, shares_nothing
 from engine.records import REGISTRY, entry_problem, model_for
 from engine.replies_owed import questions_in
-from engine.reply_split import split_message
+from engine.reply_split import handed_in, split_message
 from engine.review_batches import applied_payload
 from engine.rule_use import RULE_CHECK, failing_rules
 from engine.storage import Store, StoreError, WriteContext
@@ -313,6 +315,9 @@ class Context:
     # whole change ("one", a group the person sorted in one step), or none ("none", the person taking the assistant's
     # own offer as it stands, which corrects nothing).
     edit_signals: str = "each"
+    # Whether the people it adds are the person's own answer to who somebody is, which the caller gives next: the app
+    # then answers nothing for them (`added_settles`).
+    answering: bool = False
     # Whether the change is the person removing a side (`sides.remove_with_work`), the one change that moves or ends a
     # side's anchor; every other change to it is limited to what a side keeps (design 6.32).
     side_removal: bool = False
@@ -666,6 +671,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     problems += _thread_promise_unanswered(cs, ctx)
     problems += _owner_mail_unanswered(cs, ctx)
     problems += _own_promise_missed(cs, ctx)
+    problems += _quoted_in_own_mail(cs, ctx)
     problems += _reply_asked_back(cs, ctx)
     problems += _promise_as_fact(cs, ctx)
     problems += _due_move_missed(cs, ctx)
@@ -1188,7 +1194,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 why = repeats.problem(view, op, _day_given_earlier(cs.ops, i, op.id))
             if why:
                 refuse(i, "targets", why)
-            elif not _persons_own(view, ctx) and not _repeat_is_said(view, ctx, op):
+            elif not _persons_own(view, ctx, op) and not _repeat_is_said(view, ctx, op):
                 # A repeat an input's words don't plainly give this to-do is asked about, like an ending is.
                 said = f' The words: "{" ".join(op.words.split())}".' if op.words else ""
                 problems.append(Problem("repeat-confirm", "hold", i, REPEAT_WAITS + said))
@@ -1198,12 +1204,12 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         if (
             endings.ends_project(view, op)
             or (isinstance(op, (ActionDropOp, QuestionDropOp)) and op.reason == endings.PROJECT_ENDED)
-        ) and not (_persons_own(view, ctx) or i in said_endings):
+        ) and not (_persons_own(view, ctx, op) or i in said_endings):
             # A project ending an input's words don't plainly say, or that would end something of the person's, is one
             # question with every drop it brings.
             problems.append(Problem(endings.PROJECT_ENDING_CHECK, "hold", i, endings.PROJECT_ENDING_WAITS))
         waits_for = ctx.hook_ops.get(endings.hook_key(op))
-        if waits_for is not None and not (_persons_own(view, ctx) or i in said_endings):
+        if waits_for is not None and not (_persons_own(view, ctx, op) or i in said_endings):
             # What an add-on closes with a project's ending or a dropped action waits like the ending or drop itself.
             if waits_for == endings.ENDING_HOOK:
                 problems.append(Problem(endings.PROJECT_ENDING_CHECK, "hold", i, endings.PROJECT_ENDING_WAITS))
@@ -1212,7 +1218,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         if (
             isinstance(op, ENDING_OPS)
             and i not in said_endings
-            and not _persons_own(view, ctx)
+            and not _persons_own(view, ctx, op)
             and not _own_note_op(view, ctx, op)
             and not _words_say(view, ctx, op)
         ):
@@ -1377,7 +1383,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                         why = series_module.item_problem(view, merged.get("event"), merged.get("series"))
                         if why:
                             refuse(i, "targets", why)
-        if isinstance(op, FactOp) and op.group == dated_scan.GROUP and not _persons_own(view, ctx):
+        if isinstance(op, FactOp) and op.group == dated_scan.GROUP and not _persons_own(view, ctx, op):
             # A date the rules found in an input is not the person's own words: it waits for their yes.
             problems.append(Problem("dated-confirm", "hold", i, DATED_WAITS))
         about = (
@@ -1387,7 +1393,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             if isinstance(op, RecordSetOp) and op.kind == "person"
             else None
         )
-        if about is not None and not _persons_own(view, ctx) and (why := _from_another_side(view, ctx, op, about)):
+        if about is not None and not _persons_own(view, ctx, op) and (why := _from_another_side(view, ctx, op, about)):
             refuse(i, "targets", why)
         elif isinstance(op, PersonContactOp):
             why = contact_problem(view, ctx.cfg, op)
@@ -1397,7 +1403,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 # One that isn't plainly said, or not by someone proven, waits for the person.
                 linked = sender_link.is_sender_link(view, ctx.inputs.raw_input, op)
                 problems.append(Problem("contact-confirm", "hold", i, SENDER_WAITS if linked else CONTACT_WAITS))
-        if sender_link.is_about(op, ctx.people.other_sender) and not _persons_own(view, ctx):
+        if sender_link.is_about(op, ctx.people.other_sender) and not _persons_own(view, ctx, op):
             refuse(
                 i, "targets", f"the sender is someone else with the name of {ctx.people.other_sender}: leave this out"
             )
@@ -1405,7 +1411,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             isinstance(op, RecordSetOp)
             and op.kind == "person"
             and op.field == "side"
-            and not _persons_own(view, ctx)
+            and not _persons_own(view, ctx, op)
             and view.get("person", op.id) is not None
         ):
             problems.append(Problem("side-confirm", "hold", i, SIDE_WAITS))
@@ -1827,7 +1833,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         if name in KNOWLEDGE_ADD_OPS and not ctx.confirmed_by_pm and _rule_beside_note(view, ctx, op) is not False:
             taught = knowledge.held_step(view, op, _standing(view, ctx, op))
             if taught is not None:
-                problems.append(Problem(taught, "hold", i, knowledge.WAITS[taught]))
+                problems.append(Problem(taught[0], "hold", i, taught[1]))
         # A fact that isn't the person's own words never replaces one they trust on its own: it waits, and theirs
         # stays the one in use.
         if (
@@ -1924,7 +1930,7 @@ def _waits_for_a_look(view: Any, ctx: Context, op: ActionDropOp | QuestionDropOp
     found = view.get(kind, op.id)
     if found is None or not reached_someone(found):
         return False
-    return _leaves_someone_untold(view, ctx, found) or not (_persons_own(view, ctx) or _words_say(view, ctx, op))
+    return _leaves_someone_untold(view, ctx, found) or not (_persons_own(view, ctx, op) or _words_say(view, ctx, op))
 
 
 def _leaves_someone_untold(view: Any, ctx: Context, record: Any) -> bool:
@@ -2192,8 +2198,11 @@ def _made_record_holds(
     dates_only = _reads_no_input(view, ctx)
     # The person's own note is theirs, unless it sits beside someone else's words: a note typed on a to-do a mail made
     # reads that to-do's words with it, so a change to another of the person's records waits as a pasted one does.
+    own_mail = None
     if (ctx.inputs.trust == "trusted" or _persons_own(view, ctx)) and not (_outside_beside_note(ctx) or dates_only):
-        return []
+        own_mail = None if ctx.inputs.trust == "trusted" or _from_pm(view, ctx) else _own_work(view, ctx)
+        if own_mail is None:
+            return []
     held = {p.op for p in problems if p.severity == "hold"} | set(waiting)
     out: list[Problem] = []
     # A note typed on a record that holds someone else's words, and what it says (`_noted_change`).
@@ -2234,6 +2243,15 @@ def _made_record_holds(
         ):
             continue
         reason = None
+        if own_mail is not None and _persons_own(view, ctx, op):
+            # The person's own mail changes what is theirs, except a field they set by hand after they sent it.
+            if any(
+                _set_since(view, kind, record_id, field, own_mail)
+                for (kind, record_id), fields in targets.items()
+                for field in fields - BOOKKEEPING_FIELDS
+            ):
+                out.append(Problem("set-by-you", "hold", i, SET_BY_YOU_WAITS))
+            continue
         for (kind, record_id), fields in targets.items():
             found = view.get(kind, record_id)
             if found is None or (kind == "request" and record_id == ctx.inputs.request):
@@ -2528,6 +2546,17 @@ def _last_set_by_person(view: Any, kind: str, record_id: str, field: str) -> boo
     is the sender's."""
     rows = view.ledger(kind=kind, record_id=record_id, fields=[field])
     return bool(rows) and _persons_write(view, rows[-1]) and rows[-1].get("version", 1) > 1
+
+
+def _set_since(view: Any, kind: str, record_id: str, field: str, source: dict[str, Any]) -> bool:
+    """Whether the person last set a field by hand after a message of theirs was sent, which so says nothing newer."""
+    sent = source.get("sent_at") or source.get("received_at")
+    if not sent or not _last_set_by_person(view, kind, record_id, field):
+        return False
+    from engine.connectors import moment
+
+    at = view.ledger(kind=kind, record_id=record_id, fields=[field])[-1].get("at")
+    return bool(at) and moment(str(at)) > moment(str(sent))
 
 
 #: The fields that hold a day or time a person sets: when something is due, happens, ends, comes back or repeats.
@@ -3048,14 +3077,45 @@ SAID_NOT_TO = "Your note says not to: “{part}”."
 EITHER_WAY_WAITS = "Your note could mean this either way, so it waits for your yes."
 
 
-def _persons_own(view: Any, ctx: Context) -> bool:
+def _persons_own(view: Any, ctx: Context, op: OpModel | None = None) -> bool:
     """Whether a change is the person's own: made on a screen, confirmed by them, read from their own words, or read
-    from their own work in a watched source (their edit, or mail they sent)."""
+    from their own work in a watched source (their edit, or mail they sent). With `op`, a step that rests on words
+    standing only in the message quoted below theirs is not: those are someone else's."""
     if ctx.actor == "pm" or ctx.confirmed_by_pm or _from_pm(view, ctx):
         return True
+    if not _own_work(view, ctx):
+        return False
+    evidence = _evidence(op) if op is not None else None
+    return evidence is None or not _quotes_only_below(view, ctx, evidence.quote)
+
+
+def _own_work(view: Any, ctx: Context) -> dict[str, Any] | None:
+    """The saved source of an input that is the person's own work in a watched source, or None for any other."""
     request = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
     source = _source_data(view, request) if request is not None else None
-    return bool(((source or {}).get("watched") or {}).get("by_you"))
+    return source if ((source or {}).get("watched") or {}).get("by_you") else None
+
+
+def _quotes_only_below(view: Any, ctx: Context, quote: str) -> bool:
+    """Whether a quote stands only in the message quoted below what the person wrote in mail they sent."""
+    parts = _own_mail_parts(view, ctx)
+    return parts is not None and _only_below(quote, *parts)
+
+
+def _only_below(quote: str, own: str, below: str) -> bool:
+    return in_whole_words(quote, below) and not in_whole_words(quote, own)
+
+
+def _own_mail_parts(view: Any, ctx: Context) -> tuple[str, str] | None:
+    """What the person wrote in mail they sent and the message quoted below it; None for any other input, and for one
+    that quotes nothing. It is theirs when its source says so or its From line is one of their addresses."""
+    head = reply_lines.leading_headers(ctx.inputs.raw_input)
+    sender = head[0].get("from") if head is not None else None
+    if not (sender and reply_lines.sent_by_me(view, ctx.cfg, sender)) and not _own_work(view, ctx):
+        return None
+    body = head[1] if head is not None else handed_in(ctx.inputs.raw_input)
+    below = _quoted_history(body)
+    return (split_message(body).new, below) if below else None
 
 
 def _note_says_not_to(view: Any, ctx: Context, op: OpModel) -> tuple[str, bool] | None:
@@ -3091,7 +3151,7 @@ def _words_say(view: Any, ctx: Context, op: OpModel) -> bool:
     record the person made, whatever the words say, nor on the word of a sender nobody knows."""
     evidence = _evidence(op)
     target = _own_target(op)
-    if evidence is None or target is None:
+    if evidence is None or target is None or _quotes_only_below(view, ctx, evidence.quote):
         return False
     found = view.get(*target)
     if found is None or made_by_person(view, found) or _last_set_by_person(view, *target, "status"):
@@ -3146,7 +3206,7 @@ def _says_of_a_person(view: Any, ctx: Context, quote: str, person: str) -> bool:
     if not sure.settled(quote, ctx.cfg.language):
         return False
     named = ctx.people.mentioned_in(quote)
-    if _persons_own(view, ctx):
+    if _persons_own(view, ctx) and not _quotes_only_below(view, ctx, quote):
         return named == {person}
     source = view.get("source", ctx.inputs.source) if ctx.inputs.source else None
     watched = (source.data.get("watched") if source is not None else None) or {}
@@ -4585,9 +4645,11 @@ def apply_changeset(
                     label=secrets_kept.label(_label(op, tx, ctx.store), ctx),
                     read_back=_read_back(op, tx, ctx),
                 )
-                if any(p.severity == "refuse" for p in mine):
+                if any(p.severity == "refuse" for p in mine) or _left_out_after_return(mine):
                     outcome.status = "refused"
-                    outcome.reason = "; ".join(p.message for p in mine if p.severity == "refuse")
+                    outcome.reason = "; ".join(
+                        p.message for p in mine if p.severity == "refuse" or p.check == reply_lines.QUOTED_BELOW
+                    )
                 elif waits_for is not None and outcomes[waits_for].lapsed is not None:
                     # What it names was not added and is not asked about, so it goes with that step.
                     outcome.status, outcome.waits_for, outcome.reason = "held", waits_for, outcomes[waits_for].reason
@@ -4783,6 +4845,8 @@ def apply_changeset(
             # The person's pick of a side settles the steps that waited for it, each against the side they picked.
 
             side_needed.settle(ctx.store, ctx.cfg, done.op["id"])
+    if not ctx.answering:
+        added_settles.settle(ctx.store, ctx.cfg, cs_id, now=now)
     return cs_id
 
 
@@ -5115,6 +5179,12 @@ def _changed_meanwhile(ctx: Context) -> str:
 
 #: The check on a question the person said not to ask, asked again in other words.
 REJECTED_ASK = "rejected-ask"
+
+
+def _left_out_after_return(mine: list[Problem]) -> bool:
+    """Whether a lint still returned after the fix round leaves the step out: someone else's quoted words, which were
+    read when their message came, are never recorded as the person's, and there is nothing to ask."""
+    return any(p.check == reply_lines.QUOTED_BELOW and p.severity == "return" for p in mine)
 
 
 def _held_after_return(op: OpModel, mine: list[Problem], ctx: Context) -> bool:
@@ -5710,6 +5780,42 @@ def _own_promise_missed(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             "record it as the person's own action, owed to whoever they wrote to",
         )
     ]
+
+
+def _quoted_in_own_mail(cs: ChangesetIn, ctx: Context) -> list[Problem]:
+    """Something new recorded from mail the person sent rests on words that stand only in the message quoted below
+    theirs: those are the other person's, and the message they came in was read when it arrived. It is sent back, to
+    rest on what the person wrote or to go, and left out when it comes again (`_left_out_after_return`). A step about
+    a record that exists (it names its id) waits like one from anyone else's mail (`_persons_own`). Left alone are the
+    person's own note and changes, a mail they handed in themselves, and mail from anyone else."""
+    name = reply_lines.QUOTED_BELOW
+    level = ctx.cfg.checks.lints.get(name, "off")
+    if level == "off" or ctx.actor == "pm" or ctx.confirmed_by_pm or not ctx.people.pm:
+        return []
+    view = ctx.store.read()
+    request = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
+    if request is not None and request.data.get("origin") == "pm":
+        return []  # they handed the mail in themselves, so what it quotes is there for the assistant to read
+    parts = _own_mail_parts(view, ctx)
+    if parts is None:
+        return []
+    problems = []
+    for index, op in ctx.steps(cs.ops):
+        found = _evidence(op)
+        if found is None or getattr(op, "id", None):
+            continue
+        if _only_below(found.quote, *parts):
+            problems.append(
+                Problem(
+                    name,
+                    level,
+                    index,
+                    "the quote is in the message quoted below what the user wrote, so it isn't the user's: "
+                    "quote the words the user wrote themselves, or leave this out",
+                    passage=found.quote,
+                )
+            )
+    return problems
 
 
 #: The instant a promise's due words are read against when the check only asks whether they name a date at all.
@@ -9259,9 +9365,11 @@ def release(
         raise StoreError(WINNER_WAITS)
     qid = first.get("question")
     name = (qid and _question_name(store, qid)) or None
+    before = added_settles.in_now(store, changeset_id)
     if (person is not None or business) and qid is not None and name is not None:
         whole = {"instead": instead, "organization": organization, "answered_a_part": answered_a_part}
         _answer_name(store, cfg, cs, index, qid, name, person=person, business=business, now=now, ws=ws, **whole)
+        added_settles.settle(store, cfg, changeset_id, added_settles.in_now(store, changeset_id) - before, now=now)
         return
     _release_one(
         store,
@@ -9277,6 +9385,7 @@ def release(
         answered_a_part=answered_a_part,
     )
     _release_waiting_on(store, cfg, changeset_id, index, now=now, ws=ws)
+    added_settles.settle(store, cfg, changeset_id, added_settles.in_now(store, changeset_id) - before, now=now)
 
 
 def _answer_name(
@@ -9375,18 +9484,29 @@ def _release_waiting_on(
             ):
                 name = _question_name(store, other["question"])
                 routed = {"question": other["question"], "person": person, "name": name}
-                _release_one(
-                    store,
-                    cfg,
-                    changeset_id,
-                    other["index"],
-                    person=person,
-                    now=now,
-                    ws=ws,
-                    routed=routed,
-                    tx=tx,
-                    went=went,
-                )
+                came_in: list[tuple[str, int]] = []
+                with _writing(store, tx) as within:
+                    kept = added_settles.watch(within, changeset_id, other, other["question"])
+                    _release_one(
+                        store,
+                        cfg,
+                        changeset_id,
+                        other["index"],
+                        person=person,
+                        now=now,
+                        ws=ws,
+                        routed=routed,
+                        tx=within,
+                        went=came_in,
+                    )
+                    # Kept on the step that added them, so its Undo asks again.
+                    added_settles.keep(within, changeset_id, index, [kept | {"to": within.ledger_position()}])
+                if went is not None:
+                    went += came_in
+                elif came_in:
+                    store.plugins.publish(
+                        "changeset.applied", applied_payload(store, changeset_id), follows=changeset_id
+                    )
             else:
                 continue
         except StoreError:
@@ -9476,6 +9596,7 @@ def release_together(store: Store, cfg: Config, changeset_id: str, indices: list
     cs = store.read().get("changeset", changeset_id)
     if cs is None:
         raise StoreError(f"there is no changeset {changeset_id}")
+    before = added_settles.in_now(store, changeset_id)
     ready = [_readied(store, cfg, cs, index) for index in indices]
     with store.transaction() as tx:
         for each in ready:
@@ -9484,6 +9605,7 @@ def release_together(store: Store, cfg: Config, changeset_id: str, indices: list
     store.plugins.publish("changeset.applied", applied_payload(store, changeset_id), follows=changeset_id)
     for index in indices:
         _release_waiting_on(store, cfg, changeset_id, index, now=now, ws=None)
+    added_settles.settle(store, cfg, changeset_id, added_settles.in_now(store, changeset_id) - before, now=now)
 
 
 @dataclass(frozen=True)
@@ -9589,7 +9711,33 @@ def _readied(
     return _Ready(index, op, ctx, req, text, name, sender_step)
 
 
-def _let_in(tx: Tx, cs: Any, ready: _Ready, now: datetime) -> bool:
+def _goes_on_knowing(store: Store, cfg: Config, tx: Tx, cs: Any, index: int, person: str, now: datetime) -> bool:
+    """A held step that only waited to hear who a name is goes on now that they are on file, as it would have when it
+    was read: it comes in, or waits for the person's yes to what else it was held for. Nobody said yes to anything
+    here, so it is written as the assistant's. Returns whether it came in; raises `StoreError` when who else it names
+    is still open."""
+    outcomes = cs.data["ops"]
+    outcome = outcomes[index]
+    name = _question_name(store, outcome["question"]) or ""
+    holds = [p["message"] for p in outcome.get("problems") or [] if p.get("severity") in ("hold", "return")]
+    ready = _readied(store, cfg, cs, index, person=person)
+    ready = replace(ready, ctx=replace(ready.ctx, confirmed_by_pm=False))
+    ready.ctx.for_step(ready.op)
+    other = _needs_person_choice(ready.op, ready.ctx)
+    if other is not None and other.startswith("who-is"):
+        raise StoreError(WHO_WAITS)
+    _answer_who(tx, cfg, now, cs.id, outcome, name, person=person, business=False, routed=None, actor="engine")
+    if holds or other is not None:
+        outcome["op"] = ready.op.model_dump(mode="json", exclude_none=True)
+        outcome.update(question=None, reason="; ".join(holds) or other)
+        went_in = False
+    else:
+        went_in = _let_in(tx, cs, ready, now, actor="assistant")
+    _keep_outcomes(tx, cs, actor="engine")
+    return went_in
+
+
+def _let_in(tx: Tx, cs: Any, ready: _Ready, now: datetime, *, actor: Literal["assistant", "pm"] = "pm") -> bool:
     """Write one held op that was checked again, and say so on its outcome. Returns whether it came in: one that still
     waits to hear who someone is stays held, asking that. The caller saves the outcomes."""
     index, op, ctx = ready.index, ready.op, ready.ctx
@@ -9607,7 +9755,7 @@ def _let_in(tx: Tx, cs: Any, ready: _Ready, now: datetime) -> bool:
             outcome["reason"] = WHO_WAITS
         return False
     w = WriteContext(
-        actor="pm",
+        actor=actor,
         trust=_kept_trust(ctx, ready.request, ready.text, op),
         op=f"{op.op}#{index}",
         changeset=cs.id,
@@ -9630,14 +9778,14 @@ def _let_in(tx: Tx, cs: Any, ready: _Ready, now: datetime) -> bool:
     return True
 
 
-def _keep_outcomes(tx: Tx, cs: Any) -> None:
-    """Save what became of a change's ops after the person answered some of them."""
+def _keep_outcomes(tx: Tx, cs: Any, *, actor: Literal["pm", "engine"] = "pm") -> None:
+    """Save what became of a change's ops after the person, or what the app now knows, answered some of them."""
     outcomes = cs.data["ops"]
     tx.update(
         "changeset",
         cs.id,
         {"ops": outcomes, "status": "held" if any(o["status"] == "held" for o in outcomes) else "applied"},
-        WriteContext(actor="pm", trust="trusted", op="changeset.release"),
+        WriteContext(actor=actor, trust="trusted", op="changeset.release"),
         read_version=cs.version,
     )
 
@@ -9653,10 +9801,11 @@ def _answer_who(
     person: str | None,
     business: bool,
     routed: dict[str, Any] | None,
+    actor: Literal["pm", "engine"] = "pm",
 ) -> None:
     """Close the question a step waited on with the person's answer, keep a business as one, and record that the person
     said who the name is."""
-    w = WriteContext(actor="pm", trust="trusted", op="question.answer")
+    w = WriteContext(actor=actor, trust="trusted", op="question.answer")
     q = tx.get("question", outcome["question"]) if outcome.get("question") else None
     if q is not None and q.data["status"] == "open":
         answer = person or ("business" if business else "added" if outcome["status"] == "held" else "not added")
@@ -9681,10 +9830,14 @@ def _fill_who(
     now: datetime,
     routed: dict[str, Any] | None = None,
     tx: Tx | None = None,
+    actor: Literal["pm", "engine"] = "pm",
+    coming: Collection[str] = (),
 ) -> None:
     """The person said who a name is on a to-do already made with that part open: they are put on it where the name
     stood, or the name goes when it is a business or someone they won't add. A to-do still without an owner then asks
-    for one, and another name nobody could place is asked about next."""
+    for one, another name that is on file by now is put on it too, and one nobody can place is asked about next.
+    `actor` is the engine when somebody added since answers it; `coming` are the people the same change added in a
+    later step, whose own turn puts them on it, so the Undo of that step takes them off."""
     outcomes = cs.data["ops"]
     outcome = outcomes[index]
     name = _question_name(store, outcome["question"]) or ""
@@ -9695,20 +9848,33 @@ def _fill_who(
     ctx.for_step(op)
     ctx.confirmed_by_pm = True
     filled = _substitute(op, name, person) if person is not None else _as_business(op, name)
+    others: dict[str, list[str]] = {}
     with _writing(store, tx) as tx:
         action = tx.get("action", action_id) if action_id else None
         if action is None:
             raise StoreError("the to-do this question asked about was taken back, so there is nothing to change")
+        next_asked = None
+        for other in _on_file_since(tx, filled, ctx, cs.id, action.id):
+            if other[1] in coming:
+                next_asked = next_asked or f"who-is:{other[0]}:"
+                continue
+            for key in ("owners", "promised_to"):
+                if any(_same_name(n, other[0]) for n in getattr(filled, key)):
+                    others.setdefault(key, []).append(other[1])
+            filled = _substitute(filled, *other)
         was = {k: outcome.get(k) for k in ("op", "question", "records")}
-        _answer_who(tx, cfg, now, cs.id, outcome, name, person=person, business=business, routed=routed)
-        w = WriteContext(actor="pm", trust="trusted", op="action.assign", changeset=cs.id)
+        _answer_who(tx, cfg, now, cs.id, outcome, name, person=person, business=business, routed=routed, actor=actor)
+        w = WriteContext(actor=actor, trust="trusted", op="action.assign", changeset=cs.id)
         changes: dict[str, Any] = {}
         owners = list(action.data.get("owners") or [])
-        if person is not None and any(_same_name(n, name) for n in op.owners):
-            owners += [{"person": person}] if person not in [o.get("person") for o in owners] else []
+        for key in ("owners", "promised_to"):
+            if person is not None and any(_same_name(n, name) for n in getattr(op, key)):
+                others[key] = [person, *others.get(key, [])]
+        if owes := others.get("owners"):
+            owners += [{"person": p} for p in dict.fromkeys(owes) if p not in [o.get("person") for o in owners]]
             changes["owners"] = owners
-        if person is not None and any(_same_name(n, name) for n in op.promised_to):
-            changes["promised_to"] = list(dict.fromkeys([*(action.data.get("promised_to") or []), person]))
+        if to := others.get("promised_to"):
+            changes["promised_to"] = list(dict.fromkeys([*(action.data.get("promised_to") or []), *to]))
         if owners and action.data["status"] == "held":
             changes["status"] = "open"
         if changes:
@@ -9720,7 +9886,7 @@ def _fill_who(
             "version": action.version + (1 if changes else 0),
         }
         outcome["op"] = filled.model_dump(mode="json", exclude_none=True)
-        still = _needs_person_choice(filled, ctx)
+        still = next_asked or _needs_person_choice(filled, ctx)
         by_step = WriteContext("engine", "trusted", f"routing#{index}", cs.id, cs.data["request"])
         if still is not None:
             outcome["question"] = _routing_question(tx, filled, index, cs.id, ctx, still, action=action.id)
@@ -9731,9 +9897,23 @@ def _fill_who(
             "changeset",
             cs.id,
             {"ops": outcomes},
-            WriteContext(actor="pm", trust="trusted", op="changeset.release"),
+            WriteContext(actor=actor, trust="trusted", op="changeset.release"),
             read_version=cs.version,
         )
+
+
+def _on_file_since(tx: Tx, op: OpModel, ctx: Context, changeset: str, action: str) -> list[tuple[str, str]]:
+    """The other names of a to-do made with a part open that are on file by now, each with who it is. A name whose
+    person the to-do was made with is none of them: they may have been taken off it since."""
+    first = {e["field"]: e["after"] for e in tx.changes_of(changeset) if e["record_id"] == action and e["version"] == 1}
+    on_it = {o.get("person") for o in first.get("owners") or []} | set(first.get("promised_to") or [])
+    found = []
+    for name in dict.fromkeys([*op.owners, *op.promised_to]):
+        who = ctx.people.resolve(name)
+        known = name not in ctx.people.records and who.status == "ok" and who.person not in on_it
+        if known and _as_written(who.person, ctx) is None:
+            found.append((name, who.person))
+    return found
 
 
 def _ask_who_again(store: Store, cs: Any, index: int) -> UndoReport:
@@ -10573,6 +10753,7 @@ def undo_in(
     chosen = sorted({o["group"] for o in wanted}, key=lambda g: -max(o["index"] for o in groups[g]))
     report = UndoReport()
     entries = _not_yet_undone(tx.changes_of(changeset_id))
+    then: list[Callable[[], None]] = []
     for group in chosen:
         members = groups[group]
         idx = {o["index"] for o in members}
@@ -10596,19 +10777,35 @@ def undo_in(
                 o["status"] = "undone"
                 report.restored.append(o["index"])
             continue
-        mine = _with_draft_edits(store, tx, _with_answers(store, tx, [e for e in entries if _op_index(e["op"]) in idx]))
-        conflict = (
-            acts.undo_problem(tx, mine)
-            or action_work.undo_problem(tx, mine)
-            or redactions.undo_problem(tx, mine)
-            or (READERS_STAY if _opens_an_area(tx, mine) else None)
-            or _conflict(tx, mine)
-            or _breaks_rules(store, tx, mine)
-        )
+        w = WriteContext(actor="pm", trust="trusted", op="undo", changeset=changeset_id)
+        if any(o.get("settled") for o in members):
+            # Who a name is was known because of this step: what it settled is asked again, together with it or not.
+            before = copy.deepcopy(outcomes)
+            try:
+                with tx.part():
+                    after_settled = added_settles.take_back(store, tx, changeset_id, outcomes, members)
+                    entries = _not_yet_undone(tx.changes_of(changeset_id))
+                    mine, conflict = _undoing(store, tx, entries, idx)
+                    if conflict:
+                        raise StoreError(conflict)
+                    _revert(tx, mine, w)
+            except StoreError as why:
+                for o, was in zip(outcomes, before, strict=True):
+                    o.clear()
+                    o.update(was)
+                entries = _not_yet_undone(tx.changes_of(changeset_id))
+                report.skipped.append({"ops": sorted(idx), "reason": str(why)})
+                continue
+            then += after_settled
+            for o in members:
+                o["status"] = "undone"
+                report.restored.append(o["index"])
+            continue
+        mine, conflict = _undoing(store, tx, entries, idx)
         if conflict:
             report.skipped.append({"ops": sorted(idx), "reason": conflict})
             continue
-        _revert(tx, mine, WriteContext(actor="pm", trust="trusted", op="undo", changeset=changeset_id))
+        _revert(tx, mine, w)
         for o in members:
             o["status"] = "undone"
             report.restored.append(o["index"])
@@ -10623,6 +10820,8 @@ def undo_in(
     )
 
     def after() -> None:
+        for step in then:
+            step()
         if report.restored:
             store.plugins.publish(
                 "changeset.undone", {"id": changeset_id, "ops": report.restored}, follows=changeset_id
@@ -10632,6 +10831,22 @@ def undo_in(
             report.kept = _kept_acts(store, [changeset_id, *(cs.data.get("followups") or [])])
 
     return report, after
+
+
+def _undoing(
+    store: Store, tx: Tx, entries: list[dict[str, Any]], idx: set[int]
+) -> tuple[list[dict[str, Any]], str | None]:
+    """What undoing these steps of a change reverts, and why it can't be, or None."""
+    mine = _with_draft_edits(store, tx, _with_answers(store, tx, [e for e in entries if _op_index(e["op"]) in idx]))
+    conflict = (
+        acts.undo_problem(tx, mine)
+        or action_work.undo_problem(tx, mine)
+        or redactions.undo_problem(tx, mine)
+        or (READERS_STAY if _opens_an_area(tx, mine) else None)
+        or _conflict(tx, mine)
+        or _breaks_rules(store, tx, mine)
+    )
+    return mine, conflict
 
 
 #: Where an act an undo left stands, by its status. A draft, a withdrawn or an undone act isn't listed.
@@ -10734,7 +10949,8 @@ def _with_answers(store: Store, tx: Tx, entries: list[dict[str, Any]]) -> list[d
     created = {(e["kind"], e["record_id"]) for e in kept if e["kind"] != "question" and e["version"] == 1}
     seen = {e["seq"] for e in kept}
     for kind, rid in sorted(created):
-        for e in store.read().ledger(kind=kind, record_id=rid):
+        # An answer taken back since is no longer part of what the op left.
+        for e in _not_yet_undone(store.read().ledger(kind=kind, record_id=rid), ("undo", "changeset.unrelease")):
             if e["op"] in ANSWER_OPS and e["seq"] not in seen:
                 kept.append(e)
     return kept
@@ -10848,26 +11064,27 @@ def _target_refusals(op: OpModel, ctx: Context, parser: Any) -> list[str]:
     return [p.message for p in check(cs, allowed) if p.check == "targets" and p.severity == "refuse"]
 
 
-def _not_yet_undone(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _not_yet_undone(entries: list[dict[str, Any]], by: tuple[str, ...] = ("undo",)) -> list[dict[str, Any]]:
     """A change's ledger entries less those an earlier undo of the same change already reverted. An undo row that took
     the whole record away or brought it back (a row with no field) reverts every row on that record before it. An undo
     row on a field put it back to what the oldest row it reverted started from: it reverts the newest rows on that
     field before it, back to and including the one that started from that value (every one, when none did). So a yes
     that was taken back and given again is taken back as it was given the second time, without the first time's rows
     in the way; undoing one part leaves another part's fields on that record to be put back when that part is undone;
-    and of two parts that wrote one field, undoing the later one leaves the earlier one to be put back."""
+    and of two parts that wrote one field, undoing the later one leaves the earlier one to be put back. `by` are the
+    ops that take something back."""
     whole: dict[tuple[str, str], int] = {}
     live: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     gone: set[int] = set()
     for e in sorted(entries, key=lambda e: e["seq"]):
-        if e["op"] == "undo" and e["field"] is None:
+        if e["op"] in by and e["field"] is None:
             key = (e["kind"], e["record_id"])
             whole[key] = max(whole.get(key, 0), e["seq"])
             continue
         if e["field"] is None:
             continue
         one = (e["kind"], e["record_id"], e["field"])
-        if e["op"] != "undo":
+        if e["op"] not in by:
             live.setdefault(one, []).append(e)
             continue
         rows = live.get(one, [])
@@ -11008,6 +11225,7 @@ def apply_as_person(
     merging: str | None = None,
     merged_in: str | None = None,
     edit_signals: str = "each",
+    answering: bool = False,
 ) -> str:
     """Apply ops the person made on screen (an edit, a review's choices) as theirs. Returns the changeset id. `note` is
     words the person wrote with the change, which an op may quote as its evidence. One op the applier refuses leaves
@@ -11015,7 +11233,8 @@ def apply_as_person(
     then nothing of it may have been saved. With `corrections` off, a drop writes no correction.
     `side_removal` marks the person removing a side, the one change that may move or end a side's anchor.
     `merging` names the to-do another is merged into, and `merged_in` that other (`Context.merging`).
-    `edit_signals` says how many `edited` signals the change writes (`Context.edit_signals`)."""
+    `edit_signals` says how many `edited` signals the change writes (`Context.edit_signals`), and `answering` that the
+    change is part of the person's own answer to who somebody is (`Context.answering`)."""
     from engine.names import People
     from engine.ops import CHANGESET
 
@@ -11039,6 +11258,7 @@ def apply_as_person(
         merging=merging,
         merged_in=merged_in,
         edit_signals=edit_signals,
+        answering=answering,
     )
 
     def link(tx: Tx, cs_id: str) -> None:

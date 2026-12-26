@@ -76,7 +76,7 @@ test("More has the work screens, the saved items and Settings in sections, with 
   const help = within(sheet).getByRole("button", { name: "User guide" });
   expect(help.compareDocumentPosition(within(sheet).getByRole("button", { name: "Setup guide" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(sheet).getByRole("radiogroup", { name: "Theme" })).toBeInTheDocument();
-  expect(within(sheet).getByRole("radiogroup", { name: "Spacing" })).toBeInTheDocument();
+  expect(within(sheet).getByRole("radiogroup", { name: "Row height" })).toBeInTheDocument();
   expect(onHelp).not.toHaveBeenCalled();
 });
 

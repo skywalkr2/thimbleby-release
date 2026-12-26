@@ -4,6 +4,7 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
+import { expectPageAndMenuInView, shortenUnderMenu } from "./page-shortens";
 
 /** What the clipboard holds, read by pasting it into a box of the test's own: WebKit lets a page read the clipboard only on a paste. */
 async function clipboard(page: Page) {
@@ -55,4 +56,15 @@ test("Copy in Waiting to go out puts the message on the clipboard after the yes 
   await expect(page.getByText("Copying wasn't allowed.", { exact: false })).toHaveCount(0);
   const now = await (await page.request.get(`api/acts/${drafted.act}`)).json();
   expect(await clipboard(page)).toBe(Object.values(now.parts as Record<string, string>).join("\n\n"));
+});
+
+test("a page that gets short under an open menu stays in the Mac app's window, with the menu under its button", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 560 });
+  await openScreen(page, "work/handled");
+  const button = page.locator("[data-feedback-button]").first();
+  const menu = page.getByRole("menu").first();
+  await shortenUnderMenu(page, button, menu);
+  await expectPageAndMenuInView(page, button, menu);
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
 });

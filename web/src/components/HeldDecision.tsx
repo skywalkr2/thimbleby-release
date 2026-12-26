@@ -1,6 +1,6 @@
-// One presentation for a decision the assistant holds for the person (design 7.6): the one place that says what will happen
-// if they say yes, the words it rests on and where they came from (with the original, opened in place), why it waits, and
-// the answers. A held person, action, date, ending or organization, a project the assistant found and a draft it offered
+// One presentation for a decision the assistant holds for the person (design 7.6), read from the top like a short note: the question
+// (above it, or drawn here for one of several), one quiet line of the words it rests on and where they came from (with the original,
+// opened in place), what a yes does, what in it is a reason to look first, and the answers. No part has a label of its own. A held person, action, date, ending or organization, a project the assistant found and a draft it offered
 // are all shown by this; a place that shows less says so by `part` (a Today line shows the question and the first answer),
 // never by drawing its own copy. The receipt and Undo come from the answers' own run (`useAct`), the same everywhere.
 import { useState, type ReactNode, type Ref } from "react";
@@ -20,12 +20,16 @@ export interface DecisionAnswer {
   run: () => void;
   /** The one filled button; the others are plain. */
   primary?: boolean;
+  /** Not an answer but a way to look or to add something (open the item, add a note): it stands after the answers, unframed. */
+  aside?: boolean;
   ref?: Ref<HTMLButtonElement>;
 }
 
 export interface DecisionProps {
-  /** The question, for the region's name (the heading above it says it on screen). */
+  /** The question, for the region's name (the heading above it says it on screen, unless `asks` draws it here). */
   label: string;
+  /** The question is said here, as this heading: for one of several in a list, where nothing above it asks it. */
+  asks?: "h4" | "h5" | "h6";
   /** What happens if the person says yes, in one sentence. */
   effect?: string;
   /** What happens if nobody answers: it waits, and nothing changes. */
@@ -95,91 +99,73 @@ export function RewordRule(props: { words: string; answers: HeldAnswers }) {
   return <NoteBox initial={typedText(props.words)} label={t("queue.held.rule.label")} explain={t("queue.held.rule.hint")} sends={[{ label: t("queue.held.rule.save"), run: ({ text }) => props.answers.saveWords(text) }]} onClose={props.answers.closeWords} />;
 }
 
+/** How many characters of the words are said on the line when the original opens from it; the whole of them is in the original. */
+const WORDS_SHOWN = 200;
+
+function cutWords(words: string, whole: boolean): string {
+  if (whole || words.length <= WORDS_SHOWN) return words;
+  const cut = words.slice(0, WORDS_SHOWN);
+  return `${cut.slice(0, cut.lastIndexOf(" ") > 0 ? cut.lastIndexOf(" ") : WORDS_SHOWN)}…`;
+}
+
 export function HeldDecision(props: DecisionProps) {
   const { t, tn } = useWords();
   const [showSource, setShowSource] = useState(false);
   const said = (props.quotes ?? []).length > 1 ? props.quotes! : props.quote ? [props.quote] : [];
   const full = props.part !== "line";
+  const Asks = props.asks;
   const canView = Boolean(props.source && props.quote);
-  const toggle = (
-    <button type="button" className="link-button" aria-expanded={showSource} onClick={() => setShowSource(!showSource)}>
-      {showSource ? (props.hideLabel ?? t("op.hide_source")) : (props.viewLabel ?? t("op.show_source"))}
-    </button>
+  const view = showSource ? (props.hideLabel ?? t("op.hide_source")) : (props.viewLabel ?? t("op.show_source"));
+  // The writer of a message is named where it came from, so only someone else it quotes is named with the words.
+  const reporter = props.reporter && !props.from?.includes(props.reporter) ? props.reporter : null;
+  const button = (a: DecisionAnswer) => (
+    <Button ref={a.ref} key={a.id} size="sm" variant={a.primary ? (Asks ? "tonal" : "primary") : a.aside ? "quiet" : "secondary"} onClick={a.run}>
+      {a.label}
+    </Button>
   );
   return (
     <section className={styles.held} aria-label={props.label} data-held-decision="">
-      <DefinitionList>
-        {props.effect && (
-          <Definition>
-            <dt>{t("queue.held.detail.will")}</dt>
-            <dd data-effect="">{props.effect}</dd>
-          </Definition>
-        )}
-        {full && props.rule && <RuleWords rule={props.rule} />}
-        {full && said.length > 0 && (
-          <Definition>
-            <dt>{t("queue.held.detail.said")}</dt>
-            {said.map((quote, n) => (
-              <dd key={quote}>
-                {t("queue.held.quote", { quote })}
-                {n === 0 && props.reporter ? ` · ${t("queue.held.e.said_by", { name: props.reporter })}` : ""}
-              </dd>
-            ))}
-          </Definition>
-        )}
-        {full && (props.copies ?? 0) > 1 && (
-          <Definition>
-            <dt>{t("queue.held.detail.copies")}</dt>
-            <dd data-copies="">{tn("queue.held.copies", props.copies ?? 0)}</dd>
-          </Definition>
-        )}
-        {full && props.told && (
-          <Definition>
-            <dd>
-              <strong>{props.told}</strong>
-            </dd>
-          </Definition>
-        )}
-        {full && props.from && (
-          <Definition>
-            <dt>{t("queue.held.detail.source")}</dt>
-            <dd>
-              {props.from}
-              {canView && <> {toggle}</>}
-            </dd>
-          </Definition>
-        )}
-        {full && !props.from && canView && (
-          <Definition>
-            <dd>{toggle}</dd>
-          </Definition>
-        )}
-        {full && (props.against ?? []).length > 0 && (
-          <Definition>
-            <dt>{t("queue.held.detail.against")}</dt>
-            <dd>{(props.against ?? []).join("; ")}</dd>
-          </Definition>
-        )}
-        {full && props.why && (
-          <Definition>
-            <dt>{t("queue.held.detail.reason")}</dt>
-            <dd>{props.why}</dd>
-          </Definition>
-        )}
-        {full && props.unanswered && (
-          <Definition>
-            <dt>{t("queue.held.detail.no_answer")}</dt>
-            <dd data-unanswered="">{props.unanswered}</dd>
-          </Definition>
-        )}
-      </DefinitionList>
+      {Asks && (
+        <Asks className={styles.asks} data-held-question="">
+          {props.label}
+        </Asks>
+      )}
+      {full && (said.length > 0 || props.from) && (
+        <div className={styles.said} data-held-words="">
+          {said.map((quote, n) => {
+            const words = cutWords(quote, !canView);
+            return <p key={quote}>{n === 0 && reporter ? t("queue.held.words_by", { name: reporter, quote: words }) : t("queue.held.quote", { quote: words })}</p>;
+          })}
+          {props.from && <p>{props.from}</p>}
+          {canView && (
+            <button type="button" className="link-button" aria-expanded={showSource} aria-label={Asks ? `${view}: ${props.label}` : undefined} onClick={() => setShowSource(!showSource)}>
+              {view}
+            </button>
+          )}
+        </div>
+      )}
       {full && showSource && props.source && props.quote && <SourceReader id={props.source} quote={props.quote} />}
+      {full && props.rule && (
+        <DefinitionList>
+          <RuleWords rule={props.rule} />
+        </DefinitionList>
+      )}
+      {full && props.told && (
+        <p>
+          <strong>{props.told}</strong>
+        </p>
+      )}
+      {full && (props.against ?? []).length > 0 && <p>{t("queue.held.detail.against", { rules: (props.against ?? []).join("; ") })}</p>}
+      {props.effect && <p data-effect="">{props.effect}</p>}
+      {full && props.why && <p data-why="">{props.why}</p>}
+      {full && (props.copies ?? 0) > 1 && <p data-copies="">{tn("queue.held.copies", props.copies ?? 0)}</p>}
+      {full && props.unanswered && (
+        <p className={styles.quiet} data-unanswered="">
+          {props.unanswered}
+        </p>
+      )}
       <div className={styles.answers}>
-        {props.answers.map((a) => (
-          <Button ref={a.ref} key={a.id} size="sm" variant={a.primary ? "primary" : "secondary"} onClick={a.run}>
-            {a.label}
-          </Button>
-        ))}
+        {[...props.answers.filter((a) => !a.aside), ...props.answers.filter((a) => a.aside)].map(button)}
       </div>
       {props.children}
     </section>

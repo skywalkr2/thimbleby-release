@@ -1,5 +1,5 @@
 // One part of a screen that cannot be drawn never takes the screen down: a panel, a card list, a card or a drawer is wrapped,
-// and when what it draws throws, only that part is replaced by a short note with Reload (design 7.12). The error is logged;
+// and when what it draws throws, only that part is replaced by a short note with Reload (design 7.12). The error's kind and place go to the app's log;
 // the rest of the screen keeps working.
 import { useQueryClient } from "@tanstack/react-query";
 import { Component, type ErrorInfo, type ReactNode } from "react";
@@ -7,6 +7,7 @@ import { useWords } from "../lib/wording";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
 import styles from "./LoadFailed.module.css";
+import { reportScreenError } from "../lib/screen-errors";
 import { refreshEverything } from "../lib/write";
 
 function Fallback(props: { onReload: () => void }) {
@@ -44,6 +45,7 @@ export class PartBoundary extends Component<{ children?: ReactNode }, { failed: 
 
   componentDidCatch(error: unknown, info: ErrorInfo) {
     console.error("A part of the screen could not be drawn", error, info.componentStack);
+    reportScreenError("part", error, info.componentStack);
   }
 
   render() {
@@ -81,6 +83,7 @@ export class ScreenBoundary extends Component<{ children?: ReactNode }, { failed
 
   componentDidCatch(error: unknown, info: ErrorInfo) {
     console.error("A screen could not be drawn", error, info.componentStack);
+    reportScreenError("screen", error, info.componentStack);
   }
 
   render() {

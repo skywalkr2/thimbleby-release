@@ -214,7 +214,7 @@ def problems(view: Any, cfg: Any, ctx: Any, i: int, op: Any) -> list[Any]:
                 if provenance.elsewhere(mine, item.sides):
                     found.append(Problem(CHANGE_WAITS, "hold", i, change_waits(view, cfg, mine, item.sides)))
         return found
-    if spans and (found := on_a_side(view, cfg, op)) and not _starts_at_named_side(view, cfg, ctx, op, found):
+    if spans and (found := on_a_side(view, cfg, op)) and not _said_which_side(view, cfg, ctx, op, found):
         kinds = ", ".join(f"{n.kind} {n.id}" for n in found)
         return [
             Problem(
@@ -227,13 +227,15 @@ def problems(view: Any, cfg: Any, ctx: Any, i: int, op: Any) -> list[Any]:
     return []
 
 
-def _starts_at_named_side(view: Any, cfg: Any, ctx: Any, op: Any, found: list[Named]) -> bool:
-    """Whether an op starts a project on the one side the person's own words name ("At <employer> I'm running ..."): the
-    words already say which side it is for, so it isn't asked. A note that names another side as well, or none, says
-    nothing sure. Only a new project counts, and only one that takes no project already there into it."""
+def _said_which_side(view: Any, cfg: Any, ctx: Any, op: Any, found: list[Named]) -> bool:
+    """Whether the person's own words already say which side an op is for, so it isn't asked: everything it links to is
+    on one side, and their words name that side, or a project on it, and no other side or project of one. Words that
+    name none, or two, say nothing sure. A new project that takes one already there into it is always asked about, and
+    so is setting a field that links an existing item (a project moved under another, a to-do tied to a meeting): the
+    item's own side isn't among what the step links to."""
     from engine.applier import _from_pm
 
-    if not isinstance(op, ProjectAddOp) or op.children or not _from_pm(view, ctx):
+    if isinstance(op, RecordSetOp) or (isinstance(op, ProjectAddOp) and op.children) or not _from_pm(view, ctx):
         return False
     theirs = frozenset().union(*(n.sides for n in found))
     said = f"{ctx.inputs.note or ''}\n{ctx.inputs.raw_input or ''}"
@@ -241,13 +243,15 @@ def _starts_at_named_side(view: Any, cfg: Any, ctx: Any, op: Any, found: list[Na
 
 
 def _sides_named_in(view: Any, cfg: Any, text: str) -> frozenset[str]:
-    """The sides whose own name stands in a text as whole words, whatever its case and spacing."""
+    """The sides a text names as whole words, whatever its case and spacing: by the side's own name, or by a project on
+    it."""
     flat = " ".join(text.split())
-    return frozenset(
+    own = {
         side
         for side, name in sides.side_names(view, cfg).items()
         if name.strip() and re.search(rf"(?<!\w){re.escape(' '.join(name.split()))}(?!\w)", flat, re.IGNORECASE)
-    )
+    }
+    return frozenset(own | sides.sides_of_projects_called(view, cfg, flat))
 
 
 #: The fields of a new item that put it on a side: what it is filed under and the calendar entries it is tied to.

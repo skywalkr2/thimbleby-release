@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from engine.reply_lines import QUOTED_BELOW
 from engine.storage import Store, WriteContext
 
 #: What needs a look when the assistant did it: the op's name, the word Today counts it under and the kind of item it is
@@ -59,19 +60,38 @@ def routine(line: Any) -> bool:
     return line.kind in ("review", "intake_review") and only_done(line.outcome)
 
 
-def look_word(outcome: dict[str, Any]) -> str | None:
+#: What is only worth knowing: when it can't be recorded from someone else's message, nothing waits on it.
+_ONLY_TO_KNOW = ("fact", "note", "glossary.add", "glossary.update", "lesson.add", "style.add")
+
+
+def _only_to_know(op: dict[str, Any]) -> bool:
+    return op.get("op") in _ONLY_TO_KNOW or (op.get("op") == "event.add" and bool(op.get("delivery")))
+
+
+def look_word(outcome: dict[str, Any], *, outside: bool = False) -> str | None:
     """The word an op's outcome is counted under when it needs a look, or None when it is filed quietly. A held op needs
-    the person's yes and a refused one says that work didn't happen, so both always count; an answer changed nothing, so
-    reading it is enough."""
+    the person's yes and a refused one says that work didn't happen, so both count; an answer changed nothing, so
+    reading it is enough. With `outside` (the change was read from someone else's message), a refused step that was only
+    worth knowing (a fact, a word, a parcel) is told in what the assistant did and never asks for a look."""
     op = (outcome.get("op") or {}).get("op", "")
     if op == "answer":
         return None
     status = outcome.get("status")
+    if status == "refused" and outside and _only_to_know(outcome.get("op") or {}):
+        return None
+    if status == "refused" and any(p.get("check") == QUOTED_BELOW for p in outcome.get("problems") or []):
+        return None  # someone else's words below the person's own reply: they were read when that message came
     if status in ("held", "refused"):
         return status
     if status == "applied" and op in LOOK_AT:
         return LOOK_AT[op][0]
     return None
+
+
+def from_someone(changeset: dict[str, Any], origin: str | None) -> bool:
+    """Whether a change was read from someone else's message: it holds outside words, and its request (`origin`) isn't
+    one the person handed in or sent back themselves, whose own words may be among what was refused."""
+    return changeset.get("trust") == "untrusted" and origin != "pm"
 
 
 def item_kind(outcome: dict[str, Any]) -> str:
@@ -81,16 +101,18 @@ def item_kind(outcome: dict[str, Any]) -> str:
     return LOOK_AT.get((outcome.get("op") or {}).get("op", ""), ("", "other"))[1]
 
 
-def review_of(changeset: dict[str, Any]) -> str | None:
+def review_of(changeset: dict[str, Any], origin: str | None = None) -> str | None:
     """How a change reads in What changed once the assistant has finished it: `filed` (nothing in it is worth a look),
     `new` (the person has not been shown it) or `seen`; `not_done` when every item was refused. None for a change that
-    isn't standing as done (undone, rejected) or that did nothing."""
+    isn't standing as done (undone, rejected by the person) or that did nothing. `origin` is its request's."""
+    ops = changeset.get("ops") or []
+    if changeset.get("status") == "rejected" and ops and all(o.get("status") == "refused" for o in ops):
+        return "not_done"
     if changeset.get("status") not in ("applied", "held", "partly_undone"):
         return None
-    ops = changeset.get("ops") or []
     if ops and all(o.get("status") == "refused" for o in ops):
         return "not_done"
-    if any(look_word(o) for o in ops):
+    if any(look_word(o, outside=from_someone(changeset, origin)) for o in ops):
         return "seen" if changeset.get("reviewed") else "new"
     return "filed" if any(o.get("status") == "applied" for o in ops) else None
 
@@ -125,7 +147,7 @@ def is_new(request: dict[str, Any], changeset: dict[str, Any]) -> bool:
     if changeset.get("status") not in ("applied", "held", "partly_undone") or review_of(changeset) == "not_done":
         return False
     state = request.get("state")
-    return state == "review" or (state == "done" and review_of(changeset) == "new")
+    return state == "review" or (state == "done" and review_of(changeset, request.get("origin")) == "new")
 
 
 def may_be_new(request: dict[str, Any], reviewed: Any) -> bool:
@@ -136,8 +158,8 @@ def may_be_new(request: dict[str, Any], reviewed: Any) -> bool:
 
 def shown(store: Store) -> list[str]:
     """The person opened a list that shows what the assistant did: every finished change counts as looked at. Each is
-    marked reviewed by the app and its request done; one that refused something keeps its line on Today, where the
-    person corrects or dismisses it. Returns the changesets marked."""
+    marked reviewed by the app and its request done; one that refused something worth a look keeps its line on Today,
+    where the person corrects or dismisses it. Returns the changesets marked."""
     view = store.read()
     waiting = {r.data["changeset"]: r for r in view.find("request", {"state": "review"}) if r.data.get("changeset")}
     unseen = [cs_id for cs_id, marked, _status in view.project("changeset", ("reviewed", "status")) if not marked]
@@ -151,7 +173,10 @@ def shown(store: Store) -> list[str]:
         if (cs := changes.get(cs_id)) is not None
         and is_new(request.data, cs.data)
         and not request.data.get("dismissed")
-        and not any(o.get("status") == "refused" for o in cs.data.get("ops") or [])
+        and not any(
+            look_word(o, outside=from_someone(cs.data, request.data.get("origin"))) == "refused"
+            for o in cs.data.get("ops") or []
+        )
     ]
     if not ready:
         return []

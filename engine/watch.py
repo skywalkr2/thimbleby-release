@@ -1195,6 +1195,38 @@ class _Entry:
     waited: list[Any] = field(default_factory=list)  # and the requests for earlier changes whose words `said` holds
 
 
+def _now_in_full(item: SourceItem, old: str | None) -> bool:
+    """Whether a message read before by its headers alone is read with its text now: nothing was saved but header lines,
+    and each of them still stands, in order. It is handed in whole, as a new message is, for nobody has read what it
+    says. A message whose text was read before and says more now is a change to it."""
+    if item.message is None or old is None:
+        return False
+    from engine import reply_lines
+
+    head = reply_lines.leading_headers(old)
+    if head is None or not head[0].get("from") or head[1].strip():
+        return False
+    lines = iter(item.text.splitlines())
+    return all(line in lines for line in old.splitlines() if line.strip())
+
+
+#: What the assistant is told first about a message of the person's sent mail that went out from here.
+SENT_HERE = (
+    "You wrote this message for the user, who approved it, and it was sent from here. What it asks or promises may "
+    "already be recorded: record only what no open item says."
+)
+
+
+def _sent_here(store: Any, cfg: Any, source: Any, item: SourceItem) -> str | None:
+    """What is said before a message of the person's sent mail that the app sent on their yes, so nothing in it is
+    recorded twice; None for any other."""
+    if item.message is None or not is_own_work(cfg, source, item):
+        return None
+    ids = {item.key, item.message.message_id} - {None, ""}
+    view = store.read()
+    return SENT_HERE if any(view.find("act", {"service_id": i, "status": "sent"}) for i in ids) else None
+
+
 def _own_mail_ids(store: Any) -> set[str]:
     """The Message-IDs of the notices and reminders the app itself sent to the person by mail, as the channel recorded
     them on each sent act, so one that comes back into a read inbox is known."""
@@ -1555,6 +1587,8 @@ def _compare(
         if not s.data["gone"] and s.data.get("closed_by") != capture.CAPTURED
     }
     listed = set()
+    from engine.config.schema import MAIL_IMPORT_MAX_DAYS, MAIL_IMPORT_MAX_ITEMS
+
     entries: list[_Entry] = []
     own_ids: set[str] | None = None
     unplaced: dict[str, dict[str, Any]] = {}
@@ -1606,6 +1640,8 @@ def _compare(
             source.id,
             followed=followed,
         )
+    full_left = MAIL_IMPORT_MAX_ITEMS
+    full_window = timedelta(days=min(int(source.first_run_days), MAIL_IMPORT_MAX_DAYS))
     for item, digest in read_items:
         before = seen.get(item.key)
         if before is not None and before.data.get("deleted"):
@@ -1621,8 +1657,9 @@ def _compare(
                 with store.transaction() as tx:
                     tx.update("snapshot", before.id, kept_now, _WATCHER, read_version=before.version)
             continue
-        change = "new" if before is None else "changed"
         old = _read_text(ws, before.data["content_hash"]) if before is not None else None
+        in_full = _now_in_full(item, old)
+        change = "new" if before is None or in_full else "changed"
         facts = _change(cfg, source, item, change, old)
         closed, kept, personal = classify_placed(store, cfg, facts)
         if (
@@ -1651,6 +1688,10 @@ def _compare(
             if where is not None:
                 handed = False
                 result.late_window = result.late_window or where == "window"
+        if handed and in_full:
+            # Read again with its text, bounded like a first import whatever the connector lists: by days and by count.
+            handed = full_left > 0 and is_recent(details, item.changed_at, now, full_window)
+            full_left -= handed
         if handed and before is None and item.message is not None and item.key in held_by_twins:
             handed = False  # another source of this account took this message in already: one message, one item
         if handed and before is None and item.message is not None and item.message.message_id in held_ids:
@@ -1679,7 +1720,9 @@ def _compare(
                 replaces,
                 personal,
                 older_item,
-                note=notes.get(item.key) or (_draft_note(families, item.key) if families and not older else None),
+                note=notes.get(item.key)
+                or (_draft_note(families, item.key) if families and not older else None)
+                or _sent_here(store, cfg, source, item),
             )
         )
     marks, personal_keys, result.note, unsorted_keys, kinds = _assistant_sorted(
@@ -2231,7 +2274,9 @@ def _input_text(
 ) -> str:
     where = source.label or source.id
     if note:
-        return f"{note}\n\n{_input_text(source, item, change, old, replaces)}"
+        # Right under the line that says it is new, so what follows still starts with the message's own header lines.
+        first, _, rest = _input_text(source, item, change, old, replaces).partition("\n\n")
+        return f"{first}\n{note}\n\n{rest}"
     if replaces:
         first = f"This is the current version of the document. It replaces the earlier version {replaces}; it wins.\n\n"
         return first + _input_text(source, item, change, old)
@@ -2404,8 +2449,8 @@ def _hand_in(
     limit = audience.narrowest(
         audience.limit_of(t, language_words(cfg.language, "limit_markings"), known, kept) for t in (text, *earlier)
     )
-    if folded and waited is None:
-        text = _THEN.join([*earlier, text])
+    if folded and waited is None and change != "new":
+        text = _THEN.join([*earlier, text])  # a message read with its text at last holds all its headers said
     digest = _keep_text(ws, text)
     received = item.message.received if item.message is not None and item.message.received else None
     by_you = is_own_work(cfg, source, item)

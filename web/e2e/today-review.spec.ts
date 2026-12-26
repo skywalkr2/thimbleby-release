@@ -5,6 +5,7 @@
 // it has the server of Today's capacity, which no other scenario has added lines to.
 // The line opens under itself at 1200px (below the width from which a line opens in the rail, see today-rail.spec.ts).
 import { expect, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
 
@@ -61,6 +62,174 @@ async function signIn(page: Page) {
 async function serve(page: Page, queue: () => unknown[]) {
   await page.route("**/api/today/queue", (route) => route.fulfill({ json: queue() }));
 }
+
+// Six words that wait, each with a long meaning, and one to-do that could not be recorded, in one review of a mail.
+const MEANING = "the long shed by the east gate, where the printer's pallets are kept until the van comes on a Thursday, and never in the week of the fair, because the gate is shut then and the van goes round by the river road to the second yard";
+const waitingWord = (n: number) => ({ ...base, key: `held:CS-3:${n}`, group: "review", kind: "held", request: "REQ-3", changeset: "CS-3", op: n, text: `Tidemark ${n}`, waiting: "It came from a mail, so it waits for your yes.", title: review.title, held: { ask: "step", step: "learn", item: `Tidemark ${n}: ${MEANING}`, quote: `the Tidemark ${n} slot is on Thursday` } });
+const words = {
+  ...review, key: "review:REQ-3", request: "REQ-3", changeset: "CS-3", changesets: [], count: 6, outcome: { held: 6, refused: 1 },
+  items: [1, 2, 3, 4, 5, 6].map(waitingWord).concat([{ ...todo(7, "Pay the first installment"), what: "refused", key: "item:CS-3:7", request: "REQ-3", changeset: "CS-3" } as never]),
+};
+
+test("a review opens beside Today at every window but a phone's, with one scroll bar, and each word it asks about is said whole (S-2748)", async ({ page }) => {
+  await serve(page, () => [lines[0], words]);
+  await page.route(/\/api\/changes\/REQ-3$/, (route) =>
+    route.fulfill({ json: { id: "REQ-3", version: 1, state: "review", created_at: "2026-10-10T09:00:00Z", source: null, title: review.title, changeset: { id: "CS-3", summary: "", status: "held", reviewed: false, trust: "untrusted", ops: [{ index: 0, op: "action.add", status: "applied", reason: null, group: "g", title: "Ask the shop about the parcel", meta: { owners: [] }, record: { kind: "action", id: "ACT-1" } }] } } }),
+  );
+  await page.setViewportSize({ width: 1000, height: 670 });
+  await signIn(page);
+  const open = page.locator('[data-queue-line="review"]').getByRole("button", { name: "Look over", exact: true });
+  const sheet = page.locator("[data-review-sheet]");
+  for (const [width, wide] of [[1000, 640], [700, 640], [640, 640], [390, 390]] as const) {
+    await page.setViewportSize({ width, height: 670 });
+    await open.click();
+    await expect(sheet.getByRole("heading", { name: /^Remember 'Tidemark 1/ })).toHaveText(`Remember 'Tidemark 1: ${MEANING}'?`);
+    const seen = await sheet.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const scrolls = [...document.querySelectorAll<HTMLElement>("body *")].filter((e) => ["auto", "scroll"].includes(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1 && e.getBoundingClientRect().height > 0);
+      return { left: Math.round(r.left), width: Math.round(r.width), height: Math.round(r.height), end: Math.round(document.documentElement.getBoundingClientRect().right - r.right), page: getComputedStyle(document.documentElement).overflowY, inside: scrolls.filter((e) => el.contains(e)).length, sideways: Math.max(0, document.documentElement.scrollWidth - window.innerWidth), wider: [...el.querySelectorAll<HTMLElement>("*")].filter((e) => e.getClientRects().length && !e.closest('[role="tooltip"], .sr') && e.getBoundingClientRect().right > r.right + 1).length };
+    });
+    // From 768px the scroll bar's room is kept free beside the page, so the sheet ends where the page does.
+    const across = await page.evaluate(() => document.documentElement.getBoundingClientRect().width);
+    expect(width - across, `${width}px`).toBeLessThanOrEqual(width < 768 ? 0 : 17);
+    expect(seen, `${width}px`).toEqual({ left: across - wide, width: wide, height: 670, end: 0, page: "hidden", inside: 1, sideways: 0, wider: 0 });
+    await expect(sheet.getByRole("heading", { name: /^Remember '/ })).toHaveCount(6);
+    await expect(sheet.getByText("It came from a mail, so it waits for your yes.")).toHaveCount(1);
+    await expect(sheet.getByRole("link", { name: "Ask the shop about the parcel" })).toBeVisible();
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/review-words-${width}.png` });
+    // Today is seen behind it, and a press there closes it, as it does the app's drawers; on a phone there is no outside.
+    if (width > wide + 20) {
+      expect(await page.evaluate(() => document.elementFromPoint(10, 300)?.hasAttribute("data-review-overlay"))).toBe(true);
+      await page.mouse.click(10, 300);
+    } else await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await expect(open).toBeFocused();
+  }
+  // From 1280px it is in the right column, with the list beside it.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open.click();
+  const rail = page.locator("[data-today-rail]");
+  await expect(rail.getByRole("heading", { name: /^Remember '/ })).toHaveCount(6);
+  await expect(sheet).toHaveCount(0);
+  const column = await page.evaluate(() => {
+    const list = document.querySelector("[data-queue-line]")!.closest("[data-region]")!.getBoundingClientRect();
+    const panel = document.querySelector("[data-today-rail] aside")!.getBoundingClientRect();
+    return { beside: panel.left >= list.right, sideways: Math.max(0, document.documentElement.scrollWidth - window.innerWidth) };
+  });
+  expect(column).toEqual({ beside: true, sideways: 0 });
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/review-words-1440.png` });
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+// Twenty things of many kinds found in an inbox: what is asked, and three to-dos that couldn't be added.
+const people = ["Dana Sample", "Robin Example", "Casey Moor"];
+const asks: Array<[Record<string, unknown>, string?]> = [
+  [{ ask: "close", item: "Send the hall deposit", quote: "The deposit reached us on Monday, thank you.", record: "ACT-21" }],
+  [{ ask: "date", item: "Return the signed lease", value: "2026-10-23", from_value: "2026-10-20", quote: "Friday is fine for the lease", record: "ACT-22" }, "You set this day yourself, and something that came in would change it."],
+  [{ ask: "step", step: "event_move", item: "Boiler service", value: "2026-10-26", from_value: "2026-10-22", quote: "we have had to move your service to Monday 26 October", record: "EVT-1", record_kind: "event" }],
+  [{ ask: "person", item: "Ada Lindqvist", quote: "Ada has taken over the front desk" }],
+  [{ ask: "drop", item: "Order the folding chairs", quote: "the hall has forty chairs, so there is no need to bring any", record: "ACT-23" }],
+  [{ ask: "owner", item: "Water the plants in the stairwell", to_name: "Casey Moor", quote: "I can do the plants while you are away", record: "ACT-24" }],
+  [{ ask: "step", step: "action_add", item: "Bring two forms of identification to the counter", quote: "please bring two forms of identification" }],
+  [{ ask: "part", item: "Collect the raffle prizes", quote: "the first two boxes are here", record: "ACT-25" }],
+  [{ ask: "step", step: "event_cancel", item: "Choir practice", quote: "no choir this week, the hall is flooded", record: "EVT-2", record_kind: "event" }],
+  [{ ask: "step", step: "question_add", item: "Is the ramp wide enough for the piano?", to_name: "Robin Example", quote: "you may want to check the ramp" }],
+  [{ ask: "ending", item: "Repair the garden gate", owners: ["Dana Sample"], quote: "all sorted at our end now", record: "ACT-26" }],
+  [{ ask: "step", step: "learn", item: "Send the hall's invoices to the treasurer first", quote: "invoices go to the treasurer first from now on" }, "This says where something goes. It isn't used unless you say yes."],
+  [{ ask: "close", item: "Reply to the caterer about the vegetarian menu", quote: "Got it, we will prepare twelve vegetarian plates. I have also spoken to the kitchen about the two guests who can't eat nuts, and they will plate those apart from the rest and mark each one with a green flag so nobody mixes them up on the night of the dinner.", record: "ACT-27" }],
+  [{ ask: "move", item: "Renew the library cards", value: "2026-11-02", quote: "the desk is closed until November", record: "ACT-28" }],
+  [{ ask: "step", step: "still_open", item: "Return the borrowed projector", quote: "we never saw the projector", record: "ACT-29" }],
+  [{ ask: "date", item: "Choose the paint for the hallway", value: "2026-10-30", quote: "tell us by the 30th", record: "ACT-30" }],
+  [{ ask: "drop", item: "Book the van", quote: "Robin has a van", record: "ACT-31" }],
+];
+const mixed = {
+  ...base, key: "intake_review:m", group: "review", kind: "intake_review", source: "m", subject: "Your inbox", untrusted: true, changesets: [] as string[], count: 20, outcome: { held: 17, refused: 3 },
+  items: [
+    ...asks.map(([held, waiting], n) => ({ ...base, key: `held:CS-5${n}:0`, group: "review", kind: "held", request: `REQ-5${n}`, changeset: `CS-5${n}`, op: 0, text: "x", untrusted: true, waiting: waiting ?? null, title: { kind: "email", person_name: people[n % 3], topic: `Letter ${n + 1}` }, held: { reporter: people[n % 3], ...held } })),
+    ...["Pay the piano tuner", "Bring the signed form to the counter on Friday", "Ask the neighbors about the shared fence"].map((text, n) => ({ ...todo(n, text), key: `item:CS-7${n}:0`, what: "refused", request: `REQ-7${n}`, changeset: `CS-7${n}`, evidence_source: "SRC-1", untrusted: true, title: { kind: "email", person_name: people[n], topic: `Notice ${n + 1}` } })),
+  ],
+};
+
+test("a list of twenty mixed things says of each what is asked, why and what a yes does, and is answered from its rows, at 1000 and 1440 wide in both themes (S-2760)", async ({ page }) => {
+  test.setTimeout(180_000); // four passes, each with an accessibility check of twenty open rows
+  await serve(page, () => [lines[0], mixed]);
+  await page.route(/\/api\/changes\/REQ-/, (route) => {
+    const id = /REQ-\w+/.exec(route.request().url())![0];
+    const row = mixed.items.find((item) => item.request === id)!;
+    return route.fulfill({ json: { id, version: 1, state: "review", created_at: "2026-10-16T09:00:00Z", source: "SRC-1", title: row.title, changeset: { id: row.changeset, summary: "", status: "held", reviewed: false, trust: "untrusted", ops: [] } } });
+  });
+  for (const [width, height] of [[1000, 670], [1440, 900]] as const) {
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width, height });
+      if (scheme === "light" && width === 1000) await signIn(page);
+      const line = page.locator('[data-queue-line="intake_review"]');
+      await expect(line).toContainText("17 to answer from your inbox");
+      await line.getByRole("button", { name: "Look over", exact: true }).click();
+      const pane = page.locator(width === 1000 ? "[data-review-sheet]" : "[data-today-rail] aside");
+      await expect(pane.getByRole("heading", { name: "17 to answer from your inbox" })).toBeVisible();
+      await expect(pane.locator("[data-held-decision]")).toHaveCount(17);
+      await expect(pane.getByRole("button", { name: /^Add as a to-do: / })).toHaveCount(3);
+      const seen = await pane.evaluate((el) => {
+        const edge = el.getBoundingClientRect().right;
+        const rows = [...el.querySelectorAll<HTMLElement>("[data-held-decision]")];
+        return {
+          // Each starts with its question, and its answers are on the row.
+          questions: rows.filter((row) => row.firstElementChild!.matches("[data-held-question]") && row.firstElementChild!.textContent!.includes("?")).length,
+          answers: rows.filter((row) => row.querySelectorAll("button").length >= 2).length,
+          yes: rows.filter((row) => /^Yes: /.test(row.querySelector("[data-effect]")!.textContent!)).length,
+          tallest: Math.round(Math.max(...rows.map((row) => row.getBoundingClientRect().height))),
+          average: Math.round(rows.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0) / rows.length),
+          same: el.textContent!.split("Nothing changes until you answer").length - 1,
+          outside: el.querySelectorAll("[data-outside-note]").length,
+          wider: [...el.querySelectorAll<HTMLElement>("*")].filter((e) => e.getClientRects().length && !e.closest('[role="tooltip"], .sr') && e.getBoundingClientRect().right > edge + 1).length,
+          sideways: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+        };
+      });
+      console.log(`MEASURE S-2760 ${width} ${scheme} ${JSON.stringify(seen)}`);
+      expect(seen).toMatchObject({ answers: 17, questions: 17, yes: 17, same: 1, outside: 1, wider: 0, sideways: 0 });
+      // A row is short enough for several to be in view at once.
+      expect(seen.average).toBeLessThan(190);
+      const checked = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+      expect(checked.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(" | ")}`)).toEqual([]);
+      if (process.env.SHOT_DIR) {
+        await page.screenshot({ path: `${process.env.SHOT_DIR}/twenty-${width}-${scheme}.png` });
+        if (scheme === "light") {
+          await pane.getByRole("heading", { name: "Reply to the caterer about the vegetarian menu", exact: false }).scrollIntoViewIfNeeded();
+          await page.screenshot({ path: `${process.env.SHOT_DIR}/twenty-middle-${width}.png` });
+          await pane.getByRole("button", { name: "Add as a to-do: Ask the neighbors about the shared fence" }).scrollIntoViewIfNeeded();
+          await page.screenshot({ path: `${process.env.SHOT_DIR}/twenty-end-${width}.png` });
+        }
+      }
+      await page.keyboard.press("Escape");
+      await expect(pane.locator("[data-held-decision]")).toHaveCount(0);
+    }
+  }
+  // One of them is answered from its row, by the change it stands for.
+  await page.emulateMedia({ colorScheme: "light" });
+  let answered = "";
+  await page.route("**/api/changesets/*/ops/0/release", (route) => {
+    answered = route.request().url();
+    return route.fulfill({ json: { ok: "CS-50" } });
+  });
+  await page.locator('[data-queue-line="intake_review"]').getByRole("button", { name: "Look over", exact: true }).click();
+  await page.getByRole("region", { name: "Close 'Send the hall deposit'?" }).getByRole("button", { name: "Close it", exact: true }).click();
+  await expect.poll(() => answered).toContain("changesets/CS-50/ops/0/release");
+  // One thing opened by itself reads the same way under its question.
+  await serve(page, () => [{ ...mixed.items[1], group: "decide" }]);
+  for (const [width, height] of [[1000, 670], [1440, 900]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.reload();
+    const one = page.locator('[data-queue-line="held"]');
+    await expect(one).toBeVisible();
+    await one.getByText("Change the due date of 'Return the signed lease' to Fri, Oct 23?").click();
+    const decision = page.locator("[data-held-decision]");
+    await expect(decision).toContainText("Yes: Its due date changes from Tue, Oct 20 to Fri, Oct 23.");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/one-asked-${width}.png` });
+  }
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
 
 test.describe("A review happens on Today", () => {
   test("Look over opens the batch on Today and keeps the address, Dismiss takes the line away and adds none", async ({ page }) => {

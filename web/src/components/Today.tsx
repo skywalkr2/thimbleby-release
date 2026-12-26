@@ -1,6 +1,7 @@
 // The Today screen (design 7.7): what needs the person as a ranked queue, the line that has the cursor in the inspector
-// (from 1680px; from 1280px up to it a line's items open in the rail's column, below that under the line), and the rail:
-// the week and its goals, the schedule, what came in and how far setup is.
+// (from 1680px; from 1280px up to it a line's items open in the right column, below that under the line). From 1280px the schedule
+// and what came in stand under the list, and the right column holds the briefing, the week and its goals, and how far setup is;
+// under 1280px everything is one column in that order.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
@@ -29,10 +30,11 @@ import styles from "./Today.module.css";
 import { PageHeader } from "../ui/PageHeader";
 /** The width from which the inspector sits beside the queue (the layout's third column). */
 const INSPECTOR_FROM = "(min-width: 1680px)";
-/** The width from which the rail sits beside the queue. */
-const RAIL_BESIDE = "(min-width: 1100px)";
-/** The width from which a line's items open in the rail's column, so the queue holds still (below the inspector's width). */
-const RAIL_DETAIL = "(min-width: 1280px)";
+/** The width from which the right column sits beside the queue; below the inspector's width a line's items open in it, so the queue
+ * holds still. */
+const RAIL_BESIDE = "(min-width: 1280px)";
+/** The width under which the week has a line of its own under the date, being far down the page. */
+const WEEK_LINE = "(max-width: 1099.98px)";
 
 export function Today(props: {
   workspace: string;
@@ -57,13 +59,14 @@ export function Today(props: {
   }, []);
   const beside = useMediaQuery(INSPECTOR_FROM);
   const wideWindow = useMediaQuery(RAIL_BESIDE);
-  const roomForDetail = useMediaQuery(RAIL_DETAIL);
+  const weekLine = useMediaQuery(WEEK_LINE);
   const narrowLayout = useIsNarrow();
   const railBeside = wideWindow && !narrowLayout;
-  const inRail = railBeside && roomForDetail && !beside;
-  // Where the rail takes a line's items and the setup card, once drawn (null until then).
+  const inRail = railBeside && !beside;
+  // Where the right column takes a line's items and the setup card, and the middle the day's cards, once drawn (null until then).
   const [detailSlot, setDetailSlot] = useState<HTMLElement | null>(null);
   const [setupSlot, setSetupSlot] = useState<HTMLElement | null>(null);
+  const [daySlot, setDaySlot] = useState<HTMLElement | null>(null);
   const [sheetSlot, setSheetSlot] = useState<HTMLElement | null>(null);
   const [newSlot, setNewSlot] = useState<HTMLElement | null>(null);
   const filter = useSideFilter();
@@ -191,7 +194,7 @@ export function Today(props: {
               <span ref={setNewSlot} data-new-slot="" />
               {narrowLayout && <WhatWasDone />}
               <TodayNext />
-              {!wideWindow && <ThisWeekLine />}
+              {weekLine && <ThisWeekLine />}
             </>
           }
           filters={<AreaFilter />}
@@ -209,9 +212,10 @@ export function Today(props: {
         shortcuts={props.shortcuts}
         workspace={props.workspace}
         detailSlot={inRail ? detailSlot : sheet ? sheetSlot : undefined}
-        setupSlot={railBeside ? setupSlot : undefined}
+        setupSlot={setupSlot}
       />
       </ShownLine.Provider>
+      {railBeside && <div ref={setDaySlot} className={styles.daySlot} />}
       </div>
       {sheet && selected && <ReviewSheet rowKey={selected.key} setSlot={setSheetSlot} onClose={() => setSelected(null)} />}
       <TodayRail
@@ -222,7 +226,9 @@ export function Today(props: {
         queueEmpty={count === 0}
         detailRef={inRail ? setDetailSlot : undefined}
         detailOpen={inRail && selected !== null}
-        setupRef={railBeside ? setSetupSlot : undefined}
+        setupRef={setSetupSlot}
+        daySlot={railBeside ? daySlot : undefined}
+        queuePending={queue.isPending}
       />
     </div>
   );

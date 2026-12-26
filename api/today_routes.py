@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
 
+from api.own_clock import on_their_clock
 from api.schemas import (
     AcquisitionView,
     AgendaItemView,
@@ -130,7 +131,8 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
     def today_acquisition() -> AcquisitionView:
         """How far the reading of the person's sources has got, in messages: the one snapshot the header, the notice
         above Today and Came in all read. Older mail (history) is kept apart from mail arriving from now on."""
-        return AcquisitionView.model_validate(asdict(acquisition.current(store, cfg, worker.now())))
+        found = asdict(acquisition.current(store, cfg, worker.now()))
+        return AcquisitionView.model_validate(on_their_clock(found, zone(cfg)))
 
     @r.get("/today/priorities")
     def priorities() -> TopPrioritiesView:

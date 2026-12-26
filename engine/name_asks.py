@@ -13,6 +13,8 @@ A business is known by its name alone. Once the person said that a name is one, 
 the answer also settles every waiting question about that name, except where someone may be meant by it: someone on
 file, or whoever a title or a family word before it stands for.
 
+Someone added to the people on file answers the questions about their full name (`settled_by_adding`).
+
 Today's line, the question's own words about what it settles and the answer itself (`engine.applier.release`) all read
 the rule here, so what the person is told is what happens."""
 
@@ -223,6 +225,31 @@ def settled_with(view: Any, cfg: Any, people: People, question: str, *, business
         return asks
     group = next(g for g in one_each(cfg, people, [mine, *asks]) if any(a.question == question for a in g))
     return [a for a in asks if a in group]
+
+
+def settled_by_adding(view: Any, cfg: Any, people: People, person: str, changeset: str) -> list[NameAsk]:
+    """The open questions that a person now on file answers, oldest first: those about a first and a last name that is
+    theirs and nobody else's, on a side of theirs where both are known. One that already has somebody it could be is
+    still asked. In the change that added them (`changeset`) the name is the same person's on every side."""
+    record = view.get("person", person)
+    if record is None:
+        return []
+    names = {name_key(n) for n in [record.data["full_name"], *(record.data.get("aliases") or [])]}
+    on = sides.person_sides(view, cfg, record.data)
+    words = NameWords(cfg)
+    found = []
+    for ask in waiting(view, cfg):
+        if name_key(ask.name) not in names or not words.in_full(ask.name):
+            continue
+        meant = people.resolve(ask.name)
+        others = set(view.get("question", ask.question).data.get("options") or []) - {person}
+        if meant.status != "ok" or meant.person != person or others:
+            continue
+        side = side_of(view, cfg, ask.question)
+        if ask.changeset != changeset and on and side is not None and side not in on:
+            continue
+        found.append(ask)
+    return found
 
 
 def titles(view: Any, asks: Iterable[NameAsk]) -> list[str]:

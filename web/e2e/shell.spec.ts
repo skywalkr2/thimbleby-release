@@ -126,12 +126,12 @@ test.describe("the visual system", () => {
     await page.setViewportSize({ width: 1440, height: HEIGHT });
     await signIn(page, "styleguide");
     const theme = page.getByRole("radiogroup", { name: "Show the page in" });
-    await theme.getByRole("radio", { name: "Night" }).click();
+    await theme.getByRole("radio", { name: "Dark" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
     await expectNoViolations(page);
     await shoot(page, "styleguide-toggle-dark");
-    await theme.getByRole("radio", { name: "Day" }).click();
+    await theme.getByRole("radio", { name: "Light" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await expectNoViolations(page);
     // The toggle shows a theme without changing what this device remembers.
@@ -142,16 +142,31 @@ test.describe("the visual system", () => {
     await page.setViewportSize({ width: 1440, height: HEIGHT });
     await signIn(page);
     await page.getByRole("button", { name: /^Menu for / }).click();
-    await page.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name: "Night" }).click();
+    await page.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name: "Dark" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     // The choice acts at once and the menu stays open for the next one.
-    await page.getByRole("radiogroup", { name: "Spacing" }).getByRole("radio", { name: "Compact" }).click();
+    await page.getByRole("radiogroup", { name: "Row height" }).getByRole("radio", { name: "Compact" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-density", "compact");
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await expect(page.locator("html")).toHaveAttribute("data-density", "compact");
     await expectNoViolations(page);
     await shoot(page, "today-dark-compact-1440");
+  });
+
+  test("the user menu names every choice of the look whole, at 320px and on a wide window", async ({ page }) => {
+    await signIn(page);
+    for (const width of [320, 390, 1440]) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.getByRole("button", { name: /^Menu for / }).click();
+      const theme = page.getByRole("radiogroup", { name: "Theme" });
+      await expect(theme.getByRole("radio", { name: "Match the computer" })).toBeVisible();
+      const cut = await page.evaluate(() => Array.from(document.querySelectorAll('[role="radiogroup"] [role="radio"] span')).filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent));
+      expect(cut, `cut at ${width}px`).toEqual([]);
+      expect((await theme.boundingBox())!.width, `the control at ${width}px`).toBeLessThan(330);
+      await shoot(page, `user-menu-${width}`);
+      await page.keyboard.press("Escape");
+    }
   });
 
   test("the style guide has every shared component in every state", async ({ page }) => {
@@ -182,14 +197,15 @@ test.describe("the visual system", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(dialogOpener).toBeFocused();
-    // A toast sits at the bottom center of the window whatever the navigation does, in one line, with an icon.
+    // A toast sits at the bottom center of the page whatever the navigation does, in one line, with an icon.
     await page.getByRole("button", { name: "Show a toast" }).click();
     const notices = page.getByRole("region", { name: "Notifications" });
     const toast = notices.getByText("Marked as sent to Sample Person");
     await expect(toast).toBeVisible();
     const box = (await toast.boundingBox())!;
     const region = (await notices.boundingBox())!;
-    expect(Math.abs(region.x + region.width / 2 - 1440 / 2)).toBeLessThan(2);
+    const across = await page.evaluate(() => document.documentElement.getBoundingClientRect().width);
+    expect(Math.abs(region.x + region.width / 2 - across / 2)).toBeLessThan(2);
     expect(region.width).toBeGreaterThanOrEqual(360);
     expect(region.width).toBeLessThanOrEqual(420);
     expect(box.height).toBeLessThan(30);
@@ -898,7 +914,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
   test("Settings saves each change as it is made, with Changed and Reset, a toast with Undo, and no Save button", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await signIn(page, "settings/you");
-    const name = page.getByRole("textbox", { name: "Name at the top of the menu" });
+    const name = page.getByRole("textbox", { name: "Name in the menu behind your initials" });
     // Settings draws its section once the first read arrives, which the ready mark waits for.
     await expect(page.locator("[data-section-heading]")).toBeFocused();
     await expect(page.getByRole("button", { name: /^Save/ })).toHaveCount(0);
@@ -906,7 +922,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     await name.fill("Quay workspace one");
     await name.press("Enter");
     const toasts = page.getByRole("region", { name: "Notifications" });
-    await expect(toasts).toContainText(/Name at the top of the menu.*Quay workspace one/s, SAVED);
+    await expect(toasts).toContainText(/Name in the menu behind your initials.*Quay workspace one/s, SAVED);
     const row = page.locator(".setting", { has: name });
     await expect(row.getByText("Changed", { exact: true })).toBeVisible();
     await toasts.getByRole("button", { name: "Undo" }).first().click();
@@ -918,7 +934,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     // Reset puts it back to its default at once, and says so.
     await name.fill("Quay workspace two");
     await name.press("Enter");
-    await expect(toasts).toContainText(/Name at the top of the menu.*Quay workspace two/s, SAVED);
+    await expect(toasts).toContainText(/Name in the menu behind your initials.*Quay workspace two/s, SAVED);
     await row.getByRole("button", { name: /^Reset/ }).click();
     await expect(row.getByText("Changed", { exact: true })).toHaveCount(0, SAVED);
     await expectNoViolations(page);
@@ -927,7 +943,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
   test("an Undo says Undone. as soon as the change is undone, with the screens' reads still on their way, and the next change says so too", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await signIn(page, "settings/you");
-    const name = page.getByRole("textbox", { name: "Name at the top of the menu" });
+    const name = page.getByRole("textbox", { name: "Name in the menu behind your initials" });
     // Settings draws its section once the first read arrives, which the ready mark waits for.
     await expect(page.locator("[data-section-heading]")).toBeFocused();
     const before = await name.inputValue();
@@ -944,7 +960,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     });
     await name.fill("Quay workspace three");
     await name.press("Enter");
-    await expect(toasts).toContainText(/Name at the top of the menu.*Quay workspace three/s, SAVED);
+    await expect(toasts).toContainText(/Name in the menu behind your initials.*Quay workspace three/s, SAVED);
     held = true;
     await toasts.getByRole("button", { name: "Undo" }).first().click();
     // The change is undone on the server when its answer comes; what the screens read afterwards is not what "Undone." waits for.
@@ -957,7 +973,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     // The next change, straight after, says what it did: nothing replaces it or leaves it unsaid.
     await name.fill("Quay workspace four");
     await name.press("Enter");
-    await expect(toasts).toContainText(/Name at the top of the menu.*Quay workspace four/s, SAVED);
+    await expect(toasts).toContainText(/Name in the menu behind your initials.*Quay workspace four/s, SAVED);
     await toasts.getByRole("button", { name: "Undo" }).first().click();
     await expect(toasts).toContainText("Undone.", SAVED);
     await expect(name).toHaveValue(before, SAVED);

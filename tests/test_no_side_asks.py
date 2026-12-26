@@ -21,7 +21,7 @@ from tests import trust_fixture as shared
 from tests.test_question_sides import LINK, Screen
 from tests.test_side_needed import drafts, hand, lines, pick, run
 from tests.test_trust_boundaries import ops_in
-from tests.trust_fixture import TODAY, TOKENS
+from tests.trust_fixture import TODAY, TOKENS, make
 
 base, env, four = shared.base, shared.env, shared.four
 
@@ -315,6 +315,144 @@ def test_a_project_still_waits_for_its_side_when_the_note_names_none_another_or_
     said = " and ".join(side_name(four, s) for s in named)
     request, made = started(four, f"I'm running a new project, the Spring Exhibit. {said}")
     assert made["status"] == "held" and needs(four, request)["proposed"]
+
+
+# ---- a note that names a project already on one side ---------------------------------------------------------------
+
+
+BOOK = "Novel: The Lighthouse"
+
+
+def book(f, side: str, name: str = BOOK, **more) -> str:
+    return make(f.store, "project", name=name, parent=f.ids[side], **more)
+
+
+def noted(f, note: str, *ops: dict) -> tuple[str, list[dict]]:
+    request = hand(f, note)
+    change, _ = answers(f, request, says(*ops))
+    return request, change["ops"]
+
+
+def a_fact(quote: str, project: str) -> dict:
+    return {"op": "fact", "text": f"{quote}.", "project": project, "evidence": {"quote": quote}}
+
+
+@pytest.mark.parametrize("called", ["The Lighthouse", "the lighthouse", "Novel: The Lighthouse", "the beacon book"])
+def test_a_note_that_names_a_project_on_one_side_is_filed_there_and_asks_nothing(four, called):
+    project = book(four, "job", aliases=["the beacon book"])
+    said = f"{called} came out on October 1"
+    task = {"op": "action.add", "text": "Order two author copies", "owners": ["me"], "project": project}
+    request, (fact, todo) = noted(
+        four, f"{said}. Order two author copies.", a_fact(said, project), {**task, "evidence": {"quote": "Order two"}}
+    )
+    assert (fact["status"], todo["status"]) == ("applied", "applied"), (fact, todo)
+    assert not needs(four, request) and not lines(four)
+    (kept,) = [x for x in four.store.read().list("fact") if "came out" in x.data["text"]]
+    (made,) = [x for x in four.store.read().list("action") if "author copies" in x.data["text"]]
+    assert kept.data["project"] == made.data["project"] == project
+
+
+@pytest.mark.parametrize("why", ["not named", "two sides", "one name on two sides", "a side named beside it"])
+def test_a_note_still_asks_for_its_side_when_its_words_leave_a_doubt(four, why):
+    project = book(four, "job")
+    said = "It came out on October 1" if why == "not named" else "The Lighthouse came out on October 1"
+    more = ""
+    if why == "two sides":
+        book(four, "biza", "Harbor Fair")
+        more = " I told them at the Harbor Fair."
+    elif why == "one name on two sides":
+        book(four, "biza")
+    elif why == "a side named beside it":
+        more = f" {side_name(four, 'biza')} asked about it."
+    request, (fact,) = noted(four, f"{said}.{more}", a_fact(said, project))
+    assert fact["status"] == "held" and needs(four, request)["proposed"]
+
+
+def test_moving_a_project_under_one_the_note_names_still_asks_so_nothing_private_goes_to_the_job(four):
+    project, private = book(four, "job"), book(four, "biza", "Harbor Papers")
+    said = "The papers go under it"
+    step = {"op": "record.set", "kind": "project", "id": private, "field": "parent", "value": project}
+    request, (moved,) = noted(
+        four, f"The Lighthouse came out on October 1. {said}.", {**step, "evidence": {"quote": said}}
+    )
+    assert moved["status"] == "held" and needs(four, request)["proposed"]
+    assert four.store.read().get("project", private).data["parent"] == four.ids["biza"]
+
+
+@pytest.mark.parametrize("quote", ["Order two copies", "Order two author copies"])
+def test_work_on_the_side_a_note_named_reads_the_words_quoted_and_never_the_rest_of_the_note(four, quote):
+    from engine import side_words
+
+    project = book(four, "job")
+    step = {"op": "action.add", "text": "Order two copies", "owners": ["me"], "project": project}
+    note = f"The Lighthouse came out on October 1. {quote}. The biopsy result comes Monday."
+    _, (made,) = noted(four, note, {**step, "evidence": {"quote": quote}})
+    assert made["status"] == "applied"
+    todo = made["records"][0]["id"]
+    with side_words.shown_to(four.store, frozenset([four.ids["job"]])):
+        assert four.store.read().get("action", todo).data["text"] == quote
+
+
+BIOPSY = "my zebra biopsy result comes Monday"
+OUT = "The Lighthouse came out on October 1"
+
+
+@pytest.mark.parametrize("kind", ["action", "question"])
+@pytest.mark.parametrize(
+    "note",
+    [
+        f"{OUT}, order two copies, and {BIOPSY}",
+        f"{OUT}; order two copies; {BIOPSY}.",
+        f"{OUT} - order two copies - {BIOPSY}",
+        f"{OUT}, order two copies ({BIOPSY})",
+        f"{OUT}.Order two copies.{BIOPSY}.",
+        f"{OUT}. Order two copies. {BIOPSY}.",
+    ],
+)
+def test_the_rest_of_a_note_filed_without_asking_never_reaches_the_job_whatever_its_marks_or_a_later_edit(
+    four, note, kind
+):
+    """The words beside the ones quoted may be about another side, in the same sentence too; a detail the person writes
+    on the item later doesn't say which side the note was about."""
+    from engine import side_words
+    from engine.applier import apply_as_person
+
+    project, job = book(four, "job"), frozenset([four.ids["job"]])
+    if kind == "action":
+        quote = "Order two copies" if "Order" in note else "order two copies"
+        step = {"op": "action.add", "text": "Order two copies", "owners": ["me"], "project": project}
+        step["evidence"] = {"quote": quote}
+    else:
+        step = {"op": "question.add", "to": "me", "kind": "decision", "asks_about": "decision", "project": project}
+        step |= {"title": "How many copies?", "text": "Two or three?"}
+    _, (made,) = noted(four, note, step)
+    assert made["status"] == "applied", made
+    record = made["records"][0]["id"]
+
+    def shown() -> str:
+        with side_words.shown_to(four.store, job):
+            return str(four.store.read().get(kind, record).data)
+
+    assert "zebra" not in shown()
+    field = "notes" if kind == "action" else "text"
+    at = four.store.read().get(kind, record).version
+    of = {"kind": kind, "id": record}
+    edit = {"op": "record.edit", "record": of, "read_version": at, "fields": {field: "Hardback, please"}}
+    apply_as_person(four.store, four.cfg, [edit], "Edited")
+    assert "Hardback" in shown() and "zebra" not in shown()
+
+
+def test_the_first_line_of_a_document_of_their_own_filed_without_asking_never_stands_for_an_item(four):
+    from engine import side_words
+
+    project = book(four, "job")
+    asks = {"op": "question.add", "to": "me", "kind": "decision", "asks_about": "decision", "project": project}
+    request = hand(four, "", pasted=f"{BIOPSY.capitalize()}\n{OUT}.\nHow many copies do we want?", own=True)
+    change, _ = answers(four, request, says({**asks, "title": "How many copies?", "text": "Two or three?"}))
+    (made,) = change["ops"]
+    assert made["status"] == "applied", made
+    with side_words.shown_to(four.store, frozenset([four.ids["job"]])):
+        assert "zebra" not in str(four.store.read().get("question", made["records"][0]["id"]).data)
 
 
 def test_a_project_done_for_the_employer_never_gives_it_the_projects_name(four):

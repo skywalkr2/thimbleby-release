@@ -4,6 +4,9 @@
 
 * { box-sizing: border-box; }
 html, body { background: var(--canvas); color: var(--text); margin: 0; }
+/* Where scroll bars are always drawn, the page's keeps its room when there is nothing to scroll, so a group opened in a list moves
+   nothing sideways. Not in a narrow window, where a sheet takes the screen from edge to edge. */
+@media (min-width: 768px) { html { scrollbar-gutter: stable; } }
 /* While toasts show, a row the cursor reaches scrolls clear of their stack (WCAG 2.4.11); the stack's height is set by the toasts. */
 html[data-toasts] { scroll-padding-bottom: calc(var(--toast-h, 0px) + var(--space-6)); }
 html[data-toasts][data-narrow] { scroll-padding-bottom: calc(var(--toast-h, 0px) + var(--bottombar-h) + var(--space-6)); }
@@ -220,7 +223,7 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .inline-field input { flex: 1 1 240px; width: auto; min-width: 0; max-width: var(--field-max); }
 .hint.block { display: block; }
 /* Since yesterday: the days run in a reading width, so a row's words and its action are never far apart on a wide window. */
-.since-days { display: grid; gap: var(--space-4); max-width: 56rem; }
+.since-days { display: grid; gap: var(--space-4); }
 /* A summary line made of parts: each part wraps whole, so a wrap never leaves a separator at a line's end or start. */
 .hint.summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-4); }
 .hint.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }

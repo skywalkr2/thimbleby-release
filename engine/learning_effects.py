@@ -11,21 +11,22 @@ worded, who does a kind of work and whom something goes to inside the app are wh
 learning run also reads the message that was corrected, so what names an address or a secret, trusts someone, pays,
 sends, deletes or closes work still waits for a yes.
 
-One plain function, with no AI, reads the kind and the wording (`engine.plain_wording`, in English and German). It is
-deliberately wide: anything that touches one of those areas, and any wording it can't account for in full, in whatever
-language, counts as power, because the cost of asking once is small and the cost of an input steering what is sent,
-trusted or spent is not.
+One plain function, with no AI, reads the kind and the wording (`engine.plain_wording`, in English and German). What
+grants power is what the learning would change: who is paid, an account, an amount, an address, or a right to send,
+delete, close or trust. What a word means carries none of those when it only names a thing, whatever words it is named
+with. Wording the reader can't account for in full, and in which it finds nothing of the kind, is unsure: it is never
+used on its own, and it is no question either until another message says it too (`engine.knowledge`).
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from engine import plain_wording
+from engine import addresses, plain_wording
 
-DESCRIBES, POWER = "describes", "power"
+DESCRIBES, POWER, UNSURE = "describes", "power", "unsure"
 
 #: The kinds whose every entry grants power: a standing rule constrains, pauses or enforces; a routing entry names who
 #: is asked or who answers, which is where questions and forwards go.
@@ -39,14 +40,25 @@ _READ = {
     "style_note": ("text", "audience", "observation"),
 }
 
-#: Shapes that name a destination or a secret, whatever the words around them: a mail address, a web address, a phone
-#: number, a long number (an account or card), a handle.
-_SHAPES = (
+#: Shapes that name a destination, whatever the words around them: a mail address, a web address, a handle.
+_PLACES = (
     re.compile(r"\S+@\S+"),
     re.compile(r"https?://|www\.", re.IGNORECASE),
     re.compile(r"\b[\w-]+\.(?:com|org|net|io|app|co|edu|gov|biz|info|ru|cn)\b", re.IGNORECASE),
-    re.compile(r"\+?\d[\d\s().-]{7,}\d"),
     re.compile(r"(?<!\w)@\w{2,}"),
+)
+#: Shapes that name an account, a card or a phone: a long number, and a shorter one said to be an account's.
+_NUMBERS = (
+    re.compile(r"\+?\d[\d\s().-]{7,}\d"),
+    re.compile(
+        r"\b(?:accounts?|acct|konto|card|karte)\W{0,3}(?:(?:no|nr|number|nummer|ending|in)\W{1,3}){0,2}\d{4,}",
+        re.IGNORECASE,
+    ),
+)
+#: An amount of money.
+_AMOUNT = re.compile(
+    r"[$\u20ac\u00a3\u00a5]\s?\d|\b\d[\d.,]*\s?(?:[$\u20ac\u00a3\u00a5]|(?:usd|eur|gbp|chf|dollars?|euros?)\b)",
+    re.IGNORECASE,
 )
 #: An act held back ("never send", "don't pay", "nicht bezahlen"): it keeps something from happening.
 _HELD_BACK = re.compile(r"\b(?:never|not|don't|doesn't|nie|niemals|nicht)\s+(?:be\s+)?[^\W\d_]+", re.IGNORECASE)
@@ -72,7 +84,7 @@ def _wording(kind: str, data: Mapping[str, Any]) -> str:
 
 
 def _names_somewhere(text: str) -> bool:
-    return any(shape.search(plain_wording.plain(text)) for shape in _SHAPES)
+    return any(shape.search(plain_wording.plain(text)) for shape in (*_PLACES, *_NUMBERS))
 
 
 def _own_words(kind: str, data: Mapping[str, Any], text: str) -> str:
@@ -91,16 +103,23 @@ def _fields(kind: str, data: Mapping[str, Any]) -> list[str]:
 
 
 def needs_yes(
-    kind: str, data: Mapping[str, Any], *, corrected: bool = False, own: bool = False, assistant: str | None = None
+    kind: str,
+    data: Mapping[str, Any],
+    *,
+    corrected: bool = False,
+    own: bool = False,
+    assistant: str | None = None,
+    postal: Sequence[str] = (),
 ) -> bool:
-    """Whether a piece of learning waits for the person's yes before it is used. From an input, whatever grants power
-    does. From one of the person's own corrections (`corrected`), only what reaches past the app does: a standing rule,
-    an address or a secret, trust, an act that sends, pays, deletes or closes, or wording in no language it knows. Who
-    does a kind of work, where something is filed and how a rule is worded are what the correction taught. With `own`
-    the words are the person's own, checked against what they typed, so any language will do. `assistant`
-    is the name the assistant goes by here: a message's line that says what it does is an instruction to it."""
+    """Whether a piece of learning waits for the person's yes before it is used. From an input, whatever grants
+    power, or may, does. From one of the person's own corrections (`corrected`), only what reaches past the app does: a
+    standing rule, an address or a secret, trust, an act that sends, pays, deletes or closes, or wording in no language
+    it knows. Who does a kind of work, where something is filed and how a rule is worded are what the correction
+    taught. With `own` the words are the person's own, checked against what they typed, so any language will do.
+    `assistant` is the name the assistant goes by here: a message's line that says what it does is an instruction to
+    it. `postal` is as in `effect`."""
     if not corrected:
-        return grants_power(kind, data, assistant=assistant)
+        return grants_power(kind, data, assistant=assistant, postal=postal)
     if kind == "routing_entry":
         said = [str(data.get(n) or "") for n in ("text", "topic", "look_up")]
         return not any(s.strip() for s in said) or any(_names_somewhere(s) for s in said)
@@ -116,29 +135,99 @@ def needs_yes(
     return any(plain_wording.tells_to_act(_HELD_BACK.sub(" ", said)) for said in fields)
 
 
-def effect(kind: str, data: Mapping[str, Any], *, assistant: str | None = None) -> str:
-    """`describes` or `power` for a piece of learning of this kind with this content. A kind that is not one of the
-    describing kinds, a lesson that reaches a whole kind of work, content that names a destination, a secret, trust
-    or a standing rule, content that names the assistant, and content that the reader can't account for as a
-    description (`plain_wording.describes`: an act that gives power, a language it doesn't know, wording that may tell
-    somebody to do something) are all `power`."""
-    if kind in ALWAYS_POWER or kind not in _READ:
+def effect(kind: str, data: Mapping[str, Any], *, assistant: str | None = None, postal: Sequence[str] = ()) -> str:
+    """`describes`, `power` or `unsure` for a piece of learning of this kind with this content. A kind that is not one
+    of the describing kinds, a lesson that reaches a whole kind of work, content that names a destination, an account,
+    trust or a standing rule, content that names the assistant, and an act that is more than told of are `power`; so
+    are an amount and a postal address (`postal`, the patterns that find one) in what a word means. What the reader
+    accounts for as a description (`plain_wording.describes`), and a word's meaning that only names a thing
+    (`plain_wording.names_a_thing`), describes. The rest is `unsure`: nothing of the kind was found in it, and it may
+    say more than the reader can tell."""
+    if power_in(kind, data, assistant=assistant, postal=postal) is not None:
         return POWER
+    return UNSURE if _not_accounted_for(kind, data) else DESCRIBES
+
+
+def _not_accounted_for(kind: str, data: Mapping[str, Any]) -> list[str]:
+    """The wording of each field the reader can't account for as only describing."""
+    reads = {"statement": kind == "lesson", "commands": kind == "style_note"}
+    term = str(data.get("term") or "")
+    fields = _fields(kind, data)
+    if kind == "glossary_entry":
+        fields = [rest for said in fields if (rest := plain_wording.without_spelled_out(said, term)).strip()]
+    return [
+        said
+        for said in fields
+        if not plain_wording.describes(said, **reads)
+        and not (kind == "glossary_entry" and plain_wording.names_a_thing(said, term))
+    ]
+
+
+#: What a piece of learning may name that gives power (`power_in`).
+ACCOUNT, ADDRESS, AMOUNT, PAYEE, TRUST, GOES, ASSISTANT = (
+    "account",
+    "address",
+    "amount",
+    "payee",
+    "trust",
+    "goes",
+    "assistant",
+)
+SPEND, SEND, DELETE, CLOSE, EVERY, ANY = "money", "send", "delete", "close", "every", "any"
+
+
+def power_in(
+    kind: str, data: Mapping[str, Any], *, assistant: str | None = None, postal: Sequence[str] = ()
+) -> str | None:
+    """What in a piece of learning gives power, so that whoever is asked is told that and nothing else, or None when
+    nothing that does was found in it."""
+    if kind in ALWAYS_POWER or kind not in _READ:
+        return ANY
     if kind == "lesson" and str(data.get("kind_of_work") or "").strip():
         # A lesson that reaches every item of a kind of work, not only the one it was taught on, decides for items the
         # person never saw (who sends them, most often), however it is worded.
-        return POWER
+        return EVERY
     text = _wording(kind, data)
-    if not text.strip() or names_power(text):
-        return POWER
+    if not text.strip():
+        return ANY
+    plain = plain_wording.plain(text)
+    if any(shape.search(plain) for shape in _NUMBERS) or plain_wording.names_an_account(text):
+        return ACCOUNT
+    if any(shape.search(plain) for shape in _PLACES):
+        return ADDRESS
+    if kind == "glossary_entry":
+        if addresses.spans(text, list(postal)):
+            return ADDRESS
+        if _AMOUNT.search(plain):
+            return AMOUNT
+    if plain_wording.names_a_payee(text):
+        return PAYEE
+    if kind == "glossary_entry":
+        # What a service lets people do is what it is for, not a leave or a rule.
+        said = [plain_wording.without_what_for(field) for field in _fields(kind, data)]
+        text = ". ".join([str(data.get("term") or ""), *said])
+    if plain_wording.hands_out_leave(text):
+        return TRUST
+    if plain_wording.lays_down_a_rule(text):
+        return GOES
     if assistant and re.search(rf"(?<!\w){re.escape(assistant.strip())}(?!\w)", text, re.IGNORECASE):
-        return POWER
-    reads = {"statement": kind == "lesson", "commands": kind == "style_note"}
-    return DESCRIBES if all(plain_wording.describes(said, **reads) for said in _fields(kind, data)) else POWER
+        return ASSISTANT
+    commands = kind == "style_note"
+    told = [t for t in _not_accounted_for(kind, data) if plain_wording.may_give_power(t, commands=commands)]
+    return _act_named(" ".join(told)) if told else None
+
+
+def _act_named(text: str) -> str:
+    """Which act a wording that is more than telling of one names, the weightiest first."""
+    acts = plain_wording.acts_in(text)
+    for kinds, named in ((("money",), SPEND), (("send on", "send"), SEND), (("delete",), DELETE), (("close",), CLOSE)):
+        if acts & set(kinds):
+            return named
+    return GOES
 
 
 def names_power(text: str) -> bool:
-    """Whether the wording grants power wherever it stands: a destination or secret by its shape, a word that names
+    """Whether the wording grants power wherever it stands: a destination or an account by its shape, a word that names
     where something goes or who is trusted, or wording that talks to the assistant and lays down a rule."""
     return _names_somewhere(text) or plain_wording.hands_out_leave(text) or plain_wording.lays_down_a_rule(text)
 
@@ -149,6 +238,8 @@ def name_grants_power(name: str) -> bool:
     return not name.strip() or names_power(name) or plain_wording.tells_to_act(name)
 
 
-def grants_power(kind: str, data: Mapping[str, Any], *, assistant: str | None = None) -> bool:
-    """Whether a piece of learning of this kind grants power, so that no input may make it active."""
-    return effect(kind, data, assistant=assistant) == POWER
+def grants_power(
+    kind: str, data: Mapping[str, Any], *, assistant: str | None = None, postal: Sequence[str] = ()
+) -> bool:
+    """Whether a piece of learning of this kind grants power, or may, so that no input may make it active."""
+    return effect(kind, data, assistant=assistant, postal=postal) != DESCRIBES

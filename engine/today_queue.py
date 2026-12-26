@@ -1107,7 +1107,7 @@ def _lines_of_everything(
         # What the applier refused is listed too, as a row that says it was not recorded, so a count of refused things
         # always has the things beside it.
         for outcome in cs.get("ops") or []:
-            if outcome.get("status") != "refused" or review_batches.look_word(outcome) != "refused":
+            if outcome.get("status") != "refused" or _look_word(cs, outcome, req.data.get("origin")) != "refused":
                 continue
             found.append(
                 Line(
@@ -2500,7 +2500,7 @@ def _lines_of_everything(
         if cs.get("reviewed"):
             continue
         waiting = asked.get(d["changeset"], {})
-        outcome, shown = _outcome_of(cs, set(waiting), reader)
+        outcome, shown = _outcome_of(cs, d.get("origin"), set(waiting), reader)
         # What an earlier try at this request left waiting for a look stays in this line, once: a redo that was told to
         # change one item keeps the batch the person was looking at, whatever the new answer repeated or left out.
         from engine.dispatcher import earlier_attempts
@@ -2524,7 +2524,7 @@ def _lines_of_everything(
                 or earlier_cs.get("reviewed")
             ):
                 continue
-            _, kept = _outcome_of(earlier_cs, set(asked.get(earlier_cs_id, {})), reader)
+            _, kept = _outcome_of(earlier_cs, earlier.data.get("origin"), set(asked.get(earlier_cs_id, {})), reader)
             kept = [
                 o
                 for o in kept
@@ -2613,12 +2613,12 @@ def _lines_of_everything(
             )
         )
 
-    # Review: what a newly added source's intake found, as one line for the source once all of its work is finished. A
-    # request that redoes one the person sent back (it carries `previous`) joins the line when it is done and never
-    # holds it back.
+    # Review: what a newly added source's intake found, as one line for the source. While more of the source waits to be
+    # read it holds only what needs the person's yes, which never leaves without them; what was done or refused joins
+    # once all of its work is finished. A request that redoes one the person sent back (it carries `previous`) joins the
+    # line when it is done and never holds it back.
     for source_id, found in sorted(intake_unseen.items()):
-        if any(source_intake.unfinished(r.data) for r in found if not r.data.get("previous")):
-            continue
+        still_reading = any(source_intake.unfinished(r.data) for r in found if not r.data.get("previous"))
         total: dict[str, int] = {}
         items = 0
         rows: list[Line] = []
@@ -2630,8 +2630,9 @@ def _lines_of_everything(
             if not cs or req.data.get("set_aside") or req.data.get("folded_into"):
                 continue
             # What is asked on a line of its own under Decide (a name to place) is not listed in the look-over again.
-            outcome, shown = _outcome_of(cs, set(asked.get(req.data["changeset"], {})), reader)
-            if cs.get("reviewed"):
+            outcome, shown = _outcome_of(cs, req.data.get("origin"), set(asked.get(req.data["changeset"], {})), reader)
+            only_held = bool(cs.get("reviewed")) or still_reading
+            if only_held:
                 # Reviewed work has nothing more to look at but what still waits for the person's yes.
                 outcome = {"held": outcome["held"]} if outcome.get("held") else {}
                 shown = [o for o in shown if o.get("status") == "held"]
@@ -2643,6 +2644,8 @@ def _lines_of_everything(
             for word, n in outcome.items():
                 total[word] = total.get(word, 0) + n
             made = batch_items(req, req.data["changeset"], cs, shown)
+            if only_held:
+                made = [row for row in made if row.kind == "held"]
             # An item an earlier attempt of this request left that this one made again is listed once, as the later one.
             from engine.dispatcher import earlier_attempts
 
@@ -2654,7 +2657,7 @@ def _lines_of_everything(
                     ]
             rows_of[req.id] = made
             cuts[req.id] = min((o["index"] for o in cs.get("ops", []) if o.get("status") == "undone"), default=0)
-            if review_batches.dismissable(cs):
+            if not still_reading and review_batches.dismissable(cs):
                 to_dismiss.append(req.data["changeset"])
         # A request that redoes one the person sent back stands where the items sent back were, among the rows kept.
         for req_id in list(rows_of):
@@ -3478,8 +3481,12 @@ def _comes_with_another(outcome: dict[str, Any], outcomes: list[dict[str, Any]])
     return first is not None and any(o.get("index") == first and o.get("status") == "held" for o in outcomes)
 
 
+def _look_word(cs: dict[str, Any], outcome: dict[str, Any], origin: str | None) -> str | None:
+    return review_batches.look_word(outcome, outside=review_batches.from_someone(cs, origin))
+
+
 def _outcome_of(
-    cs: dict[str, Any], leave_out: set[int] | frozenset[int] = frozenset(), view: Any = None
+    cs: dict[str, Any], origin: str | None, leave_out: set[int] | frozenset[int] = frozenset(), view: Any = None
 ) -> tuple[dict[str, int], list[dict[str, Any]]]:
     """What in a changeset needs a look (`engine/review_batches.py`), counted by the word the screen uses: a held or a
     refused op is counted as such and under that word alone, so the words add up to the rows. Also the ops that are
@@ -3489,7 +3496,7 @@ def _outcome_of(
     outcome: dict[str, int] = {}
     shown: list[dict[str, Any]] = []
     for o in cs.get("ops", []):
-        word = review_batches.look_word(o)
+        word = _look_word(cs, o, origin)
         if o.get("index") in leave_out or word is None or _comes_with_another(o, cs.get("ops", [])):
             continue
         outcome[word] = outcome.get(word, 0) + 1

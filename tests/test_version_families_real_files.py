@@ -416,14 +416,15 @@ def test_two_weeks_of_draft_minutes_and_a_final_one_are_each_read_and_so_is_a_li
     assert not any("replaces" in text or "it wins" in text for text in said)
     (final,) = [text for text in said if "New in Shared: Minutes 2026-01-26 FINAL.md" in text]
     assert final.startswith(
+        "New in Shared: Minutes 2026-01-26 FINAL.md\n"
         "Earlier files, Minutes 2026-01-19 DRAFT.md and Minutes 2026-01-12 DRAFT.md, may be drafts of this one, or "
-        "documents of their own, as weekly minutes are. Judge by what each says.\n\nNew in Shared: "
+        "documents of their own, as weekly minutes are. Judge by what each says.\n\n"
     )
     later = (
         "A later file, Minutes 2026-01-26 FINAL.md, is marked as finished. This one may be a draft of it, or a "
         "document of its own, as weekly minutes are. Judge by what each says.\n\n"
     )
-    assert f"{later}Changed in Shared: Minutes 2026-01-19 DRAFT.md" in said[-1] and "one more line" in said[-1]
+    assert f"Changed in Shared: Minutes 2026-01-19 DRAFT.md\n{later}" in said[-1] and "one more line" in said[-1]
     assert version_questions(store) == []
 
 
@@ -454,8 +455,9 @@ def test_one_earlier_draft_is_named_alone_and_files_of_one_date_or_with_numbers_
     put(root, "Offer FINAL 2026-11-05.md", b"Another price", 3)
     (final,) = read(ws, store, 1).new
     assert words_of(ws, store, final).startswith(
+        "New in Shared: Offer FINAL 2026-11-05.md\n"
         "An earlier file, Offer DRAFT 2026-11-01.md, may be a draft of this one, or a document of its own, as weekly "
-        "minutes are. Judge by what each says.\n\nNew in Shared: "
+        "minutes are. Judge by what each says.\n\n"
     )
     put(root, "Lease v1 DRAFT.md", b"First terms", 4)
     put(root, "Lease v2 FINAL.md", b"Second terms", 5)

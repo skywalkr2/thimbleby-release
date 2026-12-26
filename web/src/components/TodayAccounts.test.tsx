@@ -162,7 +162,7 @@ test("under All every message that came in shows", async () => {
 test("a thread held by two mailboxes is one row, naming the other mailbox that holds it", async () => {
   show([], [mail("m1", "Joint lease renewal", "mail-a", { also_in: ["mail-b"] }), mail("m2", "Something else", "mail-c")]);
   const card = (await screen.findByRole("region", { name: /Came in/ })) as HTMLElement;
-  const rows = within(card).getAllByRole("listitem");
+  const rows = await within(card).findAllByRole("listitem");
   expect(within(card).getAllByText("Joint lease renewal")).toHaveLength(1);
   const shared = rows.find((r) => r.textContent?.includes("Joint lease renewal"))!;
   expect(shared).toHaveTextContent("Inbox, alex@example.com");

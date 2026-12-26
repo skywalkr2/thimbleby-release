@@ -2,8 +2,6 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { fakeApi, Refuse, renderApp, type Routes, wholeText } from "../test-utils";
 import en from "../wording/en.json";
 import { BannerSlot } from "../ui/BannerSlot";
@@ -920,11 +918,6 @@ test("Take a closer look while Today waits for Start says it waits until the per
   await user.click(within(files).getByRole("button", { name: "Take a closer look at Plan a" }));
   expect(await screen.findByText("Handed in. It waits until you choose Start on Today.")).toBeInTheDocument();
   expect(screen.queryByText(/is on it/)).toBeNull();
-});
-
-test("the rows keep a reading width, so a row's words and its action stay close on a wide window", () => {
-  const css = readFileSync(join(__dirname, "Handled.module.css"), "utf8");
-  expect(css).toMatch(/\.groups \{[^}]*max-width: 56rem/);
 });
 
 test("Show the message on a message with no words beyond its header lines says it has no text", async () => {

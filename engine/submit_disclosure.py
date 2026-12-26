@@ -73,16 +73,6 @@ def _level(store: Any, task: str, record: tuple[str, str] | None, sensitivity: s
     )
 
 
-def _price_known(cfg: Any, store: Any, catalogs: Any, provider: str, model_key: str, model_id: str) -> bool:
-    """Whether the model has a price: the person's own in `ai.prices`, else the service's list from the kept catalog,
-    which is only read here."""
-    price = pricing.own_price(cfg, provider, model_key)
-    if price is not None:
-        return price.input_per_million is not None and price.output_per_million is not None
-    info = catalogs.model(provider, model_id, lambda: {})
-    return info is not None and info.input_per_million is not None and info.output_per_million is not None
-
-
 def disclose(
     store: Any,
     cfg: Any,
@@ -144,8 +134,10 @@ def disclose(
     if first is not None:
         account = first.provider
         path = of_account(cfg.ai.providers[first.provider]).path
-        known = _price_known(cfg, store, catalogs, first.provider, first.model_key, first.model_id)
-        state = pricing.state_of(cfg, first.provider, 0.0 if known else None)
+        # The kept catalog is only read here: nothing is fetched to say a price.
+        listed = catalogs.model(first.provider, first.model_id, lambda: {})
+        rates = pricing.rates_of(cfg, first.provider, first.model_key, first.model_id, listed)
+        state = pricing.state_of(cfg, first.provider, rates.input if rates.known else None)
         go = pricing.go_needed(cfg, state)
     return Disclosure(
         kind=kind,

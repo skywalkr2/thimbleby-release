@@ -26,4 +26,4 @@ them out):
   facts you were given, add the fact with "supersedes" set to the older fact's id. Without an older fact there, leave
   "supersedes" out.
 - Propose only what the input itself shows. A passing mention is not a term to record, and a name that is in the people
-  directory or the projects list is not a glossary term.
+  directory or the projects list, or that everybody knows (a big parcel carrier, a country), is not a glossary term.

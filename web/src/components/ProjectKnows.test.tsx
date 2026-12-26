@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { monthDay } from "../lib/dates";
 import { Refuse, fakeApi, renderApp, type Routes } from "../test-utils";
+import { onHandInRequest, type HandInAbout } from "../lib/open-hand-in";
 import { ProjectKnows } from "./ProjectKnows";
 
 // What the assistant knows about a project (design 7.18), on its page: where its inputs come from and the last of each,
@@ -349,4 +350,26 @@ test("an account whose name is only a host and a port is named as the person kno
   const line = (await screen.findByText("Who reads it:", { exact: false })).closest("p")!;
   await waitFor(() => expect(line).toHaveTextContent("Read by Local model, which runs on this computer"));
   expect(line.textContent).not.toMatch(/127\.0\.0\.1/);
+});
+
+// A project nobody has told anything about says how to (S-2734): words or a file, each opening Hand in on this project.
+test("a project with nothing told yet offers to write or paste something and to add a file, each for that project", async () => {
+  const user = userEvent.setup();
+  const asked: (HandInAbout | null)[] = [];
+  const stop = onHandInRequest((about) => asked.push(about));
+  // What the whole workspace knows is listed here too, and is nothing told about this project.
+  show(knows({ routing: FULL.routing }));
+  await user.click(await screen.findByRole("button", { name: "Write or paste something" }));
+  expect(asked).toEqual([{ project: "PRJ-1", name: "Harbor" }]);
+  const file = new File(["The berth is 40 m."], "berth.txt", { type: "text/plain" });
+  await user.upload(screen.getByLabelText("Add a file", { selector: "input" }), file);
+  expect(asked[1]).toEqual({ project: "PRJ-1", name: "Harbor", files: [file] });
+  stop();
+});
+
+test("a project with a source or a fact doesn't offer them again", async () => {
+  show(FULL);
+  await section("Sources");
+  expect(screen.queryByRole("button", { name: "Write or paste something" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add a file" })).toBeNull();
 });

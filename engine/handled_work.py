@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from engine import change_rows, knowledge, redo, reversal, sides, source_intake
+from engine import change_account, change_rows, knowledge, redo, reversal, sides, source_intake
 from engine.handled import _expired, _stamp, kept_since, read_part_line
 from engine.storage import StoreError, WriteContext
 
@@ -58,7 +58,7 @@ def _title(source: Any | None, changeset: dict[str, Any] | None) -> str:
     topic = " ".join(str((changeset or {}).get("topic") or "").split())
     if source is not None and source.data.get("title"):
         return str(source.data["title"])
-    return topic or " ".join(str((changeset or {}).get("summary") or "").split())
+    return topic or change_account.title(changeset or {})
 
 
 def _ended(view: Any, outcome: Mapping[str, Any], ref: Mapping[str, Any] | None) -> tuple[Ended | None, str | None]:
@@ -153,9 +153,9 @@ def standing(changeset: Mapping[str, Any]) -> Standing:
 
 
 def sentence(cfg: Any, request: Mapping[str, Any], changeset: Mapping[str, Any]) -> str:
-    """What was taken care of, in one sentence: the change's summary, then the line that says the rest of the input
-    wasn't read when only its first part was."""
-    said = " ".join(str(changeset.get("summary") or "").split())
+    """What was taken care of, in words: the change's account (`change_account`), then the line that says the rest of
+    the input wasn't read when only its first part was."""
+    said = " ".join(change_account.account(cfg, changeset).split())
     return " ".join(part for part in (said, read_part_line(cfg, request)) if part)
 
 

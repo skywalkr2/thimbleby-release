@@ -23,6 +23,8 @@ export function clearSignInParams(): void {
   url.searchParams.delete("address");
   url.searchParams.delete("expected");
   url.searchParams.delete("again");
+  url.searchParams.delete("acting");
+  url.searchParams.delete("lacks");
   const query = url.searchParams.toString();
   window.history.replaceState(window.history.state, "", `${url.pathname}${query ? `?${query}` : ""}${url.hash}`);
 }
@@ -86,6 +88,9 @@ export function useSignInReturn(): HandedBack | null {
     const address = cut(params.get("address") ?? "", MAX_DETAIL);
     const expected = cut(params.get("expected") ?? "", MAX_DETAIL);
     const again = cut(params.get("again") ?? "", MAX_DETAIL);
+    const choice = params.get("acting");
+    const acting = choice === "on" || choice === "off" || choice === "as_before" ? choice : undefined;
+    const lacks = (params.get("lacks") ?? "").split(/\s+/).filter(Boolean);
     // The address is cleaned first, so a second run of this effect (or a reload) finds nothing to announce. Then the
     // screen the sign-in was started from opens again.
     clearSignInParams();
@@ -93,7 +98,7 @@ export function useSignInReturn(): HandedBack | null {
     if (from && !window.location.hash) window.location.hash = from;
     if (!OUTCOMES.has(outcome)) return;
     // A window the app opened for the sign-in tells the screen that waits for it, then closes itself.
-    announceSignIn({ outcome, name, error, detail, address, expected, again });
+    announceSignIn({ outcome, name, error, detail, address, expected, again, acting, lacks });
     // Only a window the app opened can close itself; any other stays and says so below.
     if (window.opener) {
       try {

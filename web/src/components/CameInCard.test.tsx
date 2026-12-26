@@ -2,9 +2,9 @@
 // read; a source that couldn't be checked is named with why and when it is tried again or was last read (S-0930).
 import "@testing-library/jest-dom/vitest";
 import { cleanup, screen } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { S } from "../lib/api";
-import { wallWhen } from "../lib/dates";
+import { setClockZone, wallWhen } from "../lib/dates";
 import { renderApp } from "../test-utils";
 import { useWords } from "../lib/wording";
 import { LastCheckLine, checkedText } from "./CameInCard";
@@ -73,6 +73,19 @@ test("when every source was read, the check says Nothing new as before", () => {
   );
   expect(screen.getByTestId("toast")).toHaveTextContent(/^Nothing new$/);
   expect(document.querySelector("[data-last-check]")).toHaveTextContent(/^Checked .*: Nothing new\.$/);
+});
+
+test("a check in the evening says the evening's time in the person's own zone, on a computer in another one (S-2744)", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-26T03:00:00Z"));
+  setClockZone("America/New_York");
+  try {
+    renderApp(<LastCheckLine check={{ ...kept, read: 2, at: "2026-12-26T02:37:00Z" } as S["LastCheckView"]} stillReading={false} />);
+    expect(document.querySelector("[data-last-check]")).toHaveTextContent(/^Checked 0?9:37 PM: Nothing new\.$/);
+  } finally {
+    setClockZone(undefined);
+    vi.useRealTimers();
+  }
 });
 
 test("an offline or failed source with no retry time says when it was last read, and a never-read one says nothing about it", () => {

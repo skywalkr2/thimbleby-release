@@ -1,8 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { S } from "../lib/api";
 import { Refuse, besidePane, fakeApi, renderApp, type Routes } from "../test-utils";
 import { SinceYesterday } from "./SinceYesterday";
@@ -463,13 +461,11 @@ test("a day shows its first rows and Show more adds the next page", async () => 
   expect(document.querySelectorAll("[data-since-entry]")).toHaveLength(7);
 });
 
-test("each kind of act has its own glyph, and the days keep a reading width", async () => {
+test("each kind of act has its own glyph", async () => {
   const kinds = (["added", "closed", "moved", "news"] as const).map((act, n) => entry({ ref: `k${n}`, act, seen: true }));
   fakeApi({ "GET since-yesterday": () => listBody(kinds) });
   renderApp(<SinceYesterday onOpenRecord={vi.fn()} />);
   await screen.findByRole("group", { name: "What changed since yesterday" });
   const glyphs = Array.from(document.querySelectorAll("[data-since-entry] [data-row-lead] svg")).map((svg) => svg.innerHTML);
   expect(new Set(glyphs).size).toBe(4);
-  const css = readFileSync(join(__dirname, "..", "styles.css"), "utf8");
-  expect(css).toMatch(/\.since-days \{[^}]*max-width: 56rem/);
 });

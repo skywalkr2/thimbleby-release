@@ -16,8 +16,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from engine.cleaning import QUOTED_MARK
-from engine.reply_lines import _body_of, leading_headers
-from engine.reply_split import line_groups
+from engine.reply_lines import leading_headers
+from engine.reply_split import handed_in, line_groups
 
 #: A text over the limit by no more than this share of it is read whole: a cut would cost more than it saves.
 MARGIN = 100
@@ -102,7 +102,7 @@ def _head(text: str) -> int:
     """Where the message itself starts: after the watcher's own line and the header lines, or 0 when there are none."""
     if leading_headers(text) is None:
         return 0
-    inner = _body_of(text).lstrip("\n")
+    inner = handed_in(text).lstrip("\n")
     gap = inner.find("\n\n")
     return len(text) - len(inner) + gap + 2 if gap >= 0 else 0
 

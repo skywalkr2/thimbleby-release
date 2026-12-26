@@ -1,43 +1,45 @@
-/* Today (design 7.7): the queue, the inspector from 1680px and the rail. The queue always gets the most width. */
+/* Today (design 7.7): the middle (the notice, the queue, and under it the day's cards), the inspector from 1680px and the right
+   column. The middle always gets the most width. Under 1280px everything is one column, in the order of the page: the queue, the
+   day's cards, then the briefing, the week and setup, all at one width. */
 .today {
-  display: grid; grid-template-columns: minmax(0, 1fr) var(--rail-w); gap: var(--space-3) var(--gutter);
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3) var(--gutter);
   align-items: start; align-content: start; min-width: 0;
 }
-@media (min-width: 1680px) {
-  .today { grid-template-columns: minmax(560px, 1fr) var(--detail-w) var(--rail-w); }
-}
-/* The rail beside the queue is one column that may shrink below its content. Under 1100px it drops under the queue (never a
-   squeezed strip beside it), at one width. The header, the filters, the queue and the rail share the
-   content area's left and right edges at every width. */
-@media (min-width: 1100px) {
-  /* The center (the notice, then the queue) is one column of its own and the rail another, each in its own cell of the one row
-     under the header: neither spans the other's rows, so a tall rail never pushes the queue down. */
-  .rail { grid-template-columns: minmax(0, 1fr); grid-column: 2; grid-row: 2; }
-  /* The rail stays in view while the page scrolls, only while all of it fits (a taller one would hide its bottom with nothing to
-     scroll it by, so it moves with the page), and has no height of its own: never a second scroll area. */
+.center { display: grid; gap: var(--space-3); align-content: start; align-items: start; min-width: 0; }
+@media (min-width: 1280px) {
+  /* The middle is one column of its own and the right column another, each in its own cell of the one row under the header: neither
+     spans the other's rows, so a tall right column never pushes the queue or the day's cards down. */
+  .today { grid-template-columns: minmax(0, 1fr) var(--rail-w); }
+  .center { grid-column: 1; grid-row: 2; }
+  .rail { grid-column: 2; grid-row: 2; }
+  /* The right column stays in view while the page scrolls, only while all of it fits (a taller one would hide its bottom with nothing
+     to scroll it by, so it moves with the page), and has no height of its own: never a second scroll area. */
   .rail[data-sticky] { position: sticky; top: calc(var(--header-h) + var(--gutter)); }
   /* Each column ends at its own last row: a card never stretches to the other column's height. */
   .inspector { align-self: start; }
+  /* The day's cards stand side by side under the queue, and one over the other where the middle is too narrow for two (beside an
+     open review). */
+  .daySlot { min-width: 0; margin-top: calc(var(--gutter) - var(--space-3)); }
+  .daySlot > .day { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+  /* A right column that has answered and holds nothing gives its width to the middle, until a line opens in it. */
+  .today:has(> .rail[data-settled]):not(:has(> .rail .railCards > :not(.railSlot), > .rail .railSlot > *)) { grid-template-columns: minmax(0, 1fr); }
+  .rail[data-settled]:not(:has(.railCards > :not(.railSlot), .railSlot > *)) { display: none; }
 }
-/* The center holds the notice above the queue. Under 1100px it is no box, so the queue's and the rail's cards are ordered together. */
-.center { display: grid; gap: var(--space-3); align-content: start; align-items: start; min-width: 0; grid-column: 1; grid-row: 2; }
 @media (min-width: 1680px) {
+  .today { grid-template-columns: minmax(560px, 1fr) var(--detail-w) var(--rail-w); }
   .rail { grid-column: 3; }
-  /* The inspector gets its own column inside the center, beside the notice and the queue, and the queue stays in the first. */
-  .center { grid-column: 1 / span 2; grid-template-columns: minmax(560px, 1fr) var(--detail-w); grid-template-rows: auto minmax(0, 1fr); column-gap: var(--gutter); row-gap: 0; }
+  /* The inspector gets its own column inside the center, beside the notice, the queue and the day's cards, and those stay in the first. */
+  .center { grid-column: 1 / span 2; grid-template-columns: minmax(560px, 1fr) var(--detail-w); grid-template-rows: auto auto minmax(0, 1fr); column-gap: var(--gutter); row-gap: 0; }
   .center > :global([data-learning-notice]) { grid-column: 1; grid-row: 1; margin-bottom: var(--space-3); }
   .center > .queue { grid-column: 1; grid-row: 2; }
-  .center > :global([data-queue-inspector]) { grid-column: 2; grid-row: 1 / span 2; }
+  .center > .daySlot { grid-column: 1; grid-row: 3; margin-top: var(--gutter); }
+  .center > :global([data-queue-inspector]) { grid-column: 2; grid-row: 1 / span 3; }
+  .today:has(> .rail[data-settled]):not(:has(> .rail .railCards > :not(.railSlot), > .rail .railSlot > *)) { grid-template-columns: minmax(560px, 1fr) var(--detail-w); }
 }
-@media (max-width: 1099.98px) {
-  .today { grid-template-columns: minmax(0, 1fr); }
-  /* Under 1100px the cards stack at one width, under the queue: two beside each other left a blank block under the shorter one. */
-  .rail { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
-}
-:global([data-narrow]) .rail { grid-template-columns: minmax(0, 1fr); }
+:global([data-narrow]) .today { grid-template-columns: minmax(0, 1fr); }
+:global([data-narrow]) :is(.center, .rail) { grid-column: 1; grid-row: auto; }
 
-
-/* An open review is wide (design 7.7, the review panel): from 1280px it takes the rail's column (the rail's cards give way) and is
+/* An open review is wide (design 7.7, the review panel): from 1280px it takes the right column (its cards give way) and is
    wide enough for long titles and full action labels; from 1680px it is the inspector's column, widened, beside the rail. */
 @media (min-width: 1280px) and (max-width: 1679.98px) {
   .today[data-review-open] { grid-template-columns: minmax(0, 1fr) var(--review-w); }
@@ -113,8 +115,11 @@
 /* The rail */
 .rail { display: grid; gap: var(--gutter); align-content: start; min-width: 0; overflow-wrap: anywhere; }
 .rail > * { min-width: 0; }
-.railCards { display: grid; gap: var(--gutter); align-content: start; min-width: 0; }
+.railCards, .day { display: grid; gap: var(--gutter); align-content: start; align-items: start; min-width: 0; overflow-wrap: anywhere; }
+.railCards > *, .day > * { min-width: 0; }
 .railCards[hidden] { display: none; }
+/* Cards that wait for what stands above them keep their place unseen. */
+.railCards[data-held], .day[data-held], .day > [data-held] { visibility: hidden; }
 .railSlot { min-width: 0; container: narrowcol / inline-size; }
 .railSlot:empty { display: none; }
 /* The Schedule card with nothing today or tomorrow: one line, the words and the button to add a meeting. */
@@ -122,14 +127,14 @@
 .railBody { padding: var(--space-2) var(--space-3); display: grid; align-content: start; gap: var(--space-3); }
 .railFoot { border-top: 1px solid var(--border); padding: var(--space-2) var(--space-4); font-size: var(--text-sm); }
 .tomorrowFooter { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }
-/* Links standing on a line of their own in the rail are underlined only when the pointer or the keyboard is on them; one inside a
+/* The day's cards and the right column's are calm alike (`.calm`). Links standing on a line of their own in them are underlined only when the pointer or the keyboard is on them; one inside a
    sentence keeps its underline. */
-.rail :is(a, :global(.link-button)):not(:global([data-variant])) { text-decoration-line: none; }
-.rail :is(a, :global(.link-button)):not(:global([data-variant])):is(:hover, :focus-visible) { text-decoration-line: underline; }
-.rail p :is(a, :global(.link-button)):not(:global([data-variant])) { text-decoration-line: underline; }
+.calm :is(a, :global(.link-button)):not(:global([data-variant])) { text-decoration-line: none; }
+.calm :is(a, :global(.link-button)):not(:global([data-variant])):is(:hover, :focus-visible) { text-decoration-line: underline; }
+.calm p :is(a, :global(.link-button)):not(:global([data-variant])) { text-decoration-line: underline; }
 /* The titles in the rail's cards are plain bold ink, like every row's title, underlined only under the pointer or the keyboard: the
    burgundy is kept for the screen's one filled button and the accent text. */
-.rail :global(.tb-title) a { color: var(--text); }
+.calm :global(.tb-title) a { color: var(--text); }
 
 /* A rail panel folded to one line on the phone, and the week's own pieces. */
 .fold { min-width: 0; border: 1px solid var(--pane-border); box-shadow: var(--pane-edge); border-radius: var(--radius-lg); background: var(--surface); }
@@ -187,25 +192,25 @@
 /* The rail is calm: cards without a filled button, a link for "Open", at most a few lines in each. */
 .clashMark { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--danger); font-weight: var(--weight-semibold); vertical-align: bottom; }
 /* A meeting in the schedule card: its time, its title and where it is, on a 3px edge in its calendar's color. */
-.rail [data-event] { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr) auto; column-gap: var(--space-2); align-items: start; padding: var(--space-2) 0 var(--space-2) var(--space-3); margin-bottom: var(--space-2); border-bottom: 0; border-inline-start: 3px solid var(--cal-8); }
-.rail [data-event] > :global(.tb-when) { grid-column: 1; grid-row: 1; white-space: normal; font-size: var(--text-meta); line-height: var(--lh-meta); }
-.rail [data-event] > :global(.tb-what) { grid-column: 2; grid-row: 1; }
-.rail [data-event] > button { grid-column: 3; grid-row: 1; }
-.rail [data-event] > :not(:global(.tb-when)):not(:global(.tb-what)):not(button) { grid-column: 2 / -1; grid-row: auto; }
-.rail [data-event][data-calendar-color="blue"] { border-inline-start-color: var(--cal-1); }
-.rail [data-event][data-calendar-color="teal"] { border-inline-start-color: var(--cal-2); }
-.rail [data-event][data-calendar-color="green"] { border-inline-start-color: var(--cal-3); }
-.rail [data-event][data-calendar-color="orange"] { border-inline-start-color: var(--cal-4); }
-.rail [data-event][data-calendar-color="red"] { border-inline-start-color: var(--cal-5); }
-.rail [data-event][data-calendar-color="pink"] { border-inline-start-color: var(--cal-6); }
-.rail [data-event][data-calendar-color="purple"] { border-inline-start-color: var(--cal-7); }
-.rail [data-event][data-calendar-color="gray"] { border-inline-start-color: var(--cal-8); }
-.rail [data-event]:not([data-calendar-color]) { border-inline-start-color: var(--border-strong); }
+.calm [data-event] { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr) auto; column-gap: var(--space-2); align-items: start; padding: var(--space-2) 0 var(--space-2) var(--space-3); margin-bottom: var(--space-2); border-bottom: 0; border-inline-start: 3px solid var(--cal-8); }
+.calm [data-event] > :global(.tb-when) { grid-column: 1; grid-row: 1; white-space: normal; font-size: var(--text-meta); line-height: var(--lh-meta); }
+.calm [data-event] > :global(.tb-what) { grid-column: 2; grid-row: 1; }
+.calm [data-event] > button { grid-column: 3; grid-row: 1; }
+.calm [data-event] > :not(:global(.tb-when)):not(:global(.tb-what)):not(button) { grid-column: 2 / -1; grid-row: auto; }
+.calm [data-event][data-calendar-color="blue"] { border-inline-start-color: var(--cal-1); }
+.calm [data-event][data-calendar-color="teal"] { border-inline-start-color: var(--cal-2); }
+.calm [data-event][data-calendar-color="green"] { border-inline-start-color: var(--cal-3); }
+.calm [data-event][data-calendar-color="orange"] { border-inline-start-color: var(--cal-4); }
+.calm [data-event][data-calendar-color="red"] { border-inline-start-color: var(--cal-5); }
+.calm [data-event][data-calendar-color="pink"] { border-inline-start-color: var(--cal-6); }
+.calm [data-event][data-calendar-color="purple"] { border-inline-start-color: var(--cal-7); }
+.calm [data-event][data-calendar-color="gray"] { border-inline-start-color: var(--cal-8); }
+.calm [data-event]:not([data-calendar-color]) { border-inline-start-color: var(--border-strong); }
 /* A message in the Came in card: its side's mark, the title, who and where from, and the time at the end. */
-.rail [data-came-in] { align-items: baseline; border-bottom: 0; padding-block: var(--space-1); }
-.rail [data-came-in] > :global(.tb-side-dot) { align-self: center; }
-.rail :global(.tb-more) { list-style: none; padding: var(--space-1) 0 0; }
-.rail [data-new-text] { display: contents; }
+.calm [data-came-in] { align-items: baseline; border-bottom: 0; padding-block: var(--space-1); }
+.calm [data-came-in] > :global(.tb-side-dot) { align-self: center; }
+.calm :global(.tb-more) { list-style: none; padding: var(--space-1) 0 0; }
+.calm [data-new-text] { display: contents; }
 
 /* The day's next event under the heading, on a phone only: the schedule's own card is folded far down the page there. */
 .nextUp { display: none; }
@@ -213,21 +218,6 @@
 .nextUp a:is(:hover, :focus-visible) { text-decoration-line: underline; }
 @media (max-width: 639.98px) { .nextUp { display: inline; } }
 :global([data-narrow]) .nextUp { display: inline; }
-
-/* In one column (under 1100px and on the phone) the order is: the list, then the schedule and what came in, then "Finish setting up",
-   then the briefing. The queue's and the rail's own boxes stop being boxes so their cards can be placed against each other. */
-@media (max-width: 1099.98px) {
-  .center, .queue, .rail { display: contents; }
-  .queue > * { order: 1; }
-  .rail > * { order: 2; }
-  .queue > :global([data-setup-card]) { order: 3; }
-  .rail > :global([data-brief]) { order: 4; }
-}
-:global([data-narrow]) .center, :global([data-narrow]) .queue, :global([data-narrow]) .rail { display: contents; }
-:global([data-narrow]) .queue > * { order: 1; }
-:global([data-narrow]) .rail > * { order: 2; }
-:global([data-narrow]) .queue > :global([data-setup-card]) { order: 3; }
-:global([data-narrow]) .rail > :global([data-brief]) { order: 4; }
 
 /* The one line of the week under the date, drawn when the rail is below the queue. */
 .weekLine { display: block; }

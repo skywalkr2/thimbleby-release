@@ -1,10 +1,10 @@
 """What an account's cost is, and when a run on it waits for the person's go (design 6.16, "Waiting for a go").
 
-A model's cost is one of three. *Priced*: the adapter's `models()` or `ai.prices` gives it a price. *Flat*: a
-subscription or a model on the person's own computer, where a run costs the person nothing more; the account says so
-itself (`flat_rate`), or its kind declares it (the stand-in, a server on this computer). A command-line agent can run
-on a subscription or on a pay-per-use key, so it is flat only once the person has said so; until then its runs count as
-money.
+A model's cost is one of three. *Priced*: `ai.prices`, the adapter's `models()` or the app's own list gives it a price
+(`rates_of`). *Flat*: a subscription or a model on the person's own computer, where a run costs the person nothing more;
+the account says so itself (`flat_rate`), or its kind declares it (the stand-in, a server on this computer). A
+command-line agent can run on a subscription or on a pay-per-use key, so it is flat only once the person has said so;
+until then its runs count as money.
 *Unknown*: anything else. An unknown price is never counted as nothing: a run on it waits for the person's go every
 time, until they give the model a price (`ai.prices`) or say the account is flat. A flat account asks only when
 `ai.budgets.confirm_unpriced` is on.
@@ -12,6 +12,7 @@ time, until they give the model a price (`ai.prices`) or say the account is flat
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 PRICED = "priced"
@@ -93,28 +94,61 @@ def own_price(cfg: Any, account: str, short: str) -> Any | None:
     return price if price.model == stands_for else None
 
 
+@dataclass(frozen=True)
+class Rates:
+    """What a model costs per million tokens, in US dollars; None for a part nobody gives a price for."""
+
+    input: float | None
+    output: float | None
+    cached_input: float | None = None
+
+    @property
+    def known(self) -> bool:
+        """Whether the model is priced: both what it reads and what it writes have a price."""
+        return self.input is not None and self.output is not None
+
+
+def rates_of(cfg: Any, account: str, short: str, model_id: str, listed: Any | None) -> Rates:
+    """What a model of an account costs: the person's own price, else what the service's list gives (`listed`, its
+    entry for the model, or None), else the price the app ships for that kind of service. The one place this is
+    decided, so what a run is counted at and what the screens say about it are the same; a price nobody gives stays
+    unknown."""
+    own = own_price(cfg, account, short)
+    if own is not None:
+        return Rates(own.input_per_million, own.output_per_million, own.cached_input_per_million)
+    said = (
+        Rates(
+            listed.input_per_million,
+            listed.output_per_million,
+            getattr(listed, "cached_input_per_million", None),
+        )
+        if listed is not None
+        else Rates(None, None)
+    )
+    if said.known:
+        return said
+    from engine.ai.shipped_prices import price_for
+
+    shipped = price_for(getattr(cfg.ai.providers.get(account), "kind", None), model_id)
+    return Rates(shipped["input"], shipped["output"], shipped["cached_input"]) if shipped is not None else said
+
+
 def account_price(cfg: Any, name: str, catalogs: Any) -> dict[str, Any]:
     """The one statement of what an account costs, from the price sources only and never from a check or a sign-in.
     `included` where the account establishes it (flat: a subscription, a program or a model on this computer, or the
-    person said so); else `priced` when every model of the account has a price (the person's own in `ai.prices`, else
-    the service's list from the kept catalog); else `unknown`. A priced statement gives the rates per million text
-    units by kind of work (`uses`: the tiers the account does, those that share a rate merged, no model named) and
-    whether they differ. `catalogs` is read only here: nothing is fetched."""
+    person said so); else `priced` when every model of the account has a price (`rates_of`); else `unknown`. A priced
+    statement gives the rates per million text units by kind of work (`uses`: the tiers the account does, those that
+    share a rate merged, no model named) and whether they differ. `catalogs` is read only here: nothing is fetched."""
     provider = cfg.ai.providers.get(name)
     models = dict(provider.models) if provider is not None else {}
     found: dict[str, tuple[float, float]] = {}
     complete = bool(models)
     for short, model_id in models.items():
-        price = own_price(cfg, name, short)
-        if price is not None:
-            read, write = price.input_per_million, price.output_per_million
-        else:
-            info = catalogs.model(name, model_id, lambda: {})
-            read, write = (info.input_per_million, info.output_per_million) if info else (None, None)
-        if read is None or write is None:
+        rates = rates_of(cfg, name, short, model_id, catalogs.model(name, model_id, lambda: {}))
+        if rates.input is None or rates.output is None:
             complete = False
             continue
-        found[short] = (read, write)
+        found[short] = (rates.input, rates.output)
     if is_flat(cfg, name):
         return {"kind": "included", "uses": [], "varies": False}
     if not complete:

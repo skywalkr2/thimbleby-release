@@ -218,8 +218,7 @@ def process(
             offline_known=offline,
         )
     except AccountPaused as err:
-        cause = {"kind": "paused", "account": err.account, "until": err.until.isoformat(), "tier": err.tier or None}
-        _set(store, request_id, state="queued", waiting=str(err), cause=cause)
+        _set(store, request_id, state="queued", waiting=str(err), cause=err.cause)
         return None
     except NetworkOffline:
         since = req.data["cause"]["since"] if offline else None

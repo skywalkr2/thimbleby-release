@@ -46,7 +46,7 @@ test.describe("Today's rail and queue, batch U5", () => {
     });
   }
 
-  test("from 1100px the rail is beside the queue and the line is not drawn", async ({ page }) => {
+  test("from 1100px This week's card is on the page and the line is not drawn", async ({ page }) => {
     await page.route("**/api/week-ahead", (route) => route.fulfill({ json: week }));
     await page.setViewportSize({ width: 1100, height: 900 });
     await openScreen(page, "today");

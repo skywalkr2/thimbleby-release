@@ -8,7 +8,7 @@ import logging
 import re
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -89,11 +89,12 @@ from engine.applier import (
 )
 from engine.cleaning import quoted_messages
 from engine.config import Config
+from engine.language_words import language_words
 from engine.learning import offered_ops, request_learns
 from engine.moments import localize_ops
 from engine.money import usd
 from engine.names import People
-from engine.ops import CHANGESET, OP_MODELS, ChangesetIn, WouldChange
+from engine.ops import CHANGESET, OP_MODELS, ChangesetIn, WouldChange, gives_who
 from engine.packet import PacketRefused, build, target_of
 from engine.packet_helpers import build_packet
 from engine.plain_text import is_data
@@ -166,8 +167,8 @@ def _refuse_a_second_object(decoder: json.JSONDecoder, rest: str) -> None:
             raise Unreadable("the answer has more than one JSON object; put every op in one object")
 
 
-def parse(text: str, op_models: dict | None = None) -> ChangesetIn:
-    """Read a changeset from model output."""
+def parse(text: str, op_models: dict | None = None, greetings: Iterable[str] = ()) -> ChangesetIn:
+    """Read a changeset from model output. `greetings` are the words a message opens with ("Hi")."""
     data = _json_object(text)
     models = op_models if op_models is not None else OP_MODELS
     if isinstance(data, dict) and "ops" not in data and isinstance(data.get("op"), str):
@@ -185,6 +186,7 @@ def parse(text: str, op_models: dict | None = None) -> ChangesetIn:
         }
     _drop_unused_evidence(data, models)
     _drop_unreadable_would_change(data)
+    _name_who_is_greeted(data, greetings)
     try:
         return CHANGESET.validate_python(data, context={"op_models": op_models} if op_models is not None else None)
     except ValidationError as err:
@@ -209,6 +211,32 @@ def _drop_unreadable_would_change(data: object) -> None:
                 index,
                 err.errors()[0]["msg"].removeprefix("Value error, "),
             )
+
+
+def _name_who_is_greeted(data: object, greetings: Iterable[str]) -> None:
+    """A drafted message whose one recipient says neither who nor where is for whoever its first line greets: that name
+    is read as someone to identify, and is called out, so the person looks at who it goes to before their yes. A draft
+    that greets nobody is left as it is, and goes back."""
+    ops = data.get("ops") if isinstance(data, dict) else None
+    for op in ops if isinstance(ops, list) else []:
+        target = op.get("target") if isinstance(op, dict) and op.get("op") == "act.draft" else None
+        entries = target.get("recipients") if isinstance(target, dict) else None
+        parts = op.get("parts") if isinstance(target, dict) else None
+        if not (isinstance(entries, list) and len(entries) == 1 and isinstance(parts, dict)):
+            continue
+        entry = entries[0]
+        if not isinstance(entry, dict) or any(v for k, v in entry.items() if k not in _SAYS_NOT_WHO):
+            continue
+        if gives_who(entry.get("from_text")):
+            continue
+        opens = "|".join(sorted(map(re.escape, greetings), key=len, reverse=True))
+        first = re.match(rf"\s*(?:(?i:{opens})\s+)([^\W\d_][\w.'’ -]{{0,60}}?)\s*[,!:\n]", str(parts.get("body") or ""))
+        if opens and first and not first.group(1)[0].islower() and len(first.group(1).split()) <= 5:
+            entry.update(person=first.group(1), called_out=True, from_text=False)
+
+
+#: What a recipient can say without saying who or where they are.
+_SAYS_NOT_WHO = ("role", "kind", "called_out", "from_text")
 
 
 def _drop_unused_evidence(data: object, models: dict) -> None:
@@ -1374,8 +1402,7 @@ def _call(
             unpriced_ok=unpriced_ok,
         )
     except AccountPaused as err:
-        cause = {"kind": "paused", "account": err.account, "until": err.until.isoformat(), "tier": err.tier or None}
-        out.stop, out.cause = str(err), cause
+        out.stop, out.cause = str(err), err.cause
     except NetworkOffline:
         # No account could be reached at all: the work waits for the network, which is no failure and no try.
         out.stop, out.cause = OFFLINE_WAITING, {"kind": "offline"}
@@ -1669,7 +1696,8 @@ def _rounds(
                 raise Unreadable(
                     "it asks to search, and searching is over for this input. Answer now with the JSON object of ops"
                 )
-            changeset = parse(result.text, store.plugins.ops)
+            greetings = language_words(cfg.language.secrets, "greeting_words") or ()
+            changeset = parse(result.text, store.plugins.ops, greetings)
         except Unreadable as err:
             limit = task.max_output
             typed = _typed_tool_calls(result.text)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -177,14 +177,23 @@ CANNOT_READ_IMAGES = (
 
 class AccountPaused(NoProvider):
     """Every account that could take the work is paused until a usage limit resets. `account` is the one that resets
-    first and `until` when; `tier` is the tier whose work waits; the message is what the work waits on, in plain
-    words."""
+    first and `until` when; `accounts` is every one of them; `tier` is the tier whose work waits; the message is what
+    the work waits on, in plain words."""
 
-    def __init__(self, account: str, until: datetime, message: str, tier: str = ""):
+    def __init__(
+        self, account: str, until: datetime, message: str, tier: str = "", accounts: Iterable[str] | None = None
+    ):
         super().__init__(message)
+        self.accounts = sorted(accounts or [account])
         self.account = account
         self.until = until
         self.tier = tier
+
+    @property
+    def cause(self) -> dict[str, Any]:
+        """Why a request that met this waits, as it is kept on it (`StopCause`)."""
+        until, tier = self.until.isoformat(), self.tier or None
+        return {"kind": "paused", "account": self.account, "accounts": self.accounts, "until": until, "tier": tier}
 
 
 class NetworkOffline(AiError):
@@ -682,7 +691,7 @@ class Router:
                 said = refused_text(self.cfg, account, refused)
             else:
                 said = waiting_text(self.cfg, account, until, self.now(), data_level=data_level)
-            raise AccountPaused(account, until, said, tier=options[0].tier)
+            raise AccountPaused(account, until, said, tier=options[0].tier, accounts=paused)
         if last is None and stopped is not None:
             raise stopped  # every account left to try would charge
         if last is None and over:
@@ -841,7 +850,8 @@ class Router:
                 self._hold(choice.provider, AiError(TOO_LONG, str(err), hint=hint), paused)
         for account in paused:
             held = refused_hold(private_dir(self.store.path.parent), account) or {"kind": TOO_LONG}
-            raise AccountPaused(account, NO_RESET, refused_text(self.cfg, account, held), tier=err.running[0][0].tier)
+            said, tier = refused_text(self.cfg, account, held), err.running[0][0].tier
+            raise AccountPaused(account, NO_RESET, said, tier=tier, accounts=paused)
 
     def _pause_until(self, err: AiError, last_in_line: bool, account: str = "") -> datetime | None:
         """When a failed call's account can be used again, if the failure is a usage limit: the reset the account
@@ -1275,7 +1285,7 @@ class Router:
         return found
 
     def model_info(self, choice: Choice, *, need_limits: bool = False) -> ModelInfo:
-        """What is known about the chosen model: the provider's catalog, with prices in config taking precedence.
+        """What is known about the chosen model: the provider's catalog, with the price `pricing.rates_of` settles.
         With prices in config and no need for the model's limits, the catalog isn't fetched."""
         settings = self.cfg.ai.providers[choice.provider]
 
@@ -1288,22 +1298,12 @@ class Router:
             info = ModelInfo()
         else:
             info = self.catalogs.model(choice.provider, choice.model_id, fetch) or ModelInfo()
-        if price is not None:
-            info.input_per_million = price.input_per_million
-            info.output_per_million = price.output_per_million
-            info.cached_input_per_million = price.cached_input_per_million
-            if price.audio_per_minute is not None:
-                info.audio_per_minute = price.audio_per_minute
-        elif info.input_per_million is None or info.output_per_million is None:
-            # The service lists no price: the price the app ships for its kind of service, so estimates and the
-            # spending limits count its runs.
-            from engine.ai.shipped_prices import price_for
-
-            known = price_for(getattr(settings, "kind", None), choice.model_id)
-            if known is not None:
-                info.input_per_million = known["input"]
-                info.output_per_million = known["output"]
-                info.cached_input_per_million = known["cached_input"]
+        rates = pricing.rates_of(self.cfg, choice.provider, choice.model_key, choice.model_id, info)
+        info.input_per_million = rates.input
+        info.output_per_million = rates.output
+        info.cached_input_per_million = rates.cached_input
+        if price is not None and price.audio_per_minute is not None:
+            info.audio_per_minute = price.audio_per_minute
         if {choice.model_key, choice.model_id} & set(settings.transcribe_models):
             info.transcribes = True  # the account lists this model as taking speech; nothing else is assumed
         if {choice.model_key, choice.model_id} & set(settings.image_models):

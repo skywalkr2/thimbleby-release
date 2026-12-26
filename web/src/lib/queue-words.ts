@@ -5,7 +5,7 @@ import type { S } from "./api";
 import { clockDay, clockTime, day, dayWithYear, wallWhen, writtenTime } from "./dates";
 import { reachSentences } from "./rule-reach";
 import { draftsNotes, notesWords } from "./drop-notes";
-import { answerTitle, shortTitle } from "./title-dates";
+import { answerTitle, fullTitle, shortTitle } from "./title-dates";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 type Tn = (key: string, n: number, vars?: Record<string, string | number>) => string;
@@ -97,8 +97,10 @@ function stepWords(held: S["HeldAsk"], part: "q" | "a" | "k" | "will", t: T): st
     // A value kept as a short code ("on_hold") reads as words.
     return /^[a-z]+([_-][a-z]+)+$/.test(value ?? "") ? (value ?? "").replace(/[_-]/g, " ") : spoken(value);
   };
+  // What a word means is the whole of what is asked, so it is never cut.
+  const item = step === "learn" ? fullTitle(held.item) : part === "q" ? answerTitle(held.item) : shortTitle(held.item);
   return t(`queue.held.${part}.step.${step}${fuller && held[fuller] ? ".full" : ""}`, {
-    item: part === "q" ? answerTitle(held.item) : shortTitle(held.item),
+    item,
     field: named === `queue.held.field.${field}` ? field.replace(/_/g, " ") : named,
     value: words(held.value),
     from: words(held.from_value),
@@ -169,8 +171,42 @@ export function heldTitle(held: S["HeldAsk"], t: T): string {
 /** What happens if the person says yes to a held decision, in one sentence naming the item: the same words on Today's line, in
  * the inspector, in a batch and wherever else the decision is shown (design 7.6). */
 export function heldEffect(held: S["HeldAsk"], t: T, tn: Tn): string {
-  const passed = held.day_passed ? ` ${t("queue.held.day_passed", { date: day(held.day_passed) })}` : "";
-  return `${whatYesDoes(held, t, tn)}${passed}`;
+  return `${whatYesDoes(held, t, tn)}${dayPassed(held, t)}`;
+}
+
+const dayPassed = (held: S["HeldAsk"], t: T) => (held.day_passed ? ` ${t("queue.held.day_passed", { date: day(held.day_passed) })}` : "");
+
+/** The same under the question itself, which has just named the item: "Yes: It is marked done and leaves your open list." The item is
+ * said again only where "it" could mean something else. */
+export function heldYes(held: S["HeldAsk"], t: T, tn: Tn): string {
+  return t("queue.held.yes", { effect: `${underTheQuestion(held, t, tn) ?? whatYesDoes(held, t, tn)}${dayPassed(held, t)}` });
+}
+
+function underTheQuestion(held: S["HeldAsk"], t: T, tn: Tn): string | null {
+  const from = held.from_value ?? "";
+  const notes = notesWords(held.drop_notes, "before", { t, tn });
+  switch (held.ask) {
+    case "close":
+      return t("queue.held.yes.close");
+    case "date": {
+      const date = held.value ? day(held.value) : "";
+      return from ? t("queue.held.yes.date_from", { from: day(from), date }) : t("queue.held.yes.date", { date });
+    }
+    case "owner":
+      return from ? t("queue.held.yes.owner_from", { from, name: held.to_name ?? "" }) : t("queue.held.yes.owner", { name: held.to_name ?? "" });
+    case "drop":
+      return notes ? t("queue.held.yes.drop_tell", { notes }) : t("queue.held.yes.drop");
+    case "move":
+      return t("queue.held.yes.move", { when: moveWhen(held, t) });
+    case "part":
+      return t("queue.held.yes.part");
+    case "ending":
+      return [t("queue.held.yes.ending", { who: endingWho(held, t) }), notes && t("queue.held.will.ending_off", { notes })].filter(Boolean).join(" ");
+    case "effort":
+      return t("queue.held.yes.effort", { time: effortTime(held, t) });
+    default:
+      return null;
+  }
 }
 
 function whatYesDoes(held: S["HeldAsk"], t: T, tn: Tn): string {

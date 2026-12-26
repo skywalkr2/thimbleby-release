@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from engine import knowledge, learn, likely_same
+from engine import added_settles, knowledge, learn, likely_same
 from engine.applier import (
     OpOutcome,
     _asks_who,
@@ -155,7 +155,7 @@ def add_new_person(
         "org": _words(form.org) or None,
         "not_same_as": apart or None,
     }
-    person_cs = apply_as_person(store, cfg, [_without_none(person_op)], "Added a new person")
+    person_cs = apply_as_person(store, cfg, [_without_none(person_op)], "Added a new person", answering=True)
     changesets.append(person_cs)
     person_id = _made(store, person_cs, "person")
     try:
@@ -172,6 +172,7 @@ def add_new_person(
         for cs in reversed(changesets):
             undo(store, cs)
         raise
+    added_settles.settle(store, cfg, person_cs, now=now)
     return NewPersonDone(
         person=person_id,
         name=name,

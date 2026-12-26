@@ -27,7 +27,7 @@ from engine.names import PacketPeople, People
 from engine.origin import source_origin
 from engine.own_accounts import mailbox_addresses, own_names
 from engine.replies_owed import Address, Message, reply_owed, waiver_phrase
-from engine.reply_split import split_message
+from engine.reply_split import handed_in, split_message
 from engine.untrusted import neutralize
 
 #: What the rules say that means no reply is owed, because it is mechanical. Anything else (a question for someone
@@ -37,8 +37,9 @@ NO_REPLY = ("automatic", "sent_by_you")
 #: What the change that ends a reply owed records as the rule that made it, so a list of what was done without the
 #: person can say a rule did it.
 ANSWERED_RULE = "reply_answered"
-_HEADER = re.compile(r"^([A-Za-z][A-Za-z-]*):[ \t]*(.*)$")
-_WRAPPERS = ("New in ", "Changed in ")
+#: A header line: a name with no space in it, or "Sent as", the one line of two words a mail connector writes among them
+#: (a mailing list, an automatic reply).
+_HEADER = re.compile(r"^([A-Za-z][A-Za-z-]*|Sent as):[ \t]*(.*)$")
 #: Where a reply owed whose message is gone sorts: first, as the one waiting longest.
 UNDATED = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -65,22 +66,14 @@ class Read:
     unread: tuple[str, ...] = ()
 
 
-def _body_of(text: str) -> str:
-    """The message itself inside what a watcher handed in: its text after the line that says it is new, or after the
-    words that say what it now reads for a changed one."""
-    marker = "\nIt now reads:\n"
-    if text.startswith("Changed in ") and marker in text:
-        return text.split(marker, 1)[1]
-    if text.startswith(_WRAPPERS):
-        head, _, rest = text.partition("\n\n")
-        return rest if head.strip() else text
-    return text
+#: The check on something new that rests on the message quoted below the person's own words in mail they sent.
+QUOTED_BELOW = "quoted-in-own-mail"
 
 
 def leading_headers(text: str) -> tuple[dict[str, str], str] | None:
     """The mail header lines a text starts with (lowercased names, folded lines joined) and the body after them; None
     when its first lines are not header lines."""
-    lines = _body_of(text).lstrip("\n").splitlines()
+    lines = handed_in(text).lstrip("\n").splitlines()
     headers: dict[str, str] = {}
     current: str | None = None
     used = 0

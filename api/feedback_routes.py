@@ -16,6 +16,7 @@ from api.schemas import (
     ReportFacts,
     ReportSend,
     ReportSent,
+    ScreenErrorIn,
     SlowIncident,
 )
 from api.scoped import read_scoped, waits_outside
@@ -27,6 +28,7 @@ from engine import (
     problems,
     report_send,
     run_record,
+    screen_errors,
     slow_screens,
 )
 from engine.config import Config, ConfigError, load_config
@@ -41,6 +43,13 @@ from engine.workspace import Workspace
 
 def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) -> APIRouter:
     r = APIRouter(prefix="/api", route_class=read_scoped(store))
+    errors_seen = screen_errors.ScreenErrors()
+
+    @r.post("/screen-errors")
+    def note_screen_error(body: ScreenErrorIn) -> Ok:
+        """Write an error in the screens to the app's log: its kind and its place in the code, a few lines at most."""
+        errors_seen.note(body.way, body.kind, body.code, [(p.file, p.line, p.column) for p in body.places])
+        return Ok(ok="noted")
 
     def _scrubbed_details(shown: str, room: int = 0) -> str:
         """The details the person was shown, passed through the same scrub and limit again before they leave."""

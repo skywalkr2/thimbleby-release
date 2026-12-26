@@ -8,7 +8,7 @@ import { useId, useRef, useState } from "react";
 import { api, ApiError, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useHeldAnswers } from "../lib/held-answers";
-import { heldEffect, heldTold } from "../lib/queue-words";
+import { heldYes, heldTold } from "../lib/queue-words";
 import { whenText } from "../lib/dates";
 import { useTotal } from "../lib/money";
 import { useWords } from "../lib/wording";
@@ -212,7 +212,7 @@ function HeldChange(props: { changeset: string; op: Op }) {
       <strong>{answers.title}</strong>
       <HeldDecision
         label={answers.title}
-        effect={heldEffect(ask, t, tn)}
+        effect={heldYes(ask, t, tn)}
         told={heldTold(ask, t)}
         quote={ask.quote}
         reporter={ask.reporter}

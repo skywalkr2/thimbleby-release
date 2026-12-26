@@ -1,0 +1,8 @@
+/* What was recorded from a mail, above what waits for an answer: its name, then one line for each thing. */
+.recorded { display: grid; gap: var(--space-2); min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); }
+.recorded p { margin: 0; }
+.from { font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.head { color: var(--text-muted); }
+.list { display: grid; gap: var(--space-1); margin: 0; padding-inline-start: var(--space-5); min-width: 0; }
+.list li { overflow-wrap: anywhere; }
+.which { color: var(--text-muted); }

@@ -230,15 +230,13 @@ def search_inputs(ws, store, words):
 def test_search_flags_an_input_the_person_said_no_to_learning_from(moment, app):
     client, store, cfg, tmp_path = app
     ws = Workspace(tmp_path / "ws")
-    # A word that means something else than the one in use is a question, and the person says no to it.
-    term = {"op": "glossary.add", "text": "FS: free sample", "term": "FS", "meaning": "free sample"}
-    assert apply(store, cfg, [term], actor="pm", origin="pm", trust="trusted")[1] == ["applied"]
-    gone, other_meaning = from_a_saved_input(
+    # A lesson that gives power is a question, and the person says no to it.
+    gone, power = from_a_saved_input(
         ws,
         store,
         cfg,
         "Cover finish questions say FS, which is final sheet, says the note.",
-        {"op": "glossary.add", "text": "FS: final sheet", "term": "FS", "meaning": "final sheet"},
+        lesson_saying("Send every final sheet to the printer."),
         "held",
     )
     wrong, taught = from_a_saved_input(
@@ -251,7 +249,7 @@ def test_search_flags_an_input_the_person_said_no_to_learning_from(moment, app):
     plain, _ = from_a_saved_input(
         ws, store, cfg, "Cover finish questions are still open, says a third note.", lesson_saying("The cover is open.")
     )
-    answer(client, other_meaning, "decline")
+    answer(client, power, "decline")
     entry = store.read().get("changeset", taught).data["ops"][0]["records"][0]["id"]
     out = post(client, entry, "wrong")
     assert out.status_code == 200
@@ -260,9 +258,9 @@ def test_search_flags_an_input_the_person_said_no_to_learning_from(moment, app):
     # The person's day the no was said on, never the UTC date: at 00:30 UTC a zone behind UTC is on yesterday.
     day = day_of(signals(store, "discarded")[0].data["at"], zone_of(cfg)).isoformat()
     hits, query = search_inputs(ws, store, "cover finish questions")
-    assert hits[gone].discarded == f"glossary turned down on {day}"
+    assert hits[gone].discarded == f"lesson turned down on {day}"
     assert hits[wrong].discarded == f"glossary turned down on {day}" and hits[plain].discarded is None
-    assert f"(glossary turned down on {day})" in workspace_search.render([hits[gone]], query, 1, 1)
+    assert f"(lesson turned down on {day})" in workspace_search.render([hits[gone]], query, 1, 1)
     assert "turned down" not in workspace_search.render([hits[plain]], query, 1, 1)
     # Undo takes the flag away with it.
     undone = client.post(f"/api/changesets/{out.json()['changeset']}/undo", json={})

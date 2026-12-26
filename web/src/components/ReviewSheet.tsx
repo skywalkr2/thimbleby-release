@@ -1,7 +1,8 @@
-// The frame a review opens in where there is no room beside the queue (design 7.7, the review panel): one full-height sheet over
-// Today with a fixed heading, one scroll area and a fixed footer. The review itself is drawn into the slot this frame provides
-// (the line's inspector, with its heading and Close); this frame only holds it, keeps the keyboard inside it, and sends the
-// cursor back to the row that opened it, whether it closes by Escape, Close or the browser's Back.
+// The frame a review opens in where there is no room beside the queue (design 7.7, the review panel): a full-height panel at the
+// window's right edge, as wide as the app's wide drawer, with Today still seen behind it, and the whole window on a phone. It has a
+// fixed heading, one scroll area and a fixed footer, and the page behind does not scroll. The review itself is drawn into the slot
+// this frame provides (the line's inspector, with its heading and Close); this frame only holds it, keeps the keyboard inside it, and
+// sends the cursor back to the row that opened it, whether it closes by Escape, Close, a press outside or the browser's Back.
 import { useBackCloses } from "../lib/back-closes";
 import { useEffect, useRef } from "react";
 import type { QueueLine } from "../lib/today";
@@ -41,6 +42,15 @@ export function ReviewSheet(props: { rowKey: string; setSlot: (el: HTMLDivElemen
     const watch = new MutationObserver(settle);
     watch.observe(el, { childList: true, subtree: true });
     return () => watch.disconnect();
+  }, []);
+  // The page behind neither scrolls nor shows a scroll bar of its own; the bar's room is kept as padding, so nothing in it moves and the
+  // panel still reaches the window's edge.
+  useEffect(() => {
+    const { style, clientWidth } = document.documentElement;
+    const was = [style.overflow, style.paddingRight];
+    style.paddingRight = `${Math.max(0, window.innerWidth - clientWidth)}px`;
+    style.overflow = "hidden";
+    return () => void ([style.overflow, style.paddingRight] = was);
   }, []);
   // The browser's Back closes the sheet and stays on Today: opening adds one history entry that Back takes off.
   useReviewBack(true, () => closeRef.current());
@@ -96,19 +106,30 @@ export function ReviewSheet(props: { rowKey: string; setSlot: (el: HTMLDivElemen
       first.focus();
     }
   }
+  // A press outside closes it, as it does the app's drawers: the whole press is outside, so words selected out of a note don't.
+  const outside = useRef(false);
   return (
     <div
-      ref={(el) => {
-        frame.current = el;
-        props.setSlot(el);
+      className={styles.overlay}
+      onPointerDown={(e) => void (outside.current = e.target === e.currentTarget)}
+      onClick={(e) => {
+        if (outside.current && e.target === e.currentTarget) onClose();
       }}
-      className={styles.sheet}
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("queue.review.sheet")}
-      data-review-sheet=""
-      data-modal-open=""
-    />
+      data-review-overlay=""
+    >
+      <div
+        ref={(el) => {
+          frame.current = el;
+          props.setSlot(el);
+        }}
+        className={styles.sheet}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("queue.review.sheet")}
+        data-review-sheet=""
+        data-modal-open=""
+      />
+    </div>
   );
 }
 

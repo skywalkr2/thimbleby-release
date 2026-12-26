@@ -120,7 +120,7 @@ test("a held contradiction asks which rule wins: the new one retires the old and
   });
   renderApp(<HeldDetail line={line} />);
   await screen.findByRole("region", { name: "What this rule does" });
-  expect(screen.getByText("Every to-do names a project.", { selector: "dd" })).toBeInTheDocument();
+  expect(screen.getByText("It contradicts: Every to-do names a project.")).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "Use the new rule" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/CS-1/ops/0/rule-answer")?.body).toEqual({ choice: "new", applies_to: null }));
   await user.click(await screen.findByRole("button", { name: "Undo" }));

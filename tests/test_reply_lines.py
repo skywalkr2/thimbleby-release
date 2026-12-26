@@ -905,3 +905,14 @@ def test_the_list_evaluation_cases_pass_on_the_stand_in_assistant(case_id, monke
     monkeypatch.setattr(ev, "load_cases", lambda t: [c for c in load(t) if c["id"] == case_id])
     result = ev.evaluate(DEMO_A, stub=True, runs=1, env={}).results[0]
     assert result.passed, (result.missing, result.forbidden)
+
+
+@pytest.mark.parametrize("line", ["Sent as: mailing list", "Sent as: automatic reply"])
+def test_a_newsletter_or_automatic_mail_marked_by_its_connector_still_says_who_wrote_it(line):
+    from engine.reply_lines import leading_headers, read_message
+
+    head = "From: Riley Quinn <riley.quinn@example.com>\nTo: me@example.com\nSubject: News\nLabels: INBOX"
+    read = read_message(f"{head}\n{line}\n\nHi all,\nHere is the news.")
+    assert read is not None and read.sender.email == "riley.quinn@example.com"
+    assert (read.subject, read.new_text.strip()) == ("News", "Hi all,\nHere is the news.")
+    assert leading_headers(f"{head}\nPlease note this: it is late\n\nHi all,") is None  # a sentence is no header

@@ -57,7 +57,7 @@ from engine.tasks import TaskKind
 from engine.texts import LongText, Unit
 from engine.tools import ToolBox, ToolError, ToolResult
 
-PLUGIN_API_VERSION = "0.3.118"
+PLUGIN_API_VERSION = "0.3.119"
 
 #: The earlier minor version this core still serves (one minor back). A pack whose range reaches the end of that minor
 #: stays on, marked "Built for an earlier version"; the window ends with the next minor release. Every name the core
@@ -2878,6 +2878,14 @@ class Registrar:
         `action.add` from it. A role is `"sent"`, `"deleted"` or left out; `"sent": True` with `"role": "deleted"` is
         refused.
 
+        **Settings an earlier version declared:** `"replaces": [settings, ...]` on a source lists the settings earlier
+        versions of the plugin started it with. When the app starts, and at each sign-in, a source that still has
+        exactly one of them takes the ones declared now, under the same id, with everything else about it kept; one
+        whose settings the person changed is left as it is. The connector is given the state of the earlier reads: when
+        the new settings read more of what was already read (the text of a message, where only its headers were read
+        before), start the state afresh, over a short window, so the last days are read again. A message whose text
+        arrives that way is handed in once more, whole, as a new one is.
+
         **The pace:** every request the core's web client makes for one account of this sign-in and one host passes one
         shared gate, whichever part of the app asks. `requests_per_second` is the pace the add-on starts at (a number
         above 0, at most 100; left out, the cautious `watch.gate_default_per_second`). When the service asks to wait
@@ -2934,9 +2942,10 @@ class Registrar:
                 "every_minutes",
                 "sent",
                 "role",
+                "replaces",
             }:
                 raise RegistrationRefused(
-                    "sign_in", "each of sources is {connector, label, settings, every_minutes, role}"
+                    "sign_in", "each of sources is {connector, label, settings, every_minutes, role, replaces}"
                 )
             connector, title = source.get("connector"), str(source.get("label") or "").strip()
             if not isinstance(connector, str) or not connector.startswith(self.name + "/") or not title:
@@ -2948,6 +2957,9 @@ class Registrar:
                 raise RegistrationRefused("sign_in", "a source's every_minutes is a whole number from 1 to 1440")
             if not isinstance(source.get("settings", {}), dict):
                 raise RegistrationRefused("sign_in", "a source's settings are a mapping")
+            replaces = source.get("replaces", [])
+            if not isinstance(replaces, list | tuple) or not all(isinstance(r, dict) for r in replaces):
+                raise RegistrationRefused("sign_in", "a source's replaces is a list of settings")
             if not isinstance(source.get("sent", False), bool):
                 raise RegistrationRefused("sign_in", "a source's sent is true or false")
             role = source.get("role")
@@ -2965,6 +2977,7 @@ class Registrar:
                     "every_minutes": every,
                     "sent": role == "sent",
                     "role": role,
+                    "replaces": [dict(r) for r in replaces],
                 }
             )
         from engine.sign_in import SignIn

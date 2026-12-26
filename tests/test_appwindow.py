@@ -11,7 +11,7 @@ import pytest
 
 from engine import appwindow
 from engine.appwindow import AppShell, MenuLine, PageApi, menu_lines
-from engine.appwindow_backends import closing_handler, guard_page_messages
+from engine.appwindow_backends import closing_handler, do_without_answer, guard_page_messages
 from engine.sides import words_sheet
 
 WORDS = {k: str(v) for k, v in words_sheet().items() if k.startswith("desktop.")}
@@ -973,3 +973,50 @@ def test_the_page_can_zoom_the_window_only_to_a_text_size_step():
     assert [args[0] for name, args, _ in window.calls if name == "zoom"] == [1.0, 1.5, 2.0]
     shell.text_size("bigger; alert(1)")  # a step the menu never sends is never written into the page
     assert not any(name == "script" for name, _, _ in window.calls)
+
+
+# ---- the Mac window --------------------------------------------------------------------------------------------------
+
+
+def mac_window(address, monkeypatch, **options):
+    """The library's Mac module as its bridge reads it: one function that runs what a page asked for and then answers
+    with a script. `answered` is what it was still given."""
+    answered = []
+
+    class Cocoa:
+        @staticmethod
+        def js_bridge_call(window, name, params, value_id):
+            answered.append(name)
+
+    class Now:
+        """A thread that does its work at once."""
+
+        def __init__(self, target, **_):
+            self.start = target
+
+    monkeypatch.setattr("engine.appwindow_backends.threading.Thread", Now)
+    shell, window, _ = make(**options)
+    do_without_answer(Cocoa, shell.api, lambda: address)
+    return (lambda name, params: Cocoa.js_bridge_call(None, name, params, "1")), shell, window, answered
+
+
+def test_the_mac_window_does_what_the_apps_page_asks_and_sends_no_answer_the_page_would_refuse(monkeypatch):
+    """The answer is a script the app's own content policy refuses, which left an error in the log at every start."""
+    opened = []
+    say, shell, window, answered = mac_window(APP, monkeypatch, external=opened.append)
+    shell.open_kept = lambda file: opened.append(file) or "opened"
+    say("page_drawn", [])
+    say("page_drawn", None)
+    say("zoom", [1.5])
+    say("open_external", ["http://192.0.2.1/page"])
+    say("open_file", ["file-1"])
+    assert shell.page_drawn and ("zoom", (1.5,)) in [(name, args) for name, args, _ in window.calls]
+    assert opened == ["http://192.0.2.1/page", "file-1"]
+    assert answered == []
+
+
+def test_the_mac_windows_starting_page_still_gets_its_answers(monkeypatch):
+    say, shell, _, answered = mac_window("", monkeypatch)
+    say("choose", ["fresh"])
+    say("retry", [])
+    assert answered == ["choose", "retry"] and not shell.page_drawn

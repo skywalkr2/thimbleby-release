@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
+import { learnedLine } from "../lib/learned-fixtures";
 import { person, project } from "../lib/records-fixtures";
 import { besidePane, fakeApi, renderApp, type Routes } from "../test-utils";
 import { OpenItems } from "./OpenItems";
@@ -50,7 +51,7 @@ const page = (id: string, text: string): Routes => ({
   [`GET task-kinds?kind=action&id=${id}`]: () => [],
 });
 
-function api() {
+function api(more: Routes = {}) {
   return fakeApi({
     "GET open-items": () => ({ actions: rowsOf, questions: [], stale_days: 21, rows_shown: 15 }),
     "GET people": () => [person("P-1", "Quinn Sample")],
@@ -61,6 +62,7 @@ function api() {
     "GET organizations": () => [],
     ...page("A-1", rowsOf[0].text),
     ...page("A-2", rowsOf[1].text),
+    ...more,
   });
 }
 
@@ -144,4 +146,38 @@ test("Edit details in the pane opens one editor, the drawer, and none in the lis
   expect(screen.queryByRole("textbox", { name: "Title", hidden: true })).toBeNull();
   const list = screen.getByRole("list", { name: "Open to-dos" });
   expect(await within(list).findByText("Send the proof to the binder")).toBeInTheDocument();
+});
+
+test("what came of a correction to a to-do is said once, in its pane while that is open and on its row otherwise, whatever came of it (S-2742)", async () => {
+  const states: [Parameters<typeof learnedLine>[0], string][] = [
+    [{ state: "learning", entry: null, refs: ["A-1"] }, "Learning from this…"],
+    [{ state: "nothing", entry: null, refs: ["A-1"] }, "Couldn't learn from this; it applies to this to-do only."],
+    [{ refs: ["A-1"] }, "Learned: Interior files go to the editor before the printer."],
+  ];
+  for (const [state, words] of states) {
+    besidePane();
+    widths(1200);
+    api({ "GET knowledge/learned": () => ({ lines: [learnedLine(state)] }) });
+    const { unmount } = renderApp(<OpenItems />);
+    const pane = await screen.findByRole("complementary", { name: "Send the proof to the printer" });
+    const said = await screen.findAllByRole("list", { name: /^What .* learned from this$/ });
+    expect(said).toHaveLength(1);
+    expect(pane).toContainElement(said[0]);
+    expect(said[0]).toHaveTextContent(words);
+    await userEvent.setup().click(within(pane).getByRole("button", { name: "Close" }));
+    const onRow = await screen.findByRole("list", { name: /^What .* learned from this$/ });
+    expect(onRow.closest("[data-cursor-row]")).not.toBeNull();
+    unmount();
+  }
+});
+
+test("the pane's title is the whole sentence as one link to the to-do's page, held to three lines (S-2742)", async () => {
+  besidePane();
+  widths(1200);
+  api();
+  renderApp(<OpenItems />);
+  const pane = await screen.findByRole("complementary", { name: "Send the proof to the printer" });
+  const title = within(pane).getByRole("heading", { level: 2, name: "Send the proof to the printer" });
+  expect(within(title).getByRole("link")).toHaveAttribute("href", expect.stringContaining("A-1"));
+  expect(title.querySelector<HTMLElement>("[data-clamp]")!.style.getPropertyValue("--clamp-lines")).toBe("3");
 });

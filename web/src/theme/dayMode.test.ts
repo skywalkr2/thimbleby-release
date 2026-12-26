@@ -173,10 +173,10 @@ test("one link colour, the same by day and by night, and underlined; a row's tit
   expect(row).toMatch(/\.title :global\(a\) \{ color: inherit; text-decoration-line: none; \}/);
   expect(row).toMatch(/\.title :global\(a\):is\(:hover, :focus-visible\) \{ text-decoration-line: underline; \}/);
   expect(read("ui/RecordsTable.module.css")).toMatch(/\.name a \{ color: var\(--text\); text-decoration: none; \}/);
-  // A link on a line of its own in the rail follows the same rule; one in a sentence keeps its underline.
+  // A link on a line of its own in the day's cards and the rail follows the same rule; one in a sentence keeps its underline.
   const rail = read("components/Today.module.css");
-  expect(rail).toMatch(/\.rail :is\(a, :global\(\.link-button\)\):not\(:global\(\[data-variant\]\)\) \{ text-decoration-line: none; \}/);
-  expect(rail).toMatch(/\.rail p :is\(a, :global\(\.link-button\)\):not\(:global\(\[data-variant\]\)\) \{ text-decoration-line: underline; \}/);
+  expect(rail).toMatch(/\.calm :is\(a, :global\(\.link-button\)\):not\(:global\(\[data-variant\]\)\) \{ text-decoration-line: none; \}/);
+  expect(rail).toMatch(/\.calm p :is\(a, :global\(\.link-button\)\):not\(:global\(\[data-variant\]\)\) \{ text-decoration-line: underline; \}/);
 });
 
 test("the type scale: a paragraph is never under 13px, and the 12px size is for pills, key caps, captions and group headers", () => {

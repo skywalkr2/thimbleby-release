@@ -218,7 +218,7 @@ export function ProjectProposalRow(props: { op: S["OpView"]; changeset: string }
         </div>
         <div className="title">{t("project_item.ask", { name })}</div>
         <div className="meta" data-effect="">
-          {t("queue.held.detail.will")}: {t("project_item.will", { name })}
+          {t("queue.held.yes", { effect: t("project_item.will", { name }) })}
         </div>
         {op.meta.note && <div className="hint">{op.meta.note}</div>}
         {op.evidence && (

@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
+from api.own_clock import on_their_clock
 from api.schemas import (
     AccountHealthRun,
     AccountHealthSource,
@@ -93,6 +94,7 @@ from engine.connectors import declared_reads, reads
 from engine.names import People
 from engine.route_words import refusal_words, said
 from engine.storage import Store, StoreError
+from engine.today import zone
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
 
@@ -161,18 +163,23 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
 
     def source_reading(now_cfg: Any, source: Any) -> SourceReadingView:
         found = acquisition.source_progress(store, now_cfg, source, worker.now())
+        until, last_read_at = on_their_clock([found.until, found.last_read_at], zone(now_cfg))
         return SourceReadingView(
             phase=found.phase,
             why=found.why,
-            until=found.until,
+            until=until,
             item=found.item,
             taken=found.taken,
             about=found.about,
-            last_read_at=found.last_read_at,
+            last_read_at=last_read_at,
             check=found.read_state,
             window=found.window,
             window_finished_at=found.window_finished_at,
         )
+
+    def sign_in_name(source: Any) -> str | None:
+        found = sign_in_sources.sign_in_of(ws, store, source)
+        return found.name if found is not None else None
 
     def view(source: object, shared: Shared | None = None) -> WatchSourceView:
         shared = shared or Shared()
@@ -219,6 +226,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             author_name=shared.names.get(source.author or ""),
             account=source.account,
             account_state=account,
+            sign_in=sign_in_name(source),
             mailbox=source.mailbox,
             removal_deletes_sign_in=kept_secrets.would_go(ws, now_cfg, owner=going, value=named) > 0,
             sides=list(source.sides),
@@ -335,6 +343,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                     enabled=source.enabled,
                     account=source.account,
                     account_state=sign_in_sources.account_state(ws, store, source, refused=refused, memo=accounts),
+                    sign_in=sign_in_name(source),
                     sides=list(source.sides),
                     last=AccountHealthRun(
                         outcome=last.data["outcome"],
@@ -877,7 +886,6 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         from datetime import datetime
 
         from engine import handled_work
-        from engine.today import zone
 
         config = current()
         now = worker.now()

@@ -27,6 +27,8 @@ export function SegmentedControl<T extends string>(props: {
   className?: string;
   /** The choice can't be changed now (offline, locked). */
   disabled?: boolean;
+  /** Each segment is as wide as its own name, for a menu or a phone's sheet where one long name would widen or cut them all. */
+  ownWidths?: boolean;
 }) {
   const inSheet = useInFilterSheet();
   const control = (
@@ -40,6 +42,7 @@ export function SegmentedControl<T extends string>(props: {
         const next = [...keys][0];
         if (next !== undefined) props.onChange(String(next) as T);
       }}
+      data-own-widths={props.ownWidths ? "" : undefined}
       className={[styles.track, props.className ?? ""].filter(Boolean).join(" ")}
     >
       {props.options.map((o) => (

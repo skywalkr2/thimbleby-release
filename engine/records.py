@@ -2366,7 +2366,8 @@ class StopCause(BaseModel):
     accounts: list[str] = Field(
         default_factory=list,
         description='For data_level: the accounts ("provider/model") that would take the material if allowed its '
-        "level, in the order the tier tries them.",
+        "level, in the order the tier tries them. For paused: every account that could take the work and was paused "
+        "(names); one of them that takes work again lets it go.",
     )
     account: str | None = Field(
         None, description="For paused: the account whose limit resets first. For identity: the agent account."

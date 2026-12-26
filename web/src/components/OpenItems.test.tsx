@@ -8,6 +8,7 @@ import { SideControl } from "../shell/SideControl";
 import { todayOn } from "../lib/dates";
 import { chooseFilters } from "../lib/open-items";
 import { dateAndTime } from "./ReminderLine";
+import { sendKeyTo } from "../lib/keys";
 import { OpenItems } from "./OpenItems";
 import { setSideChoice } from "../lib/sides";
 import { onPasteIt, type PasteIt } from "../lib/paste-it";
@@ -1530,7 +1531,7 @@ test("every row has its check, a row waiting for an owner too, and one rule says
   expect(within(by("Book the room")).getByRole("button", { name: "Pick an owner" })).toBeInTheDocument();
 });
 
-// ---- S-1358: the day and the owner on the row change in place; Mark done is the row's one button ----------------------------
+// ---- S-1358: the day and the owner on the row change in place; the circle is the row's one way to finish it ----------------
 
 test("the due day on a row is a chip: choosing a day in its box saves at once and says what moved, with Undo", async () => {
   const user = userEvent.setup();
@@ -1557,11 +1558,25 @@ test("a to-do that is someone else's shows that person as a chip that opens the 
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-test("every row has Mark done as its one button, and pressing it ticks the to-do", async () => {
+test("the circle is the row's one control that finishes a to-do, and the row's menu and its key do the same (S-2732)", async () => {
   const user = userEvent.setup();
-  const calls = api({}, { actions: [action("A-1", "Pay the deposit", { due: "2099-10-30" })], questions: [] });
+  const calls = api({}, { actions: [action("A-1", "Pay the deposit", { due: "2099-10-30" }), action("A-2", "Order the paper", { due: "2099-10-31" }), action("A-3", "Book the hall", { due: "2099-11-01" })], questions: [] });
+  const done = (id: string) => calls.filter((c) => c.route === `POST actions/${id}/status`).map((c) => c.body);
   renderApp(<OpenItems />);
-  const row = (await rows())[0];
-  await user.click(within(row).getByRole("button", { name: "Mark done" }));
-  await waitFor(() => expect(calls.some((c) => c.route === "POST actions/A-1/status")).toBe(true));
+  const all = await rows();
+  for (const row of all) {
+    const buttons = within(row).getAllByRole("button").filter((b) => /mark done/i.test(`${b.getAttribute("aria-label") ?? ""} ${b.textContent}`));
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([expect.stringMatching(/^Mark done: /)]);
+  }
+  // The circle has the row's keyboard stop and a name that says which to-do it finishes.
+  const circle = within(all[0]).getByRole("button", { name: "Mark done: Pay the deposit" });
+  circle.focus();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(done("A-1")).toEqual([{ status: "done" }]));
+  await user.click(within(all[1]).getByRole("button", { name: /More actions for Order the paper/ }));
+  await user.click(await screen.findByRole("menuitem", { name: "Mark done" }));
+  await waitFor(() => expect(done("A-2")).toEqual([{ status: "done" }]));
+  // The key for a row's main action, sent as the app sends it.
+  sendKeyTo(all[2], "primary");
+  await waitFor(() => expect(done("A-3")).toEqual([{ status: "done" }]));
 });

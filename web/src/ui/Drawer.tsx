@@ -11,6 +11,7 @@ import { Button } from "./Button";
 import { IconButton } from "./IconButton";
 import { Overlay } from "./Overlay";
 import { PartBoundary } from "./PartBoundary";
+import { PaneTitle } from "./PaneTitle";
 import styles from "./Drawer.module.css";
 
 export function Drawer(props: {
@@ -103,7 +104,7 @@ export function Drawer(props: {
         <Dialog ref={cursor} className={styles.dialog} aria-labelledby={titleId}>
           <div className={styles.head}>
             <Heading slot="title" id={titleId} className={styles.title}>
-              {props.titleHref ? <a href={props.titleHref}>{props.title}</a> : props.title}
+              <PaneTitle title={props.title} href={props.titleHref} />
             </Heading>
             <IconButton icon="close" label={t("action.close")} onPress={attempt} />
           </div>

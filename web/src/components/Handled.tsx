@@ -239,7 +239,7 @@ export function Handled(props: { start?: Tab } = {}) {
               <EmptyState card role="status" text={t(`handled.empty.${tab}`)} action={{ label: t("handin.open"), onClick: requestHandIn }} />
             )
           ) : (
-          <div className={styles.groups}>
+          <div className={styles.groups} data-wide-rows="">
             {data.groups.map((g, index) => {
               const key = `${tab}|${shownGroup}|${item ?? ""}|${g.key}`;
               const limit = pageRows + (more[key] ?? 0);

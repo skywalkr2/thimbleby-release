@@ -3,6 +3,13 @@
 .batch { display: grid; gap: var(--space-3); min-width: 0; }
 .heading { margin: 0; font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 .items { display: grid; gap: var(--row-item-gap); margin: 0; padding: 0; list-style: none; min-width: 0; }
+.waiting { gap: var(--space-5); }
+/* What couldn't be added: its words, where they came from under them, and the way on at the end of the row. */
+.missed { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; }
+.missed:focus { outline: none; }
+.missed > .text { grid-column: 1; }
+.missed > .from { grid-column: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-3); min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--text-muted); overflow-wrap: anywhere; }
+.wayOn { grid-column: 2; grid-row: 1 / span 2; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--text-muted); }
 .item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
 /* "Correct" reads as a link, at the end of the item's row. */
 .settled { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--text-muted); }
@@ -20,6 +27,10 @@
 .held { grid-column: 1 / -1; min-width: 0; padding-inline-start: var(--space-3); border-inline-start: 2px solid var(--border-strong); }
 /* The foot of the card: a hairline, then the one filled button at the end. */
 .end { display: flex; justify-content: flex-end; padding-top: var(--space-3); border-top: 1px solid var(--border); }
+@media (max-width: 639.98px) {
+  .missed { grid-template-columns: minmax(0, 1fr); }
+  .wayOn { grid-column: 1; grid-row: auto; justify-self: end; }
+}
 /* A narrow pane: the button goes under the words, at full width. */
 @media (max-width: 639.98px) {
   .item, :global([data-narrow]) .item { grid-template-columns: minmax(0, 1fr); }

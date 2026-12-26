@@ -278,8 +278,11 @@ async function shoot(page: Page, name: string) {
   if (folder) await page.screenshot({ path: `${folder}/${name}.png` });
 }
 
-/** The header is one row that spans the window: the brand at its start and the person's menu at its end. */
-async function expectFullWidthHeader(page: Page, width: number) {
+/** The header is one row that spans the window, up to the scroll bar's own room, which is kept free on every screen: the brand at
+ * its start and the person's menu at its end. */
+async function expectFullWidthHeader(page: Page, window: number) {
+  const width = await page.evaluate(() => document.documentElement.getBoundingClientRect().width);
+  expect(window - width, "only a scroll bar's room is left beside the page").toBeLessThanOrEqual(17);
   const header = page.getByRole("banner");
   const box = await header.boundingBox();
   expect(box!.x).toBeLessThanOrEqual(1);
@@ -300,7 +303,7 @@ async function openStatus(page: Page) {
 /** The rail's place on the page, read from the page itself so an empty rail (no card has anything) still has one. */
 async function railBox(page: Page): Promise<{ x: number; width: number }> {
   return page.evaluate(() => {
-    const r = document.querySelector('[aria-label="Briefing, schedule and mail"]')!.getBoundingClientRect();
+    const r = document.querySelector("[data-today-rail]")!.getBoundingClientRect();
     return { x: r.x, width: r.width };
   });
 }
@@ -1194,7 +1197,7 @@ test.describe.serial("acceptance scenario", () => {
     for (const gone of ["Top priorities", "Your to-dos", "Agenda"]) {
       await expect(page.getByRole("heading", { name: gone, exact: true })).toHaveCount(0);
     }
-    expect(await page.locator('[aria-label="Briefing, schedule and mail"] > section, [aria-label="Briefing, schedule and mail"] > [data-col]:not([data-col="plugin-panels"])').count()).toBeLessThanOrEqual(3);
+    expect(await page.locator('[data-today-rail] [data-col]:not([data-col="plugin-panels"]), [data-today-rail] [data-brief]').count()).toBeLessThanOrEqual(3);
     const queue = (await page.getByRole("region", { name: "Needs you" }).boundingBox())!;
     const rail = await railBox(page);
     // The queue is the wide pane on the left; the rail is beside it, and nothing sits between them.
@@ -1231,10 +1234,7 @@ test.describe.serial("acceptance scenario", () => {
     const queue = page.getByRole("region", { name: "Needs you" });
     const layout = () =>
       queue.evaluate((q) => {
-        // Under 1100px the rail has no box of its own (its cards are placed among the queue's), so its first card stands for it.
-        const group = document.querySelector('[aria-label="Briefing, schedule and mail"]')!;
-        const card = Array.from(group.children).find((c) => c.getBoundingClientRect().height > 0);
-        const rail = (getComputedStyle(group).display === "contents" ? card : group)!.getBoundingClientRect();
+        const rail = document.querySelector("[data-today-rail]")!.getBoundingClientRect();
         const asked = q.getBoundingClientRect();
         return { queueBottom: asked.y + asked.height, railTop: rail.y, railLeft: rail.x, queueLeft: asked.x, overflow: document.documentElement.scrollWidth - window.innerWidth };
       });
@@ -1583,7 +1583,8 @@ test.describe.serial("acceptance scenario", () => {
     await screenReady(page);
     await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
     const main = await page.getByRole("main").boundingBox();
-    expect(main!.width).toBeGreaterThan(1600 - 232 - 2);
+    const across = await page.evaluate(() => document.documentElement.getBoundingClientRect().width);
+    expect(main!.width).toBeGreaterThan(across - 232 - 2);
     await expectFullWidthHeader(page, 1600);
     await checkAccessibility(page);
   });

@@ -20,6 +20,9 @@ import { setClockZone, setTimePrefs } from "./lib/dates";
 import { useSides } from "./lib/sides";
 import { noteLoadedVersion } from "./lib/update-ready";
 import { setTitleWords } from "./lib/title-dates";
+import { installScreenErrors } from "./lib/screen-errors";
+
+installScreenErrors();
 
 const client = new QueryClient({
   defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: true, retry: 1 } },

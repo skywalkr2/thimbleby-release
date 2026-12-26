@@ -944,3 +944,32 @@ test("a delivery's page has no Preparation block to write", async () => {
   expect(screen.queryByText("Preparation")).toBeNull();
   expect(screen.queryByRole("button", { name: "Write it" })).toBeNull();
 });
+
+// A project with no summary offers to write one where it would be said (S-2734).
+test("a project with no summary offers to write one, and saves it there", async () => {
+  const user = userEvent.setup();
+  const calls = api("project", "PRJ-1", { name: "Harbor", summary: null }, page(), {
+    "GET kinds/project": () => ({ kind: "project", fields: [{ name: "summary", description: "", type: "text", required: false, editable: true }] }),
+    "POST records/edit": () => ({ changeset: "CS-1" }),
+  });
+  renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
+  const write = await screen.findByRole("button", { name: "Write a summary" });
+  await user.click(write);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Write a summary" })).toHaveFocus());
+  await user.click(screen.getByRole("button", { name: "Write a summary" }));
+  await user.type(screen.getByRole("textbox", { name: "Summary" }), "A new berth for the ferry.");
+  await user.click(screen.getByRole("button", { name: /^Save/ }));
+  await waitFor(() =>
+    expect(calls.find((c) => c.route === "POST records/edit")?.body).toEqual({ kind: "project", id: "PRJ-1", fields: { summary: "A new berth for the ferry." }, read_version: 3 }),
+  );
+});
+
+test("a project with a summary shows it and offers nothing", async () => {
+  api("project", "PRJ-1", { name: "Harbor", summary: "A new berth for the ferry." }, page(), {
+    "GET kinds/project": () => ({ kind: "project", fields: [{ name: "summary", description: "", type: "text", required: false, editable: true }] }),
+  });
+  renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
+  expect(await screen.findByText("A new berth for the ferry.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Write a summary" })).toBeNull();
+});

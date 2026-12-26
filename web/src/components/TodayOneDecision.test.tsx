@@ -128,7 +128,7 @@ test("the decision stays a question under Decide, and the review line beside it 
   const decide = await rowOf("Close 'Send two spine options'?");
   expect(within(decide).getByRole("button", { name: "Close it" })).toBeInTheDocument();
   const review = await rowOf("Helper dropped 'Settle the endpaper color'");
-  expect(review).toHaveTextContent("1 waits for you, under Decide");
+  expect(review).toHaveTextContent("1 to answer, under Decide");
   // The held decision is on one line only: the review line has no button that would settle it.
   expect(within(review).queryByRole("button", { name: /Close it|Keep it open/ })).toBeNull();
 });
@@ -140,7 +140,7 @@ test("Go to what waits opens the held line's details", async () => {
   await user.click(within(review).getByRole("button", { name: /More actions for/ }));
   await user.click(await screen.findByRole("menuitem", { name: "Go to what waits" }));
   const decide = await rowOf("Close 'Send two spine options'?");
-  expect(await within(decide).findByText("Why it waits")).toBeInTheDocument();
+  expect(await within(decide).findByText(WHY)).toBeInTheDocument();
 });
 
 test("a held line opens on only its decision: the question, the words and who said them, where it came from, why it waits, and the two answers", async () => {
@@ -149,16 +149,18 @@ test("a held line opens on only its decision: the question, the words and who sa
   const row = await rowOf("Close 'Send two spine options'?");
   await user.click(within(row).getByText("Needs you"));
   const detail = detailOf(row);
-  expect(detail).toHaveTextContent("“both spines are in the shared folder” · Said by Robin Sample");
-  expect(detail).toHaveTextContent("Where it came from");
+  expect(detail).toHaveTextContent("Robin Sample: “both spines are in the shared folder”");
   expect(detail).toHaveTextContent("Email from Pat Example · Send two spine options");
-  expect(detail).toHaveTextContent(`Why it waits${WHY}`);
+  expect(detail).toHaveTextContent(WHY);
   expect(within(detail).getByRole("button", { name: "Close it" })).toBeInTheDocument();
   expect(within(detail).getByRole("button", { name: "Keep it open" })).toBeInTheDocument();
-  // Never the change it came from: not its Looks good, not its other ops, not a label that says something was already done.
+  // What else came of the same mail is one line above it (S-2740); the decision itself is never the change it came from: not its Looks
+  // good, not its other ops, not a label that says something was already done.
+  expect(await within(detail).findByRole("list", { name: "Already recorded" })).toHaveTextContent("Dropped a to-do: Settle the endpaper color");
+  const decision = within(detail).getByRole("region", { name: "Close 'Send two spine options'?" });
   expect(within(detail).queryByRole("button", { name: /Looks good/ })).toBeNull();
-  expect(detail).not.toHaveTextContent("Settle the endpaper color");
-  expect(detail).not.toHaveTextContent("Dropped a to-do");
+  expect(decision).not.toHaveTextContent("Settle the endpaper color");
+  expect(decision).not.toHaveTextContent("Dropped a to-do");
   expect(detail).not.toHaveTextContent("Closed a to-do");
 });
 
@@ -168,7 +170,7 @@ test("a held line's details do not say the question again: it is in the line's t
   const row = await rowOf("Close 'Send two spine options'?");
   await user.click(within(row).getByText("Needs you"));
   const detail = detailOf(row);
-  expect(await within(detail).findByText("Why it waits")).toBeInTheDocument();
+  expect(await within(detail).findByText(WHY)).toBeInTheDocument();
   expect(within(detail).queryByText("Close 'Send two spine options'?")).toBeNull();
   expect(within(row).getAllByText("Close 'Send two spine options'?")).toHaveLength(1);
   // The section is still named by the question for a screen reader, without repeating it as text.
@@ -236,9 +238,9 @@ test("Esc closes a line opened under itself and puts the cursor back on its row"
   show([heldLine(), reviewLine()]);
   const row = await rowOf("Close 'Send two spine options'?");
   await user.click(within(row).getByText("Needs you"));
-  expect(await within(row).findByText("Why it waits")).toBeInTheDocument();
+  expect(await within(row).findByText(WHY)).toBeInTheDocument();
   await user.keyboard("{Escape}");
-  expect(within(row).queryByText("Why it waits")).toBeNull();
+  expect(within(row).queryByText(WHY)).toBeNull();
   expect(row.contains(document.activeElement)).toBe(true);
 });
 
