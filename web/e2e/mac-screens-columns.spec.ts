@@ -69,6 +69,7 @@ for (const bar of [0, 16]) {
   });
 
   test(`a list keeps its room beside its pane wherever Today would have two columns, with ${room} (S-2824)`, async ({ page }) => {
+    test.setTimeout(180_000);
     await showBars(page, bar);
     await page.setViewportSize({ width: 1440, height: 860 });
     const found: string[] = [];

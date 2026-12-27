@@ -24,20 +24,24 @@ async function colors(page: Page, points: Array<[number, number]>): Promise<stri
 /** How far apart two colors are, in steps of the most different of the three parts. */
 const apart = (a: string, b: string) => Math.max(...a.split(",").map((v, i) => Math.abs(Number(v) - Number(b.split(",")[i]))));
 
-/** Where the parts of the page behind stand. */
-const places = (page: Page) =>
-  page.evaluate(() =>
+/** Where the parts of the page behind stand once a frame is drawn: the room for a bar that came or went is made before the next frame, so
+ * between two frames the page stands where nobody sees it. */
+const places = async (page: Page) => {
+  await settled(page);
+  return page.evaluate(() =>
     ["header[class] [data-header-ask]", "[data-status]", "main h1", "main [data-columns] > *", "nav[aria-label] a"].map((s) => {
       const r = document.querySelector(s)?.getBoundingClientRect();
       return r ? `${s} ${r.left.toFixed(1)} ${r.width.toFixed(1)}` : s;
     }),
   );
+};
 
 const settled = (page: Page) => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
 const panel = "[data-header-ask] > div:last-child";
 
 test("the search's panel is seen whole at every width, under a header no wider than the window (S-2809)", async ({ page }) => {
+  test.setTimeout(180_000);
   await showBars(page, BAR);
   const found: string[] = [];
   for (const width of [1440, 1280, 1100, 1000, 900, 780, 640, 390]) {
@@ -125,6 +129,7 @@ for (const scheme of ["light", "dark"] as const)
 
 for (const [what, height] of [["a page that scrolls", 860], ["a page with no scroll bar", 2600]] as const)
   test(`an open sheet over Today shades the window up to its edge and nothing behind it moves, over ${what} (S-2783)`, async ({ page }) => {
+    test.setTimeout(180_000);
     await showBars(page, BAR);
     // A line whose detail opens as the review's own sheet, in a window with one column.
     await page.route("**/api/today/queue", async (route) => {

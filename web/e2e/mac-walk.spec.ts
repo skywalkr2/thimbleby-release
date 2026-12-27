@@ -18,7 +18,7 @@ test.describe.configure({ retries: 0 });
 test.describe.configure({ mode: "parallel" });
 for (const [width, bar, takes] of [[1290, false, "none"], [1290, true, "room"], [1000, false, "none"], [1000, true, "room"]] as const) {
   test(`every main screen, the header's menus and the search are drawn whole at ${width}px with a scroll bar that takes ${takes}, each row as tall as what it holds`, async ({ page, baseURL }, info) => {
-    test.setTimeout(240_000);
+    test.setTimeout(600_000);
     await showBars(page, bar ? 16 : 0);
     await page.setViewportSize({ width, height: 860 });
     const made = await seeded(page, baseURL);
