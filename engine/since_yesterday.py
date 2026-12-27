@@ -241,6 +241,7 @@ def build(
     for kind, ids in targets.items():
         view.get_many(kind, ids)
     firsts = view.first_entries("action", targets["action"])
+    placings = sides.placings(view, "action", targets["action"]) if with_names else {}
     view.changes_of_many([cs.id for cs in recent])
     for cs in recent:
         moment = _moment(cs.data["created_at"])
@@ -258,7 +259,7 @@ def build(
                 continue
             if any(p.get("severity") == "hold" for p in outcome.get("problems") or []):
                 continue  # the person released it from held: their decision
-            for key, entry in _entries_of(view, cfg, cs, outcome, request, who, every, firsts, named_acts):
+            for key, entry in _entries_of(view, cfg, cs, outcome, request, who, every, firsts, named_acts, placings):
                 keep(key, moment, entry)
     for close in every.values():
         moment = _moment(close.when)
@@ -424,6 +425,7 @@ def _entries_of(
     every: dict[str, closes.Close],
     firsts: Mapping[str, dict[str, Any]] | None = None,
     named_acts: frozenset[str] | None = None,
+    placings: Mapping[str, list[dict[str, Any]]] | None = None,
 ) -> list[tuple[tuple[str, str], Entry]]:
     op = outcome.get("op") or {}
     name = op.get("op", "")
@@ -490,7 +492,9 @@ def _entries_of(
         day=str(day) if day else None,
         detail=detail,
         record=(kind, target.id),
-        filed=sides.filed_view(view, cfg, kind, target) if act == "added" and shown else None,
+        filed=sides.filed_view(view, cfg, kind, target, (placings or {}).get(target.id))
+        if act == "added" and shown
+        else None,
         changeset=cs.id,
         op=index,
         changed_since=changed,

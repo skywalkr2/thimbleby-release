@@ -15,7 +15,8 @@ from engine.storage import WriteContext
 from engine.today import zone
 from tests.e2e_worst_case import monday
 
-#: What each delivery is called, the day of the week it is on (Monday is 0) and whether it has arrived.
+#: What each delivery is called, the day of the week it is on (Monday is 0; every day has one, so a day opened on
+#: any date shows one) and whether it has arrived.
 DELIVERIES = (
     ("Lantern Goods delivery: a reading lamp", 0, True),
     ("Lantern Goods delivery: two shades", 0, True),
@@ -24,9 +25,9 @@ DELIVERIES = (
     ("Delivery: a box of envelopes", 2, True),
     ("Harborview Garden Supply delivery: potting mix", 2, False),
     ("Paperhouse delivery: account books", 3, False),
-    ("Lantern Goods delivery: spare bulbs", 3, False),
     ("Fern and Barrow delivery: a trellis", 4, False),
     ("Paperhouse delivery: labels", 5, False),
+    ("Lantern Goods delivery: spare bulbs", 6, False),
 )
 LONG_REASON = (
     "word from {name} in writing that the hall is ours for the whole of the second weekend, with the keys, the alarm "

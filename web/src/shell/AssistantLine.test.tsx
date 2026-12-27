@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { localDate, setClockZone } from "../lib/dates";
+import { setClockZone } from "../lib/dates";
 import { RestartProvider } from "../lib/restart";
 import { fakeApi, renderApp, statusFixture } from "../test-utils";
 import { AssistantLine } from "./AssistantLine";
@@ -12,7 +12,7 @@ import { AssistantLine } from "./AssistantLine";
 beforeEach(() => setClockZone("UTC"));
 afterEach(() => setClockZone(null));
 
-const TODAY = localDate(new Date());
+const TODAY = new Date().toISOString().slice(0, 10);
 
 function show(status: S["Status"], onOpenGuide: (step?: string) => void = () => undefined) {
   fakeApi({ "GET status": () => status, "GET runtime-config": () => ({ instance: null }) });

@@ -112,7 +112,7 @@ test.describe("meetings and people", () => {
     await signIn(page);
     const line = row(page, `Capture what happened at ${found.ended.title}`);
     await expect(line).toBeVisible();
-    await line.getByRole("button", { name: "Capture" }).click();
+    await line.getByRole("button", { name: "Capture", exact: true }).click();
     const box = line.getByRole("textbox", { name: `What happened at ${found.ended.title}?` });
     await expect(box).toBeFocused();
     await checkAccessibility(page);

@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { api, type S } from "../lib/api";
-import { addDays, localDate, setClockZone } from "../lib/dates";
+import { addDays, localDate, setClockZone, todayOn } from "../lib/dates";
 import { OpenReportProvider } from "../lib/open-report";
 import { RestartProvider } from "../lib/restart";
 import { Refuse, fakeApi, renderApp, statusFixture, wholeText } from "../test-utils";
@@ -40,7 +40,7 @@ function line(kind: S["QueueLineView"]["kind"], over: Partial<S["QueueLineView"]
 }
 
 const paused = (over: Partial<S["QueueLineView"]> = {}) =>
-  line("paused", { key: "paused:main", account: "main", until: `${localDate(new Date())}T15:30:00-05:00`, ...over });
+  line("paused", { key: "paused:main", account: "main", until: `${todayOn(new Date())}T15:30:00-05:00`, ...over });
 
 function show(lines: S["QueueLineView"][], routes: Record<string, (body: unknown) => unknown> = {}, canRestart = true, openReport?: (words: string) => void) {
   const calls = fakeApi({
@@ -168,7 +168,7 @@ test("a no-reset instant shifted into the previous year is still credit, never a
 });
 
 test("a reset on another day names the day with the time, and one waiting request is singular", async () => {
-  show([paused({ count: 1, until: `${addDays(localDate(new Date()), 1)}T08:05:00-05:00` })]);
+  show([paused({ count: 1, until: `${addDays(todayOn(new Date()), 1)}T08:05:00-05:00` })]);
   const row = await screen.findByRole("region", { name: "Paused account" });
   expect(row).toHaveTextContent(/wait until \w{3}, \w{3} \d{1,2}, 8:05\s?AM, when main's limit resets\. 1 task is waiting\./);
 });
@@ -183,7 +183,7 @@ test("each paused account has its own line, and both kinds can show together", a
 });
 
 test("work waiting for an internet connection is one line that starts with checking the connection, with the count and since when", async () => {
-  show([line("offline", { key: "offline", waiting_since: `${localDate(new Date())}T14:05:00-05:00`, count: 3 })]);
+  show([line("offline", { key: "offline", waiting_since: `${todayOn(new Date())}T14:05:00-05:00`, count: 3 })]);
   const row = await screen.findByRole("region", { name: "Waiting for the network" });
   // The line starts with what to do; its mark stands after the words.
   expect(row).toHaveTextContent(/^Check your internet connection: 3 tasks have been waiting since 2:05\s?PMWaiting for the network/);
@@ -193,7 +193,7 @@ test("work waiting for an internet connection is one line that starts with check
 });
 
 test("one request waiting for an internet connection is singular, and the line is gone once the queue no longer has it", async () => {
-  show([line("offline", { key: "offline", waiting_since: `${addDays(localDate(new Date()), -1)}T08:05:00-05:00` })]);
+  show([line("offline", { key: "offline", waiting_since: `${addDays(todayOn(new Date()), -1)}T08:05:00-05:00` })]);
   const row = await screen.findByRole("region", { name: "Waiting for the network" });
   expect(row).toHaveTextContent(/1 task has been waiting since \w{3}, \w{3} \d{1,2}, 8:05\s?AM/);
 });
@@ -560,7 +560,7 @@ const borrow = (over: Partial<S["QueueLineView"]> = {}) =>
     model: "default",
     tier: "routine",
     text: "main",
-    until: `${localDate(new Date())}T15:30:00-05:00`,
+    until: `${todayOn(new Date())}T15:30:00-05:00`,
     count: 2,
     estimate_usd: 0.31,
     ...over,
@@ -822,7 +822,7 @@ const unreadSource = (over: Partial<S["QueueLineView"]> = {}) =>
     subject: "Work mail",
     problem_kind: "auth",
     text: "The sign-in was withdrawn. Sign in to it again, then it is read on its next turn.",
-    waiting_since: `${addDays(localDate(new Date()), -1)}T18:00:00-05:00`,
+    waiting_since: `${addDays(todayOn(new Date()), -1)}T18:00:00-05:00`,
     ...over,
   });
 

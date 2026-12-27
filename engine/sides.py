@@ -23,7 +23,7 @@ Reads only, except `make_personal` and `set_business`, which write the project e
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -975,21 +975,35 @@ def _sender_relation(
     return None
 
 
-def filed_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] | None:
+def placings(view: Any, kind: str, ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+    """The ledger entries that said where each of these records is filed, oldest first, by record id, in a few reads
+    however many there are: for a list that asks `filed_view` of each of its rows. A record with none has no entries."""
+    wanted = set(ids)
+    found: dict[str, list[dict[str, Any]]] = {i: [] for i in wanted}
+    for field in ("project", "projects"):
+        for record_id, rows in view.entries_on(kind, field, wanted).items():
+            found[record_id] += rows
+    return {i: sorted(rows, key=lambda e: e["seq"]) for i, rows in found.items()}
+
+
+def filed_view(
+    view: Any, cfg: Any, kind: str, record: Any, placed: list[dict[str, Any]] | None = None
+) -> dict[str, Any] | None:
     """What an item says about why it was filed, for its line and its page: the signal and the word, domain or source,
     the project it was filed under and its name (`side_name` too when that project is a side's anchor, so a screen says
     "in <side>, not in a project" rather than naming the side as a project), every other side it can move to
     (`move_options`: the top project and name of each, Personal first) and the one it moves to in a single step when
     there is exactly one (`move_to`), with the field that holds its project and the version to read. None when people
     placed it or nobody did, when the project it was filed under is gone, and once the item is anywhere else: the line
-    goes when the person moves it, and comes back with Undo."""
+    goes when the person moves it, and comes back with Undo. `placed` is the record's entries from `placings`, for a
+    caller that read those of many records at once; they are read here when not given."""
     found = record.data.get("filed_by")
     if not found:
-        return _judged_view(view, cfg, kind, record)
+        return _judged_view(view, cfg, kind, record, placed)
     if not isinstance(found, dict) or found.get("by") == "people":
         return None
     if found.get("by") in ("given", "message"):
-        return _judged_view(view, cfg, kind, record)
+        return _judged_view(view, cfg, kind, record, placed)
     project = view.get("project", found.get("project", ""))
     if project is None or found["project"] not in projects_of(record.data):
         return None
@@ -1035,7 +1049,9 @@ def person_name(view: Any, person: str | None) -> str | None:
     return str(found.data["full_name"]) if found is not None else None
 
 
-def _judged_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] | None:
+def _judged_view(
+    view: Any, cfg: Any, kind: str, record: Any, placed: list[dict[str, Any]] | None = None
+) -> dict[str, Any] | None:
     """The same view for an item the assistant filed by its own judgment: it made the item and put it on a side, and
     no rule or signal stamped a reason (`by` is `judgment`, `side_name` the side it is on). `move_options` lists every
     other side, and `same_message` how many other open items of its message or thread sit on that side with it (a move
@@ -1047,7 +1063,9 @@ def _judged_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] 
 
     if kind not in KINDS or view.creators(kind).get(record.id, (PERSON, ""))[0] == PERSON:
         return None
-    if picked(view.ledger(kind=kind, record_id=record.id, fields=["project", "projects"])):
+    if placed is None:
+        placed = view.ledger(kind=kind, record_id=record.id, fields=["project", "projects"])
+    if picked(placed):
         return None
     where = projects_of(record.data)
     if len(where) != 1 or (project := view.get("project", where[0])) is None:
